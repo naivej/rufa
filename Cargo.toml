@@ -3,3 +3,10 @@ name = "rufa"
 version = "0.1.0"
 edition = "2024"
 description = "Agent native fitting tools for EVE Online"
+
+[dependencies]
+rusqlite = { version = "0.38", features = ["bundled", "serialize"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
