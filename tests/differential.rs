@@ -193,7 +193,7 @@ fn evaluator_keeps_pilot_and_module_state_local_to_each_case() {
 
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
-fn native_engine_rejects_unimplemented_trial_inputs_by_field() {
+fn native_evaluator_reports_unsupported_fields() {
     let fixtures = Fixtures::load();
     let catalog = Catalog::open(&fixtures.eve_db).unwrap();
     let evaluator = Evaluator::new(&catalog);
