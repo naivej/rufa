@@ -1,4 +1,6 @@
-**Ru**st **F**itting **A**ssistant for AI agent to collaborate with pyfa: In Rust We Trust
+*In Rust We Trust*
+
+**Ru**st **F**itting **A**ssistant is a rust equivalent of [pyfa](https://github.com/pyfa-org/pyfa) designed for AI agent.
 
 Disclaimer: This project is **not** sponsored by the Minmatar Republic.
 
