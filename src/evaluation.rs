@@ -76,7 +76,7 @@ pub enum Resource {
 }
 
 impl Resource {
-    fn issue(self) -> &'static str {
+    pub(crate) const fn issue(self) -> &'static str {
         match self {
             Self::CpuTf => "cpu_tf",
             Self::PowergridMw => "powergrid_mw",
@@ -117,6 +117,8 @@ pub struct ResolvedModule {
     pub type_id: TypeId,
     pub charge_type_id: Option<TypeId>,
     pub slot: Slot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_index: Option<u32>,
     pub state: ModuleState,
 }
 
@@ -159,7 +161,11 @@ pub struct EvaluationError {
 }
 
 impl EvaluationError {
-    fn new(code: &'static str, field: impl Into<String>, detail: impl Into<String>) -> Self {
+    pub(crate) fn new(
+        code: &'static str,
+        field: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             code,
             field: field.into(),
@@ -406,6 +412,13 @@ impl<'catalog> Evaluator<'catalog> {
                 "the local evaluator does not apply projected effects",
             ));
         }
+        if spec.slot_index.is_some() {
+            return Err(EvaluationError::new(
+                "unsupported_slot_position",
+                field("slot_index"),
+                "the comparison evaluator uses list order within each rack",
+            ));
+        }
         if spec.spool.is_some() {
             return Err(EvaluationError::new(
                 "unsupported_module_spool",
@@ -517,6 +530,7 @@ impl<'catalog> Evaluator<'catalog> {
                 type_id: id,
                 charge_type_id: spec.charge_type_id,
                 slot,
+                slot_index: None,
                 state,
             },
         })

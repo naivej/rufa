@@ -6,6 +6,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(feature = "refine-engine")]
+use rufa::RefineEvaluator;
 use rufa::{Build, Catalog, EvaluationEngine, Evaluator, Fit, PYFA_BUILD, Scenario};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -31,6 +33,16 @@ struct Options {
     inputs: PathBuf,
     expected: PathBuf,
     cases: BTreeSet<String>,
+    engine: Engine,
+    #[cfg(feature = "refine-engine")]
+    metrics: BTreeSet<String>,
+}
+
+#[derive(Clone, Copy, Default)]
+enum Engine {
+    #[default]
+    Native,
+    Refine,
 }
 
 #[derive(Deserialize)]
@@ -68,6 +80,8 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
     let mut paths = BTreeMap::new();
     let mut cases = BTreeSet::new();
+    let mut engine = None;
+    let mut metrics = BTreeSet::new();
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or("flags must be UTF-8")?;
         let value = args
@@ -78,6 +92,24 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, Strin
                 let id = value.into_string().map_err(|_| "case IDs must be UTF-8")?;
                 if id.is_empty() || id.starts_with("--") || !cases.insert(id.clone()) {
                     return Err(format!("invalid or duplicate case ID {id:?}"));
+                }
+            }
+            "--engine" => {
+                if engine.is_some() {
+                    return Err("duplicate flag --engine".into());
+                }
+                engine = Some(match value.to_str() {
+                    Some("native") => Engine::Native,
+                    Some("refine") => Engine::Refine,
+                    _ => return Err("expected native or refine for --engine".into()),
+                });
+            }
+            "--metric" => {
+                let field = value
+                    .into_string()
+                    .map_err(|_| "metric fields must be UTF-8")?;
+                if field.is_empty() || field.starts_with("--") || !metrics.insert(field.clone()) {
+                    return Err(format!("invalid or duplicate metric field {field:?}"));
                 }
             }
             "--eve-db" | "--manifest" | "--inputs" | "--expected" => {
@@ -95,12 +127,19 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, Strin
     if cases.is_empty() {
         return Err("select at least one case with --case".into());
     }
+    let engine = engine.unwrap_or_default();
+    if matches!(engine, Engine::Native) && !metrics.is_empty() {
+        return Err("--metric requires --engine refine".into());
+    }
     Ok(Options {
         eve_db: path("--eve-db")?,
         manifest: path("--manifest")?,
         inputs: path("--inputs")?,
         expected: path("--expected")?,
         cases,
+        engine,
+        #[cfg(feature = "refine-engine")]
+        metrics,
     })
 }
 
@@ -112,9 +151,49 @@ fn build_label(build: Build) -> String {
 }
 
 fn run_checked(options: &Options) -> Result<(), String> {
-    let catalog = Catalog::open(&options.eve_db)
+    match options.engine {
+        Engine::Native => {
+            let catalog = Catalog::open(&options.eve_db)
+                .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
+            run_cases(options, &Evaluator::new(&catalog), CALCULATED_FIELDS, None)
+        }
+        Engine::Refine => run_refine(options),
+    }
+}
+
+#[cfg(not(feature = "refine-engine"))]
+fn run_refine(_options: &Options) -> Result<(), String> {
+    Err("build Rufa with --features refine-engine to use --engine refine".into())
+}
+
+#[cfg(feature = "refine-engine")]
+fn run_refine(options: &Options) -> Result<(), String> {
+    for metric in &options.metrics {
+        RefineEvaluator::check_metric(metric).map_err(|issue| issue.to_string())?;
+    }
+    let fields: Vec<_> = options.metrics.iter().map(String::as_str).collect();
+    let fields = if fields.is_empty() {
+        RefineEvaluator::METRIC_FIELDS
+    } else {
+        &fields
+    };
+    let evaluator = RefineEvaluator::open(&options.eve_db)
         .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
-    let manifest = read_manifest(&options.manifest, catalog.build())?;
+    run_cases(
+        options,
+        &evaluator,
+        fields,
+        Some(RefineEvaluator::RESOURCE_FIELDS),
+    )
+}
+
+fn run_cases(
+    options: &Options,
+    evaluator: &dyn EvaluationEngine,
+    fields: &[&str],
+    resource_fields: Option<&[&str]>,
+) -> Result<(), String> {
+    let manifest = read_manifest(&options.manifest, PYFA_BUILD)?;
     let input_name = file_name(&options.inputs)?;
     let expected_name = file_name(&options.expected)?;
     let input_pin = manifest.input_files.get(input_name).ok_or_else(|| {
@@ -131,7 +210,6 @@ fn run_checked(options: &Options) -> Result<(), String> {
     })?;
     let mut inputs = selected_rows(&options.inputs, input_pin, &options.cases)?;
     let expected = selected_rows(&options.expected, expected_pin, &options.cases)?;
-    let evaluator = Evaluator::new(&catalog);
     let mut failures = Vec::new();
     for id in &options.cases {
         let case: Case = serde_json::from_value(inputs.remove(id).unwrap())
@@ -139,21 +217,24 @@ fn run_checked(options: &Options) -> Result<(), String> {
         let expected = expected[id]
             .get("expected")
             .ok_or_else(|| format!("case {id} is missing expected"))?;
-        let actual = match EvaluationEngine::evaluate(&evaluator, &case.fit, &case.scenario) {
+        let actual = match evaluator.evaluate(&case.fit, &case.scenario) {
             Ok(result) => {
                 let mut result = serde_json::to_value(result)
                     .map_err(|error| format!("case {id} result: {error}"))?;
                 result["status"] = json!("calculated");
                 result
             }
-            Err(error) if error.code.starts_with("unsupported_") => {
+            Err(error)
+                if error.code.starts_with("unsupported_")
+                    || error.code == "refine_engine_error" =>
+            {
                 failures.push(format!("case {id} {error}"));
                 continue;
             }
             Err(error) => json!({"status": "fixture_input_rejected", "code": error.code}),
         };
         failures.extend(
-            compare_case(expected, &actual)
+            compare_case(expected, &actual, fields, resource_fields)
                 .into_iter()
                 .map(|difference| format!("case {id} {difference}")),
         );
@@ -162,7 +243,7 @@ fn run_checked(options: &Options) -> Result<(), String> {
         println!(
             "Matched {} case(s) against {}",
             options.cases.len(),
-            build_label(catalog.build())
+            build_label(PYFA_BUILD)
         );
         Ok(())
     } else {
@@ -266,11 +347,16 @@ fn selected_rows(
     Ok(rows)
 }
 
-fn compare_case(expected: &Value, actual: &Value) -> Vec<String> {
+fn compare_case(
+    expected: &Value,
+    actual: &Value,
+    calculated_fields: &[&str],
+    resource_fields: Option<&[&str]>,
+) -> Vec<String> {
     let mut differences = Vec::new();
     let status = actual.get("status");
     let fields = match status.and_then(Value::as_str) {
-        Some("calculated") => CALCULATED_FIELDS,
+        Some("calculated") => calculated_fields,
         Some("fixture_input_rejected") => &["code"],
         _ => {
             return vec![format!(
@@ -287,6 +373,19 @@ fn compare_case(expected: &Value, actual: &Value) -> Vec<String> {
     );
     if differences.is_empty() {
         for key in fields {
+            if *key == "resources"
+                && let Some(resources) = resource_fields
+            {
+                for field in resources {
+                    compare(
+                        &format!("expected.resources.{field}"),
+                        expected.get(key).and_then(|value| value.get(field)),
+                        actual.get(key).and_then(|value| value.get(field)),
+                        &mut differences,
+                    );
+                }
+                continue;
+            }
             compare(
                 &format!("expected.{key}"),
                 expected.get(key),
@@ -323,11 +422,15 @@ fn compare(
         (Value::Object(expected), Value::Object(actual)) => {
             // The Pyfa module rows also contain measurements outside this calculation slice.
             if path.starts_with("expected.modules[") {
-                for key in MODULE_FIELDS {
+                for key in MODULE_FIELDS
+                    .iter()
+                    .copied()
+                    .chain(expected.contains_key("slot_index").then_some("slot_index"))
+                {
                     compare(
                         &format!("{path}.{key}"),
-                        expected.get(*key),
-                        actual.get(*key),
+                        expected.get(key),
+                        actual.get(key),
                         differences,
                     );
                 }
@@ -418,13 +521,13 @@ mod tests {
         let mut actual = expected.clone();
         let module = actual["modules"][0].as_object_mut().unwrap();
         module.remove("cycle_ms");
-        assert!(compare_case(&expected, &actual).is_empty());
+        assert!(compare_case(&expected, &actual, CALCULATED_FIELDS, None).is_empty());
 
         let module = actual["modules"][0].as_object_mut().unwrap();
         module.remove("state");
         module.remove("charge_type_id");
         actual.as_object_mut().unwrap().remove("paper_volley_hp");
-        let differences = compare_case(&expected, &actual);
+        let differences = compare_case(&expected, &actual, CALCULATED_FIELDS, None);
         for field in [
             "modules[0].state",
             "modules[0].charge_type_id",

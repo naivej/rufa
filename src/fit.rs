@@ -18,6 +18,9 @@ pub struct Fit {
 pub struct Module {
     pub type_id: TypeId,
     pub charge_type_id: Option<TypeId>,
+    /// Zero-based position within the rack. Omit to append.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot_index: Option<u32>,
     /// Omit to use the highest supported state up to Active.
     pub state: Option<ModuleState>,
     /// Distance from source to recipient for a projected module.
@@ -48,7 +51,7 @@ pub enum ModuleState {
     Overheated,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Slot {
     High,

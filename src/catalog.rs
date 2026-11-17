@@ -64,6 +64,8 @@ pub enum CatalogError {
     },
     #[error("eve.db is missing supported type {0}")]
     Missing(TypeId),
+    #[error("could not prepare Refine game data: {0}")]
+    Refine(String),
 }
 
 #[derive(Debug)]
@@ -98,28 +100,10 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CatalogError> {
-        let mut file = File::open(path)?;
-        let size = file.metadata()?.len();
-        check_size(size)?;
-        let mut bytes = Vec::with_capacity(size as usize);
-        (&mut file).take(size + 1).read_to_end(&mut bytes)?;
-        check_size(bytes.len() as u64)?;
-        let digest = format!("{:x}", Sha256::digest(&bytes));
-        if digest != PYFA_BUILD.eve_db_sha256 {
-            return Err(CatalogError::Digest {
-                expected_build: PYFA_BUILD.eve_client_build,
-                expected: PYFA_BUILD.eve_db_sha256,
-                actual: digest,
-            });
-        }
+        Self::from_verified(&open_verified(path.as_ref())?)
+    }
 
-        // SQLite sees exactly the hashed bytes and has no access to the source path or its sidecars.
-        let mut db = Connection::open_in_memory()?;
-        db.deserialize_read_exact("main", bytes.as_slice(), bytes.len(), true)?;
-        drop(bytes);
-        check_metadata(&db, "client_build", PYFA_BUILD.eve_client_build)?;
-        check_metadata(&db, "schema_version", PYFA_BUILD.eve_db_schema)?;
-
+    pub(crate) fn from_verified(db: &Connection) -> Result<Self, CatalogError> {
         let mut identity_query = db.prepare(
             "SELECT t.typeID, t.groupID, g.categoryID FROM invtypes t JOIN invgroups g USING(groupID)",
         )?;
@@ -168,13 +152,37 @@ impl Catalog {
                 },
             );
         }
-
         Ok(Self { identities, items })
     }
 
     pub fn build(&self) -> Build {
         PYFA_BUILD
     }
+}
+
+pub(crate) fn open_verified(path: &Path) -> Result<Connection, CatalogError> {
+    let mut file = File::open(path)?;
+    let size = file.metadata()?.len();
+    check_size(size)?;
+    let mut bytes = Vec::with_capacity(size as usize);
+    (&mut file).take(size + 1).read_to_end(&mut bytes)?;
+    check_size(bytes.len() as u64)?;
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    if digest != PYFA_BUILD.eve_db_sha256 {
+        return Err(CatalogError::Digest {
+            expected_build: PYFA_BUILD.eve_client_build,
+            expected: PYFA_BUILD.eve_db_sha256,
+            actual: digest,
+        });
+    }
+
+    // SQLite sees exactly the hashed bytes and has no access to the source path or its sidecars.
+    let mut db = Connection::open_in_memory()?;
+    db.deserialize_read_exact("main", bytes.as_slice(), bytes.len(), true)?;
+    drop(bytes);
+    check_metadata(&db, "client_build", PYFA_BUILD.eve_client_build)?;
+    check_metadata(&db, "schema_version", PYFA_BUILD.eve_db_schema)?;
+    Ok(db)
 }
 
 fn check_size(actual: u64) -> Result<(), CatalogError> {

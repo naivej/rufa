@@ -67,6 +67,18 @@ impl Fixtures {
     }
 
     fn compare(&self, manifest: &Path, inputs: &Path, expected: &Path, cases: &[&str]) -> Output {
+        self.comparison(manifest, inputs, expected, cases)
+            .output()
+            .unwrap()
+    }
+
+    fn comparison(
+        &self,
+        manifest: &Path,
+        inputs: &Path,
+        expected: &Path,
+        cases: &[&str],
+    ) -> Command {
         let mut command = rufa();
         command
             .args(["differential", "--eve-db"])
@@ -80,7 +92,7 @@ impl Fixtures {
         for case in cases {
             command.args(["--case", case]);
         }
-        command.output().unwrap()
+        command
     }
 }
 
@@ -90,6 +102,18 @@ fn row(path: &Path, case_id: &str) -> Value {
         .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
         .find(|row| row["id"] == case_id)
         .unwrap_or_else(|| panic!("missing case {case_id} in {}", path.display()))
+}
+
+fn fixture_ids(path: &Path) -> Vec<String> {
+    BufReader::new(fs::File::open(path).unwrap())
+        .lines()
+        .map(|line| {
+            serde_json::from_str::<Value>(&line.unwrap()).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
 }
 
 #[test]
@@ -121,21 +145,181 @@ fn pinned_kestrel_fixtures_match_through_the_differential_cli() {
     }
 }
 
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_preview_matches_pyfa_with_charge_edits_and_empty_slots() {
+    let fixtures = Fixtures::load();
+    let inputs = fixtures.inputs("kestrel-preview.jsonl");
+    let ids = fixture_ids(&inputs);
+    assert_eq!(ids.len(), 30);
+    let cases: Vec<_> = ids.iter().map(String::as_str).collect();
+    let output = fixtures
+        .comparison(
+            &fixtures.expected("kestrel-preview/manifest.json"),
+            &inputs,
+            &fixtures.expected("kestrel-preview/kestrel-preview.jsonl"),
+            &cases,
+        )
+        .args(["--engine", "refine"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("Matched 30 case(s)"));
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+fn differential_reports_an_unsupported_refine_metric_before_opening_data() {
+    let output = rufa()
+        .args([
+            "differential",
+            "--engine",
+            "refine",
+            "--metric",
+            "capacitor_trace",
+            "--case",
+            "kestrel-preview-original-all-5",
+            "--eve-db",
+            "unused",
+            "--manifest",
+            "unused",
+            "--inputs",
+            "unused",
+            "--expected",
+            "unused",
+        ])
+        .output()
+        .unwrap();
+    assert_failure(output, &["metrics.capacitor_trace", "unsupported_metric"]);
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_rejects_overlapping_slots_and_keeps_empty_positions() {
+    let fixtures = Fixtures::load();
+    let evaluator = rufa::RefineEvaluator::open(&fixtures.eve_db).unwrap();
+    let input = row(
+        &fixtures.inputs("kestrel-preview.jsonl"),
+        "kestrel-preview-unknown-middle-all-5",
+    );
+    let mut fit: Fit = serde_json::from_value(input["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(input["scenario"].clone()).unwrap();
+    fit.modules[1].slot_index = fit.modules[0].slot_index;
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "duplicate_slot");
+    assert_eq!(error.field, "fit.modules[1].slot_index");
+
+    fit.modules[1].slot_index = Some(2);
+    let result = evaluator.evaluate(&fit, &scenario).unwrap();
+    assert_eq!(result.modules[0].slot_index, Some(0));
+    assert_eq!(result.modules[1].slot_index, Some(2));
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_reports_why_unsupported_inputs_cannot_be_compared() {
+    let fixtures = Fixtures::load();
+    let evaluator = rufa::RefineEvaluator::open(&fixtures.eve_db).unwrap();
+    let input = row(
+        &fixtures.inputs("kestrel-preview.jsonl"),
+        "kestrel-preview-original-all-5",
+    );
+    let report = |input: &Value, code: &str, field: &str| {
+        let fit: Fit = serde_json::from_value(input["fit"].clone()).unwrap();
+        let scenario: Scenario = serde_json::from_value(input["scenario"].clone()).unwrap();
+        let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+        assert_eq!(error.code, code, "{field}: {error}");
+        assert_eq!(error.field, field);
+    };
+    let mut case = input.clone();
+    case["fit"]["ship_type_id"] = json!(587);
+    report(&case, "unsupported_ship", "fit.ship_type_id");
+    for (key, value, code) in [
+        ("type_id", json!(527), "unsupported_module"),
+        ("charge_type_id", json!(266), "unsupported_charge"),
+        ("state", json!("overheated"), "unsupported_module_state"),
+        ("state", json!("active"), "invalid_module_state"),
+        ("slot_index", json!(1000), "invalid_slot_index"),
+        ("range_m", json!(1000.0), "unsupported_module_range"),
+        (
+            "spool",
+            input["scenario"]["spool"].clone(),
+            "unsupported_module_spool",
+        ),
+        (
+            "mutation",
+            json!({"base_type_id":12274,"mutaplasmid_type_id":1,"attribute_values":{}}),
+            "unsupported_mutation",
+        ),
+    ] {
+        let mut case = input.clone();
+        case["fit"]["modules"][0][key] = value;
+        report(&case, code, &format!("fit.modules[0].{key}"));
+    }
+    for (key, value, code) in [
+        ("factor_reload", json!(true), "unsupported_reload"),
+        (
+            "system_security",
+            json!("hisec"),
+            "unsupported_system_security",
+        ),
+        (
+            "spool",
+            json!({"kind":"cycles","amount":2}),
+            "unsupported_spool",
+        ),
+        (
+            "projected_modules",
+            json!([{"type_id":527}]),
+            "unsupported_projection",
+        ),
+        (
+            "capacitor_trace",
+            json!({"starting_cap_gj":100.0,"through_s":1.0}),
+            "unsupported_capacitor_trace",
+        ),
+        (
+            "damage_pattern",
+            json!([-1, 25, 25, 25]),
+            "invalid_damage_pattern",
+        ),
+    ] {
+        let mut case = input.clone();
+        case["scenario"][key] = value;
+        report(&case, code, &format!("scenario.{key}"));
+    }
+    let mut case = input.clone();
+    case["scenario"]["pilot"]["default_skill_level"] = json!(3);
+    report(
+        &case,
+        "unsupported_pilot",
+        "scenario.pilot.default_skill_level",
+    );
+    case["scenario"]["pilot"]["default_skill_level"] = json!(6);
+    report(
+        &case,
+        "invalid_skill_level",
+        "scenario.pilot.default_skill_level",
+    );
+    case["scenario"]["pilot"]["default_skill_level"] = json!(5);
+    case["scenario"]["pilot"]["skill_levels"] = json!({"3321": 3});
+    report(&case, "unsupported_pilot", "scenario.pilot.skill_levels");
+}
+
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
 fn kestrel_fixture_shard_pins_equipment_state_reload_stacking_and_pilot_variants() {
     let fixtures = Fixtures::load();
     let shard = "kestrel-local.jsonl";
     let inputs = fixtures.inputs(shard);
-    let ids: Vec<_> = BufReader::new(fs::File::open(&inputs).unwrap())
-        .lines()
-        .map(|line| {
-            serde_json::from_str::<Value>(&line.unwrap()).unwrap()["id"]
-                .as_str()
-                .unwrap()
-                .to_owned()
-        })
-        .collect();
+    let ids = fixture_ids(&inputs);
     assert_eq!(ids.len(), 195);
     let cases: Vec<_> = ids.iter().map(String::as_str).collect();
     let output = fixtures.compare(

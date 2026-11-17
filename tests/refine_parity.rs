@@ -11,7 +11,8 @@ use std::{
 };
 
 use adapter::{
-    Case, Export, FixtureAdapter, MissileEffects, PreparedFit, aid, coordinates, item_id,
+    Case, FixtureAdapter, FixtureExport, GameData, MissileEffects, PreparedFit, aid, coordinates,
+    item_id,
 };
 use refine_core::{
     AddMode, FitId, ItemCommon, ItemId, ModRack, ModuleState, Op, OptionExt, PValue, SkillLevel,
@@ -40,7 +41,7 @@ const LOCAL_CASES: &str = include_str!("refine_parity/local-cases.txt");
 const LIGHT_MISSILE_CASES: [(&str, f64); 2] = [("kestrel-all-0", 0.0), ("kestrel-all-5", 25.0)];
 
 struct Inputs {
-    export: Arc<Export>,
+    export: Arc<GameData>,
     adapter: FixtureAdapter,
     cases: BTreeMap<String, Case>,
     probes: Json,
@@ -55,14 +56,14 @@ impl Inputs {
                 .expect(
                     "set RUFA_REFINE_PARITY_INPUTS to the generated Pyfa parity input directory",
                 );
-            let mut export: Export = read_json(&directory.join("pyfa-refine-cases.json"));
+            let export: FixtureExport = read_json(&directory.join("pyfa-refine-cases.json"));
             let mut cases = BTreeMap::new();
-            for case in std::mem::take(&mut export.cases) {
+            for case in export.cases {
                 if let Some(duplicate) = cases.insert(case.id.clone(), case) {
                     panic!("duplicate case {}", duplicate.id);
                 }
             }
-            let export = Arc::new(export);
+            let export = Arc::new(export.data);
             Self {
                 adapter: FixtureAdapter::new(&export, MissileEffects::Pyfa),
                 export,

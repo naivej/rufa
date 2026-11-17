@@ -2,7 +2,7 @@ use std::{env, process::ExitCode};
 
 mod differential;
 
-const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH --case ID [--case ID ...]";
+const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH --case ID [--case ID ...] [--engine native|refine] [--metric FIELD ...]";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
