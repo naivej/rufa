@@ -1,7 +1,10 @@
-//! Profile-free EFT workspaces and single-ship comparisons.
+//! In-memory workspaces, saved fit capture, and single-ship comparisons.
 
 mod eft;
 mod model;
+mod profile_settings;
+mod profile_storage;
+mod profiles;
 mod scheduler;
 
 use std::{
@@ -19,15 +22,16 @@ use crate::{
     refine_data,
 };
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
-use model::{
-    Change, FitEdit, FittedModule, Implementation, Imported, Limits, PilotPreset, RevisionView,
-    SETTINGS, SupportedModule, Variant,
-};
 pub use model::{
-    DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluationResult, Issue, ReleaseResult,
-    ReleaseWorkspace,
+    AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
+    EvaluateFits, EvaluationResult, Issue, ReleaseResult, ReleaseWorkspace,
 };
-use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, Scheduler};
+use model::{
+    Change, FitEdit, FittedModule, Implementation, Imported, Limits, PilotPreset, RevisionOrigin,
+    RevisionView, SETTINGS, SupportedModule, Variant,
+};
+use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
+use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 
 const MAX_WORKSPACES: usize = 8;
 const MAX_REVISIONS: usize = 32;
@@ -48,6 +52,7 @@ const KESTREL_RACKS: [(Slot, usize); 4] = [
 /// One client's in-memory workspaces, verified game data, and bounded evaluator.
 pub struct Preview {
     catalog: EftCatalog,
+    profiles: Mutex<Profiles>,
     workspaces: Mutex<Workspaces>,
     scheduler: Scheduler,
     comparisons: Semaphore,
@@ -58,6 +63,7 @@ impl Preview {
         let db = catalog::open_verified(eve_db)?;
         Ok(Self {
             catalog: EftCatalog::from_verified(&db)?,
+            profiles: Mutex::new(Profiles::default()),
             workspaces: Mutex::new(Workspaces::default()),
             scheduler: Scheduler::new(RefineEvaluator::from_verified(&db)?),
             comparisons: Semaphore::new(MAX_COMPARISONS),
@@ -79,7 +85,7 @@ impl Preview {
                 .collect(),
             metrics: RefineEvaluator::METRIC_FIELDS,
             resource_fields: RefineEvaluator::RESOURCE_FIELDS,
-            pilots: [PilotPreset::All0, PilotPreset::All5],
+            pilots: [PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured],
             settings: SETTINGS,
             limits: Limits {
                 workspaces: MAX_WORKSPACES,
@@ -94,8 +100,50 @@ impl Preview {
                 evaluation_workers: MAX_WORKERS,
                 cached_evaluations: MAX_CACHED_RESULTS,
                 cached_imports: MAX_CACHED_IMPORTS,
+                profiles: MAX_PROFILES,
             },
         }
+    }
+
+    pub fn attach_profile(&self, request: AttachProfile) -> Result<AttachResult, Issue> {
+        let attachment = Attachment::open(Path::new(&request.save_directory))?;
+        let profile = self.profiles()?.register(attachment)?;
+        Ok(AttachResult {
+            profile,
+            saved_data_schema: SAVED_DATA_SCHEMA,
+            source_state: "persisted",
+            pyfa_target: PYFA_BUILD,
+            profile_version_status: "unverified",
+        })
+    }
+
+    pub fn capture_fit(&self, request: CaptureFit) -> Result<CaptureResult, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        let loaded = attachment.capture(request.profile, request.fit_id)?;
+        let revision = Revision::new(
+            None,
+            loaded.title.into(),
+            RevisionSource::Saved(loaded.origin),
+            Arc::new(loaded.fit),
+        )?;
+        let mut workspaces = self.lock()?;
+        let workspace = workspaces.select(request.workspace)?;
+        let revision = workspaces.insert(workspace, revision)?;
+        Ok(CaptureResult {
+            workspace,
+            revision,
+        })
+    }
+
+    fn profiles(&self) -> Result<std::sync::MutexGuard<'_, Profiles>, Issue> {
+        self.profiles.lock().map_err(|_| {
+            Issue::new(
+                "profile_error",
+                "profile",
+                "Profile storage is unavailable.",
+                false,
+            )
+        })
     }
 
     pub fn derive(&self, request: DeriveFit) -> Result<DeriveResult, Issue> {
@@ -126,7 +174,12 @@ impl Preview {
                 let raw: Arc<str> = raw.into();
                 let imported = self.catalog.import_cached(raw.clone()).map_err(|issue| in_input(index, issue))?;
                 Ok((
-                    Revision::new(None, imported.title.clone(), raw, imported.fit.clone())?,
+                    Revision::new(
+                        None,
+                        imported.title.clone(),
+                        RevisionSource::Eft(raw),
+                        imported.fit.clone(),
+                    )?,
                     imported.issues.iter().cloned().map(|issue| in_input(index, issue)).collect::<Vec<_>>(),
                 ))
             })
@@ -186,7 +239,7 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<EvaluationResult, Issue> {
         check_length("revisions", request.revisions.len(), MAX_VARIANTS)?;
-        check_length("pilots", request.pilots.len(), 2)?;
+        check_length("pilots", request.pilots.len(), 3)?;
         let _permit = self.comparisons.try_acquire().map_err(|_| {
             Issue::new(
                 "resource_limit",
@@ -215,13 +268,25 @@ impl Preview {
                         true,
                     ));
                 }
-                let outcome = match &input {
-                    Some(input) => {
-                        self.scheduler
-                            .evaluate(input.fit.clone(), input.content_hash, pilot, cancellation)
-                            .await
-                    }
-                    None => Err(unknown_revision(format!("revisions[{index}]"), revision)),
+                let (outcome, saved_pilot_revision) = match &input {
+                    Some(input) => match input.pilot(pilot) {
+                        Ok((scheduled, saved_revision)) => (
+                            self.scheduler
+                                .evaluate(
+                                    input.fit.clone(),
+                                    input.content_hash,
+                                    scheduled,
+                                    cancellation,
+                                )
+                                .await,
+                            saved_revision,
+                        ),
+                        Err(issue) => (Err(issue), None),
+                    },
+                    None => (
+                        Err(unknown_revision(format!("revisions[{index}]"), revision)),
+                        None,
+                    ),
                 };
                 if cancellation.is_cancelled() {
                     return Err(Issue::new(
@@ -236,6 +301,7 @@ impl Preview {
                         revision,
                         pilot,
                         metrics: (*metrics).clone(),
+                        saved_pilot_revision,
                     },
                     Err(issue) => Variant::Failed {
                         revision,
@@ -279,7 +345,7 @@ impl Preview {
 
 fn implementation() -> Implementation {
     Implementation {
-        schema_version: 1,
+        schema_version: 2,
         rufa_version: VERSION,
         evaluator: "refine",
         refine_revision: REFINE_REVISION,
@@ -351,26 +417,31 @@ impl Workspaces {
 struct Revision {
     parent: Option<u64>,
     title: Arc<str>,
-    source: Arc<str>,
+    source: RevisionSource,
     fit: Arc<Fit>,
     content_hash: [u8; 32],
+}
+
+#[derive(Clone)]
+enum RevisionSource {
+    Eft(Arc<str>),
+    Saved(Arc<SavedSource>),
 }
 
 impl Revision {
     fn new(
         parent: Option<u64>,
         title: Arc<str>,
-        source: Arc<str>,
+        source: RevisionSource,
         fit: Arc<Fit>,
     ) -> Result<Self, Issue> {
-        let input = serde_json::to_vec(fit.as_ref())
-            .map_err(|error| Issue::new("workspace_error", "fit", error.to_string(), false))?;
+        let content_hash = content_hash(fit.as_ref(), "fit")?.into();
         Ok(Self {
             parent,
             title,
             source,
             fit,
-            content_hash: Sha256::digest(input).into(),
+            content_hash,
         })
     }
 
@@ -391,9 +462,44 @@ impl Revision {
             title: self.title.to_string(),
             ship_type_id: self.fit.ship_type_id,
             racks,
-            source_bytes: self.source.len(),
+            source: match &self.source {
+                RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
+                RevisionSource::Saved(source) => RevisionOrigin::Saved {
+                    capture: Box::new(source.provenance.clone()),
+                },
+            },
         }
     }
+
+    fn pilot(&self, pilot: PilotPreset) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if pilot != PilotPreset::Captured {
+            return Ok((ScheduledPilot::Preset(pilot), None));
+        }
+        let RevisionSource::Saved(source) = &self.source else {
+            return Err(Issue::new(
+                "missing_captured_pilot",
+                "pilots",
+                "Select a saved fit revision to use its captured pilot.",
+                false,
+            ));
+        };
+        Ok((
+            ScheduledPilot::Saved {
+                scenario: source.scenario.clone(),
+                scenario_hash: source.scenario_hash,
+            },
+            Some(source.provenance.pilot_revision.clone()),
+        ))
+    }
+}
+
+pub(super) fn content_hash(
+    value: &impl serde::Serialize,
+    field: &str,
+) -> Result<sha2::digest::Output<Sha256>, Issue> {
+    let input = serde_json::to_vec(value)
+        .map_err(|error| Issue::new("workspace_error", field, error.to_string(), false))?;
+    Ok(Sha256::digest(input))
 }
 
 fn apply_edit(fit: &mut Fit, index: usize, edit: FitEdit) -> Result<Change, Issue> {

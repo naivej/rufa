@@ -45,30 +45,20 @@ pub enum PilotPreset {
     All0,
     #[serde(rename = "all_5")]
     All5,
+    Captured,
 }
 
 impl PilotPreset {
-    pub(super) fn scenario(self) -> Scenario {
-        Scenario {
-            pilot: Pilot {
-                default_skill_level: match self {
-                    Self::All0 => 0,
-                    Self::All5 => 5,
-                },
-                skill_levels: BTreeMap::new(),
-            },
-            factor_reload: SETTINGS.factor_reload,
-            damage_pattern: SETTINGS.incoming_damage_weights,
-            implant_source: ImplantSource::Character,
-            spool: Spool {
-                kind: SpoolKind::SpoolScale,
-                amount: SETTINGS.spool_scale,
-                force: false,
-            },
-            system_security: SystemSecurity::Nullsec,
-            projected_modules: Vec::new(),
-            capacitor_trace: None,
-        }
+    pub(super) fn known_scenario(self) -> Option<Scenario> {
+        let default_skill_level = match self {
+            Self::All0 => 0,
+            Self::All5 => 5,
+            Self::Captured => return None,
+        };
+        Some(SETTINGS.scenario(Pilot {
+            default_skill_level,
+            skill_levels: BTreeMap::new(),
+        }))
     }
 }
 
@@ -121,6 +111,35 @@ pub struct ReleaseWorkspace {
     pub workspace: u64,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AttachProfile {
+    pub save_directory: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AttachResult {
+    pub profile: u64,
+    pub saved_data_schema: u32,
+    pub source_state: &'static str,
+    pub pyfa_target: Build,
+    pub profile_version_status: &'static str,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureFit {
+    pub profile: u64,
+    pub fit_id: u64,
+    pub workspace: Option<u64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CaptureResult {
+    pub workspace: u64,
+    pub revision: RevisionView,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Environment {
     pub implementation: Implementation,
@@ -128,7 +147,7 @@ pub struct Environment {
     pub modules: Vec<SupportedModule>,
     pub metrics: &'static [&'static str],
     pub resource_fields: &'static [&'static str],
-    pub pilots: [PilotPreset; 2],
+    pub pilots: [PilotPreset; 3],
     pub settings: Settings,
     pub limits: Limits,
 }
@@ -150,6 +169,7 @@ pub(super) const SETTINGS: Settings = Settings {
     spool_scale: 1.0,
     incoming_damage_weights: [25.0; 4],
     implant_source: "character",
+    strict_skill_levels: true,
 };
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
@@ -159,6 +179,26 @@ pub struct Settings {
     pub spool_scale: f64,
     pub incoming_damage_weights: [f64; 4],
     pub implant_source: &'static str,
+    pub strict_skill_levels: bool,
+}
+
+impl Settings {
+    pub(super) fn scenario(self, pilot: Pilot) -> Scenario {
+        Scenario {
+            pilot,
+            factor_reload: self.factor_reload,
+            damage_pattern: self.incoming_damage_weights,
+            implant_source: ImplantSource::Character,
+            spool: Spool {
+                kind: SpoolKind::SpoolScale,
+                amount: self.spool_scale,
+                force: false,
+            },
+            system_security: SystemSecurity::Nullsec,
+            projected_modules: Vec::new(),
+            capacitor_trace: None,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -175,6 +215,7 @@ pub struct Limits {
     pub evaluation_workers: usize,
     pub cached_evaluations: usize,
     pub cached_imports: usize,
+    pub profiles: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -225,7 +266,29 @@ pub struct RevisionView {
     pub ship_type_id: TypeId,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
-    pub source_bytes: usize,
+    pub source: RevisionOrigin,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RevisionOrigin {
+    Eft { bytes: usize },
+    Saved { capture: Box<SavedProvenance> },
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct SavedProvenance {
+    pub source_state: &'static str,
+    pub profile: u64,
+    pub saved_data_schema: u32,
+    pub saved_fit_id: u64,
+    pub saved_fit_revision: String,
+    pub pilot_id: u64,
+    pub pilot_name: String,
+    pub pilot_revision: String,
+    pub pilot: Pilot,
+    pub settings_files: BTreeMap<String, Option<String>>,
+    pub settings: Settings,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -258,6 +321,8 @@ pub enum Variant {
         revision: u64,
         pilot: PilotPreset,
         metrics: Evaluation,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        saved_pilot_revision: Option<String>,
     },
     Failed {
         revision: u64,

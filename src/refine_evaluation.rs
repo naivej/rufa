@@ -70,7 +70,43 @@ impl RefineEvaluator {
 
 impl EvaluationEngine for RefineEvaluator {
     fn evaluate(&self, fit: &Fit, scenario: &Scenario) -> Result<Evaluation, EvaluationError> {
-        let level = check_scenario(scenario)?;
+        self.evaluate_with_pilot(fit, scenario, false)
+    }
+}
+
+impl RefineEvaluator {
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_captured(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<Evaluation, EvaluationError> {
+        const MISSILE_LAUNCHER_OPERATION: TypeId = 3319;
+        let pilot = &scenario.pilot;
+        if pilot.default_skill_level != 3
+            || pilot.skill_levels.get(&MISSILE_LAUNCHER_OPERATION) != Some(&4)
+            || self.skills.iter().copied().any(|id| {
+                id != MISSILE_LAUNCHER_OPERATION
+                    && pilot.skill_levels.get(&id).is_some_and(|&level| level != 3)
+            })
+        {
+            return Err(EvaluationError::new(
+                "unsupported_captured_pilot",
+                "scenario.pilot",
+                "Captured comparison requires default skill level 3 and Missile Launcher Operation at level 4.",
+            ));
+        }
+        check_captured_fit(fit)?;
+        self.evaluate_with_pilot(fit, scenario, true)
+    }
+
+    fn evaluate_with_pilot(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        captured: bool,
+    ) -> Result<Evaluation, EvaluationError> {
+        let default_level = check_scenario(scenario, captured)?;
         if fit.ship_type_id != refine_data::KESTREL {
             return Err(EvaluationError::new(
                 "unsupported_ship",
@@ -94,6 +130,18 @@ impl EvaluationEngine for RefineEvaluator {
             .skills
             .iter()
             .map(|&id| {
+                let level = match scenario.pilot.skill_levels.get(&id) {
+                    Some(&level) => {
+                        SkillLevel::from_i32_checked(i32::from(level)).map_err(|error| {
+                            EvaluationError::new(
+                                "invalid_skill_level",
+                                format!("scenario.pilot.skill_levels.{id}"),
+                                error.to_string(),
+                            )
+                        })?
+                    }
+                    None => default_level,
+                };
                 calculation
                     .add_skill(item_id(id), level)
                     .map(|skill| skill.get_item_id())
@@ -244,7 +292,43 @@ impl EvaluationEngine for RefineEvaluator {
     }
 }
 
-fn check_scenario(scenario: &Scenario) -> Result<SkillLevel, EvaluationError> {
+#[cfg(feature = "mcp-preview")]
+fn check_captured_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    let modules = [
+        (12274, 0, ModuleState::Online, None),
+        (2046, 1, ModuleState::Online, None),
+        (439, 0, ModuleState::Active, None),
+        (399, 1, ModuleState::Active, None),
+        (1195, 2, ModuleState::Online, None),
+        (377, 3, ModuleState::Online, None),
+        (499, 0, ModuleState::Active, Some(210)),
+        (499, 1, ModuleState::Active, Some(210)),
+        (499, 2, ModuleState::Active, Some(210)),
+        (499, 3, ModuleState::Active, Some(210)),
+    ];
+    if fit.ship_type_id == refine_data::KESTREL
+        && fit.modules.len() == modules.len()
+        && fit.modules.iter().zip(modules).enumerate().all(
+            |(index, (module, (type_id, slot_index, state, charge)))| {
+                module.type_id == type_id
+                    && module.slot_index == Some(slot_index)
+                    && module.state == Some(state)
+                    && (module.charge_type_id == charge
+                        || (index == 6 && module.charge_type_id == Some(211)))
+            },
+        )
+    {
+        Ok(())
+    } else {
+        Err(EvaluationError::new(
+            "unsupported_captured_fit",
+            "fit.modules",
+            "Captured comparison covers the qualified Kestrel loadout and its first launcher charge variant.",
+        ))
+    }
+}
+
+fn check_scenario(scenario: &Scenario, captured: bool) -> Result<SkillLevel, EvaluationError> {
     for (unsupported, code, field, detail) in [
         (
             scenario.factor_reload,
@@ -273,7 +357,7 @@ fn check_scenario(scenario: &Scenario) -> Result<SkillLevel, EvaluationError> {
             "the qualified comparison uses default spool",
         ),
         (
-            !scenario.pilot.skill_levels.is_empty(),
+            !captured && !scenario.pilot.skill_levels.is_empty(),
             "unsupported_pilot",
             "pilot.skill_levels",
             "the qualified pilots are All 0 and All 5",
@@ -305,7 +389,7 @@ fn check_scenario(scenario: &Scenario) -> Result<SkillLevel, EvaluationError> {
         ));
     }
     let level = scenario.pilot.default_skill_level;
-    if (1..=4).contains(&level) {
+    if !captured && (1..=4).contains(&level) {
         return Err(EvaluationError::new(
             "unsupported_pilot",
             "scenario.pilot.default_skill_level",

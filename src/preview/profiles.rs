@@ -1,0 +1,293 @@
+use std::{collections::HashMap, path::Path, sync::Arc};
+
+use same_file::Handle;
+
+use super::{
+    content_hash,
+    model::{Issue, SETTINGS, SavedProvenance},
+    profile_settings::ProfileSettings,
+    profile_storage::ProfileStorage,
+};
+use crate::{Fit, Scenario};
+
+pub(super) const SAVED_DATA_SCHEMA: u32 = 51;
+pub(super) const MAX_PROFILES: usize = 8;
+
+#[derive(Default)]
+pub(super) struct Profiles {
+    entries: HashMap<u64, Arc<Attachment>>,
+    next_id: u64,
+}
+
+impl Profiles {
+    pub(super) fn register(&mut self, attachment: Attachment) -> Result<u64, Issue> {
+        let mut stale = None;
+        for (&id, existing) in &self.entries {
+            if existing.storage.directory() == attachment.storage.directory() {
+                if existing.identity == attachment.identity {
+                    return Ok(id);
+                }
+                stale = Some(id);
+                break;
+            }
+        }
+        if let Some(stale) = stale {
+            self.entries.remove(&stale);
+        }
+        if self.entries.len() >= MAX_PROFILES {
+            return Err(Issue::new(
+                "resource_limit",
+                "profile",
+                "Start a new preview session to attach another profile.",
+                true,
+            ));
+        }
+        self.next_id += 1;
+        self.entries.insert(self.next_id, Arc::new(attachment));
+        Ok(self.next_id)
+    }
+
+    pub(super) fn get(&self, id: u64) -> Result<Arc<Attachment>, Issue> {
+        self.entries.get(&id).cloned().ok_or_else(|| {
+            Issue::new(
+                "unknown_profile",
+                "profile",
+                format!("Profile {id} is unavailable."),
+                false,
+            )
+        })
+    }
+}
+
+pub(super) struct Attachment {
+    storage: ProfileStorage,
+    identity: Handle,
+}
+
+pub(super) struct Captured {
+    pub title: String,
+    pub fit: Fit,
+    pub origin: Arc<SavedSource>,
+}
+
+pub(super) struct SavedSource {
+    pub provenance: SavedProvenance,
+    pub scenario: Arc<Scenario>,
+    pub scenario_hash: [u8; 32],
+}
+
+impl Attachment {
+    pub(super) fn open(directory: &Path) -> Result<Self, Issue> {
+        if !directory.is_absolute() {
+            return Err(Issue::new(
+                "relative_profile_path",
+                "save_directory",
+                "Supply the absolute path to the Pyfa save directory.",
+                false,
+            ));
+        }
+        let storage = ProfileStorage::open(directory)?;
+        let identity = database_identity(storage.directory())?;
+        Ok(Self { storage, identity })
+    }
+
+    pub(super) fn capture(&self, profile: u64, fit_id: u64) -> Result<Captured, Issue> {
+        self.check_identity()?;
+        let before = ProfileSettings::read(self.storage.directory())?;
+        let loaded = self.storage.capture(fit_id)?;
+        let after = ProfileSettings::read(self.storage.directory())?;
+        self.check_identity()?;
+        if before != after {
+            return Err(Issue::new(
+                "profile_busy",
+                "profile.settings",
+                "The persisted settings changed during capture. Retry capture.",
+                true,
+            ));
+        }
+        let settings = super::model::Settings {
+            factor_reload: before.factor_reload,
+            spool_scale: f64::from(before.default_spool_percent) / 100.0,
+            strict_skill_levels: before.strict_skill_levels,
+            ..SETTINGS
+        };
+        let pilot_revision = format!(
+            "{:x}",
+            content_hash(
+                &(loaded.pilot_id, &loaded.pilot_name, &loaded.pilot),
+                "pilot"
+            )?
+        );
+        let saved_fit_revision = format!(
+            "{:x}",
+            content_hash(
+                &(fit_id, &loaded.title, &loaded.fit, &pilot_revision, &before),
+                "fit",
+            )?
+        );
+        let scenario = settings.scenario(loaded.pilot.clone());
+        let scenario_hash = content_hash(&scenario, "scenario")?.into();
+        Ok(Captured {
+            title: loaded.title,
+            fit: loaded.fit,
+            origin: Arc::new(SavedSource {
+                provenance: SavedProvenance {
+                    source_state: "persisted",
+                    profile,
+                    saved_data_schema: SAVED_DATA_SCHEMA,
+                    saved_fit_id: fit_id,
+                    saved_fit_revision,
+                    pilot_id: loaded.pilot_id,
+                    pilot_name: loaded.pilot_name,
+                    pilot_revision,
+                    pilot: loaded.pilot,
+                    settings_files: before.files,
+                    settings,
+                },
+                scenario: Arc::new(scenario),
+                scenario_hash,
+            }),
+        })
+    }
+
+    fn check_identity(&self) -> Result<(), Issue> {
+        if database_identity(self.storage.directory())? != self.identity {
+            return Err(Issue::new(
+                "profile_changed",
+                "profile",
+                "The saved-data file was replaced. Attach the profile again.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn database_identity(directory: &Path) -> Result<Handle, Issue> {
+    Handle::from_path(directory.join("saveddata.db")).map_err(|error| {
+        Issue::new(
+            "profile_unavailable",
+            "save_directory",
+            format!("Cannot identify saveddata.db. {error}"),
+            true,
+        )
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{fs, path::PathBuf};
+
+    struct DisposableProfile(PathBuf);
+
+    impl DisposableProfile {
+        fn copy() -> Self {
+            let source = PathBuf::from(
+                std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE")
+                    .expect("set RUFA_PYFA_DISPOSABLE_PROFILE to the generated profile"),
+            );
+            let directory = std::env::temp_dir().join(format!(
+                "rufa-attachment-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            fs::create_dir(&directory).unwrap();
+            let profile = Self(directory);
+            fs::copy(source.join("saveddata.db"), profile.0.join("saveddata.db")).unwrap();
+            profile
+        }
+    }
+
+    impl Drop for DisposableProfile {
+        fn drop(&mut self) {
+            for name in ["saveddata.db", "previous.db"] {
+                let _ = fs::remove_file(self.0.join(name));
+            }
+            let _ = fs::remove_dir(&self.0);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires the generated disposable Pyfa profile"]
+    fn replacing_saveddata_requires_a_new_attachment() {
+        let profile = DisposableProfile::copy();
+        let mut profiles = Profiles::default();
+        let first = profiles
+            .register(Attachment::open(&profile.0).unwrap())
+            .unwrap();
+        let original = profiles.get(first).unwrap();
+        let saveddata = profile.0.join("saveddata.db");
+        let previous = profile.0.join("previous.db");
+        fs::rename(&saveddata, &previous).unwrap();
+        fs::copy(&previous, &saveddata).unwrap();
+        let error = original.capture(first, 1).err().unwrap();
+        assert_eq!(error.code, "profile_changed");
+        let second = profiles
+            .register(Attachment::open(&profile.0).unwrap())
+            .unwrap();
+        assert_ne!(first, second);
+        assert_eq!(profiles.get(first).err().unwrap().code, "unknown_profile");
+        let captured = profiles.get(second).unwrap().capture(second, 1).unwrap();
+        assert_eq!(captured.origin.provenance.pilot.default_skill_level, 3);
+    }
+
+    #[test]
+    #[ignore = "requires the generated disposable Pyfa profile"]
+    fn a_schema_change_is_checked_again_at_capture() {
+        let profile = DisposableProfile::copy();
+        let attachment = Attachment::open(&profile.0).unwrap();
+        let connection = rusqlite::Connection::open(profile.0.join("saveddata.db")).unwrap();
+        connection
+            .pragma_update(None, "user_version", SAVED_DATA_SCHEMA + 1)
+            .unwrap();
+        drop(connection);
+        let error = attachment.capture(1, 1).err().unwrap();
+        assert_eq!(error.code, "unsupported_profile_schema");
+    }
+
+    #[test]
+    #[ignore = "requires the generated disposable Pyfa profile"]
+    fn capture_reads_only_committed_fit_and_pilot_values() {
+        let profile = DisposableProfile::copy();
+        let attachment = Attachment::open(&profile.0).unwrap();
+        let mut writer = rusqlite::Connection::open(profile.0.join("saveddata.db")).unwrap();
+        let change = writer
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .unwrap();
+        assert_eq!(
+            change
+                .execute(
+                    "UPDATE modules SET chargeID = 211 WHERE fitID = 1 AND position = 6",
+                    []
+                )
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            change
+                .execute(
+                    "UPDATE characterSkills SET \"_Skill__level\" = 3 WHERE characterID = 2 AND itemID = 3319",
+                    [],
+                )
+                .unwrap(),
+            1
+        );
+
+        let before_commit = attachment.capture(1, 1).unwrap();
+        assert_eq!(before_commit.fit.modules[6].charge_type_id, Some(210));
+        assert_eq!(before_commit.origin.provenance.pilot.skill_levels[&3319], 4);
+        change.commit().unwrap();
+        let after_commit = attachment.capture(1, 1).unwrap();
+        assert_eq!(after_commit.fit.modules[6].charge_type_id, Some(211));
+        assert_eq!(after_commit.origin.provenance.pilot.skill_levels[&3319], 3);
+        assert_ne!(
+            before_commit.origin.provenance.saved_fit_revision,
+            after_commit.origin.provenance.saved_fit_revision
+        );
+        assert_eq!(before_commit.origin.scenario.pilot.skill_levels[&3319], 4);
+    }
+}

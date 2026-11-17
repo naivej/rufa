@@ -63,6 +63,7 @@ pub enum Slot {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Pilot {
     pub default_skill_level: u8,

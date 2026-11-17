@@ -7,16 +7,39 @@ use tokio::sync::{Semaphore, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::model::{Issue, PilotPreset};
-use crate::{Evaluation, EvaluationEngine, EvaluationError, Fit, RefineEvaluator};
+use crate::{Evaluation, EvaluationEngine, EvaluationError, Fit, RefineEvaluator, Scenario};
 
 // These bounds include work that has lost all waiters but is still running.
 pub(super) const MAX_EVALUATIONS: usize = 32;
 pub(super) const MAX_WORKERS: usize = 2;
 pub(super) const MAX_CACHED_RESULTS: usize = 64;
 
-type Key = ([u8; 32], PilotPreset);
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+enum ScenarioKey {
+    Preset(PilotPreset),
+    Saved([u8; 32]),
+}
+
+pub(super) enum ScheduledPilot {
+    Preset(PilotPreset),
+    Saved {
+        scenario: Arc<Scenario>,
+        scenario_hash: [u8; 32],
+    },
+}
+
+impl ScheduledPilot {
+    fn key(&self) -> ScenarioKey {
+        match self {
+            Self::Preset(pilot) => ScenarioKey::Preset(*pilot),
+            Self::Saved { scenario_hash, .. } => ScenarioKey::Saved(*scenario_hash),
+        }
+    }
+}
+
+type Key = ([u8; 32], ScenarioKey);
 type Outcome = Result<Arc<Evaluation>, EvaluationError>;
-type Work = dyn Fn(&Fit, PilotPreset) -> Outcome + Send + Sync;
+type Work = dyn Fn(&Fit, ScheduledPilot) -> Outcome + Send + Sync;
 
 struct Entry {
     cancel: CancellationToken,
@@ -41,10 +64,25 @@ pub(super) struct Scheduler {
 
 impl Scheduler {
     pub(super) fn new(engine: RefineEvaluator) -> Self {
-        Self::with_work(move |fit, pilot| engine.evaluate(fit, &pilot.scenario()).map(Arc::new))
+        Self::with_work(move |fit, pilot| {
+            let result = match pilot {
+                ScheduledPilot::Preset(pilot) => {
+                    let scenario = pilot.known_scenario().ok_or_else(|| {
+                        EvaluationError::new(
+                            "missing_captured_pilot",
+                            "pilots",
+                            "Capture a saved pilot first.",
+                        )
+                    })?;
+                    engine.evaluate(fit, &scenario)
+                }
+                ScheduledPilot::Saved { scenario, .. } => engine.evaluate_captured(fit, &scenario),
+            };
+            result.map(Arc::new)
+        })
     }
 
-    fn with_work(work: impl Fn(&Fit, PilotPreset) -> Outcome + Send + Sync + 'static) -> Self {
+    fn with_work(work: impl Fn(&Fit, ScheduledPilot) -> Outcome + Send + Sync + 'static) -> Self {
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
@@ -62,13 +100,13 @@ impl Scheduler {
         &self,
         fit: Arc<Fit>,
         content_key: [u8; 32],
-        pilot: PilotPreset,
+        pilot: ScheduledPilot,
         request: &CancellationToken,
     ) -> Result<Arc<Evaluation>, Issue> {
         if request.is_cancelled() {
             return Err(cancelled());
         }
-        let key = (content_key, pilot);
+        let key = (content_key, pilot.key());
         let (entry, mut receiver, start) = {
             let mut state = self.shared.state.lock().unwrap();
             if let Some(index) = state.cache.iter().position(|(cached, _)| *cached == key) {
@@ -281,7 +319,11 @@ mod tests {
         pilot: PilotPreset,
         token: CancellationToken,
     ) -> tokio::task::JoinHandle<Result<Arc<Evaluation>, Issue>> {
-        tokio::spawn(async move { scheduler.evaluate(fit(), [key; 32], pilot, &token).await })
+        tokio::spawn(async move {
+            scheduler
+                .evaluate(fit(), [key; 32], ScheduledPilot::Preset(pilot), &token)
+                .await
+        })
     }
 
     #[test]
@@ -313,13 +355,23 @@ mod tests {
             gate.open();
             let original = second.await.unwrap().unwrap();
             let cached = scheduler
-                .evaluate(fit(), [1; 32], PilotPreset::All5, &CancellationToken::new())
+                .evaluate(
+                    fit(),
+                    [1; 32],
+                    ScheduledPilot::Preset(PilotPreset::All5),
+                    &CancellationToken::new(),
+                )
                 .await
                 .unwrap();
             assert!(Arc::ptr_eq(&original, &cached));
             assert_eq!(count.load(Ordering::SeqCst), 1);
             scheduler
-                .evaluate(fit(), [1; 32], PilotPreset::All0, &CancellationToken::new())
+                .evaluate(
+                    fit(),
+                    [1; 32],
+                    ScheduledPilot::Preset(PilotPreset::All0),
+                    &CancellationToken::new(),
+                )
                 .await
                 .unwrap();
             assert_eq!(count.load(Ordering::SeqCst), 2);
@@ -346,7 +398,12 @@ mod tests {
             let value = replacement.await.unwrap().unwrap();
             until(|| scheduler.shared.state.lock().unwrap().outstanding == 0).await;
             let cached = scheduler
-                .evaluate(fit(), [1; 32], PilotPreset::All5, &CancellationToken::new())
+                .evaluate(
+                    fit(),
+                    [1; 32],
+                    ScheduledPilot::Preset(PilotPreset::All5),
+                    &CancellationToken::new(),
+                )
                 .await
                 .unwrap();
             assert!(Arc::ptr_eq(&value, &cached));
@@ -375,7 +432,7 @@ mod tests {
                     .evaluate(
                         fit(),
                         [255; 32],
-                        PilotPreset::All5,
+                        ScheduledPilot::Preset(PilotPreset::All5),
                         &CancellationToken::new()
                     )
                     .await

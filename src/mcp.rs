@@ -9,8 +9,8 @@ use rmcp::{
     transport::{async_rw::AsyncRwTransport, stdio},
 };
 use rufa::preview::{
-    DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluationResult, Issue, Preview,
-    ReleaseResult, ReleaseWorkspace,
+    AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
+    EvaluateFits, EvaluationResult, Issue, Preview, ReleaseResult, ReleaseWorkspace,
 };
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
@@ -40,6 +40,26 @@ impl Server {
     }
 
     #[tool(
+        description = "Attach a Pyfa profile for read-only access to committed saved data. Supply the absolute local path of its save directory in save_directory. The supported saved-data schema is 51. The result identifies the profile, Pyfa target, schema, and persisted source state. Use the returned profile handle with capture_fit."
+    )]
+    fn attach_profile(
+        &self,
+        Parameters(request): Parameters<AttachProfile>,
+    ) -> Result<Json<AttachResult>, Json<Issue>> {
+        self.preview.attach_profile(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply the profile handle and numeric fit_id. Omit workspace to create one. The result identifies the workspace, revision, and captured provenance. Use pilots [\"captured\"] in evaluate_fits to use the captured pilot and supported settings. This tool reads persisted profile state."
+    )]
+    fn capture_fit(
+        &self,
+        Parameters(request): Parameters<CaptureFit>,
+    ) -> Result<Json<CaptureResult>, Json<Issue>> {
+        self.preview.capture_fit(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
         input_schema = derive_input_schema(),
         description = "Import EFT text or edit a fit revision. For an import, set operation to import and put each EFT fit in inputs. Omit workspace to create one workspace for the batch. An import example is {\"operation\":\"import\",\"inputs\":[\"[Kestrel, Test]\\n\"]}. For an edit, supply the workspace, base revision, and module edits. For example, use {\"operation\":\"edit\",\"workspace\":1,\"base\":1,\"edits\":[{\"edit\":\"set_charge\",\"slot\":\"high\",\"slot_index\":0,\"charge_type_id\":210}]}. This example needs a compatible launcher in the first high slot. Slot positions start at zero. Keep the returned revision IDs for evaluation. Review each issue and correct the affected input."
     )]
@@ -51,7 +71,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Compare fit revisions in a workspace. Supply revisions and pilots such as all_0 and all_5. For workspace 1 and revisions 1 and 2, use {\"workspace\":1,\"revisions\":[1,2],\"pilots\":[\"all_0\",\"all_5\"]}. Each revision and pilot forms a variant. In each complete variant, metrics.resources contains the fields named by describe_environment resource_fields. For example, cpu_tf and powergrid_mw each contain used and available values in that order. Review the outcome and issues for each variant."
+        description = "Compare fit revisions in a workspace. Supply revisions and pilots such as all_0 and all_5. For workspace 1 and revisions 1 and 2, use {\"workspace\":1,\"revisions\":[1,2],\"pilots\":[\"all_0\",\"all_5\"]}. Use captured for a revision with a captured pilot and settings. Each revision and pilot forms a variant. In each complete variant, metrics.resources contains the fields named by describe_environment resource_fields. For example, cpu_tf and powergrid_mw each contain used and available values in that order. Review the outcome and issues for each variant."
     )]
     async fn evaluate_fits(
         &self,
@@ -78,7 +98,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Use this in-memory preview to import and compare single-ship EFT fits. Call describe_environment for supported coverage. Import fits with derive_fit. Use the returned workspace and revisions in evaluate_fits. Release the workspace when you finish.")
+            .with_instructions("Use this preview to compare single-ship fits. Call describe_environment for supported coverage. Import EFT fits with derive_fit or attach a profile and capture a committed fit with attach_profile and capture_fit. Use the returned workspace and revisions in evaluate_fits. Release the workspace when you finish.")
     }
 }
 

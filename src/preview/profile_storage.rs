@@ -1,0 +1,525 @@
+//! Read committed data from a Pyfa 2.70.0 saved-data database.
+//!
+//! Offline settings and attachment file identity are checked by the caller.
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
+
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+
+use super::model::Issue;
+use crate::{
+    Fit, Module, ModuleState, Pilot, Slot, TypeId,
+    refine_data::{KESTREL, MODULES},
+};
+
+pub(super) struct ProfileStorage {
+    directory: PathBuf,
+}
+
+pub(super) struct PersistedFit {
+    pub(super) title: String,
+    pub(super) fit: Fit,
+    pub(super) pilot: Pilot,
+    pub(super) pilot_id: u64,
+    pub(super) pilot_name: String,
+}
+
+const MAX_NAME_BYTES: i64 = 4096;
+
+fn problem(code: &'static str, field: &str, detail: impl Into<String>) -> Issue {
+    Issue::new(code, field, detail, false)
+}
+
+fn db_error(error: rusqlite::Error) -> Issue {
+    let retryable = matches!(&error, rusqlite::Error::SqliteFailure(e, _) if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked));
+    Issue::new(
+        "profile_database_error",
+        "profile",
+        format!("Cannot read the saved-data database. {error}"),
+        retryable,
+    )
+}
+
+fn connect(directory: &Path) -> Result<Connection, Issue> {
+    Connection::open_with_flags(
+        directory.join("saveddata.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(db_error)
+}
+
+fn check_schema(db: &Connection) -> Result<(), Issue> {
+    let version: i64 = db
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(db_error)?;
+    let expected = super::profiles::SAVED_DATA_SCHEMA;
+    if version != i64::from(expected) {
+        return Err(problem(
+            "unsupported_profile_schema",
+            "profile",
+            format!(
+                "This preview requires saved-data schema {expected}. The database has schema {version}."
+            ),
+        ));
+    }
+    Ok(())
+}
+
+impl ProfileStorage {
+    pub(super) fn open(save_dir: &Path) -> Result<Self, Issue> {
+        let directory = std::fs::canonicalize(save_dir).map_err(|e| {
+            problem(
+                "profile_unavailable",
+                "profile",
+                format!("Cannot resolve the save directory. {e}"),
+            )
+        })?;
+        if !directory.is_dir() {
+            return Err(problem(
+                "profile_unavailable",
+                "profile",
+                "The save path is not a directory.",
+            ));
+        }
+        let db = connect(&directory)?;
+        check_schema(&db)?;
+        Ok(Self { directory })
+    }
+
+    pub(super) fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    pub(super) fn capture(&self, fit_id: u64) -> Result<PersistedFit, Issue> {
+        let fit_id = i64::try_from(fit_id).map_err(|_| {
+            problem(
+                "fit_not_found",
+                "fit_id",
+                "Fit ID is outside the SQLite integer range.",
+            )
+        })?;
+        let mut db = connect(&self.directory)?;
+        let tx = db.transaction().map_err(db_error)?;
+        check_schema(&tx)?;
+        let fit = read_fit(&tx, fit_id)?;
+        tx.commit().map_err(db_error)?;
+        Ok(fit)
+    }
+}
+
+fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), Issue> {
+    let found: bool = db.query_row(sql, [id], |r| r.get(0)).map_err(db_error)?;
+    if found {
+        return Err(problem(
+            "unsupported_profile_input",
+            label,
+            format!("The saved fit has {label}, which this preview cannot capture."),
+        ));
+    }
+    Ok(())
+}
+
+fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
+    let root = db.query_row(
+        "SELECT shipID, CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END, characterID, damagePatternID, builtinDamagePatternID, booster, targetResistsID, builtinTargetResistsID, modeID, implantLocation, ignoreRestrictions, systemSecurity, pilotSecurity, length(CAST(name AS BLOB)) > ?2 FROM fits WHERE ID=?1", params![id, MAX_NAME_BYTES], |r| {
+            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, i64>(5)?, r.get::<_, Option<i64>>(6)?, r.get::<_, Option<i64>>(7)?, r.get::<_, Option<i64>>(8)?, r.get::<_, i64>(9)?, r.get::<_, Option<i64>>(10)?, r.get::<_, Option<i64>>(11)?, r.get::<_, Option<f64>>(12)?, r.get::<_, Option<bool>>(13)?))
+        }).optional().map_err(db_error)?.ok_or_else(|| problem("fit_not_found", "fit_id", "The saved fit does not exist."))?;
+    let (
+        ship,
+        title,
+        pilot_id,
+        damage,
+        builtin_damage,
+        booster,
+        target,
+        builtin_target,
+        mode,
+        implants,
+        ignore,
+        security,
+        pilot_security,
+        title_too_long,
+    ) = root;
+    let title = bounded_name(title, title_too_long, "fit.name")?;
+    if ship != i64::from(KESTREL) {
+        return Err(problem(
+            "unsupported_ship",
+            "fit.ship",
+            format!("Ship type {ship} is outside the Kestrel preview."),
+        ));
+    }
+    if damage.is_some()
+        || builtin_damage.is_some()
+        || target.is_some()
+        || builtin_target.is_some()
+        || mode.is_some()
+        || booster != 0
+        || implants != 1
+        || !matches!(ignore, None | Some(0))
+        || !matches!(security, None | Some(2))
+        || pilot_security.is_some()
+    {
+        return Err(problem(
+            "unsupported_fit_settings",
+            "fit.settings",
+            "The fit has an unsupported local profile, mode, implant source, restriction, security, or booster setting.",
+        ));
+    }
+    let pilot_id = pilot_id.filter(|v| *v > 0).ok_or_else(|| {
+        problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "The fit does not reference a supported saved pilot.",
+        )
+    })?;
+    for (sql, label) in [
+        ("SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)", "cargo"),
+        (
+            "SELECT EXISTS(SELECT 1 FROM drones WHERE fitID=?1)",
+            "drones",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM fighters WHERE fitID=?1)",
+            "fighters",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM boosters WHERE fitID=?1)",
+            "boosters",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM fitImplants WHERE fitID=?1)",
+            "fit implants",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM projectedFits WHERE victimID=?1)",
+            "projected fits",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM commandFits WHERE boostedID=?1)",
+            "command fits",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM commandLinks WHERE fitID=?1)",
+            "command links",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM modules WHERE fitID=?1 AND projected != 0)",
+            "projected modules",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM mutators JOIN modules ON modules.ID=mutators.moduleID WHERE modules.fitID=?1)",
+            "module mutations",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM overrides WHERE ?1 IS NOT NULL)",
+            "game data overrides",
+        ),
+    ] {
+        reject_rows(db, sql, id, label)?;
+    }
+    reject_rows(
+        db,
+        "SELECT EXISTS(SELECT 1 FROM charImplants WHERE charID=?1)",
+        pilot_id,
+        "pilot implants",
+    )?;
+    let (pilot_name, default, alpha, name_too_long): (Option<String>, Option<i64>, Option<i64>, Option<bool>) = db
+        .query_row(
+            "SELECT CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END, defaultLevel, alphaCloneID, length(CAST(name AS BLOB)) > ?2 FROM characters WHERE ID=?1",
+            params![pilot_id, MAX_NAME_BYTES],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or_else(|| {
+            problem(
+                "unsupported_pilot",
+                "fit.pilot",
+                "The referenced pilot does not exist.",
+            )
+        })?;
+    let pilot_name = bounded_name(pilot_name, name_too_long, "pilot.name")?;
+    if alpha.is_some() {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "Alpha clone skill limits are outside this preview.",
+        ));
+    }
+    // Pyfa's Skill.level resolves these reserved names as presets at runtime.
+    // This capture accepts the persisted skill values of custom pilot profiles.
+    if matches!(pilot_name.as_str(), "All 5" | "All 0") {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "Saved capture requires a custom pilot skill profile.",
+        ));
+    }
+    let default = level(default, "pilot.default_skill_level")?;
+    let mut skills = BTreeMap::new();
+    let mut query = db.prepare("SELECT itemID, \"_Skill__level\" FROM characterSkills WHERE characterID=?1 ORDER BY itemID LIMIT 10001").map_err(db_error)?;
+    let mut rows = query.query([pilot_id]).map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if skills.len() >= 10000 {
+            return Err(problem(
+                "unsupported_pilot",
+                "pilot.skills",
+                "The pilot has too many skill rows.",
+            ));
+        }
+        let skill: i64 = row.get(0).map_err(db_error)?;
+        let skill = TypeId::try_from(skill)
+            .ok()
+            .filter(|id| *id != 0)
+            .ok_or_else(|| {
+                problem(
+                    "unsupported_pilot",
+                    "pilot.skills",
+                    "A skill type ID is invalid.",
+                )
+            })?;
+        let saved: Option<i64> = row.get(1).map_err(db_error)?;
+        let value = level(saved, "pilot.skills")?;
+        skills.insert(skill, value);
+    }
+    drop(rows);
+    drop(query);
+    let modules = read_modules(db, id)?;
+    Ok(PersistedFit {
+        title,
+        fit: Fit {
+            ship_type_id: KESTREL,
+            modules,
+        },
+        pilot: Pilot {
+            default_skill_level: default,
+            skill_levels: skills,
+        },
+        pilot_id: pilot_id as u64,
+        pilot_name,
+    })
+}
+
+fn bounded_name(
+    name: Option<String>,
+    too_long: Option<bool>,
+    field: &str,
+) -> Result<String, Issue> {
+    if too_long == Some(true) {
+        return Err(problem(
+            "resource_limit",
+            field,
+            format!("The saved name exceeds the {MAX_NAME_BYTES}-byte limit."),
+        ));
+    }
+    name.ok_or_else(|| {
+        problem(
+            "unsupported_profile_input",
+            field,
+            "The saved name is missing.",
+        )
+    })
+}
+
+fn level(value: Option<i64>, field: &str) -> Result<u8, Issue> {
+    // Pyfa treats an unlearned (NULL) skill as level zero.
+    let value = value.unwrap_or(0);
+    if !(0..=5).contains(&value) {
+        return Err(problem(
+            "unsupported_pilot",
+            field,
+            "A saved skill level is outside 0 through 5.",
+        ));
+    }
+    Ok(value as u8)
+}
+
+fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
+    let mut query = db.prepare("SELECT itemID, baseItemID, mutaplasmidID, dummySlot, chargeID, state, projected, position, spoolType, spoolAmount, projectionRange FROM modules WHERE fitID=?1 ORDER BY position, ID LIMIT 101").map_err(db_error)?;
+    let mut rows = query.query([fit_id]).map_err(db_error)?;
+    let mut modules = Vec::new();
+    let mut counts = [0u32; 4];
+    let mut expected_position = 0i64;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let item: Option<i64> = row.get(0).map_err(db_error)?;
+        let base: Option<i64> = row.get(1).map_err(db_error)?;
+        let mutaplasmid: Option<i64> = row.get(2).map_err(db_error)?;
+        let dummy: Option<i64> = row.get(3).map_err(db_error)?;
+        let charge: Option<i64> = row.get(4).map_err(db_error)?;
+        let state: Option<i64> = row.get(5).map_err(db_error)?;
+        let projected: i64 = row.get(6).map_err(db_error)?;
+        let position: Option<i64> = row.get(7).map_err(db_error)?;
+        let spool_type: Option<i64> = row.get(8).map_err(db_error)?;
+        let spool_amount: Option<f64> = row.get(9).map_err(db_error)?;
+        let range: Option<f64> = row.get(10).map_err(db_error)?;
+        if expected_position >= 100
+            || position != Some(expected_position)
+            || projected != 0
+            || base.is_some()
+            || mutaplasmid.is_some()
+            || spool_type.is_some()
+            || spool_amount.is_some()
+            || range.is_some()
+        {
+            return Err(problem(
+                "unsupported_module_shape",
+                "fit.modules",
+                "Module positions or attributes are outside the supported preview.",
+            ));
+        }
+        expected_position += 1;
+        let (slot, supported) = match (item, dummy) {
+            (None, Some(slot)) => (
+                match slot {
+                    1 => Slot::Low,
+                    2 => Slot::Med,
+                    3 => Slot::High,
+                    4 => Slot::Rig,
+                    _ => {
+                        return Err(problem(
+                            "unsupported_slot",
+                            "fit.modules",
+                            "An empty slot has an unsupported rack.",
+                        ));
+                    }
+                },
+                None,
+            ),
+            (Some(id), None) => {
+                let id = TypeId::try_from(id).map_err(|_| {
+                    problem(
+                        "unsupported_item",
+                        "fit.modules",
+                        "A module type ID is invalid.",
+                    )
+                })?;
+                let support = MODULES.iter().find(|m| m.id == id).ok_or_else(|| {
+                    problem(
+                        "unsupported_item",
+                        "fit.modules",
+                        format!("Module type {id} is outside the preview."),
+                    )
+                })?;
+                (support.slot(), Some(support))
+            }
+            _ => {
+                return Err(problem(
+                    "unsupported_module_shape",
+                    "fit.modules",
+                    "A module must be an item or an empty slot.",
+                ));
+            }
+        };
+        let rack = slot as usize;
+        let index = counts[rack];
+        counts[rack] += 1;
+        if counts[rack] > super::KESTREL_RACKS[rack].1 as u32 {
+            return Err(problem(
+                "unsupported_slot",
+                "fit.modules",
+                "A rack exceeds the Kestrel slot count.",
+            ));
+        }
+        if let Some(support) = supported {
+            let charge = charge
+                .map(|id| {
+                    TypeId::try_from(id).map_err(|_| {
+                        problem(
+                            "unsupported_charge",
+                            "fit.modules",
+                            "The charge type ID is invalid.",
+                        )
+                    })
+                })
+                .transpose()?;
+            if charge.is_some_and(|id| !support.charges.contains(&id)) {
+                return Err(problem(
+                    "unsupported_charge",
+                    "fit.modules",
+                    "The saved charge is outside the supported preview.",
+                ));
+            }
+            let state = match state {
+                Some(-1) => ModuleState::Offline,
+                Some(0) => ModuleState::Online,
+                Some(1) if support.has_active_state => ModuleState::Active,
+                _ => {
+                    return Err(problem(
+                        "unsupported_module_state",
+                        "fit.modules",
+                        "The saved module state is outside the supported preview.",
+                    ));
+                }
+            };
+            modules.push(Module {
+                type_id: support.id,
+                charge_type_id: charge,
+                slot_index: Some(index),
+                state: Some(state),
+                range_m: None,
+                spool: None,
+                mutation: None,
+            });
+        } else if charge.is_some() || !matches!(state, None | Some(0)) {
+            return Err(problem(
+                "unsupported_module_shape",
+                "fit.modules",
+                "An empty slot has unexpected charge or state data.",
+            ));
+        }
+    }
+    Ok(modules)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        fs,
+        time::{SystemTime, UNIX_EPOCH},
+    };
+
+    #[test]
+    #[ignore = "requires the generated disposable Pyfa profile"]
+    fn oversized_saved_names_return_resource_limit() {
+        let source = PathBuf::from(
+            std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE")
+                .expect("set RUFA_PYFA_DISPOSABLE_PROFILE to the generated profile"),
+        );
+        let directory = std::env::temp_dir().join(format!(
+            "rufa-name-limit-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir(&directory).unwrap();
+        let database = directory.join("saveddata.db");
+        fs::copy(source.join("saveddata.db"), &database).unwrap();
+        let db = Connection::open(&database).unwrap();
+        let storage = ProfileStorage::open(&directory).unwrap();
+        let oversized = "é".repeat(MAX_NAME_BYTES as usize / 2 + 1);
+        db.execute("UPDATE fits SET name=?1 WHERE ID=1", [&oversized])
+            .unwrap();
+        let error = storage.capture(1).err().unwrap();
+        assert_eq!(
+            (error.code, error.field.as_str()),
+            ("resource_limit", "fit.name")
+        );
+        db.execute("UPDATE fits SET name='Test fit' WHERE ID=1", [])
+            .unwrap();
+        db.execute("UPDATE characters SET name=?1 WHERE ID=2", [&oversized])
+            .unwrap();
+        let error = storage.capture(1).err().unwrap();
+        assert_eq!(
+            (error.code, error.field.as_str()),
+            ("resource_limit", "pilot.name")
+        );
+        drop(db);
+        fs::remove_file(database).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
+}

@@ -57,6 +57,8 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     let tools = list["result"]["tools"].as_array().unwrap();
     for name in [
         "describe_environment",
+        "attach_profile",
+        "capture_fit",
         "derive_fit",
         "evaluate_fits",
         "release_workspace",
@@ -122,6 +124,18 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     send(&mut input, json!({"jsonrpc":"2.0","id":8,"method":"ping"}));
     let after_oversized = receive(&mut output);
     assert_eq!(after_oversized["id"], 8, "{after_oversized}");
+    let missing_profile =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("__rufa_missing_profile_for_stdio_test__");
+    send(
+        &mut input,
+        json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"attach_profile","arguments":{"save_directory":missing_profile}}}),
+    );
+    let attach_error = receive(&mut output);
+    assert_eq!(attach_error["result"]["isError"], true, "{attach_error}");
+    assert_eq!(
+        attach_error["result"]["structuredContent"]["code"], "profile_unavailable",
+        "{attach_error}"
+    );
     drop(input);
     assert!(child.wait().unwrap().success());
 }
@@ -184,7 +198,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             assert_eq!(list["id"], 2);
             assert_eq!(
                 list["result"]["tools"].as_array().unwrap().len(),
-                4,
+                6,
                 "{list}"
             );
         }
