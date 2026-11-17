@@ -259,10 +259,7 @@ impl EftCatalog {
             .collect();
         Ok(ImportedFit {
             title: title.into(),
-            fit: Arc::new(Fit {
-                ship_type_id: KESTREL,
-                modules,
-            }),
+            fit: Arc::new(Fit::from_modules(KESTREL, modules)),
             issues,
         })
     }

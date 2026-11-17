@@ -222,6 +222,13 @@ impl<'catalog> Evaluator<'catalog> {
 impl EvaluationEngine for Evaluator<'_> {
     fn evaluate(&self, fit: &Fit, scenario: &Scenario) -> Result<Evaluation, EvaluationError> {
         self.check_scenario(scenario)?;
+        if let Some(field) = fit.unsupported_equipment(false) {
+            return Err(EvaluationError::new(
+                "unsupported_equipment",
+                format!("fit.{field}"),
+                "The native evaluator supports fitted modules only",
+            ));
+        }
         let hull = self.hull(fit.ship_type_id)?;
         let modules = fit
             .modules

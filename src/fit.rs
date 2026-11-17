@@ -4,13 +4,98 @@ use serde::{Deserialize, Serialize};
 
 pub type TypeId = u32;
 
-/// A hull and its ordered fitted modules.
+/// A hull with its ordered fitting and carried equipment.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
     pub ship_type_id: TypeId,
     #[serde(default)]
     pub modules: Vec<Module>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_type_id: Option<TypeId>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cargo: Vec<CargoStack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drones: Vec<DroneStack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fighters: Vec<FighterStack>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implants: Vec<FitImplant>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boosters: Vec<FitBooster>,
+}
+
+impl Fit {
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn from_modules(ship_type_id: TypeId, modules: Vec<Module>) -> Self {
+        Self {
+            ship_type_id,
+            modules,
+            mode_type_id: None,
+            cargo: Vec::new(),
+            drones: Vec::new(),
+            fighters: Vec::new(),
+            implants: Vec::new(),
+            boosters: Vec::new(),
+        }
+    }
+
+    pub(crate) fn unsupported_equipment(
+        &self,
+        allow_local_equipment: bool,
+    ) -> Option<&'static str> {
+        [
+            ("mode_type_id", self.mode_type_id.is_some()),
+            ("drones", !allow_local_equipment && !self.drones.is_empty()),
+            ("fighters", !self.fighters.is_empty()),
+            ("implants", !self.implants.is_empty()),
+            ("boosters", !self.boosters.is_empty()),
+            ("cargo", !allow_local_equipment && !self.cargo.is_empty()),
+        ]
+        .into_iter()
+        .find_map(|(name, present)| present.then_some(name))
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct CargoStack {
+    pub type_id: TypeId,
+    pub quantity: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DroneStack {
+    pub type_id: TypeId,
+    pub quantity: u32,
+    #[serde(default)]
+    pub active_quantity: u32,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FighterStack {
+    pub type_id: TypeId,
+    pub quantity: u32,
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FitImplant {
+    pub type_id: TypeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub active: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct FitBooster {
+    pub type_id: TypeId,
+    pub active: bool,
+    #[serde(default)]
+    pub active_side_effect_ids: Vec<u32>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

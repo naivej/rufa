@@ -41,6 +41,159 @@ fn differential_requires_a_nonempty_unique_selection() {
     assert_failure(duplicate, &["duplicate case ID", "kestrel-all-5"]);
 }
 
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_kestrel_tank_matches_pyfa_and_rejects_unqualified_assumptions() {
+    let fixtures = Fixtures::load();
+    let input_path = fixtures.inputs("kestrel-preview.jsonl");
+    let expected_path = fixtures.expected("kestrel-preview/kestrel-preview.jsonl");
+    let manifest = fixtures.expected("kestrel-preview/manifest.json");
+    let ids = fixture_ids(&input_path);
+    let selected: Vec<_> = ids.iter().map(String::as_str).collect();
+    let output = fixtures
+        .comparison(&manifest, &input_path, &expected_path, &selected)
+        .args([
+            "--engine",
+            "refine",
+            "--metric",
+            "hp",
+            "--metric",
+            "resonance",
+            "--metric",
+            "ehp",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let input = row(&input_path, "kestrel-preview-original-all-5");
+    let fit: Fit = serde_json::from_value(input["fit"].clone()).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(input["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open(&fixtures.eve_db).unwrap();
+    let ordinary = evaluator.evaluate(&fit, &scenario).unwrap();
+    assert!(serde_json::to_value(ordinary).unwrap().get("hp").is_none());
+    scenario.damage_pattern = [100.0, 0.0, 0.0, 0.0];
+    assert_eq!(
+        evaluator
+            .evaluate_with_tank(&fit, &scenario)
+            .unwrap_err()
+            .code,
+        "unsupported_tank_scope"
+    );
+    scenario.damage_pattern = [25.0; 4];
+    let mut duplicate = fit.clone();
+    duplicate.modules.push(
+        fit.modules
+            .iter()
+            .find(|module| module.type_id == 2046)
+            .unwrap()
+            .clone(),
+    );
+    assert_eq!(
+        evaluator
+            .evaluate_with_tank(&duplicate, &scenario)
+            .unwrap_err()
+            .code,
+        "unsupported_tank_scope"
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_local_tank_matches_every_eligible_kestrel_fixture() {
+    use std::collections::{BTreeMap, BTreeSet};
+    let fixtures = Fixtures::load();
+    let input_path = fixtures.inputs("kestrel-local.jsonl");
+    let expected_path = fixtures.expected("kestrel-local/kestrel-local.jsonl");
+    let expected: BTreeMap<String, String> =
+        BufReader::new(fs::File::open(&expected_path).unwrap())
+            .lines()
+            .map(|line| {
+                let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    row["expected"]["status"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect();
+    let mut ids = Vec::new();
+    let mut calculated = 0;
+    let mut rejected = 0;
+    let mut reload = 0;
+    let mut heated = 0;
+    let mut charges = BTreeSet::new();
+    for line in BufReader::new(fs::File::open(&input_path).unwrap()).lines() {
+        let row: Value = serde_json::from_str(&line.unwrap()).unwrap();
+        let fit: Fit = serde_json::from_value(row["fit"].clone()).unwrap();
+        let scenario: Scenario = serde_json::from_value(row["scenario"].clone()).unwrap();
+        if fit.ship_type_id != 602
+            || !matches!(scenario.pilot.default_skill_level, 0 | 5)
+            || !scenario.pilot.skill_levels.is_empty()
+            || scenario.damage_pattern != [25.0; 4]
+            || fit.modules.iter().filter(|m| m.type_id == 2046).count() > 1
+        {
+            continue;
+        }
+        let id = row["id"].as_str().unwrap().to_owned();
+        assert_eq!(scenario.pilot.default_skill_level, 5);
+        assert_eq!(scenario.system_security, rufa::SystemSecurity::Hisec);
+        match expected[&id].as_str() {
+            "calculated" => {
+                calculated += 1;
+                reload += usize::from(scenario.factor_reload);
+                heated += usize::from(
+                    fit.modules
+                        .iter()
+                        .any(|m| m.state == Some(rufa::ModuleState::Overheated)),
+                );
+                charges.extend(fit.modules.iter().filter_map(|m| m.charge_type_id));
+            }
+            "fixture_input_rejected" => rejected += 1,
+            status => panic!("unexpected status {status}"),
+        }
+        ids.push(id);
+    }
+    assert_eq!(
+        (ids.len(), calculated, rejected, reload, heated),
+        (152, 139, 13, 40, 25)
+    );
+    assert_eq!(
+        charges,
+        BTreeSet::from([210, 211, 212, 213, 27353, 27371, 27375, 27387, 32463])
+    );
+    let selected: Vec<_> = ids.iter().map(String::as_str).collect();
+    let output = fixtures
+        .comparison(
+            &fixtures.expected("kestrel-local/manifest.json"),
+            &input_path,
+            &expected_path,
+            &selected,
+        )
+        .args([
+            "--engine",
+            "refine-local",
+            "--metric",
+            "hp",
+            "--metric",
+            "resonance",
+            "--metric",
+            "ehp",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 struct Fixtures {
     root: PathBuf,
     eve_db: PathBuf,
@@ -116,22 +269,24 @@ fn fixture_ids(path: &Path) -> Vec<String> {
         .collect()
 }
 
+const FOCUSED_KESTREL_CASES: &[(&str, &[&str])] = &[
+    ("hull-fits.jsonl", &["ship-602-bare"]),
+    (
+        "scenarios.jsonl",
+        &[
+            "kestrel-all-5",
+            "kestrel-all-0",
+            "kestrel-afterburner-offline",
+            "kestrel-invalid-charge",
+        ],
+    ),
+];
+
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
 fn pinned_kestrel_fixtures_match_through_the_differential_cli() {
     let fixtures = Fixtures::load();
-    for (shard, cases) in [
-        ("hull-fits.jsonl", &["ship-602-bare"][..]),
-        (
-            "scenarios.jsonl",
-            &[
-                "kestrel-all-5",
-                "kestrel-all-0",
-                "kestrel-afterburner-offline",
-                "kestrel-invalid-charge",
-            ][..],
-        ),
-    ] {
+    for &(shard, cases) in FOCUSED_KESTREL_CASES {
         let output = fixtures.compare(
             &fixtures.expected("manifest.json"),
             &fixtures.inputs(shard),
@@ -143,6 +298,180 @@ fn pinned_kestrel_fixtures_match_through_the_differential_cli() {
         assert!(stdout.contains(&format!("Matched {} case(s)", cases.len())));
         assert!(stdout.contains("build 3682781"));
     }
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_local_matches_the_full_native_kestrel_regression() {
+    let fixtures = Fixtures::load();
+    let shard = "kestrel-local.jsonl";
+    let local_ids = fixture_ids(&fixtures.inputs(shard));
+    assert_eq!(local_ids.len(), 195);
+    let local_cases: Vec<_> = local_ids.iter().map(String::as_str).collect();
+    let mut failures = Vec::new();
+    for (name, cases, directory) in FOCUSED_KESTREL_CASES
+        .iter()
+        .map(|&(name, cases)| (name, cases, ""))
+        .chain(std::iter::once((
+            shard,
+            local_cases.as_slice(),
+            "kestrel-local/",
+        )))
+    {
+        let output = fixtures
+            .comparison(
+                &fixtures.expected(&format!("{directory}manifest.json")),
+                &fixtures.inputs(name),
+                &fixtures.expected(&format!("{directory}{name}")),
+                cases,
+            )
+            .args(["--engine", "refine-local"])
+            .output()
+            .unwrap();
+        if !output.status.success() {
+            failures.push(String::from_utf8_lossy(&output.stderr).into_owned());
+        } else {
+            assert!(
+                String::from_utf8_lossy(&output.stdout)
+                    .contains(&format!("Matched {} case(s)", cases.len()))
+            );
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_bare_hulls_translate_cargo_fighter_and_drone_bonuses() {
+    let fixtures = Fixtures::load();
+    let cases = [
+        "ship-602-bare",
+        "ship-11011-bare",
+        "ship-12729-bare",
+        "ship-12743-bare",
+        "ship-20183-bare",
+        "ship-22852-bare",
+    ];
+    let output = fixtures
+        .comparison(
+            &fixtures.expected("manifest.json"),
+            &fixtures.inputs("hull-fits.jsonl"),
+            &fixtures.expected("hull-fits.jsonl"),
+            &cases,
+        )
+        .args(["--engine", "refine-local"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_bare_hulls_reject_equipment_and_nonfixture_pilots() {
+    let fixtures = Fixtures::load();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let input = row(&fixtures.inputs("hull-fits.jsonl"), "ship-12729-bare");
+    let mut fit: Fit = serde_json::from_value(input["fit"].clone()).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(input["scenario"].clone()).unwrap();
+    scenario.pilot.default_skill_level = 0;
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_scenario"
+    );
+    scenario.pilot.default_skill_level = 5;
+    scenario.pilot.skill_levels.insert(3342, 4);
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_scenario"
+    );
+    scenario.pilot.skill_levels.clear();
+    let module = row(&fixtures.inputs("scenarios.jsonl"), "kestrel-all-5");
+    fit.modules = serde_json::from_value(module["fit"]["modules"].clone()).unwrap();
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_fit_shape"
+    );
+    fit.modules.clear();
+    for id in [499, 34317, 89807] {
+        fit.ship_type_id = id;
+        assert_eq!(
+            evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+            "unsupported_ship"
+        );
+    }
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "full 424-case gate; requires the pinned Pyfa eve.db and backend rounding parity"]
+fn refine_bare_hulls_match_the_full_nonmode_fixture_gate() {
+    let fixtures = Fixtures::load();
+    let inputs = fixtures.inputs("hull-fits.jsonl");
+    let ids: Vec<String> = BufReader::new(fs::File::open(&inputs).unwrap())
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(&line.unwrap()).unwrap())
+        .filter(|row| {
+            row["id"]
+                .as_str()
+                .is_some_and(|id| id.starts_with("ship-") && id.ends_with("-bare"))
+                && row["fit"].get("mode_type_id").is_none()
+        })
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(ids.len(), 424);
+    let cases: Vec<_> = ids.iter().map(String::as_str).collect();
+    let output = fixtures
+        .comparison(
+            &fixtures.expected("manifest.json"),
+            &inputs,
+            &fixtures.expected("hull-fits.jsonl"),
+            &cases,
+        )
+        .args(["--engine", "refine-local"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_local_rejects_unknown_skill_ids_and_oversized_fits() {
+    let fixtures = Fixtures::load();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let input = row(&fixtures.inputs("scenarios.jsonl"), "kestrel-all-5");
+    let mut fit: Fit = serde_json::from_value(input["fit"].clone()).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(input["scenario"].clone()).unwrap();
+
+    scenario.pilot.skill_levels.insert(999_999, 5);
+    let issue = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(issue.code, "unsupported_skill");
+    assert_eq!(issue.field, "scenario.pilot.skill_levels.999999");
+    scenario.pilot.skill_levels.remove(&999_999);
+
+    // Shield Management is prepared for tank requests, but must not expand
+    // the ordinary local pilot override contract.
+    scenario.pilot.skill_levels.insert(3419, 5);
+    let issue = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(issue.code, "unsupported_skill");
+    assert_eq!(issue.field, "scenario.pilot.skill_levels.3419");
+    scenario.pilot.skill_levels.remove(&3419);
+
+    fit.modules = vec![fit.modules[0].clone(); 65];
+    let issue = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(issue.code, "unsupported_fit_shape");
+    assert_eq!(issue.field, "fit.modules");
 }
 
 #[cfg(feature = "refine-engine")]
@@ -606,4 +935,350 @@ fn catalog_rejects_same_size_database_with_changed_bytes() {
             ..
         })
     ));
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa eve.db and backend rounding parity for all 424 hulls"]
+fn refine_single_passive_module_matches_all_nonmode_hulls() {
+    let fixtures = Fixtures::load();
+    let input = fixtures.inputs("passive-hulls.jsonl");
+    let expected = fixtures.expected("passive-hulls/passive-hulls.jsonl");
+    let manifest = fixtures.expected("passive-hulls/manifest.json");
+    assert_eq!(fixture_ids(&input).len(), 1696);
+    let output = fixtures
+        .comparison(&manifest, &input, &expected, &[])
+        .args(["--engine", "refine-local", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let cases = [
+        "passive-602-1317-offline",
+        "passive-602-1317-online",
+        "passive-602-2603-offline",
+        "passive-602-2603-online",
+    ];
+    let output = fixtures
+        .comparison(&manifest, &input, &expected, &cases)
+        .args([
+            "--engine",
+            "refine-local",
+            "--metric",
+            "hp",
+            "--metric",
+            "resonance",
+            "--metric",
+            "ehp",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let case = row(&input, cases[0]);
+    let fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    scenario.pilot.default_skill_level = 0;
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_scenario"
+    );
+    let preview = rufa::RefineEvaluator::open(&fixtures.eve_db).unwrap();
+    scenario.pilot.default_skill_level = 5;
+    scenario.system_security = rufa::SystemSecurity::Nullsec;
+    assert_eq!(
+        preview.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_fit_shape"
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and Caracal fixture replay"]
+fn refine_caracal_rockets_match_observed_fit_and_state_combinations() {
+    let fixtures = Fixtures::load();
+    let observed = fixtures
+        .comparison(
+            &fixtures.expected("manifest.json"),
+            &fixtures.inputs("observed-fits.jsonl"),
+            &fixtures.expected("observed-fits.jsonl"),
+            &["everef-26232596"],
+        )
+        .args(["--engine", "refine-local"])
+        .output()
+        .unwrap();
+    assert!(
+        observed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&observed.stderr)
+    );
+    let input = fixtures.inputs("caracal-rockets.jsonl");
+    assert_eq!(fixture_ids(&input).len(), 1095);
+    let output = fixtures
+        .comparison(
+            &fixtures.expected("caracal-rockets/manifest.json"),
+            &input,
+            &fixtures.expected("caracal-rockets/caracal-rockets.jsonl"),
+            &[],
+        )
+        .args(["--engine", "refine-local", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let case = row(&fixtures.inputs("observed-fits.jsonl"), "everef-26232596");
+    let fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let mut invalid = fit.clone();
+    invalid.cargo[0].type_id = u32::MAX;
+    assert_eq!(
+        evaluator.evaluate(&invalid, &scenario).unwrap_err().code,
+        "unsupported_cargo"
+    );
+    invalid = fit.clone();
+    invalid.modules[0].charge_type_id = Some(266);
+    assert_eq!(
+        evaluator.evaluate(&invalid, &scenario).unwrap_err().code,
+        "unsupported_fit_shape"
+    );
+    invalid = fit.clone();
+    invalid.modules[0].slot_index = Some(0);
+    assert_eq!(
+        evaluator.evaluate(&invalid, &scenario).unwrap_err().code,
+        "unsupported_fit_shape"
+    );
+    invalid = fit.clone();
+    invalid.modules[0].state = Some(rufa::ModuleState::Overheated);
+    assert_eq!(
+        evaluator.evaluate(&invalid, &scenario).unwrap_err().code,
+        "unsupported_fit_shape"
+    );
+    invalid = fit.clone();
+    invalid.drones.push(
+        serde_json::from_value(
+            serde_json::json!({"type_id": 2183, "quantity": 1, "active_quantity": 1}),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        evaluator.evaluate(&invalid, &scenario).unwrap_err().code,
+        "unsupported_active_drone"
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+fn compare_local_family(fixtures: &Fixtures, family: &str) {
+    let cases = format!("{family}.jsonl");
+    let output = fixtures
+        .comparison(
+            &fixtures.expected(&format!("{family}/manifest.json")),
+            &fixtures.inputs(&cases),
+            &fixtures.expected(&format!("{family}/{cases}")),
+            &[],
+        )
+        .args(["--engine", "refine-local", "--all"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and development fixtures"]
+fn refine_common_module_combinations_match_pyfa_states_and_fitting_issues() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "common-module-families");
+    let case = row(
+        &fixtures.inputs("common-module-families.jsonl"),
+        "everef-36247529",
+    );
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let actual = evaluator.evaluate(&fit, &scenario).unwrap();
+    assert_eq!(actual.modules[0].state, rufa::ModuleState::Active);
+    assert!(
+        actual
+            .fitting_issues
+            .contains(&"module:0:fitting_restriction".to_owned())
+    );
+
+    fit.modules[0].charge_type_id = Some(16273);
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "incompatible_charge");
+    assert_eq!(error.field, "fit.modules[0].charge_type_id");
+
+    fit.modules[0].charge_type_id = None;
+    fit.ship_type_id = 621;
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_module_hull");
+    assert_eq!(error.field, "fit.modules[0].type_id");
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and development fixtures"]
+fn refine_rail_and_light_missile_combinations_match_pyfa() {
+    compare_local_family(&Fixtures::load(), "weapon-combinations");
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and development fixtures"]
+fn refine_hauling_matches_pyfa_cargo_capacity_cloak_cpu_and_legacy_limits() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "haul-family");
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let case = row(
+        &fixtures.inputs("haul-family.jsonl"),
+        "haul-prorator-cloak-transport3-online",
+    );
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    scenario.pilot.skill_levels.insert(11579, 4);
+    let unqualified_pilot = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(unqualified_pilot.code, "unsupported_scenario");
+    assert_eq!(unqualified_pilot.field, "scenario");
+
+    scenario.pilot.skill_levels.remove(&11579);
+    fit.ship_type_id = 602;
+    let unqualified_hull = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(unqualified_hull.code, "unsupported_module_hull");
+    assert_eq!(unqualified_hull.field, "fit.modules[0].type_id");
+
+    let occator = row(
+        &fixtures.inputs("haul-family.jsonl"),
+        "haul-occator-cloak-and-propulsion-online",
+    );
+    let mut fit: Fit = serde_json::from_value(occator["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(occator["scenario"].clone()).unwrap();
+    fit.modules[0].state = Some(rufa::ModuleState::Overheated);
+    let invalid_cloak_state = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(invalid_cloak_state.code, "invalid_module_state");
+    assert_eq!(invalid_cloak_state.field, "fit.modules[0].state");
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and development fixtures"]
+fn refine_industry_matches_pyfa_miner_cpu_stacking_and_hardpoints() {
+    compare_local_family(&Fixtures::load(), "industry-family");
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and development fixtures"]
+fn refine_scout_matches_pyfa_probe_limits_intrinsic_turret_damage_and_tackle() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "scout-family");
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let case = row(
+        &fixtures.inputs("scout-family.jsonl"),
+        "scout-probe-2078-active-30013",
+    );
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    fit.modules[0].charge_type_id = Some(210);
+    let bad_charge = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(bad_charge.code, "incompatible_charge");
+    assert_eq!(bad_charge.field, "fit.modules[0].charge_type_id");
+    fit.modules[0].charge_type_id = None;
+    fit.modules[0].state = Some(rufa::ModuleState::Overheated);
+    let bad_state = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(bad_state.code, "invalid_module_state");
+    assert_eq!(bad_state.field, "fit.modules[0].state");
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_cargo_matches_pyfa_volume_and_guards_stack_count_and_types() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "cargo-family");
+    let case = row(
+        &fixtures.inputs("cargo-family.jsonl"),
+        "cargo-distinct-and-duplicate",
+    );
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    fit.cargo = vec![fit.cargo[0].clone(); 128];
+    assert!(evaluator.evaluate(&fit, &scenario).is_ok());
+    fit.cargo.push(fit.cargo[0].clone());
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_cargo");
+    assert_eq!(error.field, "fit.cargo");
+
+    fit.cargo.truncate(1);
+    fit.cargo[0].type_id = u32::MAX;
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_cargo");
+    assert_eq!(error.field, "fit.cargo[0].type_id");
+
+    scenario.system_security = rufa::SystemSecurity::Nullsec;
+    let preview = rufa::RefineEvaluator::open(&fixtures.eve_db).unwrap();
+    assert_eq!(
+        preview.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_equipment"
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_drones_match_pyfa_bay_use_deployment_damage_and_skills() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "drone-family");
+    let case = row(&fixtures.inputs("drone-family.jsonl"), "drone-256-in-bay");
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    fit.drones[0].quantity = 257;
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_drone_quantity");
+    assert_eq!(error.field, "fit.drones");
+
+    fit.drones[0].quantity = 1;
+    fit.drones[0].active_quantity = 2;
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.field, "fit.drones[0].active_quantity");
+
+    fit.drones[0].active_quantity = 0;
+    fit.drones[0].type_id = 602;
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_drone");
+    assert_eq!(error.field, "fit.drones[0].type_id");
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_mixed_modules_cargo_and_drones_match_pyfa() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "mixed-family");
+    let case = row(&fixtures.inputs("mixed-family.jsonl"), "mixed-dda-depth-8");
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    fit.modules.push(fit.modules[0].clone());
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_drone_damage_stacking");
+    assert_eq!(error.field, "fit.modules");
 }

@@ -2,19 +2,23 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     ffi::OsString,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{BufRead, BufReader, Read},
     path::{Path, PathBuf},
 };
 
 #[cfg(feature = "refine-engine")]
+use rufa::EvaluationEngine;
+#[cfg(feature = "refine-engine")]
 use rufa::RefineEvaluator;
-use rufa::{Build, Catalog, EvaluationEngine, Evaluator, Fit, PYFA_BUILD, Scenario};
+use rufa::{Build, Catalog, Evaluation, EvaluationError, Evaluator, Fit, PYFA_BUILD, Scenario};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 const ABSOLUTE_TOLERANCE: f64 = 1e-8;
 const RELATIVE_TOLERANCE: f64 = 1e-9;
+const MAX_BATCH_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_BATCH_CASES: usize = 8_192;
 const ORACLE_SOURCE_SHA256: &str =
     "e9f1640036d1977985098c3b65ec29070b621c8450b1c4cf1d31bd64aed3f9b2";
 const CALCULATED_FIELDS: &[&str] = &[
@@ -33,6 +37,7 @@ struct Options {
     inputs: PathBuf,
     expected: PathBuf,
     cases: BTreeSet<String>,
+    all: bool,
     engine: Engine,
     #[cfg(feature = "refine-engine")]
     metrics: BTreeSet<String>,
@@ -43,14 +48,22 @@ enum Engine {
     #[default]
     Native,
     Refine,
+    RefineLocal,
 }
 
 #[derive(Deserialize)]
 struct Manifest {
     provenance: Value,
     fixture_schema: u32,
+    comparison: ComparisonPolicy,
     input_files: BTreeMap<String, Artifact>,
     files: BTreeMap<String, Artifact>,
+}
+
+#[derive(Deserialize)]
+struct ComparisonPolicy {
+    absolute_tolerance: f64,
+    relative_tolerance: f64,
 }
 
 #[derive(Deserialize)]
@@ -80,10 +93,18 @@ pub(crate) fn run(args: impl Iterator<Item = OsString>) -> Result<(), String> {
 fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, String> {
     let mut paths = BTreeMap::new();
     let mut cases = BTreeSet::new();
+    let mut all = false;
     let mut engine = None;
     let mut metrics = BTreeSet::new();
     while let Some(flag) = args.next() {
         let flag = flag.to_str().ok_or("flags must be UTF-8")?;
+        if flag == "--all" {
+            if all {
+                return Err("duplicate flag --all".into());
+            }
+            all = true;
+            continue;
+        }
         let value = args
             .next()
             .ok_or_else(|| format!("missing value for {flag}"))?;
@@ -101,7 +122,8 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, Strin
                 engine = Some(match value.to_str() {
                     Some("native") => Engine::Native,
                     Some("refine") => Engine::Refine,
-                    _ => return Err("expected native or refine for --engine".into()),
+                    Some("refine-local") => Engine::RefineLocal,
+                    _ => return Err("expected native, refine, or refine-local for --engine".into()),
                 });
             }
             "--metric" => {
@@ -124,12 +146,15 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, Strin
         }
     }
     let mut path = |flag: &str| paths.remove(flag).ok_or_else(|| format!("missing {flag}"));
-    if cases.is_empty() {
-        return Err("select at least one case with --case".into());
+    if all && !cases.is_empty() {
+        return Err("--all cannot be combined with --case".into());
+    }
+    if !all && cases.is_empty() {
+        return Err("select at least one case with --case or use --all".into());
     }
     let engine = engine.unwrap_or_default();
     if matches!(engine, Engine::Native) && !metrics.is_empty() {
-        return Err("--metric requires --engine refine".into());
+        return Err("--metric requires --engine refine or refine-local".into());
     }
     Ok(Options {
         eve_db: path("--eve-db")?,
@@ -137,6 +162,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, Strin
         inputs: path("--inputs")?,
         expected: path("--expected")?,
         cases,
+        all,
         engine,
         #[cfg(feature = "refine-engine")]
         metrics,
@@ -155,15 +181,21 @@ fn run_checked(options: &Options) -> Result<(), String> {
         Engine::Native => {
             let catalog = Catalog::open(&options.eve_db)
                 .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
-            run_cases(options, &Evaluator::new(&catalog), CALCULATED_FIELDS, None)
+            let evaluator = Evaluator::new(&catalog);
+            let evaluate = |fit: &Fit, scenario: &Scenario| {
+                evaluator
+                    .evaluate(fit, scenario)
+                    .map(|result| (result, None))
+            };
+            run_cases(options, &evaluate, CALCULATED_FIELDS, None)
         }
-        Engine::Refine => run_refine(options),
+        Engine::Refine | Engine::RefineLocal => run_refine(options),
     }
 }
 
 #[cfg(not(feature = "refine-engine"))]
 fn run_refine(_options: &Options) -> Result<(), String> {
-    Err("build Rufa with --features refine-engine to use --engine refine".into())
+    Err("build Rufa with --features refine-engine to use a Refine engine".into())
 }
 
 #[cfg(feature = "refine-engine")]
@@ -177,19 +209,44 @@ fn run_refine(options: &Options) -> Result<(), String> {
     } else {
         &fields
     };
-    let evaluator = RefineEvaluator::open(&options.eve_db)
-        .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
-    run_cases(
-        options,
-        &evaluator,
-        fields,
-        Some(RefineEvaluator::RESOURCE_FIELDS),
-    )
+    let local = matches!(options.engine, Engine::RefineLocal);
+    let evaluator = if local {
+        RefineEvaluator::open_local(&options.eve_db)
+    } else {
+        RefineEvaluator::open(&options.eve_db)
+    }
+    .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
+    let resource_fields = (!local).then_some(RefineEvaluator::RESOURCE_FIELDS);
+    let wants_tank = fields
+        .iter()
+        .any(|field| matches!(*field, "hp" | "resonance" | "ehp"));
+    let evaluate: Box<EvaluationFn<'_>> = if wants_tank {
+        Box::new(|fit, scenario| {
+            evaluator
+                .evaluate_with_tank(fit, scenario)
+                .map(|(result, tank)| {
+                    (
+                        result,
+                        Some(serde_json::to_value(tank).expect("tank values serialize")),
+                    )
+                })
+        })
+    } else {
+        Box::new(|fit, scenario| {
+            evaluator
+                .evaluate(fit, scenario)
+                .map(|result| (result, None))
+        })
+    };
+    run_cases(options, &*evaluate, fields, resource_fields)
 }
+
+type EvaluationFn<'a> =
+    dyn Fn(&Fit, &Scenario) -> Result<(Evaluation, Option<Value>), EvaluationError> + 'a;
 
 fn run_cases(
     options: &Options,
-    evaluator: &dyn EvaluationEngine,
+    evaluate: &EvaluationFn<'_>,
     fields: &[&str],
     resource_fields: Option<&[&str]>,
 ) -> Result<(), String> {
@@ -208,44 +265,100 @@ fn run_cases(
             options.manifest.display()
         )
     })?;
-    let mut inputs = selected_rows(&options.inputs, input_pin, &options.cases)?;
-    let expected = selected_rows(&options.expected, expected_pin, &options.cases)?;
+    let selection = (!options.all).then_some(&options.cases);
+    let inputs = selected_rows(&options.inputs, input_pin, selection)?;
+    let expected = selected_rows(&options.expected, expected_pin, selection)?;
+    let case_count = inputs.len();
+    if case_count == 0 {
+        return Err("fixture contains no input cases".into());
+    }
+    if let Some(id) = inputs.keys().find(|id| !expected.contains_key(*id)) {
+        return Err(format!("expected results are missing case {id}"));
+    }
+    if let Some(id) = expected.keys().find(|id| !inputs.contains_key(*id)) {
+        return Err(format!(
+            "expected results contain case {id} without an input"
+        ));
+    }
     let mut failures = Vec::new();
-    for id in &options.cases {
-        let case: Case = serde_json::from_value(inputs.remove(id).unwrap())
-            .map_err(|error| format!("case {id} input: {error}"))?;
-        let expected = expected[id]
+    let label = options.all.then(|| build_label(PYFA_BUILD));
+    let mut report = |failure: String| {
+        if let Some(label) = &label {
+            eprintln!("{label}: {failure}");
+        } else {
+            failures.push(failure);
+        }
+    };
+    let mut matched = 0;
+    let mut unreadable = 0;
+    let mut unsupported = 0;
+    let mut engine_failures = 0;
+    for (id, row) in inputs {
+        let case: Case = match serde_json::from_value(row) {
+            Ok(case) => case,
+            Err(error) => {
+                unreadable += 1;
+                report(format!("case {id} input: {error}"));
+                continue;
+            }
+        };
+        let expected = expected[&id]
             .get("expected")
             .ok_or_else(|| format!("case {id} is missing expected"))?;
-        let actual = match evaluator.evaluate(&case.fit, &case.scenario) {
-            Ok(result) => {
+        let evaluated = evaluate(&case.fit, &case.scenario);
+        let actual = match evaluated {
+            Ok((result, tank)) => {
                 let mut result = serde_json::to_value(result)
                     .map_err(|error| format!("case {id} result: {error}"))?;
                 result["status"] = json!("calculated");
+                if let Some(Value::Object(tank)) = tank {
+                    for (key, value) in tank {
+                        result[key] = value;
+                    }
+                }
                 result
             }
             Err(error)
                 if error.code.starts_with("unsupported_")
                     || error.code == "refine_engine_error" =>
             {
-                failures.push(format!("case {id} {error}"));
+                if error.code == "refine_engine_error" {
+                    engine_failures += 1;
+                } else {
+                    unsupported += 1;
+                }
+                report(format!("case {id} {error}"));
                 continue;
             }
             Err(error) => json!({"status": "fixture_input_rejected", "code": error.code}),
         };
-        failures.extend(
-            compare_case(expected, &actual, fields, resource_fields)
-                .into_iter()
-                .map(|difference| format!("case {id} {difference}")),
-        );
+        let implicit_slots = matches!(options.engine, Engine::RefineLocal)
+            && case
+                .fit
+                .modules
+                .iter()
+                .all(|module| module.slot_index.is_none());
+        let differences = compare_case(expected, &actual, fields, resource_fields, implicit_slots);
+        if differences.is_empty() {
+            matched += 1;
+        } else {
+            for difference in differences {
+                report(format!("case {id} {difference}"));
+            }
+        }
     }
-    if failures.is_empty() {
+    if matched == case_count {
         println!(
             "Matched {} case(s) against {}",
-            options.cases.len(),
+            matched,
             build_label(PYFA_BUILD)
         );
         Ok(())
+    } else if options.all {
+        let mismatched = case_count - matched - unreadable - unsupported - engine_failures;
+        Err(format!(
+            "Matched {matched} of {case_count} cases. {mismatched} differed, {unsupported} were unsupported, {unreadable} inputs could not be decoded, and {engine_failures} engine calls failed."
+        ))
     } else {
         Err(failures.join("\n"))
     }
@@ -260,6 +373,14 @@ fn read_manifest(path: &Path, build: Build) -> Result<Manifest, String> {
             "{}: fixture_schema {} is unsupported",
             path.display(),
             manifest.fixture_schema
+        ));
+    }
+    if manifest.comparison.absolute_tolerance != ABSOLUTE_TOLERANCE
+        || manifest.comparison.relative_tolerance != RELATIVE_TOLERANCE
+    {
+        return Err(format!(
+            "{}: unsupported comparison tolerances. Expected absolute {ABSOLUTE_TOLERANCE:e} and relative {RELATIVE_TOLERANCE:e}.",
+            path.display(),
         ));
     }
     let mut declared = serde_json::to_value(build).map_err(|error| error.to_string())?;
@@ -294,9 +415,21 @@ fn open(path: &Path) -> Result<BufReader<File>, String> {
 fn selected_rows(
     path: &Path,
     pin: &Artifact,
-    selection: &BTreeSet<String>,
+    selection: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, Value>, String> {
-    let mut reader = open(path)?;
+    let batch = selection.is_none();
+    if batch && pin.rows > MAX_BATCH_CASES {
+        return Err(format!(
+            "{}: --all supports up to {MAX_BATCH_CASES} cases per artifact",
+            path.display()
+        ));
+    }
+    let limit = if batch {
+        MAX_BATCH_ARTIFACT_BYTES + 1
+    } else {
+        u64::MAX
+    };
+    let mut reader = open(path)?.take(limit);
     let mut rows = BTreeMap::new();
     let mut digest = Sha256::new();
     let mut line = Vec::new();
@@ -310,7 +443,19 @@ fn selected_rows(
         {
             break;
         }
+        if batch && reader.limit() == 0 {
+            return Err(format!(
+                "{}: --all supports up to {MAX_BATCH_ARTIFACT_BYTES} bytes per artifact",
+                path.display()
+            ));
+        }
         count += 1;
+        if batch && count > MAX_BATCH_CASES {
+            return Err(format!(
+                "{}: --all supports up to {MAX_BATCH_CASES} cases per artifact",
+                path.display()
+            ));
+        }
         digest.update(&line);
         let location = || format!("{}:{count}", path.display());
         let row: Value =
@@ -319,7 +464,7 @@ fn selected_rows(
             .get("id")
             .and_then(Value::as_str)
             .ok_or_else(|| format!("{}: missing string id", location()))?;
-        if selection.contains(id) {
+        if selection.is_none_or(|ids| ids.contains(id)) {
             if rows.contains_key(id) {
                 return Err(format!("{}: duplicate case {id}", location()));
             }
@@ -341,7 +486,7 @@ fn selected_rows(
             pin.rows
         ));
     }
-    if let Some(missing) = selection.iter().find(|id| !rows.contains_key(*id)) {
+    if let Some(missing) = selection.and_then(|ids| ids.iter().find(|id| !rows.contains_key(*id))) {
         return Err(format!("{}: missing case {missing}", path.display()));
     }
     Ok(rows)
@@ -352,6 +497,7 @@ fn compare_case(
     actual: &Value,
     calculated_fields: &[&str],
     resource_fields: Option<&[&str]>,
+    implicit_slots: bool,
 ) -> Vec<String> {
     let mut differences = Vec::new();
     let status = actual.get("status");
@@ -392,9 +538,38 @@ fn compare_case(
                 actual.get(key),
                 &mut differences,
             );
+            if *key == "modules" && implicit_slots {
+                compare_implicit_slots(expected, actual, &mut differences);
+            }
         }
     }
     differences
+}
+
+fn compare_implicit_slots(expected: &Value, actual: &Value, differences: &mut Vec<String>) {
+    let (Some(expected), Some(actual)) =
+        (expected["modules"].as_array(), actual["modules"].as_array())
+    else {
+        return;
+    };
+    let mut next_position = BTreeMap::<&str, u64>::new();
+    for (row, (expected, actual)) in expected.iter().zip(actual).enumerate() {
+        // The normalized Pyfa oracle appends modules without empty positions.
+        // Its recorded order therefore determines the position within each rack.
+        let Some(rack) = expected["slot"].as_str() else {
+            differences.push(format!("expected.modules[{row}].slot is missing"));
+            continue;
+        };
+        let position = next_position.entry(rack).or_default();
+        let inferred = json!(*position);
+        compare(
+            &format!("expected.modules[{row}].slot_index"),
+            Some(expected.get("slot_index").unwrap_or(&inferred)),
+            actual.get("slot_index"),
+            differences,
+        );
+        *position += 1;
+    }
 }
 
 fn shown(value: Option<&Value>) -> String {
@@ -487,6 +662,9 @@ fn compare(
 
 fn approximate(path: &str) -> bool {
     [
+        "expected.hp.",
+        "expected.resonance.",
+        "expected.ehp.",
         "expected.paper_dps.",
         "expected.paper_volley_hp.",
         "expected.resources.cpu_tf[",
@@ -505,6 +683,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_cases_and_explicit_cases_are_mutually_exclusive() {
+        let error = parse_args(
+            ["--all", "--case", "example"]
+                .into_iter()
+                .map(OsString::from),
+        )
+        .err()
+        .unwrap();
+        assert_eq!(error, "--all cannot be combined with --case");
+    }
+
+    #[test]
+    fn all_cases_checks_the_row_budget_before_loading_input() {
+        let pin = Artifact {
+            rows: MAX_BATCH_CASES + 1,
+            sha256: String::new(),
+        };
+        let error = selected_rows(Path::new("unopened.jsonl"), &pin, None).unwrap_err();
+        assert!(error.contains("supports up to 8192 cases per artifact"));
+    }
+
+    #[test]
     fn compare_requires_volley_and_resolved_module_fields_in_the_actual_result() {
         let expected = json!({
             "status": "calculated",
@@ -521,13 +721,13 @@ mod tests {
         let mut actual = expected.clone();
         let module = actual["modules"][0].as_object_mut().unwrap();
         module.remove("cycle_ms");
-        assert!(compare_case(&expected, &actual, CALCULATED_FIELDS, None).is_empty());
+        assert!(compare_case(&expected, &actual, CALCULATED_FIELDS, None, false).is_empty());
 
         let module = actual["modules"][0].as_object_mut().unwrap();
         module.remove("state");
         module.remove("charge_type_id");
         actual.as_object_mut().unwrap().remove("paper_volley_hp");
-        let differences = compare_case(&expected, &actual, CALCULATED_FIELDS, None);
+        let differences = compare_case(&expected, &actual, CALCULATED_FIELDS, None, false);
         for field in [
             "modules[0].state",
             "modules[0].charge_type_id",
@@ -541,5 +741,24 @@ mod tests {
                 "{differences:?}"
             );
         }
+    }
+
+    #[test]
+    fn implicit_positions_follow_the_recorded_pyfa_order_within_each_rack() {
+        let expected = json!({"modules": [
+            {"slot":"high"},{"slot":"low"},{"slot":"high"}
+        ]});
+        let mut actual = json!({"modules": [
+            {"slot_index":0},{"slot_index":0},{"slot_index":1}
+        ]});
+        let mut differences = Vec::new();
+        compare_implicit_slots(&expected, &actual, &mut differences);
+        assert!(differences.is_empty());
+        actual["modules"][2]["slot_index"] = json!(0);
+        compare_implicit_slots(&expected, &actual, &mut differences);
+        assert_eq!(
+            differences,
+            ["expected.modules[2].slot_index: expected 1, found 0"]
+        );
     }
 }

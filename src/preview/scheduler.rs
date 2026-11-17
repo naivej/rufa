@@ -251,10 +251,7 @@ mod tests {
     };
 
     fn fit() -> Arc<Fit> {
-        Arc::new(Fit {
-            ship_type_id: 602,
-            modules: vec![],
-        })
+        Arc::new(Fit::from_modules(602, Vec::new()))
     }
     fn result() -> Arc<Evaluation> {
         Arc::new(Evaluation {

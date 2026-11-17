@@ -289,10 +289,7 @@ fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
     let modules = read_modules(db, id)?;
     Ok(PersistedFit {
         title,
-        fit: Fit {
-            ship_type_id: KESTREL,
-            modules,
-        },
+        fit: Fit::from_modules(KESTREL, modules),
         pilot: Pilot {
             default_skill_level: default,
             skill_levels: skills,

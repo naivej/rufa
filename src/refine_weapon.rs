@@ -1,0 +1,92 @@
+//! Narrow weapon data translated from pinned Pyfa v2.70.0.
+use super::{Mod, ModuleSupport, TypeId, modifier};
+use refine_core::{ModRack, ed};
+
+pub(super) const MODULES: &[ModuleSupport] = &[
+    ModuleSupport::new(10678, ModRack::High, true, &[222]),
+    ModuleSupport::new(572, ModRack::High, true, &[238]),
+    ModuleSupport::new(1875, ModRack::High, true, &[210]),
+];
+
+// These skills affect the qualified weapons even when they are not prerequisites.
+pub(super) const EFFECT_SKILLS: &[TypeId] = &[3300, 3310, 3315];
+
+pub(super) fn skill_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)> {
+    let scope = |skill| {
+        modifier(
+            "LocationRequiredSkillModifier",
+            "shipID",
+            292,
+            64,
+            8,
+            Some(skill),
+        )
+    };
+    let mut hybrid = modifier("LocationGroupModifier", "shipID", 292, 64, 8, None);
+    hybrid.args.push(ed::EEffectModArg {
+        name: "groupID".into(),
+        value: ed::EPrimitive::Int(74),
+    });
+    [
+        (173, 3301, 292, vec![scope(3301)]),
+        (160, 3304, 292, vec![scope(3304)]),
+        (157, 3307, 292, vec![scope(3307)]),
+        // Effect 7097 already scales Surgical Strike's attribute once.
+        (589, 3315, 0, vec![hybrid]),
+    ]
+    .into_iter()
+}
+
+/// Hull bonuses used by the narrow weapon points below.
+pub(super) fn hull_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)> {
+    let scale_hull_bonus = |attribute| modifier("ItemModifier", "shipID", 280, attribute, 0, None);
+    let launcher_group = |group| {
+        let mut m = modifier("LocationGroupModifier", "shipID", 487, 51, 8, None);
+        m.args.push(ed::EEffectModArg {
+            name: "groupID".into(),
+            value: ed::EPrimitive::Int(group),
+        });
+        m
+    };
+    [
+        // Ship attributes are multiplied once by their respective skill levels.
+        (3_010_898, 3330, 0, vec![scale_hull_bonus(463)]),
+        (3_015_131, 3334, 0, vec![scale_hull_bonus(487)]),
+        // Condor: missile charges requiring Missile Launcher Operation.
+        (
+            898,
+            583,
+            0,
+            vec![modifier(
+                "LocationRequiredSkillModifier",
+                "shipID",
+                463,
+                117,
+                8,
+                Some(3319),
+            )],
+        ),
+        // Caracal: heavy, rapid light and heavy assault launcher groups.
+        (
+            5131,
+            621,
+            0,
+            [510, 511, 771].into_iter().map(launcher_group).collect(),
+        ),
+    ]
+    .into_iter()
+}
+
+/// Exact hull and weapon combinations selected for parity replay.
+pub(super) fn supports(hull: TypeId, module: TypeId) -> bool {
+    matches!(
+        (hull, module),
+        (589, 10678) // Executioner, 125mm Railgun I
+            | (583, 499) // Condor, Light Missile Launcher I
+            | (602, 499) // Kestrel, Light Missile Launcher I
+            | (621, 1875) // Caracal, Rapid Light Missile Launcher I
+            | (615 | 617 | 16236 | 17703 | 72907 | 78333, 10678)
+            | (4302 | 95629 | 95741, 572)
+            | (73795, 499)
+    )
+}
