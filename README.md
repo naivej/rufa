@@ -1,14 +1,10 @@
+# Rufa
+
 *In Rust We Trust*
 
-**Ru**st **F**itting **A**ssistant is a rust equivalent of [pyfa](https://github.com/pyfa-org/pyfa) designed for AI agent.
+**Ru**st **F**itting **A**ssistant is the frontend for agents working alongside people in desktop Pyfa. Refine is the calculation backend. Pyfa defines the expected fitting results and desktop behavior. [Pyfa](https://github.com/pyfa-org/Pyfa) · [Maintained Refine fork](https://github.com/naivej/refine/tree/pyfa-parity)
 
 Disclaimer: This project is **not** sponsored by the Minmatar Republic.
-
-Related projects
-
-- [DarkFenX/refine: EVE online fitting engine implemented in Rust](https://github.com/DarkFenX/refine)
-- [apettey/eve-fit-mcp: MCP server wrapping Pyfa's fitting engine for iterative EVE Online fit optimisation](https://github.com/apettey/eve-fit-mcp)
-- [theonlysinjin/pyfa-mcp: An MCP that uses the same under-the-hood library as Pyfa](https://github.com/theonlysinjin/pyfa-mcp)
 
 ## Development
 
@@ -23,7 +19,7 @@ cargo run -- --help
 
 ### Refine parity checks
 
-The `refine-engine` feature builds the pinned fork and its parity tests. The differential command uses the native comparison evaluator during milestone 1 qualification. [Maintained Refine fork](https://github.com/naivej/refine)
+The `refine-engine` feature builds the pinned fork and its parity tests. The differential command uses the native comparison evaluator while calculation parity is being qualified. The MCP server and profile workflows follow backend qualification.
 
 From the development repository, run the parity replay with the pinned Pyfa source and Python environment.
 
@@ -33,7 +29,7 @@ From the development repository, run the parity replay with the pinned Pyfa sour
 
 ### Native calculation checks
 
-The first evaluator covers the Kestrel hull, seven supported module types and standard and faction light missiles. It returns fitting resources, resolved module states, fitting issues, missing skills, paper DPS, and volley. The evaluator checks the Pyfa v2.70.0 database digest and metadata when it loads the catalog.
+The comparison evaluator covers the Kestrel hull, seven supported module types and standard and faction light missiles. It returns fitting resources, resolved module states, fitting issues, missing skills, paper DPS and volley. The catalog loader verifies the Pyfa v2.70.0 database digest and metadata.
 
 From the development repository, set the path to the pinned Windows release database and run the integration tests in PowerShell.
 
