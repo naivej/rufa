@@ -1,6 +1,6 @@
 //! Pinned Pyfa data translation shared with the parity fixtures.
-use crate::TypeId;
 use crate::catalog::CatalogError;
+use crate::{ModuleState, Slot, TypeId};
 use refine_core::{
     AttrId, EveAttrId, ItemTypeId, ModRack, Src,
     ed::{self, err::EveDataHandlerError},
@@ -576,6 +576,18 @@ pub(crate) const MODULES: &[ModuleSupport] = &[
 ];
 
 impl ModuleSupport {
+    pub(crate) fn slot(&self) -> Slot {
+        slot_for_rack(self.rack)
+    }
+
+    pub(crate) fn default_state(&self) -> ModuleState {
+        if self.has_active_state {
+            ModuleState::Active
+        } else {
+            ModuleState::Online
+        }
+    }
+
     const fn new(
         id: TypeId,
         rack: ModRack,
@@ -588,6 +600,14 @@ impl ModuleSupport {
             has_active_state,
             charges,
         }
+    }
+}
+
+pub(crate) fn slot_for_rack(rack: ModRack) -> Slot {
+    match rack {
+        ModRack::High => Slot::High,
+        ModRack::Mid => Slot::Med,
+        ModRack::Low => Slot::Low,
     }
 }
 

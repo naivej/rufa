@@ -3,6 +3,8 @@
 mod catalog;
 mod evaluation;
 mod fit;
+#[cfg(feature = "mcp-preview")]
+pub mod preview;
 #[cfg(feature = "refine-engine")]
 #[doc(hidden)]
 pub mod refine_data;

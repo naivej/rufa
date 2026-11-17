@@ -4,7 +4,7 @@ use std::{
 };
 
 use refine_core::{
-    AddMode, Fit as RefineFit, ItemCommon, ItemTypeId, ModRack, ModuleState as RefineState,
+    AddMode, Fit as RefineFit, ItemCommon, ItemTypeId, ModuleState as RefineState,
     OptionExt::Enabled,
     RackPos, SecZone, SkillLevel, SolOwned, Src,
     stats::{StatCritOptions, StatDmgEntry, StatResource, StatSlot},
@@ -47,7 +47,11 @@ impl RefineEvaluator {
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
-        let (source, skills) = refine_data::prepare(&db)?;
+        Self::from_verified(&db)
+    }
+
+    pub(crate) fn from_verified(db: &rusqlite::Connection) -> Result<Self, CatalogError> {
+        let (source, skills) = refine_data::prepare(db)?;
         Ok(Self { source, skills })
     }
 
@@ -359,7 +363,7 @@ fn add_module(
             )
         })?;
     let rack = support.rack;
-    let slot = rack_slot(rack);
+    let slot = support.slot();
     if let Some(charge) = module.charge_type_id
         && !support.charges.contains(&charge)
     {
@@ -372,25 +376,24 @@ fn add_module(
             ),
         ));
     }
-    let state = match module.state {
-        Some(ModuleState::Offline) => RefineState::Offline,
-        Some(ModuleState::Online) => RefineState::Online,
-        None if !support.has_active_state => RefineState::Online,
-        Some(ModuleState::Active) if !support.has_active_state => {
+    let state = match module.state.unwrap_or_else(|| support.default_state()) {
+        ModuleState::Offline => RefineState::Offline,
+        ModuleState::Online => RefineState::Online,
+        ModuleState::Active if !support.has_active_state => {
             return Err(EvaluationError::new(
                 "invalid_module_state",
                 field("state"),
                 "this module has no active state",
             ));
         }
-        Some(ModuleState::Overheated) => {
+        ModuleState::Overheated => {
             return Err(EvaluationError::new(
                 "unsupported_module_state",
                 field("state"),
                 "the qualified comparison uses unheated modules",
             ));
         }
-        None | Some(ModuleState::Active) => RefineState::Active,
+        ModuleState::Active => RefineState::Active,
     };
     let mode = match module.slot_index {
         Some(pos) => {
@@ -431,18 +434,10 @@ fn add_module(
     Ok(ResolvedModule {
         type_id: from_item_id(resolved.get_type_id())?,
         charge_type_id,
-        slot: rack_slot(resolved.get_rack()),
+        slot: refine_data::slot_for_rack(resolved.get_rack()),
         slot_index: Some(slot_index),
         state,
     })
-}
-
-fn rack_slot(rack: ModRack) -> Slot {
-    match rack {
-        ModRack::High => Slot::High,
-        ModRack::Mid => Slot::Med,
-        ModRack::Low => Slot::Low,
-    }
 }
 
 fn from_item_id(id: ItemTypeId) -> Result<TypeId, EvaluationError> {

@@ -52,6 +52,7 @@ pub(crate) fn catalog_items(
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Resource {
     CpuTf,
@@ -113,6 +114,7 @@ impl Slot {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct ResolvedModule {
     pub type_id: TypeId,
     pub charge_type_id: Option<TypeId>,
@@ -123,6 +125,7 @@ pub struct ResolvedModule {
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct Damage {
     pub em: f64,
     pub thermal: f64,
@@ -143,6 +146,7 @@ impl Damage {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct Evaluation {
     pub resources: BTreeMap<Resource, [f64; 2]>,
     pub modules: Vec<ResolvedModule>,

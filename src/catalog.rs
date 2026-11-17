@@ -13,6 +13,7 @@ use thiserror::Error;
 use crate::TypeId;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct Build {
     pub pyfa_release: &'static str,
     pub pyfa_commit: &'static str,

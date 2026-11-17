@@ -1,13 +1,25 @@
 use std::{env, process::ExitCode};
 
 mod differential;
+#[cfg(feature = "mcp-preview")]
+mod mcp;
 
-const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH --case ID [--case ID ...] [--engine native|refine] [--metric FIELD ...]";
+const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH --case ID [--case ID ...] [--engine native|refine] [--metric FIELD ...]\n       rufa mcp --eve-db PATH (requires mcp-preview)";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
 
     let command = args.next();
+    #[cfg(feature = "mcp-preview")]
+    if command.as_deref().is_some_and(|command| command == "mcp") {
+        return match mcp::run(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("{error}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     if command
         .as_deref()
         .is_some_and(|command| command == "differential")
