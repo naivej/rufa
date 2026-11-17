@@ -61,6 +61,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         "capture_fit",
         "derive_fit",
         "evaluate_fits",
+        "evaluate_local_fits",
         "release_workspace",
     ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
@@ -78,6 +79,14 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     let result = &environment["result"];
     assert_eq!(result["isError"], false);
     assert!(result["structuredContent"].is_object());
+    let local = &result["structuredContent"]["local_fitting"];
+    assert_eq!(local["tool"], "evaluate_local_fits");
+    assert_eq!(local["settings"]["security"], "hisec");
+    assert_eq!(local["settings"]["implant_source"], "fit");
+    assert_eq!(local["metrics"].as_array().unwrap().len(), 6);
+    assert_eq!(local["resource_fields"].as_array().unwrap().len(), 19);
+    assert_eq!(local["candidates_per_call"], 8);
+    assert_eq!(local["modules_per_fit"], 64);
     assert_eq!(
         serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
         result["structuredContent"]
@@ -135,6 +144,100 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     assert_eq!(
         attach_error["result"]["structuredContent"]["code"], "profile_unavailable",
         "{attach_error}"
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+// Guards typed loss-derived comparisons, independent edits and per-candidate failures.
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and fixture snapshot"]
+fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
+    let db = env::var_os("RUFA_EVE_DB")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("C:/Users/Shifu/Downloads/pyfa-v2.70.0-win/app/eve.db"));
+    let fixtures = env::var_os("RUFA_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"));
+    let rows = std::fs::read_to_string(fixtures.join("inputs/haul-family.jsonl")).unwrap();
+    let loss: Value = rows
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["id"] == "zkill-139953985")
+        .unwrap();
+    let rows = std::fs::read_to_string(
+        fixtures.join("expected/pyfa-v2.70.0/haul-family/haul-family.jsonl"),
+    )
+    .unwrap();
+    let expected: Value = rows
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["id"] == "zkill-139953985")
+        .unwrap();
+    let mut edited = loss["fit"].clone();
+    edited["modules"][2]["state"] = json!("offline");
+    let mut unsupported = loss["fit"].clone();
+    unsupported["ship_type_id"] = json!(1);
+    let pilot = loss["scenario"]["pilot"].clone();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_rufa"))
+        .args(["mcp", "--eve-db"])
+        .arg(db)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |message: Value| -> Value {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    };
+    call(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"local-fixture-test","version":"1"}}}),
+    );
+    // Notifications have no response.
+    drop(call);
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"evaluate_local_fits","arguments":{"candidates":[{"fit":loss["fit"],"pilot":pilot},{"fit":edited,"pilot":pilot},{"fit":unsupported,"pilot":pilot}]}}})).unwrap();
+    input.flush().unwrap();
+    let mut line = String::new();
+    output.read_line(&mut line).unwrap();
+    let response: Value = serde_json::from_str(&line).unwrap();
+    let data = &response["result"]["structuredContent"];
+    assert_eq!(data["settings"]["security"], "hisec");
+    assert_eq!(data["settings"]["implant_source"], "fit");
+    assert_eq!(data["variants"][0]["outcome"], "complete", "{response}");
+    assert_eq!(data["variants"][1]["outcome"], "complete", "{response}");
+    assert_eq!(data["variants"][2]["outcome"], "failed", "{response}");
+    assert!(data["variants"][2]["issue"]["code"].is_string());
+    for (key, values) in data["variants"][0]["metrics"]["resources"]
+        .as_object()
+        .unwrap()
+    {
+        for (a, b) in values
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(expected["expected"]["resources"][key].as_array().unwrap())
+        {
+            let (a, b) = (a.as_f64().unwrap(), b.as_f64().unwrap());
+            assert!(
+                (a - b).abs() <= 1e-8_f64.max(b.abs() * 1e-9),
+                "{key}: {a} != {b}"
+            );
+        }
+    }
+    assert_ne!(
+        data["variants"][0]["metrics"]["resources"]["powergrid_mw"],
+        data["variants"][1]["metrics"]["resources"]["powergrid_mw"]
     );
     drop(input);
     assert!(child.wait().unwrap().success());
@@ -198,7 +301,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             assert_eq!(list["id"], 2);
             assert_eq!(
                 list["result"]["tools"].as_array().unwrap().len(),
-                6,
+                7,
                 "{list}"
             );
         }

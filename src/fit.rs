@@ -6,6 +6,7 @@ pub type TypeId = u32;
 
 /// A hull with its ordered fitting and carried equipment.
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Fit {
     pub ship_type_id: TypeId,
@@ -45,7 +46,10 @@ impl Fit {
         allow_local_equipment: bool,
     ) -> Option<&'static str> {
         [
-            ("mode_type_id", self.mode_type_id.is_some()),
+            (
+                "mode_type_id",
+                !allow_local_equipment && self.mode_type_id.is_some(),
+            ),
             ("drones", !allow_local_equipment && !self.drones.is_empty()),
             ("fighters", !self.fighters.is_empty()),
             ("implants", !self.implants.is_empty()),
@@ -55,9 +59,36 @@ impl Fit {
         .into_iter()
         .find_map(|(name, present)| present.then_some(name))
     }
+
+    #[cfg(feature = "refine-engine")]
+    pub(crate) fn unsupported_catalog_equipment(
+        &self,
+        allow_local_equipment: bool,
+    ) -> Option<&'static str> {
+        [
+            (
+                "mode_type_id",
+                !allow_local_equipment && self.mode_type_id.is_some(),
+            ),
+            ("drones", !allow_local_equipment && !self.drones.is_empty()),
+            (
+                "fighters",
+                !allow_local_equipment && !self.fighters.is_empty(),
+            ),
+            (
+                "implants",
+                !allow_local_equipment && !self.implants.is_empty(),
+            ),
+            ("boosters", !self.boosters.is_empty()),
+            ("cargo", !allow_local_equipment && !self.cargo.is_empty()),
+        ]
+        .into_iter()
+        .find_map(|(name, present)| present.then_some(name))
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CargoStack {
     pub type_id: TypeId,
@@ -65,6 +96,7 @@ pub struct CargoStack {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DroneStack {
     pub type_id: TypeId,
@@ -74,6 +106,7 @@ pub struct DroneStack {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FighterStack {
     pub type_id: TypeId,
@@ -82,6 +115,7 @@ pub struct FighterStack {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FitImplant {
     pub type_id: TypeId,
@@ -90,6 +124,7 @@ pub struct FitImplant {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FitBooster {
     pub type_id: TypeId,
@@ -99,6 +134,7 @@ pub struct FitBooster {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Module {
     pub type_id: TypeId,
@@ -119,6 +155,7 @@ pub struct Module {
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Mutation {
     pub base_type_id: TypeId,
@@ -145,6 +182,7 @@ pub enum Slot {
     Med,
     Low,
     Rig,
+    Subsystem,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -196,6 +234,7 @@ pub enum SystemSecurity {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Spool {
     pub kind: SpoolKind,
@@ -205,6 +244,7 @@ pub struct Spool {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SpoolKind {
     SpoolScale,

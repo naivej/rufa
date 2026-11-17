@@ -4,8 +4,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    Build, Evaluation, EvaluationError, ImplantSource, ModuleState, Pilot, Scenario, Slot, Spool,
-    SpoolKind, SystemSecurity, TypeId,
+    Build, Evaluation, EvaluationError, Fit, ImplantSource, ModuleState, Pilot, Scenario, Slot,
+    Spool, SpoolKind, SystemSecurity, TypeId,
 };
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -34,7 +34,12 @@ impl Issue {
 
 impl From<EvaluationError> for Issue {
     fn from(error: EvaluationError) -> Self {
-        Self::new(error.code, error.field, error.detail, false)
+        Self::new(
+            error.code,
+            error.field,
+            error.detail,
+            error.code == "local_engine_unavailable",
+        )
     }
 }
 
@@ -107,6 +112,41 @@ pub struct EvaluateFits {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct EvaluateLocalFits {
+    pub candidates: Vec<LocalCandidate>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LocalCandidate {
+    pub fit: Fit,
+    pub pilot: Pilot,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LocalEvaluationResult {
+    pub implementation: Implementation,
+    pub settings: Settings,
+    pub variants: Vec<LocalVariant>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum LocalVariant {
+    Complete {
+        index: usize,
+        pilot: Pilot,
+        metrics: Evaluation,
+    },
+    Failed {
+        index: usize,
+        pilot: Pilot,
+        issue: Issue,
+    },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct ReleaseWorkspace {
     pub workspace: u64,
 }
@@ -150,6 +190,19 @@ pub struct Environment {
     pub pilots: [PilotPreset; 3],
     pub settings: Settings,
     pub limits: Limits,
+    pub local_fitting: LocalFittingEnvironment,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct LocalFittingEnvironment {
+    pub tool: &'static str,
+    pub coverage: &'static str,
+    pub validation_status: &'static str,
+    pub metrics: &'static [&'static str],
+    pub resource_fields: &'static [&'static str],
+    pub settings: Settings,
+    pub candidates_per_call: usize,
+    pub modules_per_fit: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -162,6 +215,12 @@ pub struct Implementation {
     pub coverage: &'static str,
     pub validation_status: &'static str,
 }
+
+pub(super) const LOCAL_SETTINGS: Settings = Settings {
+    security: "hisec",
+    implant_source: "fit",
+    ..SETTINGS
+};
 
 pub(super) const SETTINGS: Settings = Settings {
     security: "nullsec",
@@ -188,13 +247,21 @@ impl Settings {
             pilot,
             factor_reload: self.factor_reload,
             damage_pattern: self.incoming_damage_weights,
-            implant_source: ImplantSource::Character,
+            implant_source: if self.implant_source == "fit" {
+                ImplantSource::Fit
+            } else {
+                ImplantSource::Character
+            },
             spool: Spool {
                 kind: SpoolKind::SpoolScale,
                 amount: self.spool_scale,
                 force: false,
             },
-            system_security: SystemSecurity::Nullsec,
+            system_security: if self.security == "hisec" {
+                SystemSecurity::Hisec
+            } else {
+                SystemSecurity::Nullsec
+            },
             projected_modules: Vec::new(),
             capacitor_trace: None,
         }

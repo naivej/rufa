@@ -4,7 +4,7 @@ mod differential;
 #[cfg(feature = "mcp-preview")]
 mod mcp;
 
-const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local] [--metric FIELD ...]\n       rufa mcp --eve-db PATH (requires mcp-preview)";
+const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local|refine-catalog] [--metric FIELD ...]\n       rufa mcp --eve-db PATH (requires mcp-preview)";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);

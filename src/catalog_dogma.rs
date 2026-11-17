@@ -1,0 +1,249 @@
+//! Pinned Pyfa catalog metadata for differential replay.
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use refine_core::ed;
+use serde::Deserialize;
+
+use super::{attr_id, db_item_id, effect_id, modifier};
+
+#[derive(Debug, Deserialize)]
+pub(super) struct CatalogDogma {
+    effects: BTreeMap<i32, RawEffect>,
+    #[serde(rename = "default_effects")]
+    defaults: HashMap<i32, i32>,
+    pub(super) modules: HashMap<u32, CatalogModule>,
+    stackable: HashMap<i32, bool>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+pub(crate) struct CatalogModule {
+    pub(crate) rack: u16,
+    pub(crate) active: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawEffect {
+    #[serde(rename = "effectCategory")]
+    category: i32,
+    #[serde(rename = "isAssistance")]
+    assists: u8,
+    #[serde(rename = "isOffensive")]
+    offensive: u8,
+    #[serde(rename = "dischargeAttributeID")]
+    discharge: Option<i32>,
+    #[serde(rename = "durationAttributeID")]
+    duration: Option<i32>,
+    #[serde(rename = "rangeAttributeID")]
+    range: Option<i32>,
+    #[serde(rename = "falloffAttributeID")]
+    falloff: Option<i32>,
+    #[serde(rename = "trackingSpeedAttributeID")]
+    tracking: Option<i32>,
+    #[serde(rename = "resistanceAttributeID")]
+    resist: Option<i32>,
+    #[serde(rename = "fittingUsageChanceAttributeID")]
+    chance: Option<i32>,
+    #[serde(rename = "modifierInfo", default)]
+    modifiers: Vec<RawModifier>,
+}
+
+#[derive(Debug, Deserialize)]
+struct RawModifier {
+    func: String,
+    #[serde(flatten)]
+    args: BTreeMap<String, serde_json::Value>,
+}
+
+impl CatalogDogma {
+    pub(super) fn open() -> Self {
+        serde_json::from_str(include_str!("catalog_dogma.json"))
+            .expect("valid pinned catalog metadata")
+    }
+
+    pub(super) fn stackable(&self, id: i32) -> Option<bool> {
+        self.stackable.get(&id).copied()
+    }
+
+    pub(super) fn augment(&self, data: &mut ed::EData, item_effects: &[(i32, i32)]) {
+        let mut present: HashSet<i32> = data
+            .effects
+            .data
+            .iter()
+            .map(|row| row.id.into_i32())
+            .collect();
+        let mut ingested = HashSet::new();
+        for (&id, raw) in &self.effects {
+            if matches!(
+                id,
+                529 | 726 | 727 | 728 | 918 | 1668 | 1669 | 1670 | 1671 | 8279
+            ) {
+                continue;
+            }
+            if !present.insert(id) {
+                continue;
+            }
+            ingested.insert(id);
+            data.effects.data.push(ed::EEffect {
+                id: effect_id(id),
+                category_id: ed::EEffectCatId::from_i32(raw.category),
+                is_assistance: raw.assists != 0,
+                is_offensive: raw.offensive != 0,
+                discharge_attr_id: raw.discharge.map(attr_id),
+                duration_attr_id: raw.duration.map(attr_id),
+                range_attr_id: raw.range.map(attr_id),
+                falloff_attr_id: raw.falloff.map(attr_id),
+                tracking_attr_id: raw.tracking.map(attr_id),
+                usage_chance_attr_id: raw.chance.map(attr_id),
+                resist_attr_id: raw.resist.map(attr_id),
+                mods: raw.modifiers.iter().map(RawModifier::to_effect).collect(),
+            });
+        }
+
+        let mut assigned: HashSet<_> = data
+            .item_effects
+            .data
+            .iter()
+            .map(|row| (row.item_id.into_i32(), row.effect_id.into_i32()))
+            .collect();
+        let with_default: HashSet<_> = data
+            .item_effects
+            .data
+            .iter()
+            .filter(|row| row.is_default)
+            .map(|row| row.item_id.into_i32())
+            .collect();
+        for &(item, effect) in item_effects {
+            if item == 3318 && matches!(effect, 211 | 581) {
+                // The curated 677 override includes both scopes and skill scaling.
+                continue;
+            }
+            if item == 3315 && effect == 588 {
+                // The curated 7097 override also covers the projectile group.
+                continue;
+            }
+            let missile_damage = match effect {
+                660 => Some((114, 0)),
+                661 => Some((116, 1)),
+                662 => Some((118, 2)),
+                668 => Some((117, 3)),
+                _ => None,
+            };
+            if let Some((attribute, index)) = missile_damage {
+                if !matches!(item, 3320 | 3321) {
+                    add_scoped_effect(
+                        data,
+                        item,
+                        6_000_000 + item * 4 + index,
+                        0,
+                        vec![modifier(
+                            "LocationRequiredSkillModifier",
+                            "shipID",
+                            292,
+                            attribute,
+                            8,
+                            Some(item),
+                        )],
+                    );
+                }
+                continue;
+            }
+            let unscaled = match (effect, item) {
+                (490, id) if id != 3413 => Some((313, 11)),
+                (397, id) if id != 3426 => Some((424, 48)),
+                _ => None,
+            };
+            if let Some((source, target)) = unscaled {
+                add_scoped_effect(
+                    data,
+                    item,
+                    7_000_000 + effect * 100_000 + item,
+                    0,
+                    vec![modifier("ItemModifier", "shipID", source, target, 8, None)],
+                );
+                continue;
+            }
+            let turret_attack =
+                effect == 10 && u32::try_from(item).is_ok_and(|id| self.modules.contains_key(&id));
+            let common_module_effect = matches!(effect, 56 | 763 | 889)
+                && u32::try_from(item).is_ok_and(|id| self.modules.contains_key(&id));
+            let shared_hull_effect = matches!(
+                effect,
+                2187 | 2188 | 5131 | 5234 | 5237 | 5240 | 5243 | 5266 | 5647 | 7085
+            );
+            if (!turret_attack
+                && !common_module_effect
+                && !shared_hull_effect
+                && !ingested.contains(&effect))
+                || !assigned.insert((item, effect))
+            {
+                continue;
+            }
+            data.item_effects.data.push(ed::EItemEffect {
+                item_id: db_item_id(item),
+                effect_id: effect_id(effect),
+                is_default: !with_default.contains(&item)
+                    && self.defaults.get(&item) == Some(&effect),
+            });
+        }
+    }
+}
+
+fn add_scoped_effect(
+    data: &mut ed::EData,
+    item: i32,
+    effect: i32,
+    category: i32,
+    mods: Vec<ed::EEffectMod>,
+) {
+    data.effects.data.push(ed::EEffect {
+        id: effect_id(effect),
+        category_id: ed::EEffectCatId::from_i32(category),
+        is_assistance: false,
+        is_offensive: false,
+        discharge_attr_id: None,
+        duration_attr_id: None,
+        range_attr_id: None,
+        falloff_attr_id: None,
+        tracking_attr_id: None,
+        usage_chance_attr_id: None,
+        resist_attr_id: None,
+        mods,
+    });
+    data.item_effects.data.push(ed::EItemEffect {
+        item_id: db_item_id(item),
+        effect_id: effect_id(effect),
+        is_default: false,
+    });
+}
+
+impl RawModifier {
+    fn to_effect(&self) -> ed::EEffectMod {
+        let args = self
+            .args
+            .iter()
+            .map(|(name, value)| {
+                let value = match value {
+                    serde_json::Value::Null => ed::EPrimitive::Null,
+                    serde_json::Value::Bool(value) => ed::EPrimitive::Bool(*value),
+                    serde_json::Value::Number(value) => value
+                        .as_i64()
+                        .and_then(|num| i32::try_from(num).ok())
+                        .map_or_else(
+                            || ed::EPrimitive::Float(value.as_f64().unwrap()),
+                            ed::EPrimitive::Int,
+                        ),
+                    serde_json::Value::String(value) => ed::EPrimitive::String(value.clone()),
+                    _ => panic!("Unexpected modifier field {name}"),
+                };
+                ed::EEffectModArg {
+                    name: name.clone(),
+                    value,
+                }
+            })
+            .collect();
+        ed::EEffectMod {
+            func: self.func.clone(),
+            args,
+        }
+    }
+}

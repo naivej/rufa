@@ -10,7 +10,8 @@ use rmcp::{
 };
 use rufa::preview::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
-    EvaluateFits, EvaluationResult, Issue, Preview, ReleaseResult, ReleaseWorkspace,
+    EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue, LocalEvaluationResult, Preview,
+    ReleaseResult, ReleaseWorkspace,
 };
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
@@ -85,6 +86,21 @@ impl Server {
             .map_err(Json)
     }
 
+    #[tool(
+        description = "Evaluate up to eight typed local fit and pilot candidates. For example use {\"candidates\":[{\"fit\":{\"ship_type_id\":602},\"pilot\":{\"default_skill_level\":5,\"skill_levels\":{}}}]}. Change a fit or pilot to compare alternatives. Uses hisec, fit implants, reload off, spool scale 1 and equal damage weights. Each ordered variant reports the pilot and is complete with metrics or failed with a typed issue. The guarded evaluator covers selected bare hulls and local module, cargo, mode and light-drone families; hull, equipment and state combinations outside its qualified scope return an issue. It supports at most 64 modules per fit."
+    )]
+    async fn evaluate_local_fits(
+        &self,
+        Parameters(request): Parameters<EvaluateLocalFits>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<LocalEvaluationResult>, Json<Issue>> {
+        self.preview
+            .evaluate_local(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
     #[tool(description = "Release the workspace and revision handles when you finish.")]
     fn release_workspace(
         &self,
@@ -98,7 +114,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Use this preview to compare single-ship fits. Call describe_environment for supported coverage. Import EFT fits with derive_fit or attach a profile and capture a committed fit with attach_profile and capture_fit. Use the returned workspace and revisions in evaluate_fits. Release the workspace when you finish.")
+            .with_instructions("Use this preview to compare single-ship fits. Call describe_environment for supported coverage. Import EFT fits with derive_fit or attach a profile and capture a committed fit with attach_profile and capture_fit. Use the returned workspace and revisions in evaluate_fits. Use evaluate_local_fits for typed local fits and pilots. Release the workspace when you finish.")
     }
 }
 

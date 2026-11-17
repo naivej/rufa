@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use refine_core::{Fit as RefineFit, MinionState};
 
@@ -11,6 +11,13 @@ pub(crate) const DRONE_INTERFACING: TypeId = 3442;
 const ACTIVE_HULLS: &[TypeId] = &[602, 621, 626, 627, 645, 24698];
 const DRONE_LIMIT: u64 = 256;
 
+// Hull effects that can change light combat drone damage and are not all
+// translated for the broad All 5 comparison.
+pub(crate) const UNQUALIFIED_DAMAGE_EFFECTS: &[i32] = &[
+    2187, 2188, 2189, 4619, 5014, 5295, 5311, 5326, 5343, 5417, 5816, 6051, 8101, 8225, 8261, 8470,
+    11426, 12203, 12249, 12554,
+];
+
 pub(crate) fn supports_active_drones(hull: TypeId) -> bool {
     ACTIVE_HULLS.contains(&hull)
 }
@@ -19,10 +26,21 @@ pub(crate) fn collect_skills(
     fit: &Fit,
     pilot: &Pilot,
     requirements: &HashMap<TypeId, Vec<TypeId>>,
+    ordinary_hulls: &HashSet<TypeId>,
+    catalog_profile: bool,
     skills: &mut BTreeSet<TypeId>,
 ) -> Result<bool, EvaluationError> {
     let mut quantity = 0;
     let mut active = false;
+    let mut equipment = BTreeSet::new();
+    let ordinary_fit = !fit.drones.is_empty()
+        && ordinary_hulls.contains(&fit.ship_type_id)
+        && fit.cargo.is_empty()
+        && fit.modules.iter().all(|module| {
+            matches!(module.type_id, 377 | 439 | 1195 | 2046) && equipment.insert(module.type_id)
+        })
+        && pilot.default_skill_level == 5
+        && pilot.skill_levels.is_empty();
     for (index, stack) in fit.drones.iter().enumerate() {
         let field = |name| format!("fit.drones[{index}].{name}");
         if stack.quantity == 0 {
@@ -40,11 +58,12 @@ pub(crate) fn collect_skills(
             ));
         }
         quantity += u64::from(stack.quantity);
-        if quantity > DRONE_LIMIT {
+        let limit = if catalog_profile { 4096 } else { DRONE_LIMIT };
+        if quantity > limit {
             return Err(EvaluationError::new(
                 "unsupported_drone_quantity",
                 "fit.drones",
-                format!("The local comparison supports up to {DRONE_LIMIT} drones"),
+                format!("The local comparison supports up to {limit} drones"),
             ));
         }
         let required = requirements.get(&stack.type_id).ok_or_else(|| {
@@ -55,7 +74,9 @@ pub(crate) fn collect_skills(
             )
         })?;
         if stack.active_quantity > 0 {
-            if !supports_active_drones(fit.ship_type_id) || !ACTIVE_TYPES.contains(&stack.type_id) {
+            if !(catalog_profile || supports_active_drones(fit.ship_type_id) || ordinary_fit)
+                || !ACTIVE_TYPES.contains(&stack.type_id)
+            {
                 return Err(EvaluationError::new(
                     "unsupported_active_drone",
                     field("active_quantity"),

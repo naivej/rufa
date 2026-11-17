@@ -109,6 +109,7 @@ impl Slot {
             Self::Med => Resource::MedSlots,
             Self::Low => Resource::LowSlots,
             Self::Rig => Resource::RigSlots,
+            Self::Subsystem => Resource::SubsystemSlots,
         }
     }
 }

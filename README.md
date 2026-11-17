@@ -4,7 +4,7 @@
 
 **Ru**st **F**itting **A**ssistant aims to help agents compare EVE Online fits alongside people using desktop [Pyfa](https://github.com/pyfa-org/Pyfa).
 
-Rufa is in development. The MCP preview supports bounded Kestrel workflows in memory and from committed Pyfa profile data. [Refine](https://github.com/naivej/refine/tree/pyfa-parity)
+Rufa is in development. The MCP preview supports bounded Kestrel workflows in memory and from committed Pyfa profile data, and guarded typed local fit comparisons. [Refine](https://github.com/naivej/refine/tree/pyfa-parity)
 
 Disclaimer: This project is **not** sponsored by the Minmatar Republic.
 
@@ -38,7 +38,19 @@ Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot pr
 
 Call `release_workspace` with the workspace ID when you finish. Workspaces and revisions exist in memory for the server process. The preview supports eight workspaces and 32 revisions per workspace. Each import accepts up to eight EFT inputs of 4,096 bytes and 32 lines each. Each edit accepts up to eight edits, and each comparison accepts up to eight revisions. The server allows 16 comparisons, 32 pending evaluations, two evaluation workers and 64 cached results.
 
-The current pilot scope is the Kestrel equipment and unheated states reported by `describe_environment`, with All 0 or All 5 skills and the fixed settings it reports. It covers fitting resources and issues, missing skills, paper DPS and volley. The broader Pyfa workflow remains under development.
+The workspace scope is the Kestrel equipment and unheated states reported by `describe_environment`, with All 0 or All 5 skills and the fixed settings it reports. It covers fitting resources and issues, missing skills, paper DPS and volley.
+
+## Typed local fit comparisons
+
+Use `evaluate_local_fits` to compare up to eight typed fits and pilots. Supply a changed fit or pilot as another candidate. The results are in input order. Each result reports the pilot and either metrics or a typed issue. Review each issue; other candidates can still complete.
+
+```json
+{"candidates":[{"fit":{"ship_type_id":602},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
+```
+
+The tool uses hisec, fit implants, reload off, spool scale 1, equal incoming damage weights and strict skill levels. The response reports these settings. `describe_environment.local_fitting` reports the limits, settings, six result groups and resource fields. Resource values are `[used, available]`. The groups are resources, resolved modules, missing skills, fitting issues, paper DPS and paper volley. Resources include CPU, powergrid, calibration, cargo, drone and fighter capacity, hardpoints and slot counts.
+
+The guarded evaluator accepts maintained bare hull, selected local module, cargo, mode and ordinary light-drone families. It checks each hull, equipment, role and state combination and rejects inputs outside that scope. A fit can have at most 64 modules. Its family cases and reported groups are qualified against the pinned Pyfa tuple; this does not expose or qualify the broader offline catalog corpus. The local and workspace tools share the comparison, worker and cache limits above. The broader Pyfa workflow remains under development.
 
 ## Read-only saved-fit handoff
 

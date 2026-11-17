@@ -49,6 +49,7 @@ enum Engine {
     Native,
     Refine,
     RefineLocal,
+    RefineCatalog,
 }
 
 #[derive(Deserialize)]
@@ -119,12 +120,17 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, Strin
                 if engine.is_some() {
                     return Err("duplicate flag --engine".into());
                 }
-                engine = Some(match value.to_str() {
-                    Some("native") => Engine::Native,
-                    Some("refine") => Engine::Refine,
-                    Some("refine-local") => Engine::RefineLocal,
-                    _ => return Err("expected native, refine, or refine-local for --engine".into()),
-                });
+                engine =
+                    Some(match value.to_str() {
+                        Some("native") => Engine::Native,
+                        Some("refine") => Engine::Refine,
+                        Some("refine-local") => Engine::RefineLocal,
+                        Some("refine-catalog") => Engine::RefineCatalog,
+                        _ => return Err(
+                            "expected native, refine, refine-local, or refine-catalog for --engine"
+                                .into(),
+                        ),
+                    });
             }
             "--metric" => {
                 let field = value
@@ -154,7 +160,7 @@ fn parse_args(mut args: impl Iterator<Item = OsString>) -> Result<Options, Strin
     }
     let engine = engine.unwrap_or_default();
     if matches!(engine, Engine::Native) && !metrics.is_empty() {
-        return Err("--metric requires --engine refine or refine-local".into());
+        return Err("--metric requires --engine refine, refine-local, or refine-catalog".into());
     }
     Ok(Options {
         eve_db: path("--eve-db")?,
@@ -189,7 +195,7 @@ fn run_checked(options: &Options) -> Result<(), String> {
             };
             run_cases(options, &evaluate, CALCULATED_FIELDS, None)
         }
-        Engine::Refine | Engine::RefineLocal => run_refine(options),
+        Engine::Refine | Engine::RefineLocal | Engine::RefineCatalog => run_refine(options),
     }
 }
 
@@ -202,6 +208,16 @@ fn run_refine(_options: &Options) -> Result<(), String> {
 fn run_refine(options: &Options) -> Result<(), String> {
     for metric in &options.metrics {
         RefineEvaluator::check_metric(metric).map_err(|issue| issue.to_string())?;
+        if matches!(options.engine, Engine::RefineCatalog)
+            && !RefineEvaluator::METRIC_FIELDS.contains(&metric.as_str())
+        {
+            return Err(EvaluationError {
+                code: "unsupported_metric",
+                field: format!("metrics.{metric}"),
+                detail: "This metric is outside the catalog comparison".into(),
+            }
+            .to_string());
+        }
     }
     let fields: Vec<_> = options.metrics.iter().map(String::as_str).collect();
     let fields = if fields.is_empty() {
@@ -209,11 +225,12 @@ fn run_refine(options: &Options) -> Result<(), String> {
     } else {
         &fields
     };
-    let local = matches!(options.engine, Engine::RefineLocal);
-    let evaluator = if local {
-        RefineEvaluator::open_local(&options.eve_db)
-    } else {
-        RefineEvaluator::open(&options.eve_db)
+    let local = matches!(options.engine, Engine::RefineLocal | Engine::RefineCatalog);
+    let evaluator = match options.engine {
+        Engine::RefineLocal => RefineEvaluator::open_local(&options.eve_db),
+        Engine::RefineCatalog => RefineEvaluator::open_catalog(&options.eve_db),
+        Engine::Refine => RefineEvaluator::open(&options.eve_db),
+        Engine::Native => unreachable!("native uses its own evaluator"),
     }
     .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
     let resource_fields = (!local).then_some(RefineEvaluator::RESOURCE_FIELDS);
@@ -332,7 +349,7 @@ fn run_cases(
             }
             Err(error) => json!({"status": "fixture_input_rejected", "code": error.code}),
         };
-        let implicit_slots = matches!(options.engine, Engine::RefineLocal)
+        let implicit_slots = matches!(options.engine, Engine::RefineLocal | Engine::RefineCatalog)
             && case
                 .fit
                 .modules

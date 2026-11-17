@@ -1,7 +1,9 @@
 //! Pinned Pyfa data translation shared with the parity fixtures.
+#[cfg(feature = "mcp-preview")]
+use crate::ModuleState;
 use crate::catalog::CatalogError;
 use crate::refine_drones;
-use crate::{Fit, ModuleState, Pilot, Slot, TypeId};
+use crate::{Fit, Pilot, Slot, TypeId};
 use refine_core::{
     AttrId, EveAttrId, ItemTypeId, ModRack, Src,
     ed::{self, err::EveDataHandlerError},
@@ -13,6 +15,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "catalog_dogma.rs"]
+mod catalog;
 #[path = "refine_common.rs"]
 mod common;
 #[path = "refine_haul.rs"]
@@ -25,6 +29,8 @@ mod mixed;
 mod scout;
 #[path = "refine_weapon.rs"]
 mod weapon;
+
+pub(crate) use catalog::CatalogModule;
 
 #[derive(Debug, Deserialize)]
 pub struct GameData {
@@ -42,6 +48,11 @@ pub struct GameData {
     bare_cargo: Vec<(i32, i32, i32)>,
     #[serde(skip)]
     bare_drone: Vec<i32>,
+    #[serde(skip)]
+    industrial_drone: Vec<i32>,
+    catalog: Option<catalog::CatalogDogma>,
+    #[serde(skip)]
+    catalog_item_effects: Vec<(i32, i32)>,
 }
 
 // The exporter writes positional rows in this field order.
@@ -177,27 +188,33 @@ impl ed::EveDataHandlerCore for Handler {
                 default_value: float(attr.default.unwrap_or_default()),
                 high_is_good: attr.high_is_good.unwrap_or_default(),
                 // Pyfa's boost calls identify the stacking rules for these fixtures.
-                stackable: !(matches!(
-                    attr.name.as_str(),
-                    "speed"
-                        | "maxVelocity"
-                        | "emDamage"
-                        | "kineticDamage"
-                        | "thermalDamage"
-                        | "explosiveDamage"
-                ) || (e.local
-                    && matches!(
-                        attr.name.as_str(),
-                        "speedFactor"
-                            | "shieldBonus"
-                            | "agility"
-                            | "damageMultiplier"
-                            | "signatureRadius"
-                            | "shieldEmDamageResonance"
-                            | "shieldThermalDamageResonance"
-                            | "shieldKineticDamageResonance"
-                            | "shieldExplosiveDamageResonance"
-                    ))),
+                stackable: !(e.catalog.is_some() && matches!(attr.id, 114 | 116 | 117 | 118))
+                    && e.catalog
+                        .as_ref()
+                        .and_then(|data| data.stackable(attr.id))
+                        .unwrap_or_else(|| {
+                            !(matches!(
+                                attr.name.as_str(),
+                                "speed"
+                                    | "maxVelocity"
+                                    | "emDamage"
+                                    | "kineticDamage"
+                                    | "thermalDamage"
+                                    | "explosiveDamage"
+                            ) || (e.local
+                                && matches!(
+                                    attr.name.as_str(),
+                                    "speedFactor"
+                                        | "shieldBonus"
+                                        | "agility"
+                                        | "damageMultiplier"
+                                        | "signatureRadius"
+                                        | "shieldEmDamageResonance"
+                                        | "shieldThermalDamageResonance"
+                                        | "shieldKineticDamageResonance"
+                                        | "shieldExplosiveDamageResonance"
+                                )))
+                        }),
                 min_attr_id: attr.min.map(attr_id),
                 max_attr_id: attr.max.map(attr_id),
             })
@@ -211,9 +228,7 @@ impl ed::EveDataHandlerCore for Handler {
                 value: float(value),
             })
             .collect();
-        if e.local
-            && let Some(&factor) = raw_attrs.get(&(common::REACTOR_CONTROL_UNIT_I as i32, 145))
-        {
+        if e.local {
             // Pyfa groups the reactor multiplier with Power Grid Management
             // before applying the combined factor once to the base.
             let percent = attr_id(common::REACTOR_POWERGRID_PERCENT);
@@ -225,11 +240,26 @@ impl ed::EveDataHandlerCore for Handler {
                 min_attr_id: None,
                 max_attr_id: None,
             });
-            data.item_attrs.data.push(ed::EItemAttr {
-                item_id: db_item_id(common::REACTOR_CONTROL_UNIT_I as i32),
-                attr_id: percent,
-                value: float((factor - 1.0) * 100.0),
-            });
+            if e.catalog.is_none()
+                && let Some(&factor) = raw_attrs.get(&(common::REACTOR_CONTROL_UNIT_I as i32, 145))
+            {
+                data.item_attrs.data.push(ed::EItemAttr {
+                    item_id: db_item_id(common::REACTOR_CONTROL_UNIT_I as i32),
+                    attr_id: percent,
+                    value: float((factor - 1.0) * 100.0),
+                });
+            }
+            for &(item, effect) in &e.catalog_item_effects {
+                if effect == 56
+                    && let Some(factor) = raw_attrs.get(&(item, 145))
+                {
+                    data.item_attrs.data.push(ed::EItemAttr {
+                        item_id: db_item_id(item),
+                        attr_id: percent,
+                        value: float((factor - 1.0) * 100.0),
+                    });
+                }
+            }
         }
         data.effects.data = e
             .effects
@@ -375,13 +405,21 @@ impl ed::EveDataHandlerCore for Handler {
                 1638,
                 11207,
                 323,
-                vec![scope(323, 30, 3300), scope(323, 30, 3319)],
+                vec![
+                    scope(323, 30, 3300),
+                    scope(323, 30, 3319),
+                    scope(323, 30, 55033),
+                ],
             ),
             (
                 677,
                 3318,
                 310,
-                vec![scope(310, 50, 3319), scope(310, 50, 3300)],
+                vec![
+                    scope(310, 50, 3319),
+                    scope(310, 50, 3300),
+                    scope(310, 50, 55033),
+                ],
             ),
             (396, 3424, 310, vec![scope(310, 50, 3424)]),
             (414, 3300, 441, vec![scope(441, 51, 3300)]),
@@ -405,17 +443,19 @@ impl ed::EveDataHandlerCore for Handler {
                 763,
                 12274,
                 0,
-                vec![117, 114, 116, 118]
+                [117, 114, 116, 118]
                     .into_iter()
-                    .map(|a| {
-                        modifier(
-                            "LocationRequiredSkillModifier",
-                            "shipID",
-                            213,
-                            a,
-                            4,
-                            Some(3319),
-                        )
+                    .flat_map(|attribute| {
+                        [3319, 3323].into_iter().map(move |skill| {
+                            modifier(
+                                "LocationRequiredSkillModifier",
+                                "shipID",
+                                213,
+                                attribute,
+                                4,
+                                Some(skill),
+                            )
+                        })
                     })
                     .collect(),
             ),
@@ -609,6 +649,36 @@ impl ed::EveDataHandlerCore for Handler {
                 is_default: false,
             });
         }
+        if !e.industrial_drone.is_empty() {
+            data.effects.data.push(ed::EEffect {
+                id: effect_id(6789),
+                category_id: ed::EEffectCatId::from_i32(0),
+                is_assistance: false,
+                is_offensive: false,
+                discharge_attr_id: None,
+                duration_attr_id: None,
+                range_attr_id: None,
+                falloff_attr_id: None,
+                tracking_attr_id: None,
+                usage_chance_attr_id: None,
+                resist_attr_id: None,
+                mods: vec![modifier(
+                    "OwnerRequiredSkillModifier",
+                    "charID",
+                    2580,
+                    64,
+                    8,
+                    Some(3436),
+                )],
+            });
+            for &item in &e.industrial_drone {
+                data.item_effects.data.push(ed::EItemEffect {
+                    item_id: db_item_id(item),
+                    effect_id: effect_id(6789),
+                    is_default: false,
+                });
+            }
+        }
         for (item, effect) in [(21071, 1763), (3450, 506)] {
             data.item_effects.data.push(ed::EItemEffect {
                 item_id: db_item_id(item),
@@ -722,6 +792,39 @@ impl ed::EveDataHandlerCore for Handler {
                 max_attr_mult: float(max),
             })
             .collect();
+        if let Some(catalog) = &e.catalog {
+            catalog.augment(&mut data, &e.catalog_item_effects);
+            // Pyfa applies effect 4464 with its forced stacking penalty.
+            for &(item, effect) in &e.catalog_item_effects {
+                if effect == 4464
+                    && !data.item_effects.data.iter().any(|row| {
+                        row.item_id.into_i32() == item && row.effect_id.into_i32() == effect
+                    })
+                {
+                    data.item_effects.data.push(ed::EItemEffect {
+                        item_id: db_item_id(item),
+                        effect_id: effect_id(effect),
+                        is_default: false,
+                    });
+                }
+            }
+            for effect in data
+                .effects
+                .data
+                .iter_mut()
+                .filter(|row| row.id.into_i32() == 4464)
+            {
+                for modifier in &mut effect.mods {
+                    for argument in &mut modifier.args {
+                        if argument.name == "operation"
+                            && matches!(argument.value, ed::EPrimitive::Int(6))
+                        {
+                            argument.value = ed::EPrimitive::Int(100);
+                        }
+                    }
+                }
+            }
+        }
         Ok(data)
     }
 }
@@ -976,10 +1079,12 @@ pub(crate) fn supports_weapon(hull: TypeId, id: TypeId) -> bool {
 }
 
 impl ModuleSupport {
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn slot(&self) -> Slot {
         slot_for_rack(self.rack)
     }
 
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn default_state(&self) -> ModuleState {
         if self.has_active_state {
             ModuleState::Active
@@ -1027,15 +1132,17 @@ pub(crate) struct PreparedLocal {
     pub skills: Vec<TypeId>,
     pub bare_skills: HashMap<TypeId, Vec<TypeId>>,
     pub drone_skills: HashMap<TypeId, Vec<TypeId>>,
+    pub ordinary_drone_hulls: HashSet<TypeId>,
     pub mixed_skills: Vec<TypeId>,
+    pub catalog_modules: HashMap<TypeId, CatalogModule>,
 }
 
 pub(crate) fn prepare_local(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true)
+    prepare_slice_inner(db, true, false)
 }
 
 fn prepare_slice(db: &Connection, local: bool) -> Result<(Src, Vec<TypeId>), CatalogError> {
-    let prepared = prepare_slice_inner(db, local)?;
+    let prepared = prepare_slice_inner(db, local, false)?;
     Ok((prepared.source, prepared.skills))
 }
 
@@ -1063,7 +1170,20 @@ fn collect_required_skills(
     Ok(())
 }
 
-fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, CatalogError> {
+pub(crate) fn prepare_catalog(db: &Connection) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(db, true, true)
+}
+
+fn prepare_slice_inner(
+    db: &Connection,
+    local: bool,
+    catalog_profile: bool,
+) -> Result<PreparedLocal, CatalogError> {
+    let catalog = catalog_profile.then(catalog::CatalogDogma::open);
+    let catalog_modules = catalog
+        .as_ref()
+        .map(|data| data.modules.clone())
+        .unwrap_or_default();
     let mut skills: BTreeSet<_> = EFFECT_SKILLS.iter().copied().collect();
     if local {
         skills.insert(3436); // Drones: a fixture override and the active-drone limit.
@@ -1085,6 +1205,8 @@ fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, Ca
     let mut bare = HashMap::new();
     let mut bare_cargo = Vec::new();
     let mut bare_drone = Vec::new();
+    let mut industrial_drone = Vec::new();
+    let mut ordinary_drone_hulls = HashSet::new();
     let mut req = db.prepare(
         "SELECT CAST(value AS INTEGER) FROM dgmtypeattribs
          WHERE typeID = ?1 AND attributeID IN (182,183,184,1285,1289,1290)",
@@ -1125,18 +1247,21 @@ fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, Ca
             drones.insert(drone, relevant.into_iter().collect());
         }
 
-        // Pyfa ship.__getModeItems assigns a mode by default to tactical
-        // destroyers and Anhinga, even when an input omits mode_type_id.
-        let hulls: Vec<TypeId> = db.prepare("SELECT t.typeID FROM invtypes t JOIN invgroups g USING(groupID) WHERE g.categoryID=6 AND g.name != 'Tactical Destroyer' AND t.typeName != 'Anhinga' ORDER BY t.typeID")?
-            .query_map([], |row| row.get(0))?.collect::<Result<_,_>>()?;
+        let hulls: Vec<(TypeId, bool)> = db.prepare("SELECT t.typeID, COALESCE(t.published, 0) FROM invtypes t JOIN invgroups g USING(groupID) WHERE g.categoryID=6 ORDER BY t.typeID")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_,_>>()?;
         let mut eff = db.prepare("SELECT effectID FROM dgmtypeeffects WHERE typeID=?1")?;
         let mut has_attr =
             db.prepare("SELECT 1 FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=496")?;
-        for hull in hulls {
+        for (hull, published) in hulls {
             let mut relevant: BTreeSet<TypeId> = [3413, 3426, 3436, 24613].into_iter().collect();
             collect_required_skills(&mut req, &mut requirements, vec![hull], &mut relevant)?;
+            let mut ordinary_drone = published;
             for effect in eff.query_map([hull], |r| r.get::<_, i32>(0))? {
                 let effect = effect?;
+                if effect == 6789 {
+                    industrial_drone.push(hull as i32);
+                }
+                ordinary_drone &= !refine_drones::UNQUALIFIED_DAMAGE_EFFECTS.contains(&effect);
                 if effect == 918 {
                     bare_drone.push(hull as i32);
                     relevant.insert(3332);
@@ -1158,6 +1283,9 @@ fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, Ca
                     relevant.insert(skill as TypeId);
                 }
             }
+            if ordinary_drone {
+                ordinary_drone_hulls.insert(hull);
+            }
             ids.insert(hull);
             ids.extend(relevant.iter().copied());
             bare.insert(hull, relevant.into_iter().collect());
@@ -1169,6 +1297,19 @@ fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, Ca
         local_ids.into_iter().collect(),
         &mut skills,
     )?;
+    if catalog_profile {
+        let mut all_items =
+            db.prepare("SELECT typeID, categoryID FROM invtypes JOIN invgroups USING(groupID)")?;
+        for row in all_items.query_map([], |row| {
+            Ok((row.get::<_, TypeId>(0)?, row.get::<_, Option<u32>>(1)?))
+        })? {
+            let (id, category) = row?;
+            if category == Some(16) {
+                skills.insert(id);
+            }
+            ids.insert(id);
+        }
+    }
     ids.extend(skills.iter().copied());
     // Prepare these types without adding them to the ordinary pilot skill set.
     ids.extend(TANK_SKILLS.iter().copied());
@@ -1184,6 +1325,9 @@ fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, Ca
         local,
         bare_cargo,
         bare_drone,
+        industrial_drone,
+        catalog,
+        catalog_item_effects: Vec::new(),
     };
     if local {
         // Pyfa uses a fit-level bonus with a default of zero (saveddata/ship.py
@@ -1224,6 +1368,9 @@ fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, Ca
         );
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
+            if catalog_profile {
+                export.catalog_item_effects.push((item_row.0, effect));
+            }
             if (effect == 10
                 && !refine_drones::ACTIVE_TYPES.contains(&id)
                 && !scout::uses_intrinsic_turret_damage(id))
@@ -1274,10 +1421,12 @@ fn prepare_slice_inner(db: &Connection, local: bool) -> Result<PreparedLocal, Ca
     }
     let source = make_source(Arc::new(export), MissileEffects::Pyfa)?;
     Ok(PreparedLocal {
+        ordinary_drone_hulls,
         source,
         skills: skills.into_iter().collect(),
         bare_skills: bare,
         drone_skills: drones,
         mixed_skills: mixed_skills.into_iter().collect(),
+        catalog_modules,
     })
 }

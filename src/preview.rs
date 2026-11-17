@@ -24,11 +24,13 @@ use crate::{
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
-    EvaluateFits, EvaluationResult, Issue, ReleaseResult, ReleaseWorkspace,
+    EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue, LocalEvaluationResult, ReleaseResult,
+    ReleaseWorkspace,
 };
 use model::{
-    Change, FitEdit, FittedModule, Implementation, Imported, Limits, PilotPreset, RevisionOrigin,
-    RevisionView, SETTINGS, SupportedModule, Variant,
+    Change, FitEdit, FittedModule, Implementation, Imported, LOCAL_SETTINGS, Limits,
+    LocalFittingEnvironment, LocalVariant, PilotPreset, RevisionOrigin, RevisionView, SETTINGS,
+    SupportedModule, Variant,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
@@ -41,7 +43,7 @@ const MAX_EFT_LINES: usize = 32;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
-const REFINE_REVISION: &str = "0b04388afc1199575d99da7aa10a88c0562161d6";
+const REFINE_REVISION: &str = "ff7d6972850241bd26777be4602934f38c25e31b";
 const KESTREL_RACKS: [(Slot, usize); 4] = [
     (Slot::High, 4),
     (Slot::Med, 4),
@@ -65,7 +67,7 @@ impl Preview {
             catalog: EftCatalog::from_verified(&db)?,
             profiles: Mutex::new(Profiles::default()),
             workspaces: Mutex::new(Workspaces::default()),
-            scheduler: Scheduler::new(RefineEvaluator::from_verified(&db)?),
+            scheduler: Scheduler::new(RefineEvaluator::from_verified(&db)?, eve_db.to_path_buf()),
             comparisons: Semaphore::new(MAX_COMPARISONS),
         })
     }
@@ -87,6 +89,36 @@ impl Preview {
             resource_fields: RefineEvaluator::RESOURCE_FIELDS,
             pilots: [PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured],
             settings: SETTINGS,
+            local_fitting: LocalFittingEnvironment {
+                tool: "evaluate_local_fits",
+                coverage: "Guarded bare hull, selected local modules, cargo, mode and ordinary light-drone families. Hull, equipment, role and state combinations are checked for each candidate. The broader offline catalog is not exposed by this tool.",
+                validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
+                metrics: RefineEvaluator::METRIC_FIELDS,
+                resource_fields: &[
+                    "cpu_tf",
+                    "powergrid_mw",
+                    "calibration",
+                    "drone_bay_m3",
+                    "drone_bandwidth_mbit_per_s",
+                    "drones_active",
+                    "fighter_bay_m3",
+                    "fighter_tubes",
+                    "cargo_m3",
+                    "turret_hardpoints",
+                    "launcher_hardpoints",
+                    "low_slots",
+                    "med_slots",
+                    "high_slots",
+                    "rig_slots",
+                    "subsystem_slots",
+                    "f_light_slots",
+                    "f_support_slots",
+                    "f_heavy_slots",
+                ],
+                settings: LOCAL_SETTINGS,
+                candidates_per_call: MAX_VARIANTS,
+                modules_per_fit: 64,
+            },
             limits: Limits {
                 workspaces: MAX_WORKSPACES,
                 revisions_per_workspace: MAX_REVISIONS,
@@ -315,6 +347,78 @@ impl Preview {
             implementation: implementation(),
             workspace: request.workspace,
             settings: SETTINGS,
+            variants,
+        })
+    }
+
+    pub async fn evaluate_local(
+        &self,
+        request: EvaluateLocalFits,
+        cancellation: &CancellationToken,
+    ) -> Result<LocalEvaluationResult, Issue> {
+        check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
+        let _permit = self.comparisons.try_acquire().map_err(|_| {
+            Issue::new(
+                "resource_limit",
+                "candidates",
+                "Wait for an active comparison to finish.",
+                true,
+            )
+        })?;
+        let mut variants = Vec::with_capacity(request.candidates.len());
+        for (index, candidate) in request.candidates.into_iter().enumerate() {
+            if cancellation.is_cancelled() {
+                return Err(Issue::new(
+                    "cancelled",
+                    "candidates",
+                    "Comparison cancelled.",
+                    true,
+                ));
+            }
+            let fit_hash = content_hash(&candidate.fit, "fit")?.into();
+            let pilot = candidate.pilot;
+            let scenario = LOCAL_SETTINGS.scenario(pilot.clone());
+            let scenario_hash = content_hash(&scenario, "scenario")?.into();
+            let outcome = self
+                .scheduler
+                .evaluate(
+                    Arc::new(candidate.fit),
+                    fit_hash,
+                    ScheduledPilot::Local {
+                        scenario: Arc::new(scenario),
+                        scenario_hash,
+                    },
+                    cancellation,
+                )
+                .await;
+            if cancellation.is_cancelled() {
+                return Err(Issue::new(
+                    "cancelled",
+                    "candidates",
+                    "Comparison cancelled.",
+                    true,
+                ));
+            }
+            variants.push(match outcome {
+                Ok(metrics) => LocalVariant::Complete {
+                    index,
+                    pilot,
+                    metrics: (*metrics).clone(),
+                },
+                Err(issue) => LocalVariant::Failed {
+                    index,
+                    pilot,
+                    issue,
+                },
+            });
+        }
+        Ok(LocalEvaluationResult {
+            implementation: Implementation {
+                coverage: "guarded local fitting families",
+                validation_status: "qualified maintained family cases and six result groups",
+                ..implementation()
+            },
+            settings: LOCAL_SETTINGS,
             variants,
         })
     }

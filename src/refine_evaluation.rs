@@ -4,7 +4,7 @@ use std::{
 };
 
 use refine_core::{
-    AddMode, Fit as RefineFit, ItemCommon, ItemTypeId, ModuleState as RefineState,
+    AddMode, Fit as RefineFit, ItemCommon, ItemTypeId, ModRack, ModuleState as RefineState,
     OptionExt::Enabled,
     RackPos, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
     stats::{
@@ -29,10 +29,13 @@ pub struct RefineEvaluator {
     source: Src,
     skills: Vec<TypeId>,
     local: bool,
+    catalog_profile: bool,
     bare_skills: HashMap<TypeId, Vec<TypeId>>,
     drone_skills: HashMap<TypeId, Vec<TypeId>>,
+    ordinary_drone_hulls: HashSet<TypeId>,
     mixed_skills: Vec<TypeId>,
     cargo_volumes: Option<CargoVolumes>,
+    catalog_modules: HashMap<TypeId, refine_data::CatalogModule>,
 }
 
 impl RefineEvaluator {
@@ -66,32 +69,57 @@ impl RefineEvaluator {
             source,
             skills,
             local: false,
+            catalog_profile: false,
             bare_skills: HashMap::new(),
             drone_skills: HashMap::new(),
+            ordinary_drone_hulls: HashSet::new(),
             mixed_skills: Vec::new(),
             cargo_volumes: None,
+            catalog_modules: HashMap::new(),
         })
     }
 
     /// Open the development evaluator for qualified local fitting comparisons.
     pub fn open_local(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
+        Self::open_local_profile(eve_db, false)
+    }
+
+    /// Open the broader catalog profile used by differential replay.
+    #[doc(hidden)]
+    pub fn open_catalog(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
+        Self::open_local_profile(eve_db, true)
+    }
+
+    fn open_local_profile(
+        eve_db: impl AsRef<Path>,
+        catalog_profile: bool,
+    ) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
         let refine_data::PreparedLocal {
             source,
             skills,
             bare_skills,
             drone_skills,
+            ordinary_drone_hulls,
             mixed_skills,
-        } = refine_data::prepare_local(&db)?;
+            catalog_modules,
+        } = if catalog_profile {
+            refine_data::prepare_catalog(&db)?
+        } else {
+            refine_data::prepare_local(&db)?
+        };
         let cargo_volumes = CargoVolumes::load(&db)?;
         Ok(Self {
             source,
             skills,
             local: true,
+            catalog_profile,
             bare_skills,
             drone_skills,
+            ordinary_drone_hulls,
             mixed_skills,
             cargo_volumes: Some(cargo_volumes),
+            catalog_modules,
         })
     }
 
@@ -180,6 +208,26 @@ impl RefineEvaluator {
         tank_requested: bool,
     ) -> Result<(Evaluation, Option<crate::TankEvaluation>), EvaluationError> {
         let default_level = check_scenario(scenario, captured, self.local)?;
+        let hull_modes = match fit.ship_type_id {
+            34317 => &[34319, 34321, 34323][..],
+            34562 => &[34564, 34566, 34570],
+            34828 => &[35676, 35677, 35678],
+            35683 => &[35686, 35687, 35688],
+            89807 => &[90061, 90063, 90065],
+            89808 => &[90060, 90062, 90064],
+            _ => &[],
+        };
+        if self.local
+            && fit
+                .mode_type_id
+                .is_some_and(|mode| !hull_modes.contains(&mode))
+        {
+            return Err(EvaluationError::new(
+                "invalid_ship_mode",
+                "fit.mode_type_id",
+                "The mode is not valid for this hull",
+            ));
+        }
         if !self.local && fit.modules.len() > 10 {
             return Err(EvaluationError::new(
                 "unsupported_fit_shape",
@@ -194,12 +242,35 @@ impl RefineEvaluator {
                 "The local comparison supports up to 64 modules",
             ));
         }
-        if let Some(field) = fit.unsupported_equipment(self.local) {
+        if let Some(field) = if self.catalog_profile {
+            fit.unsupported_catalog_equipment(self.local)
+        } else {
+            fit.unsupported_equipment(self.local)
+        } {
             return Err(EvaluationError::new(
                 "unsupported_equipment",
                 format!("fit.{field}"),
                 "This equipment is outside the qualified Refine workflow",
             ));
+        }
+        if self.local && !self.catalog_profile {
+            // These equipment types do not receive a mode modifier in the
+            // six compared groups. Other combinations stay guarded.
+            let mut mode_modules = BTreeSet::new();
+            if !hull_modes.is_empty()
+                && (!fit.drones.is_empty()
+                    || !fit.cargo.is_empty()
+                    || fit.modules.iter().any(|module| {
+                        !matches!(module.type_id, 377 | 439 | 1195 | 2046)
+                            || !mode_modules.insert(module.type_id)
+                    }))
+            {
+                return Err(EvaluationError::new(
+                    "unsupported_mode_fit",
+                    "fit",
+                    "This mode hull equipment is outside the qualified comparison",
+                ));
+            }
         }
         let bare_skills = self
             .local
@@ -234,6 +305,7 @@ impl RefineEvaluator {
                 });
         let kestrel = fit.ship_type_id == refine_data::KESTREL;
         if !kestrel
+            && !self.catalog_profile
             && fit.modules.iter().any(|module| {
                 !(refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
                     || caracal_family && module.type_id == 10629)
@@ -246,6 +318,7 @@ impl RefineEvaluator {
             ));
         }
         if self.local
+            && !self.catalog_profile
             && let Some((index, module)) = fit.modules.iter().enumerate().find(|(_, module)| {
                 refine_data::is_scoped_local_module(module.type_id)
                     && !refine_data::supports_local_module(fit.ship_type_id, module.type_id)
@@ -261,6 +334,7 @@ impl RefineEvaluator {
             ));
         }
         if self.local
+            && !self.catalog_profile
             && fit.modules.iter().any(|module| {
                 refine_data::is_local_weapon(module.type_id)
                     && !refine_data::supports_weapon(fit.ship_type_id, module.type_id)
@@ -278,7 +352,8 @@ impl RefineEvaluator {
                     && (!kestrel || refine_data::find_module(module.type_id, false).is_none())
             });
         if (!kestrel || mixed || !fit.drones.is_empty() || !fit.cargo.is_empty())
-            && (!accepts_local_fit_pilot(self.local, fit, &scenario.pilot)
+            && (!(self.catalog_profile && matches!(scenario.pilot.default_skill_level, 0 | 3 | 5)
+                || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
                 || scenario.factor_reload
                 || scenario.system_security != SystemSecurity::Hisec
                 || scenario.implant_source != ImplantSource::Fit
@@ -290,7 +365,7 @@ impl RefineEvaluator {
                 "The local hull comparison requires the qualified pilot and fitting settings",
             ));
         }
-        let selected_skills = if kestrel {
+        let selected_skills = if kestrel || self.catalog_profile {
             &self.skills
         } else {
             bare_skills.unwrap()
@@ -309,6 +384,8 @@ impl RefineEvaluator {
             fit,
             &scenario.pilot,
             &self.drone_skills,
+            &self.ordinary_drone_hulls,
+            self.catalog_profile,
             &mut extra_skills,
         )?;
         // The ninth amplifier still changes Pyfa damage. Refine keeps at most
@@ -346,7 +423,11 @@ impl RefineEvaluator {
             Some(volumes) => volumes.used(&fit.cargo)?,
             None => 0.0,
         };
-        let mut sol = SolOwned::new(&self.source);
+        let mut sol = if self.catalog_profile {
+            SolOwned::new_with_pyfa_compatibility(&self.source)
+        } else {
+            SolOwned::new_with_pyfa_fitting_rounding(&self.source)
+        };
         sol.set_sec_zone(match scenario.system_security {
             SystemSecurity::Hisec if self.local => SecZone::HiSec(SecZoneCorruption::None),
             _ => SecZone::NullSec,
@@ -355,6 +436,33 @@ impl RefineEvaluator {
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         if self.local {
             calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
+            if self.catalog_profile
+                && let Some(mode) = fit.mode_type_id.or_else(|| hull_modes.first().copied())
+            {
+                calculation.set_stance(item_id(mode));
+            }
+            for implant in &fit.implants {
+                calculation
+                    .add_implant(item_id(implant.type_id))
+                    .set_state(implant.active.unwrap_or(true));
+            }
+            for stack in &fit.fighters {
+                if stack.active || stack.quantity > 64 {
+                    return Err(EvaluationError::new(
+                        "unsupported_fighter",
+                        "fit.fighters",
+                        "This comparison supports bounded fighter storage",
+                    ));
+                }
+                for _ in 0..stack.quantity {
+                    calculation.add_fighter(
+                        item_id(stack.type_id),
+                        refine_core::MinionState::InBay,
+                        None,
+                        None,
+                    );
+                }
+            }
         }
         let skills = selected_skills
             .iter()
@@ -387,7 +495,7 @@ impl RefineEvaluator {
         let mut occupied = BTreeSet::new();
         let mut modules = Vec::with_capacity(fit.modules.len());
         let mut module_ids = Vec::with_capacity(fit.modules.len());
-        let mut fitted_per_rack = [0.0; Slot::Rig as usize + 1];
+        let mut fitted_per_rack = [0.0; Slot::Subsystem as usize + 1];
         for (index, module) in fit.modules.iter().enumerate() {
             let (resolved, id) = add_module(
                 &mut calculation,
@@ -396,6 +504,7 @@ impl RefineEvaluator {
                 &mut occupied,
                 self.local,
                 caracal_family,
+                self.catalog_modules.get(&module.type_id).copied(),
             )?;
             module_ids.push(id);
             fitted_per_rack[resolved.slot as usize] += 1.0;
@@ -420,12 +529,23 @@ impl RefineEvaluator {
                 .with_ship_limit(Enabled)
                 .with_launcher_slot_count(Enabled)
                 .with_turret_slot_count(Enabled)
+                .with_charge_group(Enabled)
+                .with_charge_volume(Enabled)
                 .with_module_state(Enabled),
         );
         if validation.not_loaded_item.is_failed() {
             return Err(engine_error(
                 "fit",
                 "Refine could not load a supported type",
+            ));
+        }
+        if self.catalog_profile
+            && (validation.charge_group.is_failed() || validation.charge_volume.is_failed())
+        {
+            return Err(EvaluationError::new(
+                "incompatible_charge",
+                "fit.modules",
+                "A charge does not fit its module",
             ));
         }
         if validation.module_state.is_failed() {
@@ -556,6 +676,20 @@ impl RefineEvaluator {
                 &mut resources,
                 cargo_used,
             )?;
+            if let Some(volumes) = &self.cargo_volumes
+                && !fit.fighters.is_empty()
+            {
+                let fighter_stacks = fit
+                    .fighters
+                    .iter()
+                    .map(|stack| crate::fit::CargoStack {
+                        type_id: stack.type_id,
+                        quantity: stack.quantity,
+                    })
+                    .collect::<Vec<_>>();
+                resources.get_mut(&Resource::FighterBayM3).unwrap()[0] =
+                    volumes.used(&fighter_stacks)?;
+            }
             fitting_issues = resources
                 .iter()
                 .filter(|(_, [used, available])| *used > *available + 1e-8)
@@ -597,6 +731,7 @@ impl RefineEvaluator {
                     Slot::Med => Resource::MedSlots,
                     Slot::Low => Resource::LowSlots,
                     Slot::Rig => Resource::RigSlots,
+                    Slot::Subsystem => Resource::SubsystemSlots,
                 };
                 let over = |resource| resources[&resource][0] > resources[&resource][1];
                 if over(rack) || fit_ids.contains(&module_ids[index]) {
@@ -833,6 +968,7 @@ fn add_module(
     occupied: &mut BTreeSet<(Slot, u32)>,
     local: bool,
     caracal_family: bool,
+    catalog: Option<refine_data::CatalogModule>,
 ) -> Result<(ResolvedModule, refine_core::ItemId), EvaluationError> {
     let field = |name| format!("fit.modules[{index}].{name}");
     for (unsupported, code, name) in [
@@ -856,7 +992,10 @@ fn add_module(
             ));
         }
     }
-    if local && refine_data::is_local_rig(module.type_id) {
+    if local
+        && (refine_data::is_local_rig(module.type_id)
+            || catalog.is_some_and(|spec| spec.rack == 2663))
+    {
         if module.charge_type_id.is_some() {
             return Err(EvaluationError::new(
                 "incompatible_charge",
@@ -897,31 +1036,85 @@ fn add_module(
             rig.get_item_id(),
         ));
     }
-    let support = refine_data::find_module(module.type_id, local).ok_or_else(|| {
-        if !local
-            && refine_data::PASSIVE_HULL_MODULES
-                .iter()
-                .any(|spec| spec.id == module.type_id)
-        {
-            return EvaluationError::new(
-                "unsupported_fit_shape",
-                "fit.modules",
-                "This fit uses an equipment family outside the qualified preview",
-            );
+    if catalog.is_some_and(|spec| spec.rack == 3772) {
+        if module.charge_type_id.is_some() {
+            return Err(EvaluationError::new(
+                "incompatible_charge",
+                field("charge_type_id"),
+                "This subsystem cannot load a charge",
+            ));
         }
-        EvaluationError::new(
-            "unsupported_module",
-            field("type_id"),
-            format!(
-                "type {} is outside the qualified Kestrel workflow",
-                module.type_id
-            ),
-        )
-    })?;
-    let rack = support.rack;
-    let slot = support.slot();
+        if module.slot_index.is_some() {
+            return Err(EvaluationError::new(
+                "unsupported_subsystem_position",
+                field("slot_index"),
+                "Subsystems use their order in the fit",
+            ));
+        }
+        let state = module.state.unwrap_or(ModuleState::Online);
+        if matches!(state, ModuleState::Active | ModuleState::Overheated) {
+            return Err(EvaluationError::new(
+                "invalid_module_state",
+                field("state"),
+                "This subsystem supports offline and online states",
+            ));
+        }
+        let slot_index = occupied
+            .range((Slot::Subsystem, 0)..=(Slot::Subsystem, u32::MAX))
+            .next_back()
+            .map_or(0, |&(_, previous)| previous + 1);
+        let mut subsystem = fit.add_subsystem(item_id(module.type_id));
+        subsystem.set_state(state == ModuleState::Online);
+        occupied.insert((Slot::Subsystem, slot_index));
+        return Ok((
+            ResolvedModule {
+                type_id: from_item_id(subsystem.get_type_id())?,
+                charge_type_id: None,
+                slot: Slot::Subsystem,
+                slot_index: Some(slot_index),
+                state,
+            },
+            subsystem.get_item_id(),
+        ));
+    }
+    let support = refine_data::find_module(module.type_id, local);
+    let rack = support
+        .map(|module| module.rack)
+        .or_else(|| match catalog?.rack {
+            11 => Some(ModRack::Low),
+            12 => Some(ModRack::High),
+            13 => Some(ModRack::Mid),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            if !local
+                && refine_data::PASSIVE_HULL_MODULES
+                    .iter()
+                    .any(|spec| spec.id == module.type_id)
+            {
+                return EvaluationError::new(
+                    "unsupported_fit_shape",
+                    "fit.modules",
+                    "This fit uses an equipment family outside the qualified preview",
+                );
+            }
+            EvaluationError::new(
+                "unsupported_module",
+                field("type_id"),
+                format!(
+                    "type {} is outside the qualified Kestrel workflow",
+                    module.type_id
+                ),
+            )
+        })?;
+    let slot = refine_data::slot_for_rack(rack);
+    let has_active = support
+        .map(|spec| spec.has_active_state)
+        .or_else(|| catalog.map(|spec| spec.active))
+        .unwrap_or(false);
     if let Some(charge) = module.charge_type_id
-        && !(support.charges.contains(&charge)
+        && catalog.is_none()
+        && !(support.is_some_and(|spec| spec.charges.contains(&charge))
             || (local
                 && module.type_id == 499
                 && refine_data::LOCAL_LIGHT_CHARGES.contains(&charge))
@@ -952,17 +1145,21 @@ fn add_module(
             },
         ));
     }
-    let state = match module.state.unwrap_or_else(|| support.default_state()) {
+    let state = match module.state.unwrap_or(if has_active {
+        ModuleState::Active
+    } else {
+        ModuleState::Online
+    }) {
         ModuleState::Offline => RefineState::Offline,
         ModuleState::Online => RefineState::Online,
-        ModuleState::Active if !support.has_active_state => {
+        ModuleState::Active if !has_active => {
             return Err(EvaluationError::new(
                 "invalid_module_state",
                 field("state"),
                 "this module has no active state",
             ));
         }
-        ModuleState::Overheated if local && support.has_active_state => RefineState::Overload,
+        ModuleState::Overheated if local && has_active => RefineState::Overload,
         ModuleState::Overheated => {
             return Err(EvaluationError::new(
                 if local {
@@ -1001,10 +1198,29 @@ fn add_module(
         .map_err(|error| engine_error(field("slot_index"), error))?;
     let slot_index = resolved.get_pos().into_usize() as u32;
     occupied.insert((slot, slot_index));
-    let charge_type_id = module
-        .charge_type_id
-        .map(|id| from_item_id(resolved.set_charge_type_id(item_id(id)).get_type_id()))
-        .transpose()?;
+    let charge_type_id = if let Some(id) = module.charge_type_id {
+        let charge_size = refine_data::aid(128);
+        let required_size = resolved
+            .get_attr(&charge_size)
+            .map_or(0.0, |entry| entry.modified.into_f64());
+        let mut charge = resolved.set_charge_type_id(item_id(id));
+        if catalog.is_some()
+            && required_size > 0.0
+            && charge
+                .get_attr(&charge_size)
+                .map_or(0.0, |entry| entry.modified.into_f64())
+                != required_size
+        {
+            return Err(EvaluationError::new(
+                "incompatible_charge",
+                field("charge_type_id"),
+                "The loaded charge has the wrong size",
+            ));
+        }
+        Some(from_item_id(charge.get_type_id())?)
+    } else {
+        None
+    };
     let state = match resolved.get_state() {
         RefineState::Offline => ModuleState::Offline,
         RefineState::Online => ModuleState::Online,
@@ -1038,15 +1254,7 @@ fn engine_error(field: impl Into<String>, detail: impl ToString) -> EvaluationEr
     EvaluationError::new("refine_engine_error", field, detail.to_string())
 }
 
-fn paper_damage(damage: StatDmgEntry, field: &str) -> Result<Damage, EvaluationError> {
-    if damage.breacher.absolute_max.into_f64() != 0.0
-        || damage.breacher.relative_max.into_f64() != 0.0
-    {
-        return Err(engine_error(
-            field,
-            "unexpected breacher damage from a supported weapon",
-        ));
-    }
+fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage, EvaluationError> {
     let [em, thermal, kinetic, explosive] =
         [damage.em, damage.thermal, damage.kinetic, damage.explosive].map(|value| value.into_f64());
     Ok(Damage {
@@ -1054,8 +1262,8 @@ fn paper_damage(damage: StatDmgEntry, field: &str) -> Result<Damage, EvaluationE
         thermal,
         kinetic,
         explosive,
-        pure: 0.0,
-        total: em + thermal + kinetic + explosive,
+        pure: damage.breacher.absolute_max.into_f64(),
+        total: em + thermal + kinetic + explosive + damage.breacher.absolute_max.into_f64(),
     })
 }
 
@@ -1114,7 +1322,16 @@ mod passive_hull_mobility_tests {
             let module: Module =
                 serde_json::from_value(serde_json::json!({"type_id":module_type,"state":state}))
                     .unwrap();
-            add_module(&mut fit, 0, &module, &mut BTreeSet::new(), true, false).unwrap();
+            add_module(
+                &mut fit,
+                0,
+                &module,
+                &mut BTreeSet::new(),
+                true,
+                false,
+                None,
+            )
+            .unwrap();
             let speed = fit.stats().get_stat_speed().unwrap().into_f64();
             let agility = fit
                 .get_ship()

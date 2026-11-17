@@ -399,12 +399,14 @@ fn refine_bare_hulls_reject_equipment_and_nonfixture_pilots() {
         "unsupported_fit_shape"
     );
     fit.modules.clear();
-    for id in [499, 34317, 89807] {
+    fit.ship_type_id = 499;
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_ship"
+    );
+    for id in [34317, 89807] {
         fit.ship_type_id = id;
-        assert_eq!(
-            evaluator.evaluate(&fit, &scenario).unwrap_err().code,
-            "unsupported_ship"
-        );
+        assert!(evaluator.evaluate(&fit, &scenario).is_ok());
     }
 }
 
@@ -1102,6 +1104,117 @@ fn compare_local_family(fixtures: &Fixtures, family: &str) {
 #[cfg(feature = "refine-engine")]
 #[test]
 #[ignore = "requires pinned Pyfa game data and development fixtures"]
+fn refine_ordinary_light_drones_match_all_qualified_hulls() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "ordinary-drone-family");
+    let case = row(
+        &fixtures.inputs("ordinary-drone-family.jsonl"),
+        "ordinary-drone-582-2203-2",
+    );
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    fit.ship_type_id = 606; // Rookie drone damage effect 5014 is not in this slice.
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_active_drone"
+    );
+    fit.ship_type_id = 582;
+    fit.modules
+        .push(serde_json::from_value(json!({"type_id": 1319})).unwrap());
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_active_drone"
+    );
+    fit.modules.clear();
+    scenario.pilot.default_skill_level = 0;
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_scenario"
+    );
+    scenario.pilot.default_skill_level = 5;
+    fit.drones[0].quantity = 257;
+    fit.drones[0].active_quantity = 256;
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_drone_quantity"
+    );
+    fit.drones[0].quantity = 1;
+    fit.drones[0].active_quantity = 2;
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_drone_quantity"
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and development fixtures"]
+fn refine_mode_hulls_match_six_pyfa_groups_and_guard_unqualified_fits() {
+    let fixtures = Fixtures::load();
+    compare_local_family(&fixtures, "mode-family");
+    let case = row(
+        &fixtures.inputs("mode-family.jsonl"),
+        "mode-bare-34828-default",
+    );
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    fit.mode_type_id = Some(34319);
+    let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "invalid_ship_mode");
+    assert_eq!(error.field, "fit.mode_type_id");
+    fit.ship_type_id = 602;
+    fit.mode_type_id = Some(35676);
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "invalid_ship_mode"
+    );
+    fit.ship_type_id = 34828;
+    fit.mode_type_id = None;
+    fit.modules
+        .push(serde_json::from_value(json!({"type_id": 499})).unwrap());
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_mode_fit"
+    );
+    fit.modules = serde_json::from_value(json!([{"type_id": 377}, {"type_id": 377}])).unwrap();
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_mode_fit"
+    );
+    fit.modules = serde_json::from_value(json!([{"type_id": 377, "state": "active"}])).unwrap();
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "invalid_module_state"
+    );
+    fit.modules = serde_json::from_value(json!([
+        {"type_id": 377, "slot_index": 0}, {"type_id": 1195, "slot_index": 0}
+    ]))
+    .unwrap();
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "duplicate_slot"
+    );
+    fit.modules.clear();
+    fit.drones =
+        serde_json::from_value(json!([{"type_id": 2454, "quantity": 1, "active_quantity": 0}]))
+            .unwrap();
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_mode_fit"
+    );
+    fit.drones.clear();
+    fit.cargo = serde_json::from_value(json!([{"type_id": 210, "quantity": 1}])).unwrap();
+    assert_eq!(
+        evaluator.evaluate(&fit, &scenario).unwrap_err().code,
+        "unsupported_mode_fit"
+    );
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and development fixtures"]
 fn refine_common_module_combinations_match_pyfa_states_and_fitting_issues() {
     let fixtures = Fixtures::load();
     compare_local_family(&fixtures, "common-module-families");
@@ -1281,4 +1394,116 @@ fn refine_mixed_modules_cargo_and_drones_match_pyfa() {
     let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
     assert_eq!(error.code, "unsupported_drone_damage_stacking");
     assert_eq!(error.field, "fit.modules");
+}
+
+// Guards subsystem inputs from being silently discarded or reported with a different state.
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires pinned Pyfa game data and observed-fit fixtures"]
+fn catalog_subsystem_rejects_unsupported_inputs_and_preserves_state() {
+    let fixtures = Fixtures::load();
+    let case = row(&fixtures.inputs("observed-fits.jsonl"), "everef-139925489");
+    let mut fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+    let evaluator = rufa::RefineEvaluator::open_catalog(&fixtures.eve_db).unwrap();
+    let index = fit
+        .modules
+        .iter()
+        .position(|module| module.type_id == 45586)
+        .unwrap();
+    for (value, code, field) in [
+        (
+            json!({"type_id":45586,"charge_type_id":12826}),
+            "incompatible_charge",
+            "charge_type_id",
+        ),
+        (
+            json!({"type_id":45586,"slot_index":0}),
+            "unsupported_subsystem_position",
+            "slot_index",
+        ),
+        (
+            json!({"type_id":45586,"state":"active"}),
+            "invalid_module_state",
+            "state",
+        ),
+        (
+            json!({"type_id":45586,"state":"overheated"}),
+            "invalid_module_state",
+            "state",
+        ),
+    ] {
+        fit.modules[index] = serde_json::from_value(value).unwrap();
+        let error = evaluator.evaluate(&fit, &scenario).unwrap_err();
+        assert_eq!(error.code, code);
+        assert_eq!(error.field, format!("fit.modules[{index}].{field}"));
+    }
+    for state in ["online", "offline"] {
+        fit.modules[index] =
+            serde_json::from_value(json!({"type_id":45586,"state":state})).unwrap();
+        let result = evaluator.evaluate(&fit, &scenario).unwrap();
+        assert_eq!(
+            serde_json::to_value(result.modules[index].state).unwrap(),
+            state
+        );
+    }
+}
+
+#[cfg(feature = "refine-engine")]
+#[test]
+fn catalog_rejects_tank_metrics_before_opening_data() {
+    for metric in ["hp", "resonance", "ehp"] {
+        let output = rufa()
+            .args([
+                "differential",
+                "--engine",
+                "refine-catalog",
+                "--metric",
+                metric,
+                "--case",
+                "example",
+                "--eve-db",
+                "unused",
+                "--manifest",
+                "unused",
+                "--inputs",
+                "unused",
+                "--expected",
+                "unused",
+            ])
+            .output()
+            .unwrap();
+        assert_failure(
+            output,
+            &["unsupported_metric", &format!("metrics.{metric}")],
+        );
+    }
+}
+
+// Guards the catalog route and keeps broader observed fits outside the bounded local route.
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and observed-fit fixtures"]
+fn catalog_cli_evaluates_broad_observed_fit_while_local_rejects_it() {
+    let fixtures = Fixtures::load();
+    let manifest = fixtures.expected("manifest.json");
+    let input = fixtures.inputs("observed-fits.jsonl");
+    let expected = fixtures.expected("observed-fits.jsonl");
+    let cases = &["everef-139925489"];
+    let catalog = fixtures
+        .comparison(&manifest, &input, &expected, cases)
+        .args(["--engine", "refine-catalog"])
+        .output()
+        .unwrap();
+    assert!(
+        catalog.status.success(),
+        "{}",
+        String::from_utf8_lossy(&catalog.stderr)
+    );
+    let local = fixtures
+        .comparison(&manifest, &input, &expected, cases)
+        .args(["--engine", "refine-local"])
+        .output()
+        .unwrap();
+    assert_failure(local, &["unsupported_"]);
 }

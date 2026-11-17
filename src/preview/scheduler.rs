@@ -1,6 +1,7 @@
 use std::{
     collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use tokio::sync::{Semaphore, watch};
@@ -18,10 +19,15 @@ pub(super) const MAX_CACHED_RESULTS: usize = 64;
 enum ScenarioKey {
     Preset(PilotPreset),
     Saved([u8; 32]),
+    Local([u8; 32]),
 }
 
 pub(super) enum ScheduledPilot {
     Preset(PilotPreset),
+    Local {
+        scenario: Arc<Scenario>,
+        scenario_hash: [u8; 32],
+    },
     Saved {
         scenario: Arc<Scenario>,
         scenario_hash: [u8; 32],
@@ -33,6 +39,7 @@ impl ScheduledPilot {
         match self {
             Self::Preset(pilot) => ScenarioKey::Preset(*pilot),
             Self::Saved { scenario_hash, .. } => ScenarioKey::Saved(*scenario_hash),
+            Self::Local { scenario_hash, .. } => ScenarioKey::Local(*scenario_hash),
         }
     }
 }
@@ -40,6 +47,36 @@ impl ScheduledPilot {
 type Key = ([u8; 32], ScenarioKey);
 type Outcome = Result<Arc<Evaluation>, EvaluationError>;
 type Work = dyn Fn(&Fit, ScheduledPilot) -> Outcome + Send + Sync;
+
+// Only successful initialization is retained. The mutex makes attempts single-flight.
+struct RetryInit<T> {
+    value: OnceLock<T>,
+    lock: Mutex<()>,
+}
+
+impl<T> RetryInit<T> {
+    fn new() -> Self {
+        Self {
+            value: OnceLock::new(),
+            lock: Mutex::new(()),
+        }
+    }
+
+    fn get_or_try_init(&self, init: impl FnOnce() -> Result<T, String>) -> Result<&T, String> {
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_| "Local evaluator initialization lock is unavailable.".to_string())?;
+        if let Some(value) = self.value.get() {
+            return Ok(value);
+        }
+        let value = init()?;
+        Ok(self.value.get_or_init(|| value))
+    }
+}
 
 struct Entry {
     cancel: CancellationToken,
@@ -63,7 +100,8 @@ pub(super) struct Scheduler {
 }
 
 impl Scheduler {
-    pub(super) fn new(engine: RefineEvaluator) -> Self {
+    pub(super) fn new(engine: RefineEvaluator, db_path: PathBuf) -> Self {
+        let local = RetryInit::new();
         Self::with_work(move |fit, pilot| {
             let result = match pilot {
                 ScheduledPilot::Preset(pilot) => {
@@ -77,6 +115,18 @@ impl Scheduler {
                     engine.evaluate(fit, &scenario)
                 }
                 ScheduledPilot::Saved { scenario, .. } => engine.evaluate_captured(fit, &scenario),
+                ScheduledPilot::Local { scenario, .. } => {
+                    match local.get_or_try_init(|| {
+                        RefineEvaluator::open_local(&db_path).map_err(|error| error.to_string())
+                    }) {
+                        Ok(evaluator) => evaluator.evaluate(fit, &scenario),
+                        Err(error) => Err(EvaluationError::new(
+                            "local_engine_unavailable",
+                            "evaluation",
+                            error,
+                        )),
+                    }
+                }
             };
             result.map(Arc::new)
         })
@@ -309,6 +359,43 @@ mod tests {
             Ok(result())
         });
         (Arc::new(scheduler), count, TestGate(gate))
+    }
+
+    #[test]
+    fn failed_local_initialization_retries_on_same_scheduler() {
+        runtime().block_on(async {
+            let init = RetryInit::new();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let work_attempts = attempts.clone();
+            let scheduler = Scheduler::with_work(move |_, _| {
+                init.get_or_try_init(|| {
+                    if work_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                        Err("temporary database failure".to_string())
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map_err(|error| {
+                    EvaluationError::new("local_engine_unavailable", "evaluation", error)
+                })?;
+                Ok(result())
+            });
+            let token = CancellationToken::new();
+            let run = || {
+                scheduler.evaluate(
+                    fit(),
+                    [1; 32],
+                    ScheduledPilot::Preset(PilotPreset::All5),
+                    &token,
+                )
+            };
+            let first = run().await.unwrap_err();
+            assert_eq!(first.code, "local_engine_unavailable");
+            assert!(first.retryable);
+            assert!(run().await.is_ok());
+            assert!(run().await.is_ok());
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        });
     }
     fn request(
         scheduler: Arc<Scheduler>,
