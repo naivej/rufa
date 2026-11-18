@@ -7,8 +7,12 @@ use std::{
 };
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use sha2::{Digest, Sha256};
 
-use super::model::Issue;
+use super::{
+    combat_profiles::{SavedCombatProfiles, builtin_incoming, builtin_target},
+    model::Issue,
+};
 use crate::{
     Fit, Module, ModuleState, Pilot, Slot, TypeId,
     refine_data::{KESTREL, MODULES},
@@ -19,11 +23,16 @@ pub(super) struct ProfileStorage {
 }
 
 pub(super) struct PersistedFit {
+    /// Hisec and fit implants are admitted together for a saved missile target capture.
+    pub(super) hisec_fit_implants: bool,
     pub(super) title: String,
     pub(super) fit: Fit,
     pub(super) pilot: Pilot,
     pub(super) pilot_id: u64,
     pub(super) pilot_name: String,
+    pub(super) raw_fit_revision: String,
+    pub(super) raw_pilot_revision: String,
+    pub(super) combat_profiles: Option<SavedCombatProfiles>,
 }
 
 const MAX_NAME_BYTES: i64 = 4096;
@@ -93,6 +102,14 @@ impl ProfileStorage {
     }
 
     pub(super) fn capture(&self, fit_id: u64) -> Result<PersistedFit, Issue> {
+        self.capture_internal(fit_id, false)
+    }
+
+    pub(super) fn capture_combat_profiles(&self, fit_id: u64) -> Result<PersistedFit, Issue> {
+        self.capture_internal(fit_id, true)
+    }
+
+    fn capture_internal(&self, fit_id: u64, include_profiles: bool) -> Result<PersistedFit, Issue> {
         let fit_id = i64::try_from(fit_id).map_err(|_| {
             problem(
                 "fit_not_found",
@@ -103,10 +120,89 @@ impl ProfileStorage {
         let mut db = connect(&self.directory)?;
         let tx = db.transaction().map_err(db_error)?;
         check_schema(&tx)?;
-        let fit = read_fit(&tx, fit_id)?;
+        let fit = if include_profiles {
+            read_fit_snapshot(&tx, fit_id, true)?
+        } else {
+            read_fit_with_revisions(&tx, fit_id)?
+        };
         tx.commit().map_err(db_error)?;
         Ok(fit)
     }
+}
+
+fn read_fit_with_revisions(db: &Connection, fit_id: i64) -> Result<PersistedFit, Issue> {
+    read_fit_snapshot(db, fit_id, false)
+}
+
+fn read_fit_snapshot(
+    db: &Connection,
+    fit_id: i64,
+    include_profiles: bool,
+) -> Result<PersistedFit, Issue> {
+    let mut fit = read_fit(db, fit_id, include_profiles)?;
+    fit.raw_fit_revision = raw_rows_revision(
+        db,
+        fit_id,
+        &[
+            "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
+        ],
+    )?;
+    fit.raw_pilot_revision = raw_rows_revision(
+        db,
+        fit.pilot_id as i64,
+        &[
+            "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
+        ],
+    )?;
+    Ok(fit)
+}
+
+// Hash each SQLite value with a type tag and length. This includes fields that
+// capture does not interpret but a schema-51 graph copy would preserve.
+fn raw_rows_revision(db: &Connection, id: i64, queries: &[&str]) -> Result<String, Issue> {
+    use rusqlite::types::ValueRef;
+    let mut hash = Sha256::new();
+    hash.update(b"rufa.profile.raw-rows.v1\0");
+    let mut bytes = 0usize;
+    for sql in queries {
+        hash.update((sql.len() as u64).to_le_bytes());
+        hash.update(sql.as_bytes());
+        let mut statement = db.prepare(sql).map_err(db_error)?;
+        let columns = statement.column_count();
+        let mut rows = statement.query([id]).map_err(db_error)?;
+        while let Some(row) = rows.next().map_err(db_error)? {
+            hash.update(b"row\0");
+            for index in 0..columns {
+                let value = row.get_ref(index).map_err(db_error)?;
+                let value_bytes = match value {
+                    ValueRef::Text(v) | ValueRef::Blob(v) => v.len(),
+                    ValueRef::Integer(_) | ValueRef::Real(_) => 8,
+                    ValueRef::Null => 0,
+                };
+                bytes = bytes.saturating_add(value_bytes);
+                if bytes > 4 * 1024 * 1024 {
+                    return Err(problem(
+                        "resource_limit",
+                        "profile",
+                        "The saved fit or pilot exceeds the 4 MiB revision limit.",
+                    ));
+                }
+                let (tag, payload): (u8, Vec<u8>) = match value {
+                    ValueRef::Null => (0, Vec::new()),
+                    ValueRef::Integer(v) => (1, v.to_le_bytes().to_vec()),
+                    ValueRef::Real(v) => (2, v.to_bits().to_le_bytes().to_vec()),
+                    ValueRef::Text(v) => (3, v.to_vec()),
+                    ValueRef::Blob(v) => (4, v.to_vec()),
+                };
+                hash.update([tag]);
+                hash.update((payload.len() as u64).to_le_bytes());
+                hash.update(payload);
+            }
+        }
+    }
+    Ok(format!("{:x}", hash.finalize()))
 }
 
 fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), Issue> {
@@ -121,7 +217,7 @@ fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), I
     Ok(())
 }
 
-fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
+fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<PersistedFit, Issue> {
     let root = db.query_row(
         "SELECT shipID, CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END, characterID, damagePatternID, builtinDamagePatternID, booster, targetResistsID, builtinTargetResistsID, modeID, implantLocation, ignoreRestrictions, systemSecurity, pilotSecurity, length(CAST(name AS BLOB)) > ?2 FROM fits WHERE ID=?1", params![id, MAX_NAME_BYTES], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, i64>(5)?, r.get::<_, Option<i64>>(6)?, r.get::<_, Option<i64>>(7)?, r.get::<_, Option<i64>>(8)?, r.get::<_, i64>(9)?, r.get::<_, Option<i64>>(10)?, r.get::<_, Option<i64>>(11)?, r.get::<_, Option<f64>>(12)?, r.get::<_, Option<bool>>(13)?))
@@ -143,6 +239,7 @@ fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
         title_too_long,
     ) = root;
     let title = bounded_name(title, title_too_long, "fit.name")?;
+    let hisec_fit_implants = include_profiles && security == Some(0) && implants == 0;
     if ship != i64::from(KESTREL) {
         return Err(problem(
             "unsupported_ship",
@@ -150,15 +247,14 @@ fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
             format!("Ship type {ship} is outside the Kestrel preview."),
         ));
     }
-    if damage.is_some()
-        || builtin_damage.is_some()
-        || target.is_some()
-        || builtin_target.is_some()
+    if (!include_profiles
+        && [damage, builtin_damage, target, builtin_target]
+            .iter()
+            .any(Option::is_some))
         || mode.is_some()
         || booster != 0
-        || implants != 1
+        || !(hisec_fit_implants || (implants == 1 && matches!(security, None | Some(2))))
         || !matches!(ignore, None | Some(0))
-        || !matches!(security, None | Some(2))
         || pilot_security.is_some()
     {
         return Err(problem(
@@ -219,12 +315,14 @@ fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
     ] {
         reject_rows(db, sql, id, label)?;
     }
-    reject_rows(
-        db,
-        "SELECT EXISTS(SELECT 1 FROM charImplants WHERE charID=?1)",
-        pilot_id,
-        "pilot implants",
-    )?;
+    if !hisec_fit_implants {
+        reject_rows(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM charImplants WHERE charID=?1)",
+            pilot_id,
+            "pilot implants",
+        )?;
+    }
     let (pilot_name, default, alpha, name_too_long): (Option<String>, Option<i64>, Option<i64>, Option<bool>) = db
         .query_row(
             "SELECT CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END, defaultLevel, alphaCloneID, length(CAST(name AS BLOB)) > ?2 FROM characters WHERE ID=?1",
@@ -248,16 +346,23 @@ fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
             "Alpha clone skill limits are outside this preview.",
         ));
     }
-    // Pyfa's Skill.level resolves these reserved names as presets at runtime.
-    // This capture accepts the persisted skill values of custom pilot profiles.
-    if matches!(pilot_name.as_str(), "All 5" | "All 0") {
-        return Err(problem(
-            "unsupported_pilot",
-            "fit.pilot",
-            "Saved capture requires a custom pilot skill profile.",
-        ));
-    }
-    let default = level(default, "pilot.default_skill_level")?;
+    // Pyfa resolves the two reserved pilot names before consulting stored skill levels.
+    let builtin_level = match pilot_name.as_str() {
+        "All 5" if hisec_fit_implants => Some(5),
+        "All 0" if hisec_fit_implants => Some(0),
+        "All 5" | "All 0" => {
+            return Err(problem(
+                "unsupported_pilot",
+                "fit.pilot",
+                "Saved capture requires a custom pilot skill profile.",
+            ));
+        }
+        _ => None,
+    };
+    let default = match builtin_level {
+        Some(level) => level,
+        None => level(default, "pilot.default_skill_level")?,
+    };
     let mut skills = BTreeMap::new();
     let mut query = db.prepare("SELECT itemID, \"_Skill__level\" FROM characterSkills WHERE characterID=?1 ORDER BY itemID LIMIT 10001").map_err(db_error)?;
     let mut rows = query.query([pilot_id]).map_err(db_error)?;
@@ -281,13 +386,28 @@ fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
                 )
             })?;
         let saved: Option<i64> = row.get(1).map_err(db_error)?;
-        let value = level(saved, "pilot.skills")?;
+        let value = match builtin_level {
+            Some(level) => level,
+            None => level(saved, "pilot.skills")?,
+        };
         skills.insert(skill, value);
     }
     drop(rows);
     drop(query);
     let modules = read_modules(db, id)?;
+    let combat_profiles = if include_profiles {
+        Some(read_combat_profiles(
+            db,
+            damage,
+            builtin_damage,
+            target,
+            builtin_target,
+        )?)
+    } else {
+        None
+    };
     Ok(PersistedFit {
+        hisec_fit_implants,
         title,
         fit: Fit::from_modules(KESTREL, modules),
         pilot: Pilot {
@@ -296,6 +416,56 @@ fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
         },
         pilot_id: pilot_id as u64,
         pilot_name,
+        raw_fit_revision: String::new(),
+        raw_pilot_revision: String::new(),
+        combat_profiles,
+    })
+}
+
+fn read_combat_profiles(
+    db: &Connection,
+    damage: Option<i64>,
+    builtin_damage: Option<i64>,
+    target: Option<i64>,
+    builtin_target_id: Option<i64>,
+) -> Result<SavedCombatProfiles, Issue> {
+    fn weights(row: &rusqlite::Row<'_>) -> rusqlite::Result<[f64; 4]> {
+        Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
+    }
+    let mut incoming_damage_weights = builtin_damage.and_then(builtin_incoming);
+    if let Some(id) = damage
+        && let Some(custom) = db.query_row(
+            "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount FROM damagePatterns WHERE ID=?1",
+            [id], weights,
+        ).optional().map_err(db_error)?
+    {
+        incoming_damage_weights = Some(custom);
+    }
+    let mut target_profile = builtin_target_id.and_then(builtin_target);
+    if let Some(id) = target
+        && let Some(custom) = db.query_row(
+            "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount, maxVelocity, signatureRadius, radius, hp FROM targetResists WHERE ID=?1",
+            [id], |row| Ok(crate::TargetProfile {
+                resistances: weights(row)?,
+                speed_m_per_s: row.get::<_, Option<f64>>(4)?.unwrap_or_default(),
+                signature_radius_m: row.get::<_, Option<f64>>(5)?.filter(|&value| value != -1.0),
+                radius_m: row.get::<_, Option<f64>>(6)?.unwrap_or_default(),
+                hp: row.get::<_, Option<f64>>(7)?.filter(|&value| value != -1.0),
+            }),
+        ).optional().map_err(db_error)?
+    {
+        target_profile = Some(custom);
+    }
+    if let Some(target) = target_profile {
+        target.check().map_err(Issue::from)?;
+    }
+    if let Some(weights) = incoming_damage_weights {
+        crate::refine_tank::damage_profile(weights).map_err(Issue::from)?;
+    }
+    Ok(SavedCombatProfiles {
+        incoming_damage_weights,
+        target: target_profile,
+        global_incoming_damage: false,
     })
 }
 

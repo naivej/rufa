@@ -10,9 +10,13 @@ use rmcp::{
 };
 use rufa::preview::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
-    EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue, LocalEvaluationResult, Preview,
-    ReleaseResult, ReleaseWorkspace,
+    EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
+    EvaluateRemoteRepairTimeGraph, EvaluationResult, FleetEvaluation, Issue, LocalEvaluationResult,
+    Preview, ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation,
+    RemoteRepairTimeEvaluation,
 };
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -23,12 +27,45 @@ struct Server {
     tool_router: ToolRouter<Self>,
 }
 
-// Schemars emits the tagged enum as `oneOf` without a root type. Every
-// variant is an object, so add the root type required by MCP.
-fn derive_input_schema() -> Arc<rmcp::model::JsonObject> {
-    let mut schema = (*rmcp::handler::server::common::schema_for_type::<DeriveFit>()).clone();
+// Schemars omits the root type for union schemas. Every variant here is an object.
+fn object_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
+    let mut schema = (*rmcp::handler::server::common::schema_for_type::<T>()).clone();
     schema.insert("type".into(), "object".into());
     Arc::new(schema)
+}
+
+#[derive(JsonSchema)]
+#[schemars(untagged)]
+enum EvaluateRequest {
+    Fleet(EvaluateFleet),
+    RemoteRepairGraph(EvaluateRemoteRepairGraph),
+    RemoteRepairTimeGraph(EvaluateRemoteRepairTimeGraph),
+    Fitting(EvaluateFits),
+}
+
+impl<'de> Deserialize<'de> for EvaluateRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("fleet").is_some() {
+            serde_json::from_value(value).map(Self::Fleet)
+        } else if value.get("remote_repair_time_graph").is_some() {
+            serde_json::from_value(value).map(Self::RemoteRepairTimeGraph)
+        } else if value.get("remote_repair_graph").is_some() {
+            serde_json::from_value(value).map(Self::RemoteRepairGraph)
+        } else {
+            serde_json::from_value(value).map(Self::Fitting)
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum EvaluateResponse {
+    Fleet(FleetEvaluation),
+    RemoteRepairGraph(RemoteRepairGraphEvaluation),
+    RemoteRepairTimeGraph(RemoteRepairTimeEvaluation),
+    Fitting(EvaluationResult),
 }
 
 #[tool_router]
@@ -51,7 +88,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply the profile handle and numeric fit_id. Omit workspace to create one. The result identifies the workspace, revision, and captured provenance. Use pilots [\"captured\"] in evaluate_fits to use the captured pilot and supported settings. This tool reads persisted profile state."
+        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply the profile handle and numeric fit_id. Omit workspace to create one. Set combat_profiles to true to capture the fit's saved incoming damage and target profiles. The result identifies the workspace, revision, and captured provenance. Use pilots [\"captured\"] in evaluate_fits to use the captured pilot. This tool reads persisted profile state."
     )]
     fn capture_fit(
         &self,
@@ -61,8 +98,8 @@ impl Server {
     }
 
     #[tool(
-        input_schema = derive_input_schema(),
-        description = "Import EFT text or edit a fit revision. For an import, set operation to import and put each EFT fit in inputs. Omit workspace to create one workspace for the batch. An import example is {\"operation\":\"import\",\"inputs\":[\"[Kestrel, Test]\\n\"]}. For an edit, supply the workspace, base revision, and module edits. For example, use {\"operation\":\"edit\",\"workspace\":1,\"base\":1,\"edits\":[{\"edit\":\"set_charge\",\"slot\":\"high\",\"slot_index\":0,\"charge_type_id\":210}]}. This example needs a compatible launcher in the first high slot. Slot positions start at zero. Keep the returned revision IDs for evaluation. Review each issue and correct the affected input."
+        input_schema = object_schema::<DeriveFit>(),
+        description = "Import EFT text, register a typed fleet fit, or edit a fit revision. For EFT use {\"operation\":\"import\",\"inputs\":[\"[Kestrel, Test]\\n\"]}. For a fleet fit use operation register with title and fit from describe_environment fleet.example_fits. Omit workspace to create one. Supply the same workspace for later revisions in a fleet. For an edit, supply workspace, base revision, and edits. For example, set a Basilisk repair module online with {\"operation\":\"edit\",\"workspace\":1,\"base\":2,\"edits\":[{\"edit\":\"set_state\",\"slot\":\"high\",\"slot_index\":0,\"state\":\"online\"}]}. Slot positions start at zero. Keep the returned revision IDs for evaluation."
     )]
     fn derive_fit(
         &self,
@@ -72,18 +109,39 @@ impl Server {
     }
 
     #[tool(
-        description = "Compare fit revisions in a workspace. Supply revisions and pilots such as all_0 and all_5. For workspace 1 and revisions 1 and 2, use {\"workspace\":1,\"revisions\":[1,2],\"pilots\":[\"all_0\",\"all_5\"]}. Use captured for a revision with a captured pilot and settings. Each revision and pilot forms a variant. In each complete variant, metrics.resources contains the fields named by describe_environment resource_fields. For example, cpu_tf and powergrid_mw each contain used and available values in that order. Review the outcome and issues for each variant."
+        input_schema = object_schema::<EvaluateRequest>(),
+        output_schema = object_schema::<EvaluateResponse>(),
+        description = "Compare fit revisions in a workspace. For single ships use {\"workspace\":1,\"revisions\":[1,2],\"pilots\":[\"all_0\",\"all_5\"]}. Use captured for a saved pilot. Omit metrics for fitting. Use metrics {\"kind\":\"profiles\",\"profiles\":{\"incoming_damage_weights\":[100,0,0,0],\"target\":{\"resistances\":[0.1,0.2,0.3,0.4]}}} for HP, EHP and damage before and after target resistances. Damage arrays use EM, thermal, kinetic and explosive order. Omitted profiles inherit captured values or use Pyfa defaults. An empty target object selects the ideal target. Use metrics {\"kind\":\"graph\",\"graph\":{\"series\":\"shield_recharge_ehp_per_s\",\"samples_pct\":[0,25,50,100]}} for typed charge curves with units and ordered points. Set graph.x_axis to amount to return sample positions in HP, EHP or GJ. samples_pct selects positions from 0 to 100. For a passive time curve set graph.x_axis to time and supply starting_pct from 0 to 100 and strictly increasing samples_s from 0 to 3600. The capacitor time curves show passive recharge. For a simulated capacitor amount curve, set series to capacitor_amount_gj, x_axis to time and simulated to true. Starting charge defaults to 100 percent. Supply marker times in samples_s, a plot interval in plot_range_s, or both. Use seconds from 0 to 3600. Markers at or after the last simulation event return null. The plot includes both sides of an event jump and ends at the final event. Add incoming_damage_weights to metrics to set the EHP profile explicitly. Use metrics {\"kind\":\"capacitor\",\"trace\":{\"starting_cap_gj\":200,\"through_s\":60}} for ordered post-activation [seconds, GJ] points through the inclusive end time. Omit trace for the summary alone. Register one of describe_environment.capacitor.schedule_fits for additional schedules. Set metrics.factor_reload to true to include Merlin railgun reload. For the Kestrel with only a shield booster, set metrics.projected_modules to a type 533 neutralizer followed by a type 529 transmitter, each with range_m 0. For the bare Raven, supply type 27914 with charge_type_id 27924 and range_m 30000. For the Vedmak, supply metrics.spool with kind spool_scale and amount 0, 0.5 or 1, or kind cycles and amount 2. You may instead register its module with two unforced spool cycles and keep fit-wide spool at default. The Vedmak trace supports 0 through 120 seconds. For ECM Burst markers on the example Kestrel use metrics {\"kind\":\"ecm_burst_graph\",\"ecm_burst_graph\":{\"series\":\"damage_by_enemy_dps\",\"samples\":[1,200,600]}}. Other series are lock_time_by_scan_resolution, lock_uptime_by_scan_resolution and damage_by_scan_resolution. Supply 1 to 201 increasing samples in 1-1000 mm or 1-600 HP/s. See describe_environment for fixed defaults. Use apply_damps, enemy_dps, enemy_scan_resolution_mm, uptime_adjustment_s and max_cycles to adjust the graph. For Lock Time use metrics {\"kind\":\"lock_graph\",\"lock_graph\":{\"signatures_m\":[1,25,500]}}. It returns seconds for 1 to 201 increasing target signatures of at least 1 m. For Mobility use metrics {\"kind\":\"mobility_graph\",\"mobility_graph\":{\"series\":\"speed\",\"samples_s\":[0,1,30]}}. Series are speed and bump_speed in m/s, distance and bump_distance in m, and momentum in kg*m/s. Bump targets default to 1,300,000,000 kg and inertia 0.015; supply target_mass_kg for bump series and target_inertia for bump_distance. For Warp Time use metrics {\"kind\":\"warp_graph\",\"warp_graph\":{\"distances_m\":[0,150000],\"plot_range_m\":[0,7479893535000]}}. Distances use metres, normalized through Pyfa kilometres. Marker coordinates echo the requested metres. Plot bounds are clipped to the returned maximum warp range and use 500 intervals, or one point if clipped endpoints coincide. For Vedmak spool in Damage Stats use metrics.kind spool_time_graph. Register the Vedmak capacitor schedule fit and use All 5. Supply 1 to 201 seconds from 0 through 600, the stationary 400 m signature target at 10000 m, zero resistance, and series dps, volley or damage. For missile damage by time use metrics.kind missile_time_graph. Supply its explicit target, resistance fractions, series dps, volley or damage, and optional distance_m. Supply samples_s, plot_range_s or both. Magazine reloads are included. To compare an active Stasis Webifier II in medium slot 2, register the typed Kestrel and change apply_projected. The default is true. For applied missile DPS and volley use metrics {\"kind\":\"missile_graph\",\"missile_graph\":{\"ranges_m\":[1000,50000],\"target\":{\"radius_m\":25,\"signature_m\":38,\"speed_m_per_s\":350,\"angle_deg\":90},\"target_resistances\":[0,0,0.5,0],\"ignore_lock_range\":false}}. Use the qualified original Kestrel and All 5; describe_environment lists both target profiles. For a stored hisec fit with fit implants, use capture_fit with combat_profiles=true. Omit target or target_resistances to inherit that component from the captured target. Supply explicit values to override. Use All 5 or an equivalent captured pilot. For a four-launcher Light Missile Launcher II Application Profile, import the fit as EFT and use the large target, zero resistance and All tier. The result includes ammunition per marker and plot segment. For an Application Profile use metrics {\"kind\":\"application_profile\",\"application_profile\":{\"tier\":\"navy\",\"target\":{\"radius_m\":25,\"signature_m\":38,\"speed_m_per_s\":350,\"angle_deg\":90},\"target_resistances\":[0,0,0,0],\"distances_m\":[0,10000],\"include_plot\":true}}. Use the qualified original Kestrel, All 5 and no projections. Marker distances must be strictly increasing from 0 to 100000 m; the optional segment has 251 points over the chosen 0–100 km range, not Pyfa's fit-specific default. Supported tiers are t1, navy and all; target resistances are zero, [0.6,0.1,0,0.9] or [0,0,1,0]. The admitted view imposes no lock cutoff, applies target resistance, and uses attacker speed 120 m/s at 25 degrees. Projected fits are rejected so no projected effects are applied. The pinned fixture enables Ignore Lock Range and Apply Projected. For an EWAR graph, register a Kestrel with one or two matching type 527 webs, 12267 neutralizers, or 1969 dampeners with the 29015 targeting range script. Then use metrics {\"kind\":\"ewar_graph\",\"ewar_graph\":{\"series\":\"web\",\"ranges_m\":[0,10000],\"target_resistance\":0.25,\"ignore_lock_range\":false}}. The other series are \"neutralizer\" and \"lock_range_damp\". The latter accepts distances through 400000 m; the others through 300000 m. Incoming projections are outside scope. For an ordinary Remote Repairs time graph use {\"workspace\":1,\"remote_repair_time_graph\":{\"revision\":2,\"pilot\":\"all_5\",\"series\":\"total\",\"distance_m\":null,\"ignore_lock_range\":false,\"samples_s\":[0,8,40],\"plot_range_s\":[0,80]}}. Series rps and total return marker values and distinct plotted steps through 2500 seconds. Use the ordinary Basilisk example or register describe_environment.fleet.ancillary_repair_fit. Set the repairer active or online. Set ancillary_reload to false to model continuous ancillary repair. It defaults to true. For a Remote Repairs range curve, use {\"workspace\":1,\"remote_repair_graph\":{\"revision\":2,\"pilot\":\"all_5\",\"ranges_m\":[0,30000,80000],\"ignore_lock_range\":false}}. It accepts the active Basilisk example and returns ordered distance in m and average shield HP/s with its lock range. For a fleet, supply workspace and fleet with ships, links and optional swaps. Each ship has a unique id, revision and pilot. A stasis_web link takes source, recipient, active and range_m. Ships in this workflow report max_speed_m_per_s. See describe_environment.fleet.stasis_web_coverage for the qualified fits. A shield_repair or capacitor_transfer link takes source, recipient, active and range_m and applies one effect. To match a Pyfa fit projection with both Basilisk modules active, supply both links with the same active state and range. A command_boost link takes source, recipient and active. Each swap takes ship_id and revision and changes only that ship's fit in the base scenario. The base result comes first. Fleet metrics report each ship's HP, resonance, paper DPS, incoming and outgoing HP/s and GJ/s. Call describe_environment for qualified fits, settings and limits. Review each variant outcome and issue."
     )]
     async fn evaluate_fits(
         &self,
-        Parameters(request): Parameters<EvaluateFits>,
+        Parameters(request): Parameters<EvaluateRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EvaluationResult>, Json<Issue>> {
-        self.preview
-            .evaluate(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
+    ) -> Result<Json<EvaluateResponse>, Json<Issue>> {
+        match request {
+            EvaluateRequest::Fleet(request) => self
+                .preview
+                .evaluate_fleet(request, &context.ct)
+                .await
+                .map(EvaluateResponse::Fleet),
+            EvaluateRequest::RemoteRepairTimeGraph(request) => self
+                .preview
+                .evaluate_remote_repair_time_graph(request, &context.ct)
+                .await
+                .map(EvaluateResponse::RemoteRepairTimeGraph),
+            EvaluateRequest::RemoteRepairGraph(request) => self
+                .preview
+                .evaluate_remote_repair_graph(request, &context.ct)
+                .await
+                .map(EvaluateResponse::RemoteRepairGraph),
+            EvaluateRequest::Fitting(request) => self
+                .preview
+                .evaluate(request, &context.ct)
+                .await
+                .map(EvaluateResponse::Fitting),
+        }
+        .map(Json)
+        .map_err(Json)
     }
 
     #[tool(
@@ -114,7 +172,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Use this preview to compare single-ship fits. Call describe_environment for supported coverage. Import EFT fits with derive_fit or attach a profile and capture a committed fit with attach_profile and capture_fit. Use the returned workspace and revisions in evaluate_fits. Use evaluate_local_fits for typed local fits and pilots. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to import EFT or register a qualified typed fleet fit. Use attach_profile and capture_fit to capture a saved fit. Compare the returned revisions with evaluate_fits. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits and pilots. Release the workspace when you finish.")
     }
 }
 

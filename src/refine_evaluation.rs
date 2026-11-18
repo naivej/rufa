@@ -22,12 +22,86 @@ use crate::{
     refine_drones,
 };
 
+#[derive(Clone, Copy)]
+enum CalculationRequest<'a> {
+    Fitting,
+    Tank,
+    #[cfg(feature = "mcp-preview")]
+    Profiles(refine_core::stats::StatResistsLayer),
+    Capacitor(Option<crate::CapacitorTrace>),
+    Graph {
+        request: &'a crate::GraphRequest,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    WarpGraph {
+        request: &'a crate::WarpGraphRequest,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    LockGraph {
+        request: &'a crate::LockGraphRequest,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    EcmBurstGraph {
+        request: &'a crate::EcmBurstGraphRequest,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    SimulatedTimeline {
+        start_pct: f64,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    MobilityGraph {
+        request: &'a crate::MobilityGraphRequest,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    EwarGraph {
+        request: &'a crate::EwarGraphRequest,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+}
+
+enum CalculatedResults {
+    Fitting(Evaluation, Option<Box<crate::TankEvaluation>>),
+    #[cfg(feature = "mcp-preview")]
+    Profiles(Box<crate::ProfileEvaluation>),
+    Capacitor(crate::CapacitorEvaluation),
+    Graph(crate::GraphEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    LockGraph(crate::LockGraphEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    EcmBurstGraph(crate::EcmBurstGraphEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    SimulatedTimeline(crate::refine_graph::SimulatedTimeline),
+    #[cfg(feature = "mcp-preview")]
+    MobilityGraph(crate::MobilityGraphEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    WarpGraph(crate::WarpGraphEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    EwarGraph(crate::EwarGraphEvaluation),
+}
+
+impl CalculatedResults {
+    fn fitting(self) -> (Evaluation, Option<crate::TankEvaluation>) {
+        match self {
+            Self::Fitting(fit, tank) => (fit, tank.map(|tank| *tank)),
+            _ => unreachable!("requested fitting results"),
+        }
+    }
+}
+
 /// The Refine evaluator for preview and development fitting workflows.
 ///
 /// Open once for a verified game database. Each evaluation uses independent fit and pilot state.
 pub struct RefineEvaluator {
     source: Src,
     skills: Vec<TypeId>,
+    #[cfg(feature = "mcp-preview")]
+    fleet_skills: Vec<TypeId>,
     local: bool,
     catalog_profile: bool,
     bare_skills: HashMap<TypeId, Vec<TypeId>>,
@@ -64,10 +138,12 @@ impl RefineEvaluator {
     }
 
     pub(crate) fn from_verified(db: &rusqlite::Connection) -> Result<Self, CatalogError> {
-        let (source, skills) = refine_data::prepare(db)?;
+        let prepared = refine_data::prepare(db)?;
         Ok(Self {
-            source,
-            skills,
+            source: prepared.source,
+            skills: prepared.skills,
+            #[cfg(feature = "mcp-preview")]
+            fleet_skills: prepared.fleet_skills,
             local: false,
             catalog_profile: false,
             bare_skills: HashMap::new(),
@@ -77,6 +153,14 @@ impl RefineEvaluator {
             cargo_volumes: None,
             catalog_modules: HashMap::new(),
         })
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn fleet_engine(&self) -> (SolOwned, &[TypeId]) {
+        (
+            SolOwned::new_with_pyfa_compatibility(&self.source),
+            &self.fleet_skills,
+        )
     }
 
     /// Open the development evaluator for qualified local fitting comparisons.
@@ -98,6 +182,8 @@ impl RefineEvaluator {
         let refine_data::PreparedLocal {
             source,
             skills,
+            #[cfg(feature = "mcp-preview")]
+                fleet_skills: _,
             bare_skills,
             drone_skills,
             ordinary_drone_hulls,
@@ -112,6 +198,8 @@ impl RefineEvaluator {
         Ok(Self {
             source,
             skills,
+            #[cfg(feature = "mcp-preview")]
+            fleet_skills: Vec::new(),
             local: true,
             catalog_profile,
             bare_skills,
@@ -138,8 +226,8 @@ impl RefineEvaluator {
 
 impl EvaluationEngine for RefineEvaluator {
     fn evaluate(&self, fit: &Fit, scenario: &Scenario) -> Result<Evaluation, EvaluationError> {
-        self.evaluate_with_pilot(fit, scenario, false, false)
-            .map(|result| result.0)
+        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Fitting)
+            .map(|result| result.fitting().0)
     }
 }
 
@@ -150,6 +238,22 @@ impl RefineEvaluator {
         fit: &Fit,
         scenario: &Scenario,
     ) -> Result<(Evaluation, crate::TankEvaluation), EvaluationError> {
+        if scenario.damage_pattern != [25.0; 4] {
+            return Err(EvaluationError::new(
+                "unsupported_tank_scope",
+                "scenario.damage_pattern",
+                "The tank comparison requires a uniform incoming damage pattern.",
+            ));
+        }
+        Self::check_kestrel_tank_scope(fit, scenario)?;
+        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Tank)
+            .map(|result| {
+                let (evaluation, tank) = result.fitting();
+                (evaluation, tank.expect("requested tank"))
+            })
+    }
+
+    fn check_kestrel_tank_scope(fit: &Fit, scenario: &Scenario) -> Result<(), EvaluationError> {
         if fit.ship_type_id != refine_data::KESTREL
             || fit.modules.iter().any(|module| {
                 refine_data::is_scoped_local_module(module.type_id)
@@ -157,7 +261,6 @@ impl RefineEvaluator {
             })
             || !scenario.pilot.skill_levels.is_empty()
             || !matches!(scenario.pilot.default_skill_level, 0 | 5)
-            || scenario.damage_pattern != [25.0; 4]
             || fit
                 .modules
                 .iter()
@@ -168,11 +271,35 @@ impl RefineEvaluator {
             return Err(EvaluationError::new(
                 "unsupported_tank_scope",
                 "metrics",
-                "Tank comparison supports Kestrel with at most one Damage Control, All 0 or All 5, and uniform incoming damage",
+                "Tank comparison supports Kestrel with at most one Damage Control and All 0 or All 5.",
             ));
         }
-        self.evaluate_with_pilot(fit, scenario, false, true)
-            .map(|(evaluation, tank)| (evaluation, tank.expect("requested tank")))
+        Ok(())
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_profiles(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        target: crate::TargetProfile,
+        captured: bool,
+    ) -> Result<crate::ProfileEvaluation, EvaluationError> {
+        let target = target.refine_resists()?;
+        if captured {
+            self.check_captured_scope(fit, scenario)?;
+        } else {
+            Self::check_kestrel_tank_scope(fit, scenario)?;
+        }
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            captured,
+            CalculationRequest::Profiles(target),
+        )? {
+            CalculatedResults::Profiles(result) => Ok(*result),
+            _ => unreachable!("requested combat profiles"),
+        }
     }
     #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_captured(
@@ -180,24 +307,382 @@ impl RefineEvaluator {
         fit: &Fit,
         scenario: &Scenario,
     ) -> Result<Evaluation, EvaluationError> {
-        const MISSILE_LAUNCHER_OPERATION: TypeId = 3319;
-        let pilot = &scenario.pilot;
-        if pilot.default_skill_level != 3
-            || pilot.skill_levels.get(&MISSILE_LAUNCHER_OPERATION) != Some(&4)
-            || self.skills.iter().copied().any(|id| {
-                id != MISSILE_LAUNCHER_OPERATION
-                    && pilot.skill_levels.get(&id).is_some_and(|&level| level != 3)
-            })
-        {
+        self.check_captured_scope(fit, scenario)?;
+        self.evaluate_with_pilot(fit, scenario, true, CalculationRequest::Fitting)
+            .map(|result| result.fitting().0)
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    fn check_captured_scope(&self, fit: &Fit, scenario: &Scenario) -> Result<(), EvaluationError> {
+        if !supported_captured_pilot(&scenario.pilot, self.skills.iter().copied()) {
             return Err(EvaluationError::new(
                 "unsupported_captured_pilot",
                 "scenario.pilot",
                 "Captured comparison requires default skill level 3 and Missile Launcher Operation at level 4.",
             ));
         }
-        check_captured_fit(fit)?;
-        self.evaluate_with_pilot(fit, scenario, true, false)
-            .map(|result| result.0)
+        check_captured_fit(fit)
+    }
+
+    /// Evaluate a qualified capacitor schedule from full charge.
+    pub fn evaluate_capacitor(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        trace: Option<crate::CapacitorTrace>,
+    ) -> Result<crate::CapacitorEvaluation, EvaluationError> {
+        if self.local
+            && !self.catalog_profile
+            && let Some(schedule) = crate::refine_scenario::CapacitorSchedule::for_fit(fit)
+        {
+            return schedule.evaluate(&self.source, fit, scenario, trace);
+        }
+        if scenario.factor_reload {
+            return Err(EvaluationError::new(
+                "unsupported_capacitor_scope",
+                "metrics.factor_reload",
+                "Set factor_reload to false outside the qualified Merlin railgun schedule.",
+            ));
+        }
+        if !scenario.projected_modules.is_empty() {
+            return Err(EvaluationError::new(
+                "unsupported_capacitor_scope",
+                "metrics.projected_modules",
+                "Use projected modules only with the capacitor projection examples.",
+            ));
+        }
+        if !crate::refine_scenario::is_default_spool(scenario.spool) {
+            return Err(EvaluationError::new(
+                "unsupported_capacitor_scope",
+                "metrics.spool",
+                "Use the default spool outside the qualified Vedmak schedule.",
+            ));
+        }
+        crate::refine_scenario::check_scope(fit, scenario, self.local)?;
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::Capacitor(trace),
+        )? {
+            CalculatedResults::Capacitor(result) => Ok(result),
+            _ => unreachable!("requested capacitor"),
+        }
+    }
+
+    /// Evaluate charge series for the qualified Kestrel loadout.
+    pub fn evaluate_graph(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        graph: &crate::GraphRequest,
+    ) -> Result<crate::GraphEvaluation, EvaluationError> {
+        self.evaluate_graph_cancellable(fit, scenario, graph, &|| false)
+    }
+
+    pub(crate) fn evaluate_graph_cancellable(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &crate::GraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::GraphEvaluation, EvaluationError> {
+        request.validate()?;
+        self.check_graph_scope(fit, scenario)?;
+        let request = CalculationRequest::Graph {
+            request,
+            is_cancelled,
+        };
+        match self.evaluate_with_pilot(fit, scenario, false, request)? {
+            CalculatedResults::Graph(result) => Ok(result),
+            _ => unreachable!("requested graph"),
+        }
+    }
+
+    fn check_graph_scope(&self, fit: &Fit, scenario: &Scenario) -> Result<(), EvaluationError> {
+        let mut local_scope = scenario.clone();
+        local_scope.damage_pattern = [25.0; 4];
+        crate::refine_scenario::check_scope(fit, &local_scope, self.local).map_err(|issue| {
+            EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
+        })
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_simulated_timeline_cancellable(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        start_pct: f64,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::refine_graph::SimulatedTimeline, EvaluationError> {
+        self.check_graph_scope(fit, scenario)?;
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::SimulatedTimeline {
+                start_pct,
+                is_cancelled,
+            },
+        )? {
+            CalculatedResults::SimulatedTimeline(result) => Ok(result),
+            _ => unreachable!("requested simulated timeline"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_lock_graph_cancellable(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &crate::LockGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::LockGraphEvaluation, EvaluationError> {
+        request.validate()?;
+        crate::refine_scenario::check_scope(fit, scenario, self.local).map_err(|issue| {
+            EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
+        })?;
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::LockGraph {
+                request,
+                is_cancelled,
+            },
+        )? {
+            CalculatedResults::LockGraph(result) => Ok(result),
+            _ => unreachable!("requested Lock Time graph"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_ecm_burst_graph_cancellable(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &crate::EcmBurstGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::EcmBurstGraphEvaluation, EvaluationError> {
+        request.validate()?;
+        if let Some(index) = fit
+            .modules
+            .iter()
+            .position(|m| m.type_id == 499 && m.charge_type_id != Some(210))
+        {
+            return Err(EvaluationError::new(
+                "unsupported_graph_fit",
+                format!("fit.modules[{index}].charge_type_id"),
+                "Load Scourge Light Missile (type 210) in each of the example Kestrel's four launchers.",
+            ));
+        }
+        let mut shape = fit.clone();
+        for (index, module) in shape.modules.iter_mut().enumerate() {
+            if module.type_id == 1969 {
+                if module.charge_type_id != Some(29013) {
+                    return Err(EvaluationError::new(
+                        "unsupported_graph_fit",
+                        format!("fit.modules[{index}].charge_type_id"),
+                        "Load Scan Resolution Dampening Script 29013.",
+                    ));
+                }
+                if !matches!(
+                    module.state.unwrap_or(ModuleState::Active),
+                    ModuleState::Active | ModuleState::Online
+                ) {
+                    return Err(EvaluationError::new(
+                        "unsupported_graph_fit",
+                        format!("fit.modules[{index}].state"),
+                        "Set the dampener active or online.",
+                    ));
+                }
+                module.type_id = match module.slot_index {
+                    Some(2) => 1195,
+                    Some(3) => 377,
+                    _ => {
+                        return Err(EvaluationError::new(
+                            "unsupported_graph_fit",
+                            format!("fit.modules[{index}].slot_index"),
+                            "Place dampeners in mid slots 2 or 3.",
+                        ));
+                    }
+                };
+                module.charge_type_id = None;
+                module.state = Some(ModuleState::Online);
+            }
+        }
+        crate::refine_scenario::check_scope(&shape, scenario, self.local).map_err(|issue| {
+            let detail = match issue.field.as_str() {
+                "fit" | "fit.modules" => "Use the example Kestrel from describe_environment with its original equipment, no projections and the reported hisec settings.".to_owned(),
+                _ => issue.detail,
+            };
+            EvaluationError::new("unsupported_graph_fit", issue.field, detail)
+        })?;
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::EcmBurstGraph {
+                request,
+                is_cancelled,
+            },
+        )? {
+            CalculatedResults::EcmBurstGraph(result) => Ok(result),
+            _ => unreachable!("requested ECM Burst graph"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_mobility_graph_cancellable(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &crate::MobilityGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::MobilityGraphEvaluation, EvaluationError> {
+        request.validate()?;
+        crate::refine_scenario::check_scope(fit, scenario, self.local).map_err(|issue| {
+            EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
+        })?;
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::MobilityGraph {
+                request,
+                is_cancelled,
+            },
+        )? {
+            CalculatedResults::MobilityGraph(result) => Ok(result),
+            _ => unreachable!("requested Mobility graph"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_warp_graph_cancellable(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &crate::WarpGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::WarpGraphEvaluation, EvaluationError> {
+        request.validate()?;
+        crate::refine_scenario::check_scope(fit, scenario, self.local).map_err(|issue| {
+            EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
+        })?;
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::WarpGraph {
+                request,
+                is_cancelled,
+            },
+        )? {
+            CalculatedResults::WarpGraph(result) => Ok(result),
+            _ => unreachable!("requested Warp Time graph"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_ewar_graph_cancellable(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &crate::EwarGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::EwarGraphEvaluation, EvaluationError> {
+        request.validate()?;
+        let expected = match request.series {
+            crate::EwarGraphSeries::Web => 527,
+            crate::EwarGraphSeries::Neutralizer => 12267,
+            crate::EwarGraphSeries::LockRangeDamp => 1969,
+        };
+        if let Some((index, _)) = fit
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, module)| module.type_id != expected)
+        {
+            return Err(EvaluationError::new(
+                "unsupported_graph_fit",
+                format!("fit.modules[{index}].type_id"),
+                format!(
+                    "The requested {:?} series requires module type {expected}.",
+                    request.series
+                ),
+            ));
+        }
+        if let Some((index, _)) = fit.modules.iter().enumerate().find(|(_, module)| {
+            module.charge_type_id != if expected == 1969 { Some(29015) } else { None }
+        }) {
+            let detail = if expected == 1969 {
+                "Load Targeting Range Dampening Script 29015."
+            } else {
+                "This EWAR module takes no charge."
+            };
+            return Err(EvaluationError::new(
+                "unsupported_graph_fit",
+                format!("fit.modules[{index}].charge_type_id"),
+                detail,
+            ));
+        }
+        if let Some((index, _)) = fit.modules.iter().enumerate().find(|(_, module)| {
+            !matches!(
+                module.state.unwrap_or(ModuleState::Active),
+                ModuleState::Active | ModuleState::Online
+            )
+        }) {
+            return Err(EvaluationError::new(
+                "unsupported_graph_fit",
+                format!("fit.modules[{index}].state"),
+                "Use active or online for an EWAR graph module.",
+            ));
+        }
+        if !self.local
+            || fit.ship_type_id != 602
+            || !(1..=2).contains(&fit.modules.len())
+            || fit.mode_type_id.is_some()
+            || !fit.cargo.is_empty()
+            || !fit.drones.is_empty()
+            || !fit.fighters.is_empty()
+            || !fit.implants.is_empty()
+            || !fit.boosters.is_empty()
+            || !matches!(scenario.pilot.default_skill_level, 0 | 5)
+            || !scenario.pilot.skill_levels.is_empty()
+            || !scenario.projected_modules.is_empty()
+            || scenario.factor_reload
+            || fit.modules.iter().enumerate().any(|(i, m)| {
+                m.type_id != expected
+                    || m.charge_type_id != if expected == 1969 { Some(29015) } else { None }
+                    || m.range_m.is_some()
+                    || m.spool.is_some()
+                    || m.mutation.is_some()
+                    || m.slot_index.is_some_and(|p| p != i as u32)
+                    || !matches!(
+                        m.state.unwrap_or(ModuleState::Active),
+                        ModuleState::Active | ModuleState::Online
+                    )
+            })
+        {
+            return Err(EvaluationError::new(
+                "unsupported_graph_fit",
+                "fit",
+                "Use a qualified one- or two-module Kestrel EWAR source with All 0 or All 5 and no projected effects.",
+            ));
+        }
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::EwarGraph {
+                request,
+                is_cancelled,
+            },
+        )? {
+            CalculatedResults::EwarGraph(result) => Ok(result),
+            _ => unreachable!("requested EWAR graph"),
+        }
     }
 
     fn evaluate_with_pilot(
@@ -205,8 +690,17 @@ impl RefineEvaluator {
         fit: &Fit,
         scenario: &Scenario,
         captured: bool,
-        tank_requested: bool,
-    ) -> Result<(Evaluation, Option<crate::TankEvaluation>), EvaluationError> {
+        request: CalculationRequest<'_>,
+    ) -> Result<CalculatedResults, EvaluationError> {
+        #[cfg(feature = "mcp-preview")]
+        let ewar_request = matches!(request, CalculationRequest::EwarGraph { .. });
+        #[cfg(feature = "mcp-preview")]
+        let ecm_damps = matches!(request, CalculationRequest::EcmBurstGraph { .. })
+            && fit.modules.iter().any(|m| m.type_id == 1969);
+        #[cfg(not(feature = "mcp-preview"))]
+        let ecm_damps = false;
+        #[cfg(not(feature = "mcp-preview"))]
+        let ewar_request = false;
         let default_level = check_scenario(scenario, captured, self.local)?;
         let hull_modes = match fit.ship_type_id {
             34317 => &[34319, 34321, 34323][..],
@@ -319,6 +813,8 @@ impl RefineEvaluator {
         }
         if self.local
             && !self.catalog_profile
+            && !ewar_request
+            && !ecm_damps
             && let Some((index, module)) = fit.modules.iter().enumerate().find(|(_, module)| {
                 refine_data::is_scoped_local_module(module.type_id)
                     && !refine_data::supports_local_module(fit.ship_type_id, module.type_id)
@@ -346,7 +842,9 @@ impl RefineEvaluator {
                 "The weapon and hull combination is outside the qualified local scope",
             ));
         }
-        let mixed = self.local
+        let mixed = !ewar_request
+            && !ecm_damps
+            && self.local
             && fit.modules.iter().any(|module| {
                 refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
                     && (!kestrel || refine_data::find_module(module.type_id, false).is_none())
@@ -377,7 +875,42 @@ impl RefineEvaluator {
         if mixed {
             extra_skills.extend(&self.mixed_skills);
         }
-        if tank_requested {
+        let need_capacitor_skills = matches!(
+            request,
+            CalculationRequest::Capacitor(_) | CalculationRequest::Graph { .. }
+        );
+        #[cfg(feature = "mcp-preview")]
+        let need_capacitor_skills = need_capacitor_skills
+            || matches!(request, CalculationRequest::SimulatedTimeline { .. });
+        if need_capacitor_skills {
+            extra_skills.extend(refine_data::CAPACITOR_SKILLS);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::LockGraph { .. }) {
+            extra_skills.insert(3431);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::MobilityGraph { .. }) {
+            extra_skills.extend([3327, 3449, 3452, 3453]);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::WarpGraph { .. }) {
+            extra_skills.extend(refine_data::CAPACITOR_SKILLS);
+            extra_skills.extend(refine_data::WARP_GRAPH_SKILLS);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::EwarGraph { .. }) || ecm_damps {
+            extra_skills.extend([3428, 19759, 19760, 19766]);
+        }
+        let tank_skills = match request {
+            CalculationRequest::Tank | CalculationRequest::Graph { .. } => true,
+            #[cfg(feature = "mcp-preview")]
+            CalculationRequest::Profiles(_)
+            | CalculationRequest::SimulatedTimeline { .. }
+            | CalculationRequest::EcmBurstGraph { .. } => true,
+            _ => false,
+        };
+        if tank_skills {
             extra_skills.extend(refine_data::TANK_SKILLS);
         }
         let active_drones = refine_drones::collect_skills(
@@ -432,6 +965,12 @@ impl RefineEvaluator {
             SystemSecurity::Hisec if self.local => SecZone::HiSec(SecZoneCorruption::None),
             _ => SecZone::NullSec,
         });
+        if matches!(request, CalculationRequest::Graph { request, .. } if request.series.uses_incoming_damage())
+        {
+            sol.set_default_incoming_dps(crate::refine_tank::damage_profile(
+                scenario.damage_pattern,
+            )?);
+        }
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         if self.local {
@@ -497,6 +1036,21 @@ impl RefineEvaluator {
         let mut module_ids = Vec::with_capacity(fit.modules.len());
         let mut fitted_per_rack = [0.0; Slot::Subsystem as usize + 1];
         for (index, module) in fit.modules.iter().enumerate() {
+            let catalog = if ewar_request {
+                let rack = match module.type_id {
+                    527 | 1969 => 13,
+                    12267 => 12,
+                    _ => unreachable!("validated EWAR source"),
+                };
+                Some(refine_data::CatalogModule { rack, active: true })
+            } else if ecm_damps && module.type_id == 1969 {
+                Some(refine_data::CatalogModule {
+                    rack: 13,
+                    active: true,
+                })
+            } else {
+                self.catalog_modules.get(&module.type_id).copied()
+            };
             let (resolved, id) = add_module(
                 &mut calculation,
                 index,
@@ -504,7 +1058,7 @@ impl RefineEvaluator {
                 &mut occupied,
                 self.local,
                 caracal_family,
-                self.catalog_modules.get(&module.type_id).copied(),
+                catalog,
             )?;
             module_ids.push(id);
             fitted_per_rack[resolved.slot as usize] += 1.0;
@@ -583,6 +1137,77 @@ impl RefineEvaluator {
                 "fit.modules",
                 "the fit exceeds a slot or group limit outside the qualified workflow",
             ));
+        }
+        if let CalculationRequest::Capacitor(trace) = request {
+            let capacitor =
+                crate::refine_scenario::measure(&mut calculation, scenario.factor_reload, trace)?;
+            return Ok(CalculatedResults::Capacitor(capacitor));
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::SimulatedTimeline {
+            start_pct,
+            is_cancelled,
+        } = request
+        {
+            return crate::refine_graph::measure_simulated_timeline(
+                &mut calculation,
+                start_pct,
+                is_cancelled,
+            )
+            .map(CalculatedResults::SimulatedTimeline);
+        }
+        if let CalculationRequest::Graph {
+            request,
+            is_cancelled,
+        } = request
+        {
+            return crate::refine_graph::measure(&mut calculation, request, is_cancelled)
+                .map(CalculatedResults::Graph);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::WarpGraph {
+            request,
+            is_cancelled,
+        } = request
+        {
+            return crate::refine_graph::measure_warp(&mut calculation, request, is_cancelled)
+                .map(CalculatedResults::WarpGraph);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::LockGraph {
+            request,
+            is_cancelled,
+        } = request
+        {
+            return crate::refine_graph::measure_lock(&mut calculation, request, is_cancelled)
+                .map(CalculatedResults::LockGraph);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::EcmBurstGraph {
+            request,
+            is_cancelled,
+        } = request
+        {
+            return crate::refine_graph::measure_ecm_burst(&mut calculation, request, is_cancelled)
+                .map(CalculatedResults::EcmBurstGraph);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::MobilityGraph {
+            request,
+            is_cancelled,
+        } = request
+        {
+            return crate::refine_graph::measure_mobility(&mut calculation, request, is_cancelled)
+                .map(CalculatedResults::MobilityGraph);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::EwarGraph {
+            request,
+            is_cancelled,
+        } = request
+        {
+            return crate::refine_graph::measure_ewar(&mut calculation, request, is_cancelled)
+                .map(CalculatedResults::EwarGraph);
         }
         let mut missing_skills = BTreeMap::<TypeId, [u8; 2]>::new();
         if let ValResult::Failed(failure) = validation.skill_reqs {
@@ -742,12 +1367,34 @@ impl RefineEvaluator {
                 }
             }
         }
-        let tank = if tank_requested {
-            Some(crate::refine_tank::measure(&mut calculation)?)
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::Profiles(target) = request {
+            let resisted = damage.after_target_resists(target);
+            return Ok(CalculatedResults::Profiles(Box::new(
+                crate::ProfileEvaluation {
+                    tank: crate::refine_tank::measure(&mut calculation, scenario.damage_pattern)?,
+                    paper_dps: paper_damage(damage.dps, "paper_dps")?,
+                    paper_volley_hp: paper_damage(damage.volley, "paper_volley_hp")?,
+                    dps_after_target_resists: paper_damage(
+                        resisted.dps,
+                        "dps_after_target_resists",
+                    )?,
+                    volley_hp_after_target_resists: paper_damage(
+                        resisted.volley,
+                        "volley_hp_after_target_resists",
+                    )?,
+                },
+            )));
+        }
+        let tank = if matches!(request, CalculationRequest::Tank) {
+            Some(Box::new(crate::refine_tank::measure(
+                &mut calculation,
+                scenario.damage_pattern,
+            )?))
         } else {
             None
         };
-        Ok((
+        Ok(CalculatedResults::Fitting(
             Evaluation {
                 resources,
                 modules,
@@ -829,7 +1476,21 @@ fn accepts_local_skill_overrides(fit: &Fit, pilot: &crate::Pilot) -> bool {
 }
 
 #[cfg(feature = "mcp-preview")]
-fn check_captured_fit(fit: &Fit) -> Result<(), EvaluationError> {
+pub(crate) fn supported_captured_pilot(
+    pilot: &crate::Pilot,
+    mut checked_skills: impl Iterator<Item = TypeId>,
+) -> bool {
+    const MISSILE_LAUNCHER_OPERATION: TypeId = 3319;
+    pilot.default_skill_level == 3
+        && pilot.skill_levels.get(&MISSILE_LAUNCHER_OPERATION) == Some(&4)
+        && checked_skills.all(|id| {
+            id == MISSILE_LAUNCHER_OPERATION
+                || pilot.skill_levels.get(&id).is_none_or(|&level| level == 3)
+        })
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn check_captured_fit(fit: &Fit) -> Result<(), EvaluationError> {
     let modules = [
         (12274, 0, ModuleState::Online, None),
         (2046, 1, ModuleState::Online, None),
@@ -961,7 +1622,7 @@ fn check_scenario(
     })
 }
 
-fn add_module(
+pub(crate) fn add_module(
     fit: &mut RefineFit<'_>,
     index: usize,
     module: &Module,
@@ -1254,7 +1915,7 @@ fn engine_error(field: impl Into<String>, detail: impl ToString) -> EvaluationEr
     EvaluationError::new("refine_engine_error", field, detail.to_string())
 }
 
-fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage, EvaluationError> {
+pub(crate) fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage, EvaluationError> {
     let [em, thermal, kinetic, explosive] =
         [damage.em, damage.thermal, damage.kinetic, damage.explosive].map(|value| value.into_f64());
     Ok(Damage {
@@ -1349,5 +2010,145 @@ mod passive_hull_mobility_tests {
                 "type {module_type} {state:?}: agility {agility}"
             );
         }
+    }
+}
+
+#[cfg(all(test, feature = "mcp-preview"))]
+mod vedmak_spool_proof {
+    use crate::refine_data;
+    use refine_core::{
+        AddMode, Count, ItemCommon, ModRack, ModuleState, SecZone, SecZoneCorruption, SkillLevel,
+        SolOwned, Spool,
+        stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
+    };
+    #[test]
+    #[ignore = "requires pinned game DB and Vedmak registered-graph fixture"]
+    fn real_vedmak_native_cycle_spool_matches_pyfa_paper_volleys() {
+        let path = std::env::var_os("RUFA_EVE_DB").unwrap();
+        let fixtures =
+            std::path::PathBuf::from(std::env::var_os("RUFA_FIXTURES").expect("set RUFA_FIXTURES"));
+        let fixture = fixtures.join("expected/pyfa-v2.70.0/vedmak-spool-time.jsonl");
+        let recorded = std::fs::read_to_string(fixture).expect("read the pinned Vedmak fixture");
+        let row: serde_json::Value =
+            serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
+        let expected = row["raw_volley_by_cycle"].as_array().unwrap();
+        let db = crate::catalog::open_verified(std::path::Path::new(&path)).unwrap();
+        let prepared_source = refine_data::prepare_vedmak_spool_graph(&db).unwrap();
+        let mut sol = SolOwned::new_with_pyfa_compatibility(&prepared_source.source);
+        sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+        let mut fit = sol.add_fit();
+        fit.set_ship(refine_data::item_id(47270), None, None);
+        fit.set_character(refine_data::item_id(refine_data::LOCAL_CHARACTER));
+        let mut skills = std::collections::BTreeSet::new();
+        skills.extend(refine_data::CAPACITOR_SKILLS.iter().copied());
+        skills.extend([3300, 3310, 3316, 47868, 47870, 47871]);
+        skills.extend(prepared_source.skills.iter().copied());
+        skills.extend(prepared_source.mixed_skills.iter().copied());
+        if let Some(bare) = prepared_source.bare_skills.get(&47270) {
+            skills.extend(bare.iter().copied());
+        }
+        for skill in skills {
+            fit.add_skill(
+                refine_data::item_id(skill),
+                SkillLevel::from_i32_checked(5).unwrap(),
+            )
+            .unwrap();
+        }
+        let mut module = fit
+            .add_module(
+                ModRack::High,
+                AddMode::Append,
+                refine_data::item_id(47273),
+                ModuleState::Active,
+            )
+            .unwrap();
+        module.set_charge_type_id(refine_data::item_id(47886));
+        let cycle_native = module
+            .get_attr(&refine_data::aid(51))
+            .unwrap()
+            .modified
+            .into_f64()
+            / 1000.0;
+        let optimal = module
+            .get_attr(&refine_data::aid(54))
+            .unwrap()
+            .modified
+            .into_f64();
+        assert!(
+            optimal >= 10000.0,
+            "10 km target must be inside optimal: {optimal}"
+        );
+        let cap = module.get_spool_cycle_count().unwrap().max;
+        assert_eq!(cap.into_u32(), 31);
+        let mut raw = Vec::new();
+        for (i, v) in expected.iter().enumerate() {
+            let stats = fit.stats().get_stat_dmg(
+                Default::default(),
+                StatTimeOptions::Burst(StatTimeOptionsBurst {
+                    spool: Some(Spool::Cycles(Count::from_u32(i as u32))),
+                }),
+                StatCritOptions::Exclude,
+            );
+            let x = stats.volley.em.into_f64()
+                + stats.volley.thermal.into_f64()
+                + stats.volley.kinetic.into_f64()
+                + stats.volley.explosive.into_f64();
+            raw.push(x);
+            let y = v.as_f64().unwrap();
+            assert!((x - y).abs() < 1e-7, "cycle {i}: native {x}, Pyfa {y}");
+        }
+        // Static target inside optimal has hit chance one; Pyfa includes 1% wrecking hits.
+        let wreck = 0.01;
+        let application = wreck * 3.0 + (1.0 - wreck) * ((wreck + 1.0) / 2.0 + 0.49);
+        assert!((application - row["application"].as_f64().unwrap()).abs() < 1e-12);
+        let cycle_s = cycle_native;
+        assert!((cycle_s - row["duration_s"].as_f64().unwrap()).abs() < 1e-12);
+        assert!(matches!(
+            refine_core::pyfa_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| true),
+            Err(refine_core::pyfa_graph::SpoolTimeError::Cancelled)
+        ));
+        let prepared =
+            refine_core::pyfa_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| false)
+                .unwrap();
+        assert_eq!(
+            prepared.sample(&[601.0], &|| false).unwrap_err(),
+            refine_core::pyfa_graph::SpoolTimeError::InvalidInput
+        );
+        assert_eq!(
+            prepared.sample(&[1.0, 1.0], &|| false).unwrap_err(),
+            refine_core::pyfa_graph::SpoolTimeError::InvalidInput
+        );
+        for line in recorded.lines() {
+            let expected_row: serde_json::Value = serde_json::from_str(line).unwrap();
+            let series = expected_row["series"].as_str().unwrap();
+            let markers = expected_row["markers"].as_array().unwrap();
+            let times: Vec<_> = markers.iter().map(|p| p[0].as_f64().unwrap()).collect();
+            let actual = prepared.sample(&times, &|| false).unwrap();
+            for (marker, expected) in actual.iter().zip(markers) {
+                let x = match series {
+                    "dps" => marker.dps,
+                    "volley" => marker.volley,
+                    "damage" => marker.damage,
+                    _ => unreachable!(),
+                };
+                let y = expected[1].as_f64().unwrap();
+                assert!(
+                    (x - y).abs() < 1e-7,
+                    "{series} at {}: native {x}, Pyfa {y}",
+                    expected[0]
+                );
+            }
+        }
+        assert_eq!(
+            refine_core::pyfa_graph::spool_time_markers(
+                &raw[..32],
+                cycle_s,
+                application,
+                &[0.0],
+                &|| true
+            )
+            .unwrap_err(),
+            refine_core::pyfa_graph::SpoolTimeError::Cancelled
+        );
     }
 }

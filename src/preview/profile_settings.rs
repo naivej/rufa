@@ -26,6 +26,8 @@ pub(super) struct ProfileSettings {
     pub provenance: &'static str,
     pub strict_skill_levels: bool,
     pub factor_reload: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub global_incoming_damage: bool,
     /// M3 supports the Pyfa default spool scale of 1.0.
     pub default_spool_percent: u8,
 }
@@ -40,7 +42,12 @@ enum Value {
 }
 
 impl ProfileSettings {
+    #[cfg(test)]
     pub(super) fn read(save_dir: &Path) -> Result<Self, Issue> {
+        Self::read_for_capture(save_dir, false)
+    }
+
+    pub(super) fn read_for_capture(save_dir: &Path, include_profiles: bool) -> Result<Self, Issue> {
         let mut files = BTreeMap::new();
         let mut maps = BTreeMap::new();
         for name in [FITTING, EOS] {
@@ -72,13 +79,21 @@ impl ProfileSettings {
             maps.insert(name, map);
         }
         let fitting = &maps[FITTING];
-        for key in [
-            "useGlobalCharacter",
-            "useGlobalDamagePattern",
-            "useGlobalForceReload",
-        ] {
+        for key in ["useGlobalCharacter", "useGlobalForceReload"] {
             require(fitting, FITTING, key, Value::Bool(false))?;
         }
+        let global_incoming_damage = match fitting.get("useGlobalDamagePattern") {
+            Some(&Value::Bool(true)) if include_profiles => true,
+            _ => {
+                require(
+                    fitting,
+                    FITTING,
+                    "useGlobalDamagePattern",
+                    Value::Bool(false),
+                )?;
+                false
+            }
+        };
         let eos = &maps[EOS];
         require(eos, EOS, "strictSkillLevels", Value::Bool(true))?;
         require(
@@ -98,9 +113,14 @@ impl ProfileSettings {
             provenance: "pyfa_2_70_0_persisted_settings",
             strict_skill_levels: true,
             factor_reload: false,
+            global_incoming_damage,
             default_spool_percent: 100,
         })
     }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 fn require(

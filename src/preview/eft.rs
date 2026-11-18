@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::{
     Fit, Module, ModuleState, TypeId,
     catalog::CatalogError,
-    refine_data::{KESTREL, MODULES},
+    refine_data::{APPLICATION_T2_MODULES, KESTREL, MODULES},
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
@@ -204,7 +204,11 @@ impl EftCatalog {
                 section.push(None);
                 continue;
             };
-            let Some(support) = MODULES.iter().find(|m| m.id == id) else {
+            let Some(support) = MODULES
+                .iter()
+                .chain(APPLICATION_T2_MODULES)
+                .find(|m| m.id == id)
+            else {
                 return Err(issue(
                     "unsupported_item",
                     line_no,
@@ -268,6 +272,7 @@ impl EftCatalog {
 fn rack_index(id: TypeId) -> usize {
     MODULES
         .iter()
+        .chain(APPLICATION_T2_MODULES)
         .find(|m| m.id == id)
         .expect("supported module")
         .slot() as usize
@@ -333,12 +338,20 @@ mod tests {
         }
     }
 
+    fn legacy_fixture(name: &str) -> String {
+        let fixtures = std::env::var_os("RUFA_FIXTURES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures")
+            });
+        std::fs::read_to_string(fixtures.join("inputs/legacy-eft/inputs").join(name))
+            .expect("read pinned legacy EFT fixture")
+    }
+
     #[test]
     fn accepted_fit_preserves_pyfa_rack_order() {
-        let raw = include_str!(
-            "../../../fixtures/inputs/legacy-eft/inputs/kestrel-insufficient-skills.eft"
-        );
-        let imported = catalog().import(raw).unwrap();
+        let raw = legacy_fixture("kestrel-insufficient-skills.eft");
+        let imported = catalog().import(&raw).unwrap();
         assert_eq!(
             imported
                 .fit
@@ -363,10 +376,8 @@ mod tests {
 
     #[test]
     fn unknown_middle_slot_does_not_shift_the_next_launcher() {
-        let raw = include_str!(
-            "../../../fixtures/inputs/legacy-eft/inputs/kestrel-unknown-middle-slot.eft"
-        );
-        let imported = catalog().import(raw).unwrap();
+        let raw = legacy_fixture("kestrel-unknown-middle-slot.eft");
+        let imported = catalog().import(&raw).unwrap();
         assert_eq!(imported.issues.len(), 1);
         assert_eq!(imported.issues[0].line, 4);
         assert_eq!(

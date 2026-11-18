@@ -19,6 +19,8 @@ use std::{
 mod catalog;
 #[path = "refine_common.rs"]
 mod common;
+#[path = "refine_fleet_bursts.rs"]
+mod fleet_bursts;
 #[path = "refine_haul.rs"]
 mod haul;
 #[path = "refine_industry.rs"]
@@ -44,6 +46,10 @@ pub struct GameData {
     pub mutation_attrs: Vec<(i32, i32, f64, f64)>,
     #[serde(skip)]
     local: bool,
+    #[serde(skip)]
+    fleet: bool,
+    #[serde(skip)]
+    crossover: bool,
     #[serde(skip)]
     bare_cargo: Vec<(i32, i32, i32)>,
     #[serde(skip)]
@@ -284,7 +290,18 @@ impl ed::EveDataHandlerCore for Handler {
                     59 => vec![modifier("ItemModifier", "shipID", 149, 38, 4, None)],
                     60 | 3047 => vec![modifier("ItemModifier", "shipID", 150, 9, 4, None)],
                     657 => vec![modifier("ItemModifier", "shipID", 169, 70, 6, None)],
+                    // Pyfa effect 804 applies a charge's cap-use percentage
+                    // to the module which holds it.
+                    804 if !e.local || e.catalog.is_none() => {
+                        vec![modifier("ItemModifier", "otherID", 317, 6, 8, None)]
+                    }
                     3046 => vec![modifier("ItemModifier", "shipID", 306, 37, 4, None)],
+                    3597 if e.local && e.catalog.is_none() => {
+                        vec![modifier("ItemModifier", "otherID", 1314, 566, 8, None)]
+                    }
+                    3598 if e.local && e.catalog.is_none() => {
+                        vec![modifier("ItemModifier", "otherID", 1313, 309, 8, None)]
+                    }
                     6426 => vec![modifier("ItemModifier", "targetID", 20, 37, 6, None)],
                     5934 => vec![modifier("ItemModifier", "targetID", 105, 104, 2, None)],
                     2865 => vec![modifier("ItemModifier", "shipID", 1076, 37, 6, None)],
@@ -341,7 +358,34 @@ impl ed::EveDataHandlerCore for Handler {
             m
         };
         // Each skill handler scales the per-level attribute and then creates a stacking-immune boost.
+        // Pyfa's charge modifiers check Missile Launcher Operation on the
+        // missile. Keep the skill mappings separate from implants and rigs
+        // which use the same effects. The full catalog loads its own effects.
+        let missile_application = (!e.local && e.catalog.is_none())
+            .then(|| {
+                [
+                    // Controlled Bursts scales its cap-use bonus by skill level.
+                    (3_000_287, 3316, 317, vec![scope(317, 6, 3300)]),
+                    (3_100_784, 12441, 557, vec![scope(557, 281, 3319)]),
+                    (3_101_764, 12442, 20, vec![scope(20, 37, 3319)]),
+                    (3_101_472, 20312, 848, vec![scope(848, 654, 3319)]),
+                    (3_101_590, 20314, 847, vec![scope(847, 653, 3319)]),
+                    (
+                        3_100_460,
+                        3330,
+                        0,
+                        vec![modifier("ItemModifier", "shipID", 280, 463, 0, None)],
+                    ),
+                    (3_105_080, 602, 0, vec![scope(463, 37, 3319)]),
+                    // Long Range Targeting affects the lock limit on missile and repair graphs.
+                    (3_000_507, 3428, 309, vec![bonus(309, 76)]),
+                ]
+            })
+            .into_iter()
+            .flatten();
         let translated = [
+            // Signature Analysis improves the ship's scan resolution per level.
+            (699, 3431, 566, vec![bonus(566, 564)]),
             // Pyfa HP skills apply an unpenalized per-level percentage.
             (271, 3394, 335, vec![bonus(335, 265)]),
             (392, 3392, 327, vec![bonus(327, 9)]),
@@ -556,6 +600,8 @@ impl ed::EveDataHandlerCore for Handler {
             .then_some([
                 (3_000_395, 3327, 151, vec![bonus(151, 70)]),
                 (3_000_396, 3453, 151, vec![bonus(151, 70)]),
+                // Pyfa Effect 494 applies the Warp Drive Operation level to warp capacitor need.
+                (3_000_494, 3455, 319, vec![bonus(319, 153)]),
                 (6698, 26254, 1139, vec![group(1139, 1138, 782)]),
                 (6705, 26261, 1139, vec![group(1139, 1138, 774)]),
                 (6704, 26260, 1139, vec![group(1139, 1138, 779)]),
@@ -608,14 +654,71 @@ impl ed::EveDataHandlerCore for Handler {
             })
             .into_iter()
             .flatten();
+        // Pyfa effects 1048 and 6370 apply the Caldari Cruiser-scaled hull
+        // bonus to shield modules and effect 1184 applies the capacitor range bonus.
+        let fleet_effects = (!e.local && e.items.iter().any(|&(id, _)| id == BASILISK as i32))
+            .then_some([
+                (
+                    3_015_131,
+                    3334,
+                    0,
+                    vec![modifier("ItemModifier", "shipID", 280, 487, 0, None)],
+                ),
+                (
+                    3_015_132,
+                    3334,
+                    0,
+                    vec![modifier("ItemModifier", "shipID", 280, 657, 0, None)],
+                ),
+                (1184, 11985, 0, vec![group(657, 54, 67)]),
+                (1048, 11985, 0, vec![scope(487, 54, 3422)]),
+                (6370, 11985, 0, vec![scope(487, 2044, 3422)]),
+            ])
+            .into_iter()
+            .flatten();
         for (effect, item, source, mut mods) in translated
             .into_iter()
+            .chain(
+                (e.local && e.catalog.is_none())
+                    .then_some([
+                        (3_101_445, 19759, 294, vec![scope(294, 54, 3433)]),
+                        (3_101_449, 19760, 349, vec![scope(349, 2044, 3433)]),
+                        (
+                            3_103_591,
+                            19766,
+                            828,
+                            vec![group(828, 309, 208), group(828, 566, 208)],
+                        ),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(non_kinetic_damage)
+            .chain(missile_application.filter(|_| !e.local))
+            // Pyfa Effect1851: only the isolated T2 source includes the
+            // specialization skill and its level-scaled launcher cycle bonus.
+            .chain(
+                e.crossover
+                    .then(|| (3_101_851, 20210, 293, vec![scope(293, 51, 20210)])),
+            )
+            .chain(
+                (e.local && e.catalog.is_none())
+                    .then(|| (3_000_507, 3428, 309, vec![bonus(309, 76)])),
+            )
+            .chain((e.local && e.catalog.is_none()).then(|| {
+                (
+                    3_000_287,
+                    crate::refine_scenario::CONTROLLED_BURSTS as i32,
+                    317,
+                    vec![scope(317, 6, 3300)],
+                )
+            }))
             .chain(rocket_damage)
             .chain(drone_limit)
             .chain(local_fitting_skills)
             .chain(bare_effects)
             .chain(drone_effects)
+            .chain(fleet_effects)
             .chain(e.local.then(weapon::skill_effects).into_iter().flatten())
             .chain(e.local.then(weapon::hull_effects).into_iter().flatten())
             .chain(e.local.then(haul::hull_effects).into_iter().flatten())
@@ -825,6 +928,9 @@ impl ed::EveDataHandlerCore for Handler {
                 }
             }
         }
+        if e.fleet {
+            fleet_bursts::add_buffs(&mut data);
+        }
         Ok(data)
     }
 }
@@ -951,11 +1057,51 @@ const EFFECTS: &[EffectTiming] = &[
         .tracking(160),
 ];
 const DEFAULT_EFFECTS: &[i32] = &[
-    4, 9, 34, 39, 101, 2255, 2670, 2757, 2857, 5230, 5934, 6426, 6730, 6731, 6995,
+    4, 9, 34, 39, 101, 2255, 2670, 2757, 2857, 5230, 5934, 6187, 6426, 6730, 6731, 6995,
+];
+const FLEET_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(6652, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
+    EffectTiming::new(6184, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
+    EffectTiming::new(6186, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
+];
+const CAPACITOR_SCHEDULE_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(804, PASSIVE),
+    EffectTiming::new(2971, ACTIVE),
+    EffectTiming::new(6184, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
 ];
 // Heat effects and source attributes follow Pyfa v2.70.0 eos/effects.py
 // Effect3001, Effect3175 and Effect3201. None is a default cycle effect.
+const EWAR_DAMP_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(3597, PASSIVE),
+    EffectTiming::new(3598, PASSIVE),
+    EffectTiming::new(6422, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
+];
 const LOCAL_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(6187, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
     EffectTiming::new(10, TARGET)
         .duration(51)
         .optimal(54)
@@ -977,6 +1123,18 @@ const LOCAL_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(6556, ONLINE),
 ];
 pub(crate) const KESTREL: TypeId = 602;
+pub(crate) const BASILISK: TypeId = 11985;
+#[cfg(feature = "mcp-preview")]
+pub(crate) const VULTURE: TypeId = 22446;
+pub(crate) const REMOTE_SHIELD_BOOSTER: TypeId = 3608;
+pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
+pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
+pub(crate) const REMOTE_CAPACITOR_TRANSMITTER: TypeId = 12102;
+pub(crate) const WEBIFIER_II: TypeId = 527;
+#[cfg(feature = "mcp-preview")]
+pub(crate) const SHIELD_COMMAND_BURST: TypeId = 43555;
+#[cfg(feature = "mcp-preview")]
+pub(crate) const SHIELD_MINDLINK: TypeId = 21888;
 pub(crate) const CARACAL: TypeId = 621;
 pub(crate) const MJOLNIR_ROCKET: TypeId = 2512;
 pub(crate) const DRONE_DAMAGE_AMPLIFIER_II: TypeId = 4405;
@@ -1005,6 +1163,52 @@ pub(crate) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(1195, ModRack::Mid, false, &[]),
     ModuleSupport::new(2046, ModRack::Low, false, &[]),
     ModuleSupport::new(12274, ModRack::Low, false, &[]),
+];
+
+// Explicitly excluded from saved-profile and ordinary fitting module support.
+pub(crate) const APPLICATION_T2_MODULES: &[ModuleSupport] =
+    &[ModuleSupport::new(2404, ModRack::High, true, &[210])];
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) const CAPACITOR_SCHEDULE_MODULES: &[ModuleSupport] = &[
+    ModuleSupport::new(
+        crate::refine_scenario::WARP_CORE_STABILIZER,
+        ModRack::Low,
+        true,
+        &[],
+    ),
+    ModuleSupport::new(
+        crate::refine_scenario::RAILGUN,
+        ModRack::High,
+        true,
+        &[crate::refine_scenario::RAILGUN_CHARGE],
+    ),
+    ModuleSupport::new(
+        crate::refine_scenario::DISINTEGRATOR,
+        ModRack::High,
+        true,
+        &[crate::refine_scenario::PLASMA],
+    ),
+];
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) const EWAR_MODULES: &[ModuleSupport] = &[
+    ModuleSupport::new(527, ModRack::Mid, true, &[]),
+    ModuleSupport::new(1969, ModRack::Mid, true, &[29013, 29015]),
+    ModuleSupport::new(12267, ModRack::High, true, &[]),
+];
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) const FLEET_MODULES: &[ModuleSupport] = &[
+    ModuleSupport::new(REMOTE_SHIELD_BOOSTER, ModRack::High, true, &[]),
+    ModuleSupport::new(
+        ANCILLARY_REMOTE_SHIELD_BOOSTER,
+        ModRack::High,
+        true,
+        &[NAVY_CAP_BOOSTER_200],
+    ),
+    ModuleSupport::new(REMOTE_CAPACITOR_TRANSMITTER, ModRack::High, true, &[]),
+    ModuleSupport::new(SHIELD_COMMAND_BURST, ModRack::High, true, &[42695, 42696]),
 ];
 
 pub(crate) fn find_module(id: TypeId, local: bool) -> Option<&'static ModuleSupport> {
@@ -1122,14 +1326,28 @@ const EFFECT_SKILLS: &[TypeId] = &[
     3318, 3319, 3320, 3321, 3330, 3413, 3424, 3425, 3426, 11207, 20315, 21071,
 ];
 pub(crate) const TANK_SKILLS: &[TypeId] = &[3392, 3394, 3419];
+pub(crate) const WARP_GRAPH_SKILLS: &[TypeId] = &[3449, 3455];
+pub(crate) const CAPACITOR_SKILLS: &[TypeId] = &[3417, 3418, 3451, 21059];
 
-pub(crate) fn prepare(db: &Connection) -> Result<(Src, Vec<TypeId>), CatalogError> {
-    prepare_slice(db, false)
+pub(crate) fn prepare(db: &Connection) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(db, false, false, false, false, false)
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn prepare_missile_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(db, false, false, true, false, false)
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn prepare_t2_crossover(db: &Connection) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(db, false, false, true, true, false)
 }
 
 pub(crate) struct PreparedLocal {
     pub source: Src,
     pub skills: Vec<TypeId>,
+    #[cfg(feature = "mcp-preview")]
+    pub fleet_skills: Vec<TypeId>,
     pub bare_skills: HashMap<TypeId, Vec<TypeId>>,
     pub drone_skills: HashMap<TypeId, Vec<TypeId>>,
     pub ordinary_drone_hulls: HashSet<TypeId>,
@@ -1138,12 +1356,7 @@ pub(crate) struct PreparedLocal {
 }
 
 pub(crate) fn prepare_local(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, false)
-}
-
-fn prepare_slice(db: &Connection, local: bool) -> Result<(Src, Vec<TypeId>), CatalogError> {
-    let prepared = prepare_slice_inner(db, local, false)?;
-    Ok((prepared.source, prepared.skills))
+    prepare_slice_inner(db, true, false, false, false, false)
 }
 
 fn collect_required_skills(
@@ -1171,28 +1384,49 @@ fn collect_required_skills(
 }
 
 pub(crate) fn prepare_catalog(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, true)
+    prepare_slice_inner(db, true, true, false, false, false)
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn prepare_vedmak_spool_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(db, true, false, false, false, true)
 }
 
 fn prepare_slice_inner(
     db: &Connection,
     local: bool,
     catalog_profile: bool,
+    missile_graph: bool,
+    crossover: bool,
+    vedmak_spool: bool,
 ) -> Result<PreparedLocal, CatalogError> {
+    let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
         .as_ref()
         .map(|data| data.modules.clone())
         .unwrap_or_default();
     let mut skills: BTreeSet<_> = EFFECT_SKILLS.iter().copied().collect();
+    if missile_graph {
+        skills.extend([12441, 12442, 20312, 20314, 3428, 3449, 3452]);
+    }
     if local {
         skills.insert(3436); // Drones: a fixture override and the active-drone limit.
     }
     let mut ids = skills.clone();
     ids.insert(KESTREL);
+    if missile_graph {
+        ids.insert(WEBIFIER_II);
+    }
     for module in MODULES {
         ids.insert(module.id);
         ids.extend(module.charges);
+    }
+    if crossover {
+        for module in APPLICATION_T2_MODULES {
+            ids.insert(module.id);
+            ids.extend(module.charges);
+        }
     }
     if local {
         ids.extend(LOCAL_LIGHT_CHARGES);
@@ -1297,6 +1531,34 @@ fn prepare_slice_inner(
         local_ids.into_iter().collect(),
         &mut skills,
     )?;
+    let mut fleet_skills = BTreeSet::new();
+    if fleet {
+        let fleet_ids: Vec<_> = [
+            BASILISK,
+            REMOTE_SHIELD_BOOSTER,
+            ANCILLARY_REMOTE_SHIELD_BOOSTER,
+            NAVY_CAP_BOOSTER_200,
+            REMOTE_CAPACITOR_TRANSMITTER,
+            WEBIFIER_II,
+        ]
+        .into_iter()
+        .chain(fleet_bursts::ITEMS.iter().copied())
+        .collect();
+        fleet_skills.extend(&skills);
+        fleet_skills.extend(TANK_SKILLS);
+        fleet_skills.insert(3428);
+        // Navigation and Acceleration Control determine the qualified Kestrels' maximum speeds.
+        fleet_skills.extend([3449, 3452]);
+        fleet_skills.extend(fleet_bursts::SKILLS);
+        collect_required_skills(
+            &mut req,
+            &mut requirements,
+            fleet_ids.clone(),
+            &mut fleet_skills,
+        )?;
+        ids.extend(fleet_ids);
+        ids.extend(&fleet_skills);
+    }
     if catalog_profile {
         let mut all_items =
             db.prepare("SELECT typeID, categoryID FROM invtypes JOIN invgroups USING(groupID)")?;
@@ -1313,6 +1575,31 @@ fn prepare_slice_inner(
     ids.extend(skills.iter().copied());
     // Prepare these types without adding them to the ordinary pilot skill set.
     ids.extend(TANK_SKILLS.iter().copied());
+    if local {
+        ids.extend(CAPACITOR_SKILLS.iter().copied());
+        ids.extend(WARP_GRAPH_SKILLS.iter().copied());
+        ids.extend([527, 12267, 3428]);
+        if !catalog_profile {
+            ids.extend([1969, 29013, 29015, 19759, 19760, 19766]);
+        }
+        ids.insert(3431);
+        ids.extend([3327, 3449, 3452, 3453]);
+        if !catalog_profile {
+            ids.extend([
+                crate::refine_scenario::RAILGUN_CHARGE,
+                crate::refine_scenario::CONTROLLED_BURSTS,
+                crate::refine_scenario::DISINTEGRATOR,
+                crate::refine_scenario::PLASMA,
+                crate::refine_scenario::BOMB_LAUNCHER,
+                crate::refine_scenario::VOID_BOMB,
+                crate::refine_scenario::TRANSFER,
+                crate::refine_scenario::NEUTRALIZER,
+            ]);
+        }
+    }
+    if vedmak_spool {
+        ids.extend([47870, 47871]);
+    }
     let mut export = GameData {
         items: Vec::new(),
         groups: Vec::new(),
@@ -1323,6 +1610,8 @@ fn prepare_slice_inner(
         mutations: Vec::new(),
         mutation_attrs: Vec::new(),
         local,
+        fleet,
+        crossover,
         bare_cargo,
         bare_drone,
         industrial_drone,
@@ -1344,15 +1633,28 @@ fn prepare_slice_inner(
     let mut effects =
         db.prepare("SELECT effectID FROM dgmtypeeffects WHERE typeID=?1 ORDER BY effectID")?;
     let timings = || {
-        EFFECTS.iter().chain(
-            LOCAL_EFFECTS
-                .iter()
-                .chain(common::EFFECTS)
-                .chain(haul::EFFECTS)
-                .chain(industry::EFFECTS)
-                .chain(scout::EFFECTS)
-                .filter(|_| local),
-        )
+        EFFECTS
+            .iter()
+            .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
+            .chain(
+                EWAR_DAMP_EFFECTS
+                    .iter()
+                    .filter(|_| local && !catalog_profile),
+            )
+            .chain(
+                CAPACITOR_SCHEDULE_EFFECTS
+                    .iter()
+                    .filter(|_| local && !catalog_profile),
+            )
+            .chain(
+                LOCAL_EFFECTS
+                    .iter()
+                    .chain(common::EFFECTS)
+                    .chain(haul::EFFECTS)
+                    .chain(industry::EFFECTS)
+                    .chain(scout::EFFECTS)
+                    .filter(|_| local),
+            )
     };
     let effect_ids: HashSet<_> = timings().map(|effect| effect.id).collect();
     for id in ids {
@@ -1379,12 +1681,28 @@ fn prepare_slice_inner(
             {
                 continue;
             }
-            if effect_ids.contains(&effect) {
+            if effect_ids.contains(&effect)
+                && (effect != 804
+                    || matches!(
+                        id,
+                        crate::refine_scenario::RAILGUN_CHARGE | crate::refine_scenario::PLASMA
+                    ))
+            {
                 export.item_effects.push((
                     item_row.0,
                     effect,
                     effect == 10
+                        || (local && !catalog_profile && effect == 6422)
                         || DEFAULT_EFFECTS.contains(&effect)
+                        || (local
+                            && !catalog_profile
+                            && effect == 6184
+                            && id == crate::refine_scenario::TRANSFER)
+                        || (local
+                            && !catalog_profile
+                            && effect == 2971
+                            && id == crate::refine_scenario::VOID_BOMB)
+                        || (fleet && matches!(effect, 6184 | 6186 | 6652))
                         || (local
                             && [
                                 haul::DEFAULT_EFFECTS,
@@ -1419,11 +1737,35 @@ fn prepare_slice_inner(
             })
         })?);
     }
+    if missile_graph {
+        // Target-only types are private to this focused source. Never insert
+        // them into Rufa's public catalog or ordinary fitting sources.
+        for (id, radius, signature, speed) in
+            [(901_000, 25.0, 38.0, 350.0), (901_001, 250.0, 400.0, 60.0)]
+        {
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM invtypes WHERE typeID=?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )? || export.items.iter().any(|(existing, _)| *existing == id)
+            {
+                return Err(CatalogError::Refine(format!(
+                    "Private missile target type {id} collides with game data"
+                )));
+            }
+            export.items.push((id, 25));
+            export
+                .item_attrs
+                .extend([(id, 162, radius), (id, 552, signature), (id, 37, speed)]);
+        }
+    }
     let source = make_source(Arc::new(export), MissileEffects::Pyfa)?;
     Ok(PreparedLocal {
         ordinary_drone_hulls,
         source,
         skills: skills.into_iter().collect(),
+        #[cfg(feature = "mcp-preview")]
+        fleet_skills: fleet_skills.into_iter().collect(),
         bare_skills: bare,
         drone_skills: drones,
         mixed_skills: mixed_skills.into_iter().collect(),

@@ -266,6 +266,32 @@ impl FixtureAdapter {
         ))
     }
 
+    /// Add a named participant to a shared development scenario.
+    pub(crate) fn add_participant(
+        &self,
+        sol: &mut SolOwned,
+        fit_input: &Fit,
+        level: u8,
+    ) -> (FitId, ItemId, Vec<ItemId>) {
+        let mut fit = sol.add_fit();
+        let ship = fit
+            .set_ship(item_id(fit_input.ship_type_id), None, None)
+            .get_item_id();
+        for &skill in &self.skills {
+            fit.add_skill(
+                item_id(skill),
+                SkillLevel::from_i32_checked(i32::from(level)).unwrap(),
+            )
+            .unwrap();
+        }
+        let modules = fit_input
+            .modules
+            .iter()
+            .map(|module| self.add_module(&mut fit, module).unwrap().0)
+            .collect();
+        (fit.get_fit_id(), ship, modules)
+    }
+
     pub(crate) fn prepare(
         &self,
         fit_input: &Fit,

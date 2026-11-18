@@ -211,6 +211,7 @@ pub struct Scenario {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct CapacitorTrace {
     pub starting_cap_gj: f64,

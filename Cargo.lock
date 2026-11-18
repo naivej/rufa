@@ -695,7 +695,7 @@ dependencies = [
 [[package]]
 name = "refine-core"
 version = "0.1.0"
-source = "git+https://github.com/naivej/refine?rev=ff7d6972850241bd26777be4602934f38c25e31b#ff7d6972850241bd26777be4602934f38c25e31b"
+source = "git+https://github.com/naivej/refine?rev=6c4b7617b52dd6ea6172d6723b45ffcd8e3a416e#6c4b7617b52dd6ea6172d6723b45ffcd8e3a416e"
 dependencies = [
  "angle-sc",
  "bitflags",

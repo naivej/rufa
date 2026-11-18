@@ -3,10 +3,11 @@ use std::{collections::HashMap, path::Path, sync::Arc};
 use same_file::Handle;
 
 use super::{
+    combat_profiles::SavedCombatProfiles,
     content_hash,
     model::{Issue, SETTINGS, SavedProvenance},
     profile_settings::ProfileSettings,
-    profile_storage::ProfileStorage,
+    profile_storage::{PersistedFit, ProfileStorage},
 };
 use crate::{Fit, Scenario};
 
@@ -71,6 +72,7 @@ pub(super) struct Captured {
 }
 
 pub(super) struct SavedSource {
+    pub all_five: bool,
     pub provenance: SavedProvenance,
     pub scenario: Arc<Scenario>,
     pub scenario_hash: [u8; 32],
@@ -92,10 +94,26 @@ impl Attachment {
     }
 
     pub(super) fn capture(&self, profile: u64, fit_id: u64) -> Result<Captured, Issue> {
+        self.capture_with_profiles(profile, fit_id, false)
+    }
+
+    pub(super) fn capture_with_profiles(
+        &self,
+        profile: u64,
+        fit_id: u64,
+        include_profiles: bool,
+    ) -> Result<Captured, Issue> {
         self.check_identity()?;
-        let before = ProfileSettings::read(self.storage.directory())?;
-        let loaded = self.storage.capture(fit_id)?;
-        let after = ProfileSettings::read(self.storage.directory())?;
+        let before = ProfileSettings::read_for_capture(self.storage.directory(), include_profiles)?;
+        let mut loaded = if include_profiles {
+            self.storage.capture_combat_profiles(fit_id)?
+        } else {
+            self.storage.capture(fit_id)?
+        };
+        if let Some(profiles) = &mut loaded.combat_profiles {
+            profiles.global_incoming_damage = before.global_incoming_damage;
+        }
+        let after = ProfileSettings::read_for_capture(self.storage.directory(), include_profiles)?;
         self.check_identity()?;
         if before != after {
             return Err(Issue::new(
@@ -106,31 +124,25 @@ impl Attachment {
             ));
         }
         let settings = super::model::Settings {
+            spool: None,
             factor_reload: before.factor_reload,
-            spool_scale: f64::from(before.default_spool_percent) / 100.0,
+            spool_scale: Some(f64::from(before.default_spool_percent) / 100.0),
             strict_skill_levels: before.strict_skill_levels,
-            ..SETTINGS
+            ..if loaded.hisec_fit_implants {
+                super::model::LOCAL_SETTINGS
+            } else {
+                SETTINGS
+            }
         };
-        let pilot_revision = format!(
-            "{:x}",
-            content_hash(
-                &(loaded.pilot_id, &loaded.pilot_name, &loaded.pilot),
-                "pilot"
-            )?
-        );
-        let saved_fit_revision = format!(
-            "{:x}",
-            content_hash(
-                &(fit_id, &loaded.title, &loaded.fit, &pilot_revision, &before),
-                "fit",
-            )?
-        );
+        let (saved_fit_revision, pilot_revision) = saved_revisions(fit_id, &loaded, &before)?;
         let scenario = settings.scenario(loaded.pilot.clone());
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
         Ok(Captured {
             title: loaded.title,
             fit: loaded.fit,
             origin: Arc::new(SavedSource {
+                all_five: loaded.pilot.default_skill_level == 5
+                    && loaded.pilot.skill_levels.values().all(|&v| v == 5),
                 provenance: SavedProvenance {
                     source_state: "persisted",
                     profile,
@@ -143,6 +155,7 @@ impl Attachment {
                     pilot: loaded.pilot,
                     settings_files: before.files,
                     settings,
+                    combat_profiles: loaded.combat_profiles,
                 },
                 scenario: Arc::new(scenario),
                 scenario_hash,
@@ -161,6 +174,51 @@ impl Attachment {
         }
         Ok(())
     }
+}
+
+pub(super) fn saved_revisions(
+    fit_id: u64,
+    loaded: &PersistedFit,
+    settings: &ProfileSettings,
+) -> Result<(String, String), Issue> {
+    let pilot = format!(
+        "{:x}",
+        content_hash(
+            &(
+                loaded.pilot_id,
+                &loaded.pilot_name,
+                &loaded.pilot,
+                &loaded.raw_pilot_revision
+            ),
+            "pilot"
+        )?
+    );
+    let fit = format!(
+        "{:x}",
+        content_hash(
+            &(
+                fit_id,
+                &loaded.title,
+                &loaded.fit,
+                &loaded.raw_fit_revision,
+                &pilot,
+                settings
+            ),
+            "fit",
+        )?
+    );
+    let fit = if let Some(profiles) = loaded
+        .combat_profiles
+        .filter(|profiles| *profiles != SavedCombatProfiles::default())
+    {
+        format!(
+            "{:x}",
+            content_hash(&(fit, profiles), "fit.combat_profiles")?
+        )
+    } else {
+        fit
+    };
+    Ok((fit, pilot))
 }
 
 fn database_identity(directory: &Path) -> Result<Handle, Issue> {
@@ -247,6 +305,46 @@ mod tests {
         drop(connection);
         let error = attachment.capture(1, 1).err().unwrap();
         assert_eq!(error.code, "unsupported_profile_schema");
+    }
+
+    #[test]
+    #[ignore = "requires the generated disposable Pyfa profile"]
+    fn revisions_detect_copied_fields_that_capture_does_not_interpret() {
+        let profile = DisposableProfile::copy();
+        let attachment = Attachment::open(&profile.0).unwrap();
+        let before = attachment.capture(1, 1).unwrap();
+        let with_profiles = attachment.capture_with_profiles(1, 1, true).unwrap();
+        assert_eq!(
+            before.origin.provenance.saved_fit_revision,
+            with_profiles.origin.provenance.saved_fit_revision,
+            "requesting profiles for a default fit preserves its guarded save revision"
+        );
+        let db = rusqlite::Connection::open(profile.0.join("saveddata.db")).unwrap();
+        db.execute("UPDATE fits SET notes='changed notes' WHERE ID=1", [])
+            .unwrap();
+        let after_notes = attachment.capture(1, 1).unwrap();
+        assert_ne!(
+            before.origin.provenance.saved_fit_revision,
+            after_notes.origin.provenance.saved_fit_revision
+        );
+        assert_eq!(
+            before.origin.provenance.pilot_revision,
+            after_notes.origin.provenance.pilot_revision
+        );
+        db.execute(
+            "UPDATE characterSkills SET modified='2000-01-01' WHERE characterID=2 AND itemID=3319",
+            [],
+        )
+        .unwrap();
+        let after_pilot = attachment.capture(1, 1).unwrap();
+        assert_ne!(
+            after_notes.origin.provenance.pilot_revision,
+            after_pilot.origin.provenance.pilot_revision
+        );
+        assert_ne!(
+            after_notes.origin.provenance.saved_fit_revision,
+            after_pilot.origin.provenance.saved_fit_revision
+        );
     }
 
     #[test]

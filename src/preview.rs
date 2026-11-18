@@ -1,6 +1,9 @@
-//! In-memory workspaces, saved fit capture, and single-ship comparisons.
+//! In-memory workspaces, saved fit capture, and fit comparisons.
 
+mod combat_profiles;
 mod eft;
+mod ewar;
+mod fleet;
 mod model;
 mod profile_settings;
 mod profile_storage;
@@ -18,19 +21,23 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CatalogError, Fit, Module, ModuleState, PYFA_BUILD, RefineEvaluator, Slot, VERSION, catalog,
-    refine_data,
+    CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, RefineEvaluator, Slot,
+    VERSION, catalog, refine_data,
 };
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
+pub use fleet::{
+    EvaluateFleet, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, FleetEvaluation,
+    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+};
 pub use model::{
-    AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
-    EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue, LocalEvaluationResult, ReleaseResult,
-    ReleaseWorkspace,
+    AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
+    DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue,
+    LocalEvaluationResult, ReleaseResult, ReleaseWorkspace,
 };
 use model::{
-    Change, FitEdit, FittedModule, Implementation, Imported, LOCAL_SETTINGS, Limits,
-    LocalFittingEnvironment, LocalVariant, PilotPreset, RevisionOrigin, RevisionView, SETTINGS,
-    SupportedModule, Variant,
+    CapacitorEnvironment, Change, FitEdit, FittedModule, GraphEnvironment, Implementation,
+    Imported, LOCAL_SETTINGS, Limits, LocalFittingEnvironment, LocalVariant, PilotPreset,
+    RevisionOrigin, RevisionView, SETTINGS, SupportedModule, Variant,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
@@ -43,7 +50,14 @@ const MAX_EFT_LINES: usize = 32;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
-const REFINE_REVISION: &str = "ff7d6972850241bd26777be4602934f38c25e31b";
+const REFINE_REVISION: &str = "6c4b7617b52dd6ea6172d6723b45ffcd8e3a416e";
+const CAPACITOR_EXAMPLE_EFT: &str = "[Kestrel, Four missiles with active tank]\n\n\
+    Ballistic Control System I\nDamage Control I\n\n\
+    1MN Afterburner I\nSmall Shield Booster I\nCap Recharger I\nSmall Shield Extender I\n\n\
+    Light Missile Launcher I, Scourge Light Missile\n\
+    Light Missile Launcher I, Scourge Light Missile\n\
+    Light Missile Launcher I, Scourge Light Missile\n\
+    Light Missile Launcher I, Scourge Light Missile\n";
 const KESTREL_RACKS: [(Slot, usize); 4] = [
     (Slot::High, 4),
     (Slot::Med, 4),
@@ -56,6 +70,7 @@ pub struct Preview {
     catalog: EftCatalog,
     profiles: Mutex<Profiles>,
     workspaces: Mutex<Workspaces>,
+    engine: Arc<RefineEvaluator>,
     scheduler: Scheduler,
     comparisons: Semaphore,
 }
@@ -63,11 +78,13 @@ pub struct Preview {
 impl Preview {
     pub fn open(eve_db: &Path) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db)?;
+        let engine = Arc::new(RefineEvaluator::from_verified(&db)?);
         Ok(Self {
             catalog: EftCatalog::from_verified(&db)?,
             profiles: Mutex::new(Profiles::default()),
             workspaces: Mutex::new(Workspaces::default()),
-            scheduler: Scheduler::new(RefineEvaluator::from_verified(&db)?, eve_db.to_path_buf()),
+            scheduler: Scheduler::new(engine.clone(), eve_db.to_path_buf()),
+            engine,
             comparisons: Semaphore::new(MAX_COMPARISONS),
         })
     }
@@ -89,6 +106,47 @@ impl Preview {
             resource_fields: RefineEvaluator::RESOURCE_FIELDS,
             pilots: [PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured],
             settings: SETTINGS,
+            capacitor: CapacitorEnvironment {
+                tool: "evaluate_fits",
+                coverage: "Use the example Kestrel with its afterburner and shield booster active or online. Register a schedule fit for the warp core stabilizer, projected effects or spool at All 5, or the railgun at All 0 or All 5. The railgun accepts factor_reload on or off. The Vedmak trace supports up to 120 seconds.",
+                pilots: &[PilotPreset::All0, PilotPreset::All5],
+                trace_through_s_max: CapacitorEvaluation::MAX_TRACE_SECONDS,
+                trace_points_max: CapacitorEvaluation::MAX_TRACE_POINTS,
+                settings: LOCAL_SETTINGS,
+                example_eft: CAPACITOR_EXAMPLE_EFT,
+                schedule_fits: crate::refine_scenario::CapacitorSchedule::examples()
+                    .map(|(title, fit)| fleet::ExampleFit { title, fit }),
+            },
+            fleet: fleet::environment(),
+            combat_profiles: combat_profiles::environment(),
+            graphs: GraphEnvironment {
+                x_axes: &[
+                    crate::GraphAxis::Percentage,
+                    crate::GraphAxis::Amount,
+                    crate::GraphAxis::Time,
+                ],
+                series: &[
+                    crate::GraphSeries::ShieldAmountHp,
+                    crate::GraphSeries::ShieldAmountEhp,
+                    crate::GraphSeries::ShieldRechargeHpPerS,
+                    crate::GraphSeries::ShieldRechargeEhpPerS,
+                    crate::GraphSeries::CapacitorAmountGj,
+                    crate::GraphSeries::CapacitorRechargeGjPerS,
+                ],
+                max_samples: crate::GraphRequest::MAX_SAMPLES,
+                settings: LOCAL_SETTINGS,
+                example_eft: CAPACITOR_EXAMPLE_EFT,
+                ecm_burst_coverage: "Use the example Kestrel, All 0 or All 5, uniform incoming damage, hisec and reload off. The afterburner and shield booster can each be active or online. The graph assumes a successful burst every 30 s. Register the example Kestrel with one or two scan-resolution-scripted Remote Sensor Dampener II modules in mid slots 2 and 3. They may be active or online. No drones or incoming projections. The damp toggle defaults on. Enemy DPS defaults to 200, scan resolution to 700 mm, uptime adjustment to 1 s and maximum cycles to 3.",
+                lock_time_coverage: "The example Kestrel with All 0 or All 5. Afterburner and shield booster may each be active or online. Supply 1 to 201 strictly increasing finite target signatures of at least 1 m.",
+                simulated_capacitor_coverage: "The example Kestrel with All 0 or All 5 and reload off. Afterburner and shield booster may each be active or online. Use capacitor_amount_gj by time and supply marker times, a plot range, or both. Starting charge defaults to 100 percent.",
+                mobility_coverage: "The example Kestrel with All 0 or All 5. Afterburner and shield booster may each be active or online. Sample 1 to 201 ordered times from 0 to 3600 seconds. Bump targets default to 1,300,000,000 kg and inertia 0.015. Both inputs must be finite and nonnegative. Mass must remain finite through Pyfa's million-kg conversion.",
+                warp_time_coverage: "The example Kestrel with All 0 or All 5 and afterburner and shield booster active or online. Up to 201 marker distances and a 500-interval plot, in metres, normalized through Pyfa kilometres. Plot bounds clip to the fit warp range. Equal clipped endpoints return one point.",
+                ewar_coverage: "Register a Kestrel with one or two matching 527 webs, 12267 neutralizers, or 1969 dampeners with 29015 range scripts in active or online states. The lock_range_damp series accepts distances through 400000 m; web and neutralizer through 300000 m. All 0 or All 5. Incoming projections are outside scope.",
+                missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1–201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
+                application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0–100000 m and DPS is HP/s: provide 1–201 ordered markers and optionally the full 251-point segment over the chosen 0–100 km range. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
+                spool_time_graph_coverage: "Register the Vedmak capacitor schedule fit (47270, one active 47273 with 47886), All 5, no drones or projections. Damage Stats time markers use 1-201 increasing seconds from 0 to 600, begin at zero spool and include the initial volley. The only admitted physical target has radius 100 m, signature 400 m, speed 0 and angle 0, at 10000 m with zero resists; ignore lock range is true. Attacker speed is zero. Reload occurs outside this window. Select dps, volley or damage. This request returns markers.",
+                missile_time_graph_coverage: "Use the example Kestrel with All 5, four active Light Missile Launcher I with Scourge Light Missile, and the same two explicit targets and resistance fractions as missile_graph. Supply up to 201 ordered times and one optional plot range from 0 to 2500 seconds. Use series dps, volley, or damage. Supply distance_m to apply range and the requested lock cutoff. To check a web projection, replace Cap Recharger I in medium slot 2 with an active Stasis Webifier II (527). apply_projected defaults to true and applies the fitted web at the requested distance. With no distance it applies its full effect. Pyfa's time graph includes the missile magazine reload. Saved sources and other projections are outside this scope.",
+            },
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
                 coverage: "Guarded bare hull, selected local modules, cargo, mode and ordinary light-drone families. Hull, equipment, role and state combinations are checked for each candidate. The broader offline catalog is not exposed by this tool.",
@@ -151,7 +209,11 @@ impl Preview {
 
     pub fn capture_fit(&self, request: CaptureFit) -> Result<CaptureResult, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
-        let loaded = attachment.capture(request.profile, request.fit_id)?;
+        let loaded = if request.combat_profiles {
+            attachment.capture_with_profiles(request.profile, request.fit_id, true)?
+        } else {
+            attachment.capture(request.profile, request.fit_id)?
+        };
         let revision = Revision::new(
             None,
             loaded.title.into(),
@@ -181,6 +243,57 @@ impl Preview {
     pub fn derive(&self, request: DeriveFit) -> Result<DeriveResult, Issue> {
         match request {
             DeriveFit::Import { workspace, inputs } => self.import(workspace, inputs),
+            DeriveFit::Register {
+                workspace,
+                title,
+                fit,
+            } => {
+                if title.trim().is_empty() || title.len() > 128 {
+                    return Err(Issue::new(
+                        "invalid_title",
+                        "title",
+                        "Use a fit title of 1 to 128 bytes.",
+                        false,
+                    ));
+                }
+                let is_missile_web = fit.modules.len() > 2
+                    && fit
+                        .modules
+                        .iter()
+                        .any(|module| module.type_id == refine_data::WEBIFIER_II);
+                let fit = if is_missile_web {
+                    fleet::normalize_missile_web(*fit)?
+                } else if fit.modules.iter().any(|m| m.type_id == 1969)
+                    && fit.modules.iter().any(|m| m.type_id != 1969)
+                {
+                    fleet::normalize_ecm_damps(*fit)?
+                } else if ewar::applies(&fit) {
+                    ewar::normalize(*fit)?
+                } else if fleet::has_ancillary_repair(&fit) {
+                    fleet::normalize_ancillary_repair(*fit)?
+                } else if let Some(schedule) =
+                    crate::refine_scenario::CapacitorSchedule::for_fit(&fit)
+                {
+                    schedule.check_fit(&fit).map_err(Issue::from)?;
+                    let mut fit = *fit;
+                    if let Some(module) = fit.modules.first_mut() {
+                        module.slot_index = Some(0);
+                        module.state = Some(crate::ModuleState::Active);
+                    }
+                    fit
+                } else {
+                    fleet::normalize_fit(*fit)?
+                };
+                let revision =
+                    Revision::new(None, title.into(), RevisionSource::Typed, Arc::new(fit))?;
+                let mut workspaces = self.lock()?;
+                let workspace = workspaces.select(workspace)?;
+                let revision = workspaces.insert(workspace, revision)?;
+                Ok(DeriveResult::Register {
+                    workspace,
+                    revision,
+                })
+            }
             DeriveFit::Edit {
                 workspace,
                 base,
@@ -272,6 +385,51 @@ impl Preview {
     ) -> Result<EvaluationResult, Issue> {
         check_length("revisions", request.revisions.len(), MAX_VARIANTS)?;
         check_length("pilots", request.pilots.len(), 3)?;
+        if let ComparisonRequest::Capacitor {
+            projected_modules, ..
+        } = &request.metrics
+            && projected_modules.len() > 2
+        {
+            return Err(Issue::new(
+                "resource_limit",
+                "metrics.projected_modules",
+                "Supply at most two projected modules.",
+                false,
+            ));
+        }
+        if let ComparisonRequest::Graph { graph, .. } = &request.metrics {
+            graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::LockGraph { lock_graph } = &request.metrics {
+            lock_graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::EcmBurstGraph { ecm_burst_graph } = &request.metrics {
+            ecm_burst_graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::MobilityGraph { mobility_graph } = &request.metrics {
+            mobility_graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::WarpGraph { warp_graph } = &request.metrics {
+            warp_graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::EwarGraph { ewar_graph } = &request.metrics {
+            ewar_graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::ApplicationProfile {
+            application_profile,
+        } = &request.metrics
+        {
+            application_profile.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::MissileGraph { missile_graph } = &request.metrics {
+            missile_graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::SpoolTimeGraph { spool_time_graph } = &request.metrics {
+            spool_time_graph.validate().map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::MissileTimeGraph { missile_time_graph } = &request.metrics {
+            missile_time_graph.validate().map_err(Issue::from)?;
+        }
         let _permit = self.comparisons.try_acquire().map_err(|_| {
             Issue::new(
                 "resource_limit",
@@ -300,23 +458,31 @@ impl Preview {
                         true,
                     ));
                 }
-                let (outcome, saved_pilot_revision) = match &input {
-                    Some(input) => match input.pilot(pilot) {
-                        Ok((scheduled, saved_revision)) => (
-                            self.scheduler
-                                .evaluate(
-                                    input.fit.clone(),
-                                    input.content_hash,
-                                    scheduled,
-                                    cancellation,
-                                )
-                                .await,
-                            saved_revision,
-                        ),
-                        Err(issue) => (Err(issue), None),
+                let (outcome, saved_pilot_revision, profiles) = match &input {
+                    Some(input) => match input.pilot(pilot, &request.metrics) {
+                        Ok((scheduled, saved_revision)) => {
+                            match input.resolve_profiles(request.metrics.clone()) {
+                                Ok((requested, profiles)) => (
+                                    self.scheduler
+                                        .evaluate(
+                                            input.fit.clone(),
+                                            input.content_hash,
+                                            scheduled,
+                                            requested,
+                                            cancellation,
+                                        )
+                                        .await,
+                                    saved_revision,
+                                    profiles,
+                                ),
+                                Err(issue) => (Err(issue), None, None),
+                            }
+                        }
+                        Err(issue) => (Err(issue), None, None),
                     },
                     None => (
                         Err(unknown_revision(format!("revisions[{index}]"), revision)),
+                        None,
                         None,
                     ),
                 };
@@ -334,6 +500,7 @@ impl Preview {
                         pilot,
                         metrics: (*metrics).clone(),
                         saved_pilot_revision,
+                        profiles: profiles.map(Box::new),
                     },
                     Err(issue) => Variant::Failed {
                         revision,
@@ -344,9 +511,90 @@ impl Preview {
             }
         }
         Ok(EvaluationResult {
-            implementation: implementation(),
+            implementation: match &request.metrics {
+                ComparisonRequest::Fitting => implementation(),
+                ComparisonRequest::Capacitor { .. } => Implementation {
+                    coverage: "Qualified Kestrel, Merlin, Vedmak and Raven capacitor schedules",
+                    ..implementation()
+                },
+                ComparisonRequest::Profiles { .. } => Implementation {
+                    coverage: "Kestrel incoming damage and target profiles",
+                    ..implementation()
+                },
+                ComparisonRequest::Graph { graph, .. } if graph.simulated => Implementation {
+                    coverage: "Kestrel simulated capacitor amount by time",
+                    ..implementation()
+                },
+                ComparisonRequest::Graph { .. } => Implementation {
+                    coverage: "Kestrel shield and capacitor graphs by charge or passive time",
+                    ..implementation()
+                },
+                ComparisonRequest::EcmBurstGraph { .. } => Implementation {
+                    coverage: "Kestrel ECM Burst graph markers with up to two scripted scan-resolution dampeners and no drones",
+                    ..implementation()
+                },
+                ComparisonRequest::LockGraph { .. } => Implementation {
+                    coverage: "Kestrel Lock Time graph by target signature",
+                    ..implementation()
+                },
+                ComparisonRequest::MobilityGraph { .. } => Implementation {
+                    coverage: "Kestrel Mobility graph by time",
+                    ..implementation()
+                },
+                ComparisonRequest::WarpGraph { .. } => Implementation {
+                    coverage: "Kestrel Warp Time graph by distance",
+                    ..implementation()
+                },
+                ComparisonRequest::EwarGraph { .. } => Implementation {
+                    coverage: "Kestrel web, neutralizer and lock range damp graphs",
+                    ..implementation()
+                },
+                ComparisonRequest::ApplicationProfile { .. } => Implementation {
+                    coverage: "Kestrel missile Application Profile",
+                    ..implementation()
+                },
+                ComparisonRequest::MissileGraph { .. } => Implementation {
+                    coverage: "Kestrel applied missile range graph",
+                    ..implementation()
+                },
+                ComparisonRequest::SpoolTimeGraph { .. } => Implementation {
+                    coverage: "Vedmak Damage Stats spool time markers, stationary target at 10 km",
+                    ..implementation()
+                },
+                ComparisonRequest::MissileTimeGraph { .. } => Implementation {
+                    coverage: "Kestrel missile damage, volley and DPS by time",
+                    ..implementation()
+                },
+            },
             workspace: request.workspace,
-            settings: SETTINGS,
+            settings: match &request.metrics {
+                ComparisonRequest::Fitting | ComparisonRequest::Profiles { .. } => SETTINGS,
+                ComparisonRequest::Capacitor {
+                    factor_reload,
+                    spool,
+                    ..
+                } => model::Settings {
+                    factor_reload: *factor_reload,
+                    spool: *spool,
+                    spool_scale: if spool.is_none() {
+                        LOCAL_SETTINGS.spool_scale
+                    } else {
+                        None
+                    },
+                    ..LOCAL_SETTINGS
+                },
+                ComparisonRequest::Graph { .. }
+                | ComparisonRequest::EcmBurstGraph { .. }
+                | ComparisonRequest::LockGraph { .. }
+                | ComparisonRequest::MobilityGraph { .. }
+                | ComparisonRequest::WarpGraph { .. }
+                | ComparisonRequest::EwarGraph { .. }
+                | ComparisonRequest::MissileGraph { .. }
+                | ComparisonRequest::SpoolTimeGraph { .. }
+                | ComparisonRequest::MissileTimeGraph { .. }
+                | ComparisonRequest::ApplicationProfile { .. } => LOCAL_SETTINGS,
+            },
+            requested_metrics: request.metrics,
             variants,
         })
     }
@@ -375,6 +623,19 @@ impl Preview {
                     true,
                 ));
             }
+            if candidate.fit.modules.iter().any(|m| m.type_id == 2404) {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot: candidate.pilot,
+                    issue: Issue::new(
+                        "unsupported_graph_fit",
+                        "fit.modules",
+                        "Light Missile Launcher II is supported only by an EFT-imported Application Profile fit.",
+                        false,
+                    ),
+                });
+                continue;
+            }
             let fit_hash = content_hash(&candidate.fit, "fit")?.into();
             let pilot = candidate.pilot;
             let scenario = LOCAL_SETTINGS.scenario(pilot.clone());
@@ -388,6 +649,7 @@ impl Preview {
                         scenario: Arc::new(scenario),
                         scenario_hash,
                     },
+                    ComparisonRequest::Fitting,
                     cancellation,
                 )
                 .await;
@@ -400,11 +662,16 @@ impl Preview {
                 ));
             }
             variants.push(match outcome {
-                Ok(metrics) => LocalVariant::Complete {
-                    index,
-                    pilot,
-                    metrics: (*metrics).clone(),
-                },
+                Ok(result) => {
+                    let ComparisonMetrics::Fitting(metrics) = result.as_ref() else {
+                        unreachable!("The local request selects fitting metrics.");
+                    };
+                    LocalVariant::Complete {
+                        index,
+                        pilot,
+                        metrics: metrics.clone(),
+                    }
+                }
                 Err(issue) => LocalVariant::Failed {
                     index,
                     pilot,
@@ -529,10 +796,136 @@ struct Revision {
 #[derive(Clone)]
 enum RevisionSource {
     Eft(Arc<str>),
+    Typed,
     Saved(Arc<SavedSource>),
 }
 
 impl Revision {
+    fn saved_missile_context(&self) -> bool {
+        matches!(&self.source, RevisionSource::Saved(source)
+            if source.provenance.settings.security == "hisec" && source.provenance.settings.implant_source == "fit")
+    }
+
+    fn resolve_profiles(
+        &self,
+        metrics: ComparisonRequest,
+    ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if self.fit.modules.iter().any(|m| m.type_id == 2404)
+            && (!matches!(&metrics, ComparisonRequest::ApplicationProfile { .. })
+                || !matches!(&self.source, RevisionSource::Eft(_)))
+        {
+            return Err(Issue::new(
+                "unsupported_graph_fit",
+                "fit.modules",
+                "Light Missile Launcher II is supported only by an EFT-imported Application Profile fit.",
+                false,
+            ));
+        }
+        let saved = match &self.source {
+            RevisionSource::Saved(source) => source.provenance.combat_profiles.unwrap_or_default(),
+            _ => combat_profiles::SavedCombatProfiles::default(),
+        };
+        let (metrics, resolved) = match metrics {
+            ComparisonRequest::EcmBurstGraph { .. }
+                if matches!(&self.source, RevisionSource::Saved(_)) =>
+            {
+                return Err(Issue::new(
+                    "unsupported_graph_fit",
+                    "fit",
+                    "Use the imported example Kestrel. Captured EWAR projections and saved damage patterns are outside the qualified ECM Burst scope.",
+                    false,
+                ));
+            }
+            ComparisonRequest::EwarGraph { .. }
+            | ComparisonRequest::ApplicationProfile { .. }
+            | ComparisonRequest::SpoolTimeGraph { .. }
+            | ComparisonRequest::MissileTimeGraph { .. }
+                if matches!(&self.source, RevisionSource::Saved(_)) =>
+            {
+                return Err(Issue::new(
+                    "unsupported_graph_fit",
+                    "fit",
+                    "Saved sources are outside the qualified graph scope because captured projected effects are not included.",
+                    false,
+                ));
+            }
+            ComparisonRequest::MissileGraph { mut missile_graph } => {
+                if matches!(&self.source, RevisionSource::Saved(_)) && !self.saved_missile_context()
+                {
+                    return Err(Issue::new(
+                        "unsupported_graph_fit",
+                        "fit.settings",
+                        "Saved missile graphs require captured high security and fit implants. Use combat_profiles=true when capturing.",
+                        false,
+                    ));
+                }
+                let resolved = combat_profiles::resolve_missile(&mut missile_graph, saved.target)?;
+                return Ok((
+                    ComparisonRequest::MissileGraph { missile_graph },
+                    Some(resolved),
+                ));
+            }
+            _ if self.saved_missile_context() => {
+                return Err(Issue::new(
+                    "unsupported_capture_scope",
+                    "fit.settings",
+                    "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.",
+                    false,
+                ));
+            }
+            ComparisonRequest::Profiles { profiles } => {
+                let resolved =
+                    profiles.resolve(saved, "metrics.profiles.incoming_damage_weights")?;
+                (
+                    ComparisonRequest::Profiles {
+                        profiles: combat_profiles::CombatProfileRequest {
+                            incoming_damage_weights: Some(resolved.incoming_damage_weights),
+                            target: Some(resolved.target),
+                        },
+                    },
+                    resolved,
+                )
+            }
+            ComparisonRequest::Graph {
+                graph,
+                incoming_damage_weights,
+            } if graph.series.uses_incoming_damage() => {
+                let resolved = combat_profiles::CombatProfileRequest {
+                    incoming_damage_weights,
+                    target: None,
+                }
+                .resolve(
+                    combat_profiles::SavedCombatProfiles {
+                        target: None,
+                        ..saved
+                    },
+                    "metrics.incoming_damage_weights",
+                )?;
+                (
+                    ComparisonRequest::Graph {
+                        graph,
+                        incoming_damage_weights: Some(resolved.incoming_damage_weights),
+                    },
+                    resolved,
+                )
+            }
+            ComparisonRequest::Graph { graph, .. } => {
+                return Ok((
+                    ComparisonRequest::Graph {
+                        graph,
+                        incoming_damage_weights: None,
+                    },
+                    None,
+                ));
+            }
+            _ => return Ok((metrics, None)),
+        };
+        Ok((
+            metrics,
+            Some(combat_profiles::ResolvedProfiles::Combat(resolved)),
+        ))
+    }
+
     fn new(
         parent: Option<u64>,
         title: Arc<str>,
@@ -550,7 +943,7 @@ impl Revision {
     }
 
     fn view(&self, id: u64) -> RevisionView {
-        let mut racks: BTreeMap<_, _> = KESTREL_RACKS
+        let mut racks: BTreeMap<_, _> = fleet::racks(self.fit.ship_type_id)
             .iter()
             .map(|&(rack, capacity)| (rack, vec![None; capacity]))
             .collect();
@@ -566,8 +959,10 @@ impl Revision {
             title: self.title.to_string(),
             ship_type_id: self.fit.ship_type_id,
             racks,
+            implants: self.fit.implants.clone(),
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
+                RevisionSource::Typed => RevisionOrigin::Typed,
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),
                 },
@@ -575,7 +970,11 @@ impl Revision {
         }
     }
 
-    fn pilot(&self, pilot: PilotPreset) -> Result<(ScheduledPilot, Option<String>), Issue> {
+    fn pilot(
+        &self,
+        pilot: PilotPreset,
+        metrics: &ComparisonRequest,
+    ) -> Result<(ScheduledPilot, Option<String>), Issue> {
         if pilot != PilotPreset::Captured {
             return Ok((ScheduledPilot::Preset(pilot), None));
         }
@@ -587,6 +986,20 @@ impl Revision {
                 false,
             ));
         };
+        if matches!(metrics, ComparisonRequest::MissileGraph { .. }) {
+            if !source.all_five {
+                return Err(Issue::new(
+                    "unsupported_graph_pilot",
+                    "pilots",
+                    "Select all_5 or capture a custom pilot whose default and every saved skill value are 5.",
+                    false,
+                ));
+            }
+            return Ok((
+                ScheduledPilot::Preset(PilotPreset::All5),
+                Some(source.provenance.pilot_revision.clone()),
+            ));
+        }
         Ok((
             ScheduledPilot::Saved {
                 scenario: source.scenario.clone(),
@@ -671,14 +1084,12 @@ fn module_view(module: &Module, support: &refine_data::ModuleSupport) -> FittedM
         type_id: module.type_id,
         charge_type_id: module.charge_type_id,
         state: module.state.unwrap_or_else(|| support.default_state()),
+        spool: module.spool,
     }
 }
 
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
-    refine_data::MODULES
-        .iter()
-        .find(|supported| supported.id == module.type_id)
-        .expect("workspace contains validated module types")
+    fleet::module_support(module.type_id).expect("workspace contains validated module types")
 }
 
 fn in_input(index: usize, issue: ImportIssue) -> Issue {

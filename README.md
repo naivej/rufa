@@ -4,7 +4,7 @@
 
 **Ru**st **F**itting **A**ssistant aims to help agents compare EVE Online fits alongside people using desktop [Pyfa](https://github.com/pyfa-org/Pyfa).
 
-Rufa is in development. The MCP preview supports bounded Kestrel workflows in memory and from committed Pyfa profile data, and guarded typed local fit comparisons. [Refine](https://github.com/naivej/refine/tree/pyfa-parity)
+Rufa is in development. The MCP preview supports bounded Kestrel workflows in memory and from committed Pyfa profile data, guarded typed local fit comparisons, and a qualified fleet scenario. [Refine](https://github.com/naivej/refine/tree/pyfa-parity)
 
 Disclaimer: This project is **not** sponsored by the Minmatar Republic.
 
@@ -39,6 +39,176 @@ Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot pr
 Call `release_workspace` with the workspace ID when you finish. Workspaces and revisions exist in memory for the server process. The preview supports eight workspaces and 32 revisions per workspace. Each import accepts up to eight EFT inputs of 4,096 bytes and 32 lines each. Each edit accepts up to eight edits, and each comparison accepts up to eight revisions. The server allows 16 comparisons, 32 pending evaluations, two evaluation workers and 64 cached results.
 
 The workspace scope is the Kestrel equipment and unheated states reported by `describe_environment`, with All 0 or All 5 skills and the fixed settings it reports. It covers fitting resources and issues, missing skills, paper DPS and volley.
+
+The capacitor preview uses `evaluate_fits` with `metrics.kind` set to `capacitor`. Call `describe_environment` for its example fit, settings and limits. The scoped fit uses All 0 or All 5, with the afterburner and shield booster each active or online. An optional trace specifies the starting capacitor in GJ and an inclusive end time in seconds, up to 600 seconds. The summary gives a stable equilibrium fraction or a depletion time. The trace returns ordered post-activation `[seconds, GJ]` event pairs through the end time. It does not interpolate or add a sample at an arbitrary end time.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"capacitor","trace":{"starting_cap_gj":200,"through_s":60}}}
+```
+
+For the other qualified capacitor schedules, register a typed fit from `describe_environment.capacitor.schedule_fits` with `derive_fit`. Use the returned revision with `metrics.kind: capacitor`. These schedules cover:
+
+- An All 5 Kestrel with Warp Core Stabilizer I.
+- An All 0 or All 5 Merlin with 125mm Railgun I and Iron Charge S. Set `metrics.factor_reload` to true or false.
+- An All 5 Kestrel with Small Shield Booster I, a projected Small Energy Neutralizer I followed by a projected Small Remote Capacitor Transmitter I, both active at 0 metres.
+- An All 5 Vedmak with Heavy Entropic Disintegrator I and Tetryon Exotic Plasma M. Use default spool, unforced scale 0 or 0.5, unforced two cycles, or an unforced two-cycle module override. Vedmak traces end at or before 120 seconds.
+- An unfitted All 5 Raven with a projected Bomb Launcher I and Void Bomb at exactly 30,000 metres.
+
+The projected modules and order are part of the request. Other equipment, projection ranges and spool settings are outside the qualified schedules. For example, use the registered one-booster Kestrel revision for simultaneous effects:
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"capacitor","trace":{"starting_cap_gj":300,"through_s":60},"projected_modules":[{"type_id":533,"range_m":0},{"type_id":529,"range_m":0}]}}
+```
+
+Use `metrics.kind: profiles` to compare HP, resonance, effective HP and paper damage after target resistances for the qualified Kestrel scope. Supply incoming damage weights in EM, thermal, kinetic and explosive order and target resistance fractions in the same order. Omitted values inherit captured profiles when available, then use Pyfa defaults. Capture saved profiles with `capture_fit` and `combat_profiles: true`. If Pyfa uses a global incoming pattern, supply its weights explicitly.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"profiles","profiles":{"incoming_damage_weights":[1,0,0,0],"target":{"resistances":[0.5,0,0,0]}}}}
+```
+
+Use `metrics.kind: graph` for the qualified Kestrel charge graphs. The six series are `shield_amount_hp`, `shield_amount_ehp`, `shield_recharge_hp_per_s`, `shield_recharge_ehp_per_s`, `capacitor_amount_gj` and `capacitor_recharge_gj_per_s`. Supply 1–201 strictly increasing percentages from 0 to 100. Set `graph.x_axis` to `amount` to return those positions in HP, EHP or GJ. The default x-axis unit is percent. Incoming damage weights affect the EHP series. See `describe_environment.graphs` for scope and limits.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"graph","graph":{"series":"capacitor_recharge_gj_per_s","samples_pct":[0,25,100]}}}
+```
+
+For a passive time graph, set `x_axis` to `time`. Supply `starting_pct` from 0 to 100 and 1–201 strictly increasing `samples_s` from 0 to 3,600 seconds. The same six series are available. Capacitor time graphs show passive recharge without simulation events. The result reports the starting percentage, axis units and ordered points.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"graph","graph":{"series":"shield_recharge_ehp_per_s","x_axis":"time","starting_pct":0,"samples_s":[0,150,300]}}}
+```
+
+To include capacitor simulation events, select `capacitor_amount_gj` by time and set `simulated` to true. Starting charge defaults to 100%. Supply marker times, a plot range, or both, from 0 to 3,600 seconds. The plot includes both sides of each event jump and ends at the final event. Markers at or after that event return null. This workflow uses the qualified Kestrel with reload off.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"graph","graph":{"series":"capacitor_amount_gj","x_axis":"time","simulated":true,"samples_s":[0,1.5,2,40],"plot_range_s":[0,60]}}}
+```
+
+The qualified Kestrel Mobility graph reports speed, distance, momentum, bump speed or bump distance against time. Supply 1–201 strictly increasing seconds from 0 to 3,600. Distances are in metres, speeds in metres per second, and momentum in kg*m/s. Bump targets default to 1,300,000,000 kg and inertia 0.015; the request can supply target mass for bump series and target inertia for bump distance.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"mobility_graph","mobility_graph":{"series":"speed","samples_s":[0,15,30]}}}
+```
+
+The qualified Kestrel Warp Time graph reports seconds against distance. Supply up to 201 ordered marker distances in metres, a plot range, or both. The plot uses 500 intervals and clips its bounds to the fit's maximum warp range; equal clipped endpoints give one point. Marker coordinates retain the requested metres. Calculations normalize distance through Pyfa's kilometres.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"warp_graph","warp_graph":{"distances_m":[0,150000],"plot_range_m":[0,7479893535000]}}}
+```
+
+For ECM Burst + Scanres Damps markers, use the example Kestrel with All 0 or All 5. Its afterburner and shield booster may be active or online. The combined draft also accepts one or two Remote Sensor Dampener II modules with Scan Resolution Dampening Script in medium slots 2 and 3. They may be active or online. The fit has no drones or incoming projections. The calculation assumes a successful ECM burst every 30 seconds. Defaults are one second of damage uptime adjustment, three cycles, 200 enemy DPS and 700 mm scan resolution.
+
+Choose `lock_time_by_scan_resolution`, `lock_uptime_by_scan_resolution`, `damage_by_scan_resolution` or `damage_by_enemy_dps`. Supply 1–201 strictly increasing samples from 1 to 1,000 mm for scan-resolution series or 1 to 600 HP/s for enemy DPS. Results give the source signature, effective HP, weapon DPS and ordered points in the reported units.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"ecm_burst_graph","ecm_burst_graph":{"series":"lock_time_by_scan_resolution","samples":[100,700,1000]}}}
+```
+
+The scan-damp and configurable ECM controls below are in the combined draft. Their release requires the exact native pin and final review. Register the example Kestrel with one active scan-resolution dampener in medium slot 2. The afterburner and shield booster may independently be active or online.
+
+```json
+{"operation":"register","title":"Kestrel scan damp","fit":{"ship_type_id":602,"modules":[{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":439},{"type_id":399},{"type_id":1969,"charge_type_id":29013,"slot_index":2,"state":"active"},{"type_id":377},{"type_id":12274},{"type_id":2046}]}}
+```
+
+Use the returned revision with the ECM graph. `apply_damps` defaults to true. Enemy DPS is 1–600, scan resolution is 1–1,000 mm, uptime adjustment is 0–30 seconds and the cycle limit is 1–64. The result reports the effective multiplier and controls.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"ecm_burst_graph","ecm_burst_graph":{"series":"damage_by_scan_resolution","samples":[100,700,1000],"apply_damps":true,"enemy_dps":450,"uptime_adjustment_s":5,"max_cycles":7}}}
+```
+
+For an Electronic Warfare Stats range graph, use `derive_fit` to register a Kestrel with one or two matching Stasis Webifier II modules (type `527`) or Medium Energy Neutralizer II modules (type `12267`). You can instead register one or two Remote Sensor Dampener II modules (type `1969`) with Targeting Range Dampening Script (type `29015`). Use active or online states, All 0 or All 5 and no other equipment or incoming projections. Select `web`, `neutralizer` or `lock_range_damp`. Supply 1–201 strictly increasing distances through 300,000 metres for web and neutralizer or 400,000 metres for range dampening, a target resistance fraction from 0 to 1 and the lock-range option. The result gives the source lock range and ordered distance and strength pairs. Web strength is a percentage and neutralization is in GJ/s.
+
+```json
+{"operation":"register","title":"Web source","fit":{"ship_type_id":602,"modules":[{"type_id":527,"state":"active"},{"type_id":527,"state":"active"}]}}
+```
+
+Use the returned workspace and revision IDs for the graph.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"ewar_graph","ewar_graph":{"series":"web","ranges_m":[0,10000,30000],"target_resistance":0.25,"ignore_lock_range":false}}}
+```
+
+For the qualified Kestrel, compare lock time against target signature radius. Supply 1–201 strictly increasing finite signatures of at least 1 metre. The result gives scan resolution and ordered signature and lock-time pairs in metres and seconds. The afterburner and shield booster may each be active or online; use All 0 or All 5.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"lock_graph","lock_graph":{"signatures_m":[1,25,500]}}}
+```
+
+For the qualified All 5 Kestrel, `missile_graph` reports applied DPS and volley against the small or large target described by `describe_environment.graphs`. Supply target resistance fractions in EM, thermal, kinetic and explosive order. Capture a supported saved Kestrel with `combat_profiles: true` to inherit its physical target and resistance values independently. Explicit target or resistance values replace the corresponding captured values.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_graph","missile_graph":{"target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0.5,0],"ranges_m":[0,25000],"ignore_lock_range":false}}}
+```
+
+For a saved target, capture a supported hisec Kestrel that uses fit implants and has no incoming projections. Include its combat profiles. Use the returned workspace and revision IDs in the next request. The `captured` pilot must be equivalent to All 5 for the missile graph.
+
+```json
+{"profile":1,"fit_id":1,"combat_profiles":true}
+```
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_graph","missile_graph":{"ranges_m":[0,25000],"ignore_lock_range":false}}}
+```
+
+The Application Profile reports the best ammunition by distance for the original Kestrel with All 5. The T1, Navy and All tiers use the two documented targets and resistance patterns. An EFT fit with four Light Missile Launcher II modules supports the large target, zero resistance and All tier. It reports ammunition changes and separate plot segments. Use `describe_environment` for the exact scope.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"application_profile","application_profile":{"tier":"t1","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0,0],"distances_m":[0,10000],"include_plot":true}}}
+```
+
+For the T2 crossover, import the full example Kestrel as EFT with four Light Missile Launcher II modules and Scourge Light Missile. Use that returned revision with the large target and All tier.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"application_profile","application_profile":{"tier":"all","target":{"radius_m":250,"signature_m":400,"speed_m_per_s":60,"angle_deg":90},"target_resistances":[0,0,0,0],"distances_m":[0,42150,100000],"include_plot":true}}}
+```
+
+The combined draft adds Kestrel missile damage, volley and DPS over time. Supply up to 201 marker times, a plot range, or both, through 2,500 seconds. The graph includes magazine reload. A registered example Kestrel can replace Cap Recharger I in medium slot 2 with one active Stasis Webifier II. `apply_projected` defaults to true and applies the web at `distance_m`. An omitted distance uses full web effect. Saved sources and other projections remain outside this draft.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_time_graph","missile_time_graph":{"series":"damage","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0,0],"distance_m":10000,"ignore_lock_range":false,"apply_projected":true,"samples_s":[0,80,455],"plot_range_s":[0,480]}}}
+```
+
+For Vedmak spool time markers in the combined draft, register the Vedmak fit from `describe_environment.capacitor.schedule_fits`. Use All 5, an active Heavy Entropic Disintegrator I with Tetryon Exotic Plasma M, and no spool override. The qualified stationary target has a 100 m radius and 400 m signature at 10,000 m. Use zero resistance and ignore lock range. The graph starts at zero spool, includes the initial volley and returns markers through 600 seconds.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"spool_time_graph","spool_time_graph":{"series":"dps","samples_s":[0,80,600],"target":{"radius_m":100,"signature_m":400,"speed_m_per_s":0,"angle_deg":0},"distance_m":10000,"target_resistances":[0,0,0,0],"ignore_lock_range":true}}}
+```
+
+## Fleet comparisons
+
+Call `describe_environment` and use the qualified fits in `fleet.example_fits`. Register each fit with `derive_fit`. Omit `workspace` for the first fit and use the returned workspace ID for the others. Use the returned revision IDs in the fleet request.
+
+Set `operation` to `register` and supply the example's `title` and full `fit`. A fleet has up to six named ships, eight links and four swaps. Use `all_0` or `all_5` for each pilot, including the Vulture. Qualified links use Basilisk shield repair and capacitor transfer to Kestrels or other Basilisks, and Vulture command boosts. Shield repair and capacitor transfer range is in metres from 0 to 300,000. A Vulture with active bursts also boosts itself.
+
+```json
+{"workspace":1,"fleet":{"ships":[{"id":"combat","revision":1,"pilot":"all_5"},{"id":"logistics","revision":2,"pilot":"all_5"}],"links":[{"kind":"shield_repair","source":"logistics","recipient":"combat","active":true,"range_m":0}],"swaps":[{"ship_id":"logistics","revision":3}]}}
+```
+
+The result gives per-ship HP, resonance, paper DPS and incoming and outgoing remote effects. The first variant uses the base scenario. Each subsequent variant applies one swap independently to that base. A failed variant reports its cause and other variants can complete. See `describe_environment.fleet` for the current fit scope and limits.
+
+For a Vulture link, use `{"kind":"command_boost","source":"booster","recipient":"combat","active":true}` and include the named ships in the same fleet request.
+
+For a capacitor transfer from a Basilisk to a qualified Kestrel or another Basilisk, use `{"kind":"capacitor_transfer","source":"donor","recipient":"receiver","active":true,"range_m":10000}`. Read `remote_incoming_capacitor_gj_per_s` on the receiver. Each repair or transfer link applies one effect. To match a Pyfa fit projection when both Basilisk modules are active, supply both links with the same active state and range.
+
+For a directed web comparison, register a typed Kestrel with only Stasis Webifier II (type 527) and use the fitted Kestrel example as recipient. Add `{"kind":"stasis_web","source":"tackle","recipient":"combat","active":true,"range_m":10000}`. Read `max_speed_m_per_s` on each ship in the base and swap variants. You can compare stacked webs from separate sources, keep a reserve ship unlinked, or swap an active web for an online web.
+
+To compare remote shield repair at different ranges, use the active Basilisk example with `evaluate_fits`. Register the fit and use its revision ID. Select `all_0` or `all_5`, an explicit lock-range option, and 1–201 strictly increasing distances from 0 to 300,000 metres. The result gives the source lock range and ordered distance and average shield HP/s pairs. See `describe_environment.fleet` for the scope.
+
+```json
+{"workspace":1,"remote_repair_graph":{"revision":2,"pilot":"all_5","ranges_m":[0,30000,80000],"ignore_lock_range":false}}
+```
+
+For ordinary shield repair over time, register the Basilisk example and select its revision, an All 0 or All 5 pilot, and `rps` or `total`. The repair module may be active or online. Supply up to 201 strictly increasing marker times, a plot range, or both, from 0 through 2,500 seconds. Omit `distance_m` for full application or supply a distance from 0 to 300,000 metres with the lock-range option. The result gives markers and an optional step plot in HP/s or HP.
+
+```json
+{"workspace":1,"remote_repair_time_graph":{"revision":2,"pilot":"all_5","series":"total","distance_m":null,"ignore_lock_range":false,"samples_s":[0,8,40],"plot_range_s":[0,80]}}
+```
+
+For ancillary shield repair over time, register `describe_environment.fleet.ancillary_repair_fit`. Its Large Ancillary Remote Shield Booster uses Navy Cap Booster 200. Use All 0 or All 5, an active or online repairer and the same time limits. `ancillary_reload` defaults to true and can be set to false.
+
+```json
+{"workspace":1,"remote_repair_time_graph":{"revision":1,"pilot":"all_5","series":"total","distance_m":null,"ignore_lock_range":false,"ancillary_reload":true,"samples_s":[0,48,64],"plot_range_s":[0,120]}}
+```
 
 ## Typed local fit comparisons
 

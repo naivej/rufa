@@ -15,8 +15,8 @@ use adapter::{
     item_id,
 };
 use refine_core::{
-    AddMode, FitId, ItemCommon, ItemId, ModRack, ModuleState, Op, OptionExt, PValue, SkillLevel,
-    SolOwned, Src,
+    AddMode, FitId, ItemCommon, ItemId, ModRack, ModuleState, Op, OptionExt, PValue, SecZone,
+    SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
     stats::{StatCapBlcSrcKinds, StatCapSim, StatCapSimTraceRequest},
 };
 use rufa::{Evaluation, EvaluationEngine};
@@ -254,6 +254,10 @@ fn focused_fit_results_match_pinned_pyfa() {
             check_evaluation(case, &result);
             if let Some(bonus) = light_missile_bonus {
                 check_light_missiles(&mut prepared, id, bonus);
+                check_missile_application_inputs(
+                    &mut prepared,
+                    &inputs.probes["missile_application_inputs"][id],
+                );
             }
             if trace {
                 check_capacitor(&mut prepared, case);
@@ -405,6 +409,47 @@ fn check_light_missiles(prepared: &mut PreparedFit, id: &str, expected_bonus: f6
     assert_eq!(
         bonuses, expected,
         "case {id} Light Missiles charge modifiers"
+    );
+}
+
+fn check_missile_application_inputs(prepared: &mut PreparedFit, expected: &Json) {
+    let launcher = prepared
+        .modules
+        .iter()
+        .find(|(_, module)| module.charge_type_id == Some(210))
+        .unwrap()
+        .0;
+    let mut module = prepared.sol.get_module(&launcher).unwrap();
+    let mut charge = module.get_charge().unwrap();
+    for (id, key) in [
+        (37, "maxVelocity"),
+        (653, "aoeVelocity"),
+        (654, "aoeCloudSize"),
+    ] {
+        let value = charge.get_attr(&aid(id)).unwrap().modified.into_f64();
+        check(key, &expected[key], &json!(value));
+    }
+    // Refine includes travel across the source radius in explosionDelay.
+    // Pyfa adds that time when its launcher computes missileMaxRangeData.
+    let adjusted_ms = charge.get_attr(&aid(281)).unwrap().modified.into_f64();
+    let across_ship_ms = 1000.0 * expected["shipRadius"].as_f64().unwrap()
+        / expected["maxVelocity"].as_f64().unwrap();
+    check(
+        "explosionDelay",
+        &expected["explosionDelay"],
+        &json!(adjusted_ms - across_ship_ms),
+    );
+    let range = prepared
+        .sol
+        .get_fit(&prepared.fit_id)
+        .unwrap()
+        .stats()
+        .get_stat_lock_range()
+        .unwrap();
+    check(
+        "lockRange",
+        &expected["lockRange"],
+        &json!(range.into_f64()),
     );
 }
 
@@ -676,4 +721,169 @@ fn structure_hit_points_match_pinned_pyfa() {
         &inputs.probes["structure_hp"],
         &json!(actual),
     );
+}
+
+/// Compare directed repair between named fits using the fixture-only adapter.
+#[test]
+#[ignore = "requires the pinned Pyfa parity inputs"]
+fn named_fleet_remote_shield_repair_matches_pinned_pyfa() {
+    let inputs = Inputs::load();
+    let cases = inputs.probes["named_remote_repair"]
+        .as_array()
+        .expect("the pinned directed repair fixture is required");
+    assert_eq!(cases.len(), 56, "the directed repair fixture lost cases");
+    let kestrel = &inputs.case("kestrel-capacitor-trace").fit;
+    let basilisk = &inputs.case("basilisk-outgoing-reps").fit;
+    let mut differences = Vec::new();
+    for expected in cases {
+        let level = expected["source_level"].as_u64().unwrap() as u8;
+        let range = expected["range_m"].as_f64().unwrap();
+        let active = expected["active"].as_bool().unwrap();
+        let mut sol = SolOwned::new(&inputs.adapter.source);
+        sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+        let mut named = BTreeMap::new();
+        named.insert(
+            "combat",
+            inputs.adapter.add_participant(&mut sol, kestrel, 5),
+        );
+        named.insert(
+            "reserve",
+            inputs.adapter.add_participant(&mut sol, kestrel, 0),
+        );
+        named.insert(
+            "logistics",
+            inputs.adapter.add_participant(&mut sol, basilisk, level),
+        );
+        let combat = named["combat"].1;
+        let repair = named["logistics"].2[0];
+        if !active {
+            sol.get_module(&repair)
+                .unwrap()
+                .set_state(ModuleState::Online);
+        }
+        sol.get_module(&repair)
+            .unwrap()
+            .add_proj(&combat)
+            .unwrap()
+            .set_range(PValue::from_f64_checked(range).unwrap());
+        let incoming = |sol: &mut SolOwned, name: &str| {
+            sol.get_fit(&named[name].0)
+                .unwrap()
+                .stats()
+                .get_stat_rps(
+                    Default::default(),
+                    UnitInterval::from_f64_checked(0.25).unwrap(),
+                )
+                .unwrap()
+                .shield
+                .remote
+                .into_f64()
+        };
+        let combat_value = incoming(&mut sol, "combat");
+        let reserve_value = incoming(&mut sol, "reserve");
+        let outgoing = sol
+            .get_fit(&named["logistics"].0)
+            .unwrap()
+            .stats()
+            .get_stat_outgoing_rps(Default::default(), Default::default())
+            .shield
+            .into_f64();
+        let label = format!("level={level} range={range} active={active}");
+        for (name, actual) in [
+            ("combat_incoming_shield", combat_value),
+            ("reserve_incoming_shield", reserve_value),
+            ("source_outgoing_shield", outgoing),
+        ] {
+            let want = expected[name].as_f64().unwrap();
+            if (actual - want).abs() > 1e-8_f64.max(1e-9 * want.abs().max(actual.abs())) {
+                differences.push(format!("{label} {name}: Pyfa={want} Refine={actual}"));
+            }
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa parity inputs and graph fixtures"]
+fn remote_repair_range_graph_matches_pinned_pyfa() {
+    let inputs = Inputs::load();
+    let oracle = inputs.probes["remote_repair_range_graph"]
+        .as_array()
+        .unwrap();
+    assert_eq!(oracle.len(), 4);
+    let kestrel = &inputs.case("kestrel-capacitor-trace").fit;
+    let basilisk = &inputs.case("basilisk-outgoing-reps").fit;
+    let mut differences = Vec::new();
+    for expected in oracle {
+        let level = expected["pilot_level"].as_u64().unwrap() as u8;
+        let ignore_lock_range = expected["ignore_lock_range"].as_bool().unwrap();
+        let mut sol = SolOwned::new(&inputs.adapter.source);
+        sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+        let (_, recipient, _) = inputs.adapter.add_participant(&mut sol, kestrel, 5);
+        let (source, _, modules) = inputs.adapter.add_participant(&mut sol, basilisk, level);
+        let repair = modules[0];
+        sol.get_module(&repair)
+            .unwrap()
+            .add_proj(&recipient)
+            .unwrap();
+        let lock_range = sol
+            .get_fit(&source)
+            .unwrap()
+            .stats()
+            .get_stat_lock_range()
+            .unwrap()
+            .into_f64();
+        compare(
+            &format!("All {level} lock range"),
+            &expected["lock_range_m"],
+            &json!(lock_range),
+            &mut differences,
+        );
+        let paper_rps = sol
+            .get_fit(&source)
+            .unwrap()
+            .stats()
+            .get_stat_outgoing_rps(Default::default(), Default::default())
+            .shield
+            .into_f64();
+        assert!(paper_rps > 0.0, "fixture must fit an active repair module");
+        for point in expected["points_m_hp_per_s"].as_array().unwrap() {
+            let meters = point[0].as_f64().unwrap();
+            sol.get_module(&repair)
+                .unwrap()
+                .get_proj(&recipient)
+                .unwrap()
+                .set_range(PValue::from_f64_checked(meters).unwrap());
+            let rps = if meters > lock_range && !ignore_lock_range {
+                0.0
+            } else {
+                sol.get_fit(&source)
+                    .unwrap()
+                    .stats()
+                    .get_stat_outgoing_rps_applied(
+                        Default::default(),
+                        Default::default(),
+                        &recipient,
+                    )
+                    .unwrap()
+                    .shield
+                    .into_f64()
+            };
+            // Pyfa's graph rounds each falloff factor to seven significant digits.
+            let factor = rps / paper_rps;
+            let graph_value = if factor > 0.0 {
+                let decimals = (7.0 - factor.log10().ceil()) as usize;
+                format!("{factor:.decimals$}").parse::<f64>().unwrap() * paper_rps
+            } else {
+                0.0
+            };
+            compare(
+                &format!("All {level}, ignore lock {ignore_lock_range}, {meters} m"),
+                &point[1],
+                &json!(graph_value),
+                &mut differences,
+            );
+        }
+    }
+    assert!(differences.is_empty(), "{}", differences.join("\n"));
 }

@@ -3,9 +3,11 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::combat_profiles::{CombatProfileRequest, ResolvedProfiles, SavedCombatProfiles};
+
 use crate::{
-    Build, Evaluation, EvaluationError, Fit, ImplantSource, ModuleState, Pilot, Scenario, Slot,
-    Spool, SpoolKind, SystemSecurity, TypeId,
+    Build, CapacitorEvaluation, CapacitorTrace, Evaluation, EvaluationError, Fit, FitImplant,
+    ImplantSource, ModuleState, Pilot, Scenario, Slot, Spool, SpoolKind, SystemSecurity, TypeId,
 };
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -54,13 +56,13 @@ pub enum PilotPreset {
 }
 
 impl PilotPreset {
-    pub(super) fn known_scenario(self) -> Option<Scenario> {
+    pub(super) fn known_scenario(self, settings: Settings) -> Option<Scenario> {
         let default_skill_level = match self {
             Self::All0 => 0,
             Self::All5 => 5,
             Self::Captured => return None,
         };
-        Some(SETTINGS.scenario(Pilot {
+        Some(settings.scenario(Pilot {
             default_skill_level,
             skill_levels: BTreeMap::new(),
         }))
@@ -75,6 +77,12 @@ pub enum DeriveFit {
         workspace: Option<u64>,
         /// Raw EFT text for each fit, in input order.
         inputs: Vec<String>,
+    },
+    /// Store a qualified typed fleet fit as a new immutable revision.
+    Register {
+        workspace: Option<u64>,
+        title: String,
+        fit: Box<Fit>,
     },
     Edit {
         workspace: u64,
@@ -108,6 +116,71 @@ pub struct EvaluateFits {
     pub workspace: u64,
     pub revisions: Vec<u64>,
     pub pilots: Vec<PilotPreset>,
+    #[serde(default)]
+    pub metrics: ComparisonRequest,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ComparisonRequest {
+    #[default]
+    Fitting,
+    Capacitor {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        trace: Option<CapacitorTrace>,
+        /// Include reload time for the qualified Merlin railgun schedule.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        factor_reload: bool,
+        /// Use a qualified unforced fit-wide spool setting for the Vedmak.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        spool: Option<Spool>,
+        /// Supply only the projections with the distances for the selected schedule.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = 2))]
+        projected_modules: Vec<crate::Module>,
+    },
+    Profiles {
+        #[serde(default)]
+        profiles: CombatProfileRequest,
+    },
+    Graph {
+        graph: Box<crate::GraphRequest>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        incoming_damage_weights: Option<[f64; 4]>,
+    },
+    EcmBurstGraph {
+        ecm_burst_graph: Box<crate::EcmBurstGraphRequest>,
+    },
+    LockGraph {
+        lock_graph: Box<crate::LockGraphRequest>,
+    },
+    MobilityGraph {
+        mobility_graph: Box<crate::MobilityGraphRequest>,
+    },
+    WarpGraph {
+        warp_graph: Box<crate::WarpGraphRequest>,
+    },
+    EwarGraph {
+        ewar_graph: Box<crate::EwarGraphRequest>,
+    },
+    MissileGraph {
+        missile_graph: Box<crate::MissileGraphRequest>,
+    },
+    MissileTimeGraph {
+        missile_time_graph: Box<crate::MissileTimeGraphRequest>,
+    },
+    SpoolTimeGraph {
+        spool_time_graph: Box<crate::SpoolTimeRequest>,
+    },
+    ApplicationProfile {
+        application_profile: Box<crate::ApplicationProfileRequest>,
+    },
+}
+
+impl ComparisonRequest {
+    fn is_fitting(&self) -> bool {
+        matches!(self, Self::Fitting)
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -171,6 +244,9 @@ pub struct AttachResult {
 pub struct CaptureFit {
     pub profile: u64,
     pub fit_id: u64,
+    /// Capture incoming damage and target profiles for profile evaluation.
+    #[serde(default)]
+    pub combat_profiles: bool,
     pub workspace: Option<u64>,
 }
 
@@ -191,6 +267,40 @@ pub struct Environment {
     pub settings: Settings,
     pub limits: Limits,
     pub local_fitting: LocalFittingEnvironment,
+    pub capacitor: CapacitorEnvironment,
+    pub fleet: super::fleet::FleetEnvironment,
+    pub combat_profiles: super::combat_profiles::CombatProfileEnvironment,
+    pub graphs: GraphEnvironment,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct GraphEnvironment {
+    pub series: &'static [crate::GraphSeries],
+    pub x_axes: &'static [crate::GraphAxis],
+    pub max_samples: usize,
+    pub settings: Settings,
+    pub example_eft: &'static str,
+    pub ecm_burst_coverage: &'static str,
+    pub lock_time_coverage: &'static str,
+    pub simulated_capacitor_coverage: &'static str,
+    pub mobility_coverage: &'static str,
+    pub warp_time_coverage: &'static str,
+    pub ewar_coverage: &'static str,
+    pub missile_graph_coverage: &'static str,
+    pub missile_time_graph_coverage: &'static str,
+    pub spool_time_graph_coverage: &'static str,
+    pub application_profile_coverage: &'static str,
+}
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CapacitorEnvironment {
+    pub tool: &'static str,
+    pub coverage: &'static str,
+    pub pilots: &'static [PilotPreset],
+    pub trace_through_s_max: f64,
+    pub trace_points_max: usize,
+    pub settings: Settings,
+    pub example_eft: &'static str,
+    pub schedule_fits: [super::fleet::ExampleFit; 5],
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -225,7 +335,8 @@ pub(super) const LOCAL_SETTINGS: Settings = Settings {
 pub(super) const SETTINGS: Settings = Settings {
     security: "nullsec",
     factor_reload: false,
-    spool_scale: 1.0,
+    spool_scale: Some(1.0),
+    spool: None,
     incoming_damage_weights: [25.0; 4],
     implant_source: "character",
     strict_skill_levels: true,
@@ -235,7 +346,10 @@ pub(super) const SETTINGS: Settings = Settings {
 pub struct Settings {
     pub security: &'static str,
     pub factor_reload: bool,
-    pub spool_scale: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool: Option<Spool>,
     pub incoming_damage_weights: [f64; 4],
     pub implant_source: &'static str,
     pub strict_skill_levels: bool,
@@ -252,11 +366,11 @@ impl Settings {
             } else {
                 ImplantSource::Character
             },
-            spool: Spool {
+            spool: self.spool.unwrap_or(Spool {
                 kind: SpoolKind::SpoolScale,
-                amount: self.spool_scale,
+                amount: self.spool_scale.unwrap_or(1.0),
                 force: false,
-            },
+            }),
             system_security: if self.security == "hisec" {
                 SystemSecurity::Hisec
             } else {
@@ -300,6 +414,10 @@ pub enum DeriveResult {
         workspace: u64,
         inputs: Vec<Imported>,
     },
+    Register {
+        workspace: u64,
+        revision: RevisionView,
+    },
     Edit {
         workspace: u64,
         revision: RevisionView,
@@ -333,6 +451,8 @@ pub struct RevisionView {
     pub ship_type_id: TypeId,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub implants: Vec<FitImplant>,
     pub source: RevisionOrigin,
 }
 
@@ -340,6 +460,7 @@ pub struct RevisionView {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RevisionOrigin {
     Eft { bytes: usize },
+    Typed,
     Saved { capture: Box<SavedProvenance> },
 }
 
@@ -356,6 +477,8 @@ pub struct SavedProvenance {
     pub pilot: Pilot,
     pub settings_files: BTreeMap<String, Option<String>>,
     pub settings: Settings,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub combat_profiles: Option<SavedCombatProfiles>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -363,6 +486,8 @@ pub struct FittedModule {
     pub type_id: TypeId,
     pub charge_type_id: Option<TypeId>,
     pub state: ModuleState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool: Option<Spool>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -378,7 +503,27 @@ pub struct EvaluationResult {
     pub implementation: Implementation,
     pub workspace: u64,
     pub settings: Settings,
+    #[serde(skip_serializing_if = "ComparisonRequest::is_fitting")]
+    pub requested_metrics: ComparisonRequest,
     pub variants: Vec<Variant>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ComparisonMetrics {
+    Fitting(Evaluation),
+    Capacitor(CapacitorEvaluation),
+    Profiles(Box<crate::ProfileEvaluation>),
+    Graph(crate::GraphEvaluation),
+    EcmBurstGraph(crate::EcmBurstGraphEvaluation),
+    LockGraph(crate::LockGraphEvaluation),
+    MobilityGraph(crate::MobilityGraphEvaluation),
+    WarpGraph(crate::WarpGraphEvaluation),
+    EwarGraph(crate::EwarGraphEvaluation),
+    MissileGraph(crate::MissileGraphEvaluation),
+    MissileTimeGraph(crate::MissileTimeGraphEvaluation),
+    SpoolTimeGraph(crate::SpoolTimeEvaluation),
+    ApplicationProfile(crate::ApplicationProfileEvaluation),
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -387,9 +532,11 @@ pub enum Variant {
     Complete {
         revision: u64,
         pilot: PilotPreset,
-        metrics: Evaluation,
+        metrics: ComparisonMetrics,
         #[serde(skip_serializing_if = "Option::is_none")]
         saved_pilot_revision: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        profiles: Option<Box<ResolvedProfiles>>,
     },
     Failed {
         revision: u64,

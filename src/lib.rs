@@ -15,7 +15,17 @@ mod refine_drones;
 #[cfg(feature = "refine-engine")]
 mod refine_evaluation;
 #[cfg(feature = "refine-engine")]
+mod refine_graph;
+#[cfg(feature = "mcp-preview")]
+mod refine_missile_graph;
+#[cfg(feature = "mcp-preview")]
+mod refine_profiles;
+#[cfg(feature = "refine-engine")]
 mod refine_resources;
+#[cfg(feature = "refine-engine")]
+mod refine_scenario;
+#[cfg(feature = "mcp-preview")]
+mod refine_spool_graph;
 #[cfg(feature = "refine-engine")]
 mod refine_tank;
 
@@ -30,6 +40,29 @@ pub use fit::{
 };
 #[cfg(feature = "refine-engine")]
 pub use refine_evaluation::RefineEvaluator;
+#[cfg(feature = "mcp-preview")]
+pub use refine_graph::{
+    EcmBurstGraphEvaluation, EcmBurstGraphRequest, EcmBurstGraphSeries, EwarGraphEvaluation,
+    EwarGraphRequest, EwarGraphSeries, LockGraphEvaluation, LockGraphRequest,
+    MobilityGraphEvaluation, MobilityGraphRequest, MobilitySeries, WarpGraphEvaluation,
+    WarpGraphRequest,
+};
+#[cfg(feature = "refine-engine")]
+pub use refine_graph::{GraphAxis, GraphEvaluation, GraphRequest, GraphSeries};
+#[cfg(feature = "mcp-preview")]
+pub use refine_missile_graph::{
+    ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationTier,
+    MissileGraphEvaluation, MissileGraphRequest, MissileTarget, MissileTimeGraphEvaluation,
+    MissileTimeGraphRequest,
+};
+#[cfg(feature = "mcp-preview")]
+pub use refine_profiles::{ProfileEvaluation, TargetProfile};
+#[cfg(feature = "refine-engine")]
+pub use refine_scenario::{CapacitorEvaluation, CapacitorOutcome};
+#[cfg(feature = "mcp-preview")]
+pub use refine_spool_graph::{
+    SpoolTimeEvaluation, SpoolTimeRequest, SpoolTimeSeries, SpoolTimeTarget,
+};
 #[cfg(feature = "refine-engine")]
 pub use refine_tank::{LayerValues, Resonance, ResonanceLayers, TankEvaluation};
 
