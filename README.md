@@ -96,7 +96,7 @@ The qualified Kestrel Warp Time graph reports seconds against distance. Supply u
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"warp_graph","warp_graph":{"distances_m":[0,150000],"plot_range_m":[0,7479893535000]}}}
 ```
 
-For ECM Burst + Scanres Damps markers, use the example Kestrel with All 0 or All 5. Its afterburner and shield booster may be active or online. The combined draft also accepts one or two Remote Sensor Dampener II modules with Scan Resolution Dampening Script in medium slots 2 and 3. They may be active or online. The fit has no drones or incoming projections. The calculation assumes a successful ECM burst every 30 seconds. Defaults are one second of damage uptime adjustment, three cycles, 200 enemy DPS and 700 mm scan resolution.
+For ECM Burst + Scanres Damps markers, use the example Kestrel with All 0 or All 5. Its afterburner and shield booster may be active or online. Fit up to two Remote Sensor Dampener II modules with Scan Resolution Dampening Script in medium slots 2 and 3. They may be active or online. The fit has no drones or incoming projections. The calculation assumes a successful ECM burst every 30 seconds. Defaults are one second of damage uptime adjustment, three cycles, 200 enemy DPS and 700 mm scan resolution.
 
 Choose `lock_time_by_scan_resolution`, `lock_uptime_by_scan_resolution`, `damage_by_scan_resolution` or `damage_by_enemy_dps`. Supply 1–201 strictly increasing samples from 1 to 1,000 mm for scan-resolution series or 1 to 600 HP/s for enemy DPS. Results give the source signature, effective HP, weapon DPS and ordered points in the reported units.
 
@@ -104,7 +104,7 @@ Choose `lock_time_by_scan_resolution`, `lock_uptime_by_scan_resolution`, `damage
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"ecm_burst_graph","ecm_burst_graph":{"series":"lock_time_by_scan_resolution","samples":[100,700,1000]}}}
 ```
 
-The scan-damp and configurable ECM controls below are in the combined draft. Their release requires the exact native pin and final review. Register the example Kestrel with one active scan-resolution dampener in medium slot 2. The afterburner and shield booster may independently be active or online.
+To use the ECM controls in this example, register the example Kestrel with one active scan-resolution dampener in medium slot 2.
 
 ```json
 {"operation":"register","title":"Kestrel scan damp","fit":{"ship_type_id":602,"modules":[{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":439},{"type_id":399},{"type_id":1969,"charge_type_id":29013,"slot_index":2,"state":"active"},{"type_id":377},{"type_id":12274},{"type_id":2046}]}}
@@ -162,13 +162,13 @@ For the T2 crossover, import the full example Kestrel as EFT with four Light Mis
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"application_profile","application_profile":{"tier":"all","target":{"radius_m":250,"signature_m":400,"speed_m_per_s":60,"angle_deg":90},"target_resistances":[0,0,0,0],"distances_m":[0,42150,100000],"include_plot":true}}}
 ```
 
-The combined draft adds Kestrel missile damage, volley and DPS over time. Supply up to 201 marker times, a plot range, or both, through 2,500 seconds. The graph includes magazine reload. A registered example Kestrel can replace Cap Recharger I in medium slot 2 with one active Stasis Webifier II. `apply_projected` defaults to true and applies the web at `distance_m`. An omitted distance uses full web effect. Saved sources and other projections remain outside this draft.
+The missile time graph uses the registered Kestrel to show damage, volley and DPS through 2,500 seconds. Supply up to 201 marker times, a plot range, or both. The graph includes magazine reload. To add a web, replace Cap Recharger I in medium slot 2 with one active Stasis Webifier II. `apply_projected` defaults to true and applies the web at `distance_m`. An omitted distance uses full web effect.
 
 ```json
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_time_graph","missile_time_graph":{"series":"damage","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0,0],"distance_m":10000,"ignore_lock_range":false,"apply_projected":true,"samples_s":[0,80,455],"plot_range_s":[0,480]}}}
 ```
 
-For Vedmak spool time markers in the combined draft, register the Vedmak fit from `describe_environment.capacitor.schedule_fits`. Use All 5, an active Heavy Entropic Disintegrator I with Tetryon Exotic Plasma M, and no spool override. The qualified stationary target has a 100 m radius and 400 m signature at 10,000 m. Use zero resistance and ignore lock range. The graph starts at zero spool, includes the initial volley and returns markers through 600 seconds.
+For Vedmak spool time markers, register the Vedmak fit from `describe_environment.capacitor.schedule_fits`. Use All 5, an active Heavy Entropic Disintegrator I with Tetryon Exotic Plasma M, and no spool override. The qualified stationary target has a 100 m radius and 400 m signature at 10,000 m. Use zero resistance and ignore lock range. The graph starts at zero spool, includes the initial volley and returns markers through 600 seconds.
 
 ```json
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"spool_time_graph","spool_time_graph":{"series":"dps","samples_s":[0,80,600],"target":{"radius_m":100,"signature_m":400,"speed_m_per_s":0,"angle_deg":0},"distance_m":10000,"target_resistances":[0,0,0,0],"ignore_lock_range":true}}}
