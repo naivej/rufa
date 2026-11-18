@@ -299,11 +299,32 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             assert!(output.read_line(&mut line).unwrap() > 0);
             let list: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(list["id"], 2);
-            assert_eq!(
-                list["result"]["tools"].as_array().unwrap().len(),
-                7,
-                "{list}"
-            );
+            let mut tools: Vec<_> = list["result"]["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["name"].as_str().unwrap())
+                .collect();
+            tools.sort_unstable();
+            let mut expected = vec![
+                "attach_profile",
+                "capture_fit",
+                "derive_fit",
+                "describe_environment",
+                "evaluate_fits",
+                "evaluate_local_fits",
+                "release_workspace",
+            ];
+            if cfg!(windows) {
+                expected.extend([
+                    "describe_live_desktop",
+                    "prepare_offline_save",
+                    "recover_save_receipt",
+                    "save_fit",
+                ]);
+            }
+            expected.sort_unstable();
+            assert_eq!(tools, expected);
         }
         drop(input);
         assert!(child.wait().unwrap().success());

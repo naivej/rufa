@@ -163,6 +163,11 @@ impl Attachment {
         })
     }
 
+    pub(super) fn directory_checked(&self) -> Result<&Path, Issue> {
+        self.check_identity()?;
+        Ok(self.storage.directory())
+    }
+
     fn check_identity(&self) -> Result<(), Issue> {
         if database_identity(self.storage.directory())? != self.identity {
             return Err(Issue::new(

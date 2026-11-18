@@ -1,0 +1,57 @@
+# Managed Pyfa desktop setup
+
+This Windows workflow supports the bounded M6 Kestrel save. Use a disposable profile to verify a new installation. [Saving a fit](../README.md#saving-a-fit)
+
+The managed desktop uses the archived exact Pyfa v2.70.0 source and the matching release `app/eve.db`. Its private runtime must contain Python 3.12.12, wxPython 4.3.1 with wxWidgets 3.3.3, and SQLAlchemy 2.0.51. The launcher verifies the pinned source and game database, executable hashes and runtime versions. The operator is responsible for the integrity and privacy of the full Python runtime and its dependencies.
+
+Build the executable and the native library separately in the Rufa source directory.
+
+```powershell
+cargo +nightly-2026-11-16 build --release --locked --features mcp-preview
+cargo +nightly-2026-11-16 rustc --release --locked --features mcp-preview --lib --crate-type cdylib
+```
+
+The native library can be named `rufa.dll`. Provision an existing `rufa-profile.lease` file in the profile directory. Keep that file in place while the profile is in use. Use separate owner-only protected NTFS directories outside the profile for the backup root and the installation root. Put `rufa.exe`, `rufa.dll`, `launcher.py` and `registration.json` in the installation root. These must be regular files in the protected installation. Do not run ordinary Pyfa concurrently with the registered profile. Ordinary Pyfa does not acquire the Rufa lease.
+
+Create each new directory under an operator-controlled parent. Use its absolute path as `$root` in these commands.
+
+```powershell
+$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+New-Item -ItemType Directory -Path $root -ErrorAction Stop
+icacls.exe $root /inheritance:r /grant:r "*${sid}:(OI)(CI)F"
+```
+
+Create `registration.json` in the protected installation with absolute paths and the actual lowercase SHA-256 hashes. Obtain the profile generation from `rufa.exe inspect-profile-generation <absolute-profile-directory>`. Compute each file hash from the installed file with `Get-FileHash -Algorithm SHA256`. The `python` path identifies the private Python executable. Set `runtime_authority` only when the operator has secured that runtime and its dependencies.
+
+```json
+{
+  "version": 1,
+  "source": "C:/private/pyfa-v2.70.0-source",
+  "game_db": "C:/private/pyfa-v2.70.0/app/eve.db",
+  "profile": "C:/private/pyfa-profile",
+  "backup": "C:/private/rufa-backups",
+  "native_sha256": "<installed rufa.dll SHA-256>",
+  "verifier_sha256": "<installed rufa.exe SHA-256>",
+  "launcher_sha256": "<installed launcher.py SHA-256>",
+  "python": "C:/private/python/python.exe",
+  "python_sha256": "<private python.exe SHA-256>",
+  "profile_generation": "<generation from inspect-profile-generation>",
+  "runtime_authority": "operator_certified_private_runtime"
+}
+```
+
+Compute the hash of the completed `registration.json`. Configure the MCP client to start the installed executable over stdio with that trusted hash. Rufa starts the registered Python launcher with private inherited control pipes.
+
+```powershell
+C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa-v2.70.0/app/eve.db --live-registration C:/private/rufa-install/registration.json --registration-sha256 <registration-sha256>
+```
+
+For an offline server, close all Pyfa processes using the profile. Start the server with the operator-selected profile and protected backup root instead.
+
+```powershell
+C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa-v2.70.0/app/eve.db --offline-profile C:/private/pyfa-profile --offline-backup C:/private/rufa-backups
+```
+
+The same MCP `save_fit` tool uses the startup registration. Each save creates a verified pre-write backup. For receipt recovery, omit `apply_to_desktop` to read the receipt without waiting for a busy desktop. Set it to true to apply the recorded open choice on the registered desktop. After a coordinator disconnect, a clean managed desktop closes gracefully. If human work is pending, the desktop stays open and retains the lease so that work is not discarded.
+
+The launcher acquires the profile lease before Pyfa starts. For schema 50, it verifies a protected snapshot before Pyfa upgrades to schema 51. The backup root has separate limits of eight pre-write copies and four pre-upgrade copies. Each copy can be up to 128 MiB. Keep the root within 256 entries and maintain the archive copies before reaching those limits.

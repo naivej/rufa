@@ -15,6 +15,11 @@ use rufa::preview::{
     Preview, ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation,
     RemoteRepairTimeEvaluation,
 };
+#[cfg(windows)]
+use rufa::preview::{
+    LiveDesktop, PrepareOfflineSave, PreparedOfflineSave, RecoverSaveReceipt, SaveFit, SaveResult,
+    live_client::LiveClient,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +30,14 @@ const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
 struct Server {
     preview: Arc<Preview>,
     tool_router: ToolRouter<Self>,
+    #[cfg(windows)]
+    live: Option<LiveDesktop>,
+}
+
+#[cfg(windows)]
+#[derive(Serialize, JsonSchema)]
+struct LiveDeployment {
+    profile_generation: String,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -97,6 +110,80 @@ impl Server {
         self.preview.capture_fit(request).map(Json).map_err(Json)
     }
 
+    #[cfg(windows)]
+    #[tool(
+        description = "Prepare offline saving for the attached profile registered by the server operator at startup. Supply profile only. The operator must ensure every Pyfa launch and migration for this profile uses the same lease. The returned profile_generation is fixed at startup; paths and coordination are not chosen by MCP callers."
+    )]
+    fn prepare_offline_save(
+        &self,
+        Parameters(request): Parameters<PrepareOfflineSave>,
+    ) -> Result<Json<PreparedOfflineSave>, Json<Issue>> {
+        self.preview
+            .prepare_offline_save(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Show the registered desktop profile generation. Attach the registered profile and use this generation in save_fit."
+    )]
+    fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
+        self.live
+            .as_ref()
+            .map(|desktop| {
+                Json(LiveDeployment {
+                    profile_generation: desktop.generation().to_owned(),
+                })
+            })
+            .ok_or_else(|| {
+                Json(Issue::new(
+                    "desktop_unavailable",
+                    "profile",
+                    "Start MCP with the cooperating desktop registration.",
+                    true,
+                ))
+            })
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Create a named fit from a captured Kestrel candidate with the first launcher charge changed from 210 to 211. Use the attached profile, registered profile_generation, workspace, revision, source_fit_id and the source and pilot revisions from the capture. The server operator selects the offline profile or managed Pyfa desktop at startup. Retry identical inputs with the same operation_id. Changing open_after_save or any command input with that operation ID returns a conflict. A committed receipt identifies the saved fit and verified pre-write backup. Check desktop_visibility and open_action separately. With an offline save, a requested open stays pending. Recover uncertain outcomes with recover_save_receipt. The candidate stays in its workspace if the save fails."
+    )]
+    async fn save_fit(
+        &self,
+        Parameters(request): Parameters<SaveFit>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SaveResult>, Json<Issue>> {
+        match &self.live {
+            Some(desktop) => desktop.save(&self.preview, request, &context.ct).await,
+            None => self.preview.save_fit(request, &context.ct).await,
+        }
+        .map(Json)
+        .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Recover the durable receipt by attached profile, registered profile_generation and operation_id. Use this after restart or an uncertain save. The tool verifies the saved revision. Set apply_to_desktop to true to present the committed fit in the registered desktop using the open choice from its receipt. Recovery needs no workspace and never repeats the write."
+    )]
+    async fn recover_save_receipt(
+        &self,
+        Parameters(request): Parameters<RecoverSaveReceipt>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SaveResult>, Json<Issue>> {
+        match &self.live {
+            Some(desktop) => desktop.recover(&self.preview, request, &context.ct).await,
+            None => {
+                self.preview
+                    .recover_save_receipt(request, &context.ct)
+                    .await
+            }
+        }
+        .map(Json)
+        .map_err(Json)
+    }
+
     #[tool(
         input_schema = object_schema::<DeriveFit>(),
         description = "Import EFT text, register a typed fleet fit, or edit a fit revision. For EFT use {\"operation\":\"import\",\"inputs\":[\"[Kestrel, Test]\\n\"]}. For a fleet fit use operation register with title and fit from describe_environment fleet.example_fits. Omit workspace to create one. Supply the same workspace for later revisions in a fleet. For an edit, supply workspace, base revision, and edits. For example, set a Basilisk repair module online with {\"operation\":\"edit\",\"workspace\":1,\"base\":2,\"edits\":[{\"edit\":\"set_state\",\"slot\":\"high\",\"slot_index\":0,\"state\":\"online\"}]}. Slot positions start at zero. Keep the returned revision IDs for evaluation."
@@ -111,7 +198,7 @@ impl Server {
     #[tool(
         input_schema = object_schema::<EvaluateRequest>(),
         output_schema = object_schema::<EvaluateResponse>(),
-        description = "Compare fit revisions in a workspace. For single ships use {\"workspace\":1,\"revisions\":[1,2],\"pilots\":[\"all_0\",\"all_5\"]}. Use captured for a saved pilot. Omit metrics for fitting. Use metrics {\"kind\":\"profiles\",\"profiles\":{\"incoming_damage_weights\":[100,0,0,0],\"target\":{\"resistances\":[0.1,0.2,0.3,0.4]}}} for HP, EHP and damage before and after target resistances. Damage arrays use EM, thermal, kinetic and explosive order. Omitted profiles inherit captured values or use Pyfa defaults. An empty target object selects the ideal target. Use metrics {\"kind\":\"graph\",\"graph\":{\"series\":\"shield_recharge_ehp_per_s\",\"samples_pct\":[0,25,50,100]}} for typed charge curves with units and ordered points. Set graph.x_axis to amount to return sample positions in HP, EHP or GJ. samples_pct selects positions from 0 to 100. For a passive time curve set graph.x_axis to time and supply starting_pct from 0 to 100 and strictly increasing samples_s from 0 to 3600. The capacitor time curves show passive recharge. For a simulated capacitor amount curve, set series to capacitor_amount_gj, x_axis to time and simulated to true. Starting charge defaults to 100 percent. Supply marker times in samples_s, a plot interval in plot_range_s, or both. Use seconds from 0 to 3600. Markers at or after the last simulation event return null. The plot includes both sides of an event jump and ends at the final event. Add incoming_damage_weights to metrics to set the EHP profile explicitly. Use metrics {\"kind\":\"capacitor\",\"trace\":{\"starting_cap_gj\":200,\"through_s\":60}} for ordered post-activation [seconds, GJ] points through the inclusive end time. Omit trace for the summary alone. Register one of describe_environment.capacitor.schedule_fits for additional schedules. Set metrics.factor_reload to true to include Merlin railgun reload. For the Kestrel with only a shield booster, set metrics.projected_modules to a type 533 neutralizer followed by a type 529 transmitter, each with range_m 0. For the bare Raven, supply type 27914 with charge_type_id 27924 and range_m 30000. For the Vedmak, supply metrics.spool with kind spool_scale and amount 0, 0.5 or 1, or kind cycles and amount 2. You may instead register its module with two unforced spool cycles and keep fit-wide spool at default. The Vedmak trace supports 0 through 120 seconds. For ECM Burst markers on the example Kestrel use metrics {\"kind\":\"ecm_burst_graph\",\"ecm_burst_graph\":{\"series\":\"damage_by_enemy_dps\",\"samples\":[1,200,600]}}. Other series are lock_time_by_scan_resolution, lock_uptime_by_scan_resolution and damage_by_scan_resolution. Supply 1 to 201 increasing samples in 1-1000 mm or 1-600 HP/s. See describe_environment for fixed defaults. Use apply_damps, enemy_dps, enemy_scan_resolution_mm, uptime_adjustment_s and max_cycles to adjust the graph. For Lock Time use metrics {\"kind\":\"lock_graph\",\"lock_graph\":{\"signatures_m\":[1,25,500]}}. It returns seconds for 1 to 201 increasing target signatures of at least 1 m. For Mobility use metrics {\"kind\":\"mobility_graph\",\"mobility_graph\":{\"series\":\"speed\",\"samples_s\":[0,1,30]}}. Series are speed and bump_speed in m/s, distance and bump_distance in m, and momentum in kg*m/s. Bump targets default to 1,300,000,000 kg and inertia 0.015; supply target_mass_kg for bump series and target_inertia for bump_distance. For Warp Time use metrics {\"kind\":\"warp_graph\",\"warp_graph\":{\"distances_m\":[0,150000],\"plot_range_m\":[0,7479893535000]}}. Distances use metres, normalized through Pyfa kilometres. Marker coordinates echo the requested metres. Plot bounds are clipped to the returned maximum warp range and use 500 intervals, or one point if clipped endpoints coincide. For Vedmak spool in Damage Stats use metrics.kind spool_time_graph. Register the Vedmak capacitor schedule fit and use All 5. Supply 1 to 201 seconds from 0 through 600, the stationary 400 m signature target at 10000 m, zero resistance, and series dps, volley or damage. For missile damage by time use metrics.kind missile_time_graph. Supply its explicit target, resistance fractions, series dps, volley or damage, and optional distance_m. Supply samples_s, plot_range_s or both. Magazine reloads are included. To compare an active Stasis Webifier II in medium slot 2, register the typed Kestrel and change apply_projected. The default is true. For applied missile DPS and volley use metrics {\"kind\":\"missile_graph\",\"missile_graph\":{\"ranges_m\":[1000,50000],\"target\":{\"radius_m\":25,\"signature_m\":38,\"speed_m_per_s\":350,\"angle_deg\":90},\"target_resistances\":[0,0,0.5,0],\"ignore_lock_range\":false}}. Use the qualified original Kestrel and All 5; describe_environment lists both target profiles. For a stored hisec fit with fit implants, use capture_fit with combat_profiles=true. Omit target or target_resistances to inherit that component from the captured target. Supply explicit values to override. Use All 5 or an equivalent captured pilot. For a four-launcher Light Missile Launcher II Application Profile, import the fit as EFT and use the large target, zero resistance and All tier. The result includes ammunition per marker and plot segment. For an Application Profile use metrics {\"kind\":\"application_profile\",\"application_profile\":{\"tier\":\"navy\",\"target\":{\"radius_m\":25,\"signature_m\":38,\"speed_m_per_s\":350,\"angle_deg\":90},\"target_resistances\":[0,0,0,0],\"distances_m\":[0,10000],\"include_plot\":true}}. Use the qualified original Kestrel, All 5 and no projections. Marker distances must be strictly increasing from 0 to 100000 m; the optional segment has 251 points over the chosen 0–100 km range, not Pyfa's fit-specific default. Supported tiers are t1, navy and all; target resistances are zero, [0.6,0.1,0,0.9] or [0,0,1,0]. The admitted view imposes no lock cutoff, applies target resistance, and uses attacker speed 120 m/s at 25 degrees. Projected fits are rejected so no projected effects are applied. The pinned fixture enables Ignore Lock Range and Apply Projected. For an EWAR graph, register a Kestrel with one or two matching type 527 webs, 12267 neutralizers, or 1969 dampeners with the 29015 targeting range script. Then use metrics {\"kind\":\"ewar_graph\",\"ewar_graph\":{\"series\":\"web\",\"ranges_m\":[0,10000],\"target_resistance\":0.25,\"ignore_lock_range\":false}}. The other series are \"neutralizer\" and \"lock_range_damp\". The latter accepts distances through 400000 m; the others through 300000 m. Incoming projections are outside scope. For an ordinary Remote Repairs time graph use {\"workspace\":1,\"remote_repair_time_graph\":{\"revision\":2,\"pilot\":\"all_5\",\"series\":\"total\",\"distance_m\":null,\"ignore_lock_range\":false,\"samples_s\":[0,8,40],\"plot_range_s\":[0,80]}}. Series rps and total return marker values and distinct plotted steps through 2500 seconds. Use the ordinary Basilisk example or register describe_environment.fleet.ancillary_repair_fit. Set the repairer active or online. Set ancillary_reload to false to model continuous ancillary repair. It defaults to true. For a Remote Repairs range curve, use {\"workspace\":1,\"remote_repair_graph\":{\"revision\":2,\"pilot\":\"all_5\",\"ranges_m\":[0,30000,80000],\"ignore_lock_range\":false}}. It accepts the active Basilisk example and returns ordered distance in m and average shield HP/s with its lock range. For a fleet, supply workspace and fleet with ships, links and optional swaps. Each ship has a unique id, revision and pilot. A stasis_web link takes source, recipient, active and range_m. Ships in this workflow report max_speed_m_per_s. See describe_environment.fleet.stasis_web_coverage for the qualified fits. A shield_repair or capacitor_transfer link takes source, recipient, active and range_m and applies one effect. To match a Pyfa fit projection with both Basilisk modules active, supply both links with the same active state and range. A command_boost link takes source, recipient and active. Each swap takes ship_id and revision and changes only that ship's fit in the base scenario. The base result comes first. Fleet metrics report each ship's HP, resonance, paper DPS, incoming and outgoing HP/s and GJ/s. Call describe_environment for qualified fits, settings and limits. Review each variant outcome and issue."
+        description = "Compare fit revisions in a workspace. For single ships use {\"workspace\":1,\"revisions\":[1,2],\"pilots\":[\"all_0\",\"all_5\"]}. Use captured for a saved pilot. Omit metrics for fitting. Use metrics {\"kind\":\"profiles\",\"profiles\":{\"incoming_damage_weights\":[100,0,0,0],\"target\":{\"resistances\":[0.1,0.2,0.3,0.4]}}} for HP, EHP and damage before and after target resistances. Damage arrays use EM, thermal, kinetic and explosive order. Omitted profiles inherit captured values or use Pyfa defaults. An empty target object selects the ideal target. Use metrics {\"kind\":\"graph\",\"graph\":{\"series\":\"shield_recharge_ehp_per_s\",\"samples_pct\":[0,25,50,100]}} for typed charge curves with units and ordered points. Set graph.x_axis to amount to return sample positions in HP, EHP or GJ. samples_pct selects positions from 0 to 100. For a passive time curve set graph.x_axis to time and supply starting_pct from 0 to 100 and strictly increasing samples_s from 0 to 3600. The capacitor time curves show passive recharge. For a simulated capacitor amount curve, set series to capacitor_amount_gj, x_axis to time and simulated to true. Starting charge defaults to 100 percent. Supply marker times in samples_s, a plot interval in plot_range_s, or both. Use seconds from 0 to 3600. Markers at or after the last simulation event return null. The plot includes both sides of an event jump and ends at the final event. Add incoming_damage_weights to metrics to set the EHP profile explicitly. Use metrics {\"kind\":\"capacitor\",\"trace\":{\"starting_cap_gj\":200,\"through_s\":60}} for ordered post-activation [seconds, GJ] points through the inclusive end time. Omit trace for the summary alone. Register one of describe_environment.capacitor.schedule_fits for additional schedules. Set metrics.factor_reload to true to include Merlin railgun reload. For the Kestrel with only a shield booster, set metrics.projected_modules to a type 533 neutralizer followed by a type 529 transmitter, each with range_m 0. For the bare Raven, supply type 27914 with charge_type_id 27924 and range_m 30000. For the Vedmak, supply metrics.spool with kind spool_scale and amount 0, 0.5 or 1, or kind cycles and amount 2. You may instead register its module with two unforced spool cycles and keep fit-wide spool at default. The Vedmak trace supports 0 through 120 seconds. For ECM Burst markers on the example Kestrel use metrics {\"kind\":\"ecm_burst_graph\",\"ecm_burst_graph\":{\"series\":\"damage_by_enemy_dps\",\"samples\":[1,200,600]}}. Other series are lock_time_by_scan_resolution, lock_uptime_by_scan_resolution and damage_by_scan_resolution. Supply 1 to 201 increasing samples in 1-1000 mm or 1-600 HP/s. See describe_environment for fixed defaults. Use apply_damps, enemy_dps, enemy_scan_resolution_mm, uptime_adjustment_s and max_cycles to adjust the graph. For Lock Time use metrics {\"kind\":\"lock_graph\",\"lock_graph\":{\"signatures_m\":[1,25,500]}}. It returns seconds for 1 to 201 increasing target signatures of at least 1 m. For Mobility use metrics {\"kind\":\"mobility_graph\",\"mobility_graph\":{\"series\":\"speed\",\"samples_s\":[0,1,30]}}. Series are speed and bump_speed in m/s, distance and bump_distance in m, and momentum in kg*m/s. Bump targets default to 1,300,000,000 kg and inertia 0.015; supply target_mass_kg for bump series and target_inertia for bump_distance. For Warp Time use metrics {\"kind\":\"warp_graph\",\"warp_graph\":{\"distances_m\":[0,150000],\"plot_range_m\":[0,7479893535000]}}. Distances use metres, normalized through Pyfa kilometres. Marker coordinates echo the requested metres. Plot bounds are clipped to the returned maximum warp range and use 500 intervals, or one point if clipped endpoints coincide. For Vedmak spool in Damage Stats use metrics.kind spool_time_graph. Register the Vedmak capacitor schedule fit and use All 5. Supply 1 to 201 seconds from 0 through 600, the stationary 400 m signature target at 10000 m, zero resistance, and series dps, volley or damage. For missile damage by time use metrics.kind missile_time_graph. Supply its explicit target, resistance fractions, series dps, volley or damage, and optional distance_m. Supply samples_s, plot_range_s or both. Magazine reloads are included. To compare an active Stasis Webifier II in medium slot 2, register the typed Kestrel and change apply_projected. The default is true. For applied missile DPS and volley use metrics {\"kind\":\"missile_graph\",\"missile_graph\":{\"ranges_m\":[1000,50000],\"target\":{\"radius_m\":25,\"signature_m\":38,\"speed_m_per_s\":350,\"angle_deg\":90},\"target_resistances\":[0,0,0.5,0],\"ignore_lock_range\":false}}. Use the qualified original Kestrel and All 5; describe_environment lists both target profiles. For a stored hisec fit with fit implants, use capture_fit with combat_profiles=true. Omit target or target_resistances to inherit that component from the captured target. Supply explicit values to override. Use All 5 or an equivalent captured pilot. For a four-launcher Light Missile Launcher II Application Profile, import the fit as EFT and use the large target, zero resistance and All tier. The result includes ammunition per marker and plot segment. For an Application Profile use metrics {\"kind\":\"application_profile\",\"application_profile\":{\"tier\":\"navy\",\"target\":{\"radius_m\":25,\"signature_m\":38,\"speed_m_per_s\":350,\"angle_deg\":90},\"target_resistances\":[0,0,0,0],\"distances_m\":[0,10000],\"include_plot\":true}}. Use the qualified original Kestrel, All 5 and no projections. Marker distances must be strictly increasing from 0 to 100000 m; the optional segment has 251 points over the chosen 0â€“100 km range, not Pyfa's fit-specific default. Supported tiers are t1, navy and all; target resistances are zero, [0.6,0.1,0,0.9] or [0,0,1,0]. The admitted view imposes no lock cutoff, applies target resistance, and uses attacker speed 120 m/s at 25 degrees. Projected fits are rejected so no projected effects are applied. The pinned fixture enables Ignore Lock Range and Apply Projected. For an EWAR graph, register a Kestrel with one or two matching type 527 webs, 12267 neutralizers, or 1969 dampeners with the 29015 targeting range script. Then use metrics {\"kind\":\"ewar_graph\",\"ewar_graph\":{\"series\":\"web\",\"ranges_m\":[0,10000],\"target_resistance\":0.25,\"ignore_lock_range\":false}}. The other series are \"neutralizer\" and \"lock_range_damp\". The latter accepts distances through 400000 m; the others through 300000 m. Incoming projections are outside scope. For an ordinary Remote Repairs time graph use {\"workspace\":1,\"remote_repair_time_graph\":{\"revision\":2,\"pilot\":\"all_5\",\"series\":\"total\",\"distance_m\":null,\"ignore_lock_range\":false,\"samples_s\":[0,8,40],\"plot_range_s\":[0,80]}}. Series rps and total return marker values and distinct plotted steps through 2500 seconds. Use the ordinary Basilisk example or register describe_environment.fleet.ancillary_repair_fit. Set the repairer active or online. Set ancillary_reload to false to model continuous ancillary repair. It defaults to true. For a Remote Repairs range curve, use {\"workspace\":1,\"remote_repair_graph\":{\"revision\":2,\"pilot\":\"all_5\",\"ranges_m\":[0,30000,80000],\"ignore_lock_range\":false}}. It accepts the active Basilisk example and returns ordered distance in m and average shield HP/s with its lock range. For a fleet, supply workspace and fleet with ships, links and optional swaps. Each ship has a unique id, revision and pilot. A stasis_web link takes source, recipient, active and range_m. Ships in this workflow report max_speed_m_per_s. See describe_environment.fleet.stasis_web_coverage for the qualified fits. A shield_repair or capacitor_transfer link takes source, recipient, active and range_m and applies one effect. To match a Pyfa fit projection with both Basilisk modules active, supply both links with the same active state and range. A command_boost link takes source, recipient and active. Each swap takes ship_id and revision and changes only that ship's fit in the base scenario. The base result comes first. Fleet metrics report each ship's HP, resonance, paper DPS, incoming and outgoing HP/s and GJ/s. Call describe_environment for qualified fits, settings and limits. Review each variant outcome and issue."
     )]
     async fn evaluate_fits(
         &self,
@@ -172,23 +259,61 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to import EFT or register a qualified typed fleet fit. Use attach_profile and capture_fit to capture a saved fit. Compare the returned revisions with evaluate_fits. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits and pilots. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to import EFT or register a qualified typed fleet fit. Use attach_profile and capture_fit to capture a saved fit. Compare the returned revisions with evaluate_fits. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits and pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
-    let flag = args.next();
-    let path = args.next();
-    if flag.as_deref() != Some(std::ffi::OsStr::new("--eve-db"))
-        || path.is_none()
-        || args.next().is_some()
-    {
-        return Err("Usage: rufa mcp --eve-db PATH".into());
+    const USAGE: &str = "Usage: rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH]";
+    let (Some(flag), Some(path)) = (args.next(), args.next()) else {
+        return Err(USAGE.into());
+    };
+    if flag != "--eve-db" {
+        return Err(USAGE.into());
     }
-    let preview = Preview::open(&PathBuf::from(path.unwrap()))?;
+    let eve_db = PathBuf::from(path);
+    let remaining: Vec<_> = args.collect();
+    let preview = Preview::open(&eve_db)?;
+    #[cfg(windows)]
+    let (preview, live) = {
+        let mut preview = preview;
+        let live = match remaining.as_slice() {
+            [] => None,
+            [flag, profile, backup_flag, backup]
+                if flag == "--offline-profile" && backup_flag == "--offline-backup" =>
+            {
+                preview
+                    .register_offline_deployment(
+                        std::path::Path::new(profile),
+                        std::path::Path::new(backup),
+                    )
+                    .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
+                None
+            }
+            [flag, registration, hash_flag, hash]
+                if flag == "--live-registration" && hash_flag == "--registration-sha256" =>
+            {
+                let hash = hash.to_str().ok_or("Invalid registration hash")?;
+                let client = LiveClient::launch(std::path::Path::new(registration), hash)
+                    .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
+                if client.game_db() != eve_db.canonicalize()? {
+                    return Err("The registered game database differs from MCP game data.".into());
+                }
+                Some(LiveDesktop::new(client))
+            }
+            _ => return Err(USAGE.into()),
+        };
+        (preview, live)
+    };
+    #[cfg(not(windows))]
+    if !remaining.is_empty() {
+        return Err("Managed profile saves require Windows.".into());
+    }
     let server = Server {
         preview: Arc::new(preview),
         tool_router: Server::tool_router(),
+        #[cfg(windows)]
+        live,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

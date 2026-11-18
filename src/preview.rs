@@ -4,7 +4,13 @@ mod combat_profiles;
 mod eft;
 mod ewar;
 mod fleet;
+#[cfg(windows)]
+pub mod live_client;
+#[cfg(windows)]
+mod live_mcp;
 mod model;
+#[cfg(windows)]
+mod offline_mcp;
 mod profile_settings;
 mod profile_storage;
 mod profiles;
@@ -29,6 +35,8 @@ pub use fleet::{
     EvaluateFleet, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, FleetEvaluation,
     RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
 };
+#[cfg(windows)]
+pub use live_mcp::LiveDesktop;
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue,
@@ -38,6 +46,15 @@ use model::{
     CapacitorEnvironment, Change, FitEdit, FittedModule, GraphEnvironment, Implementation,
     Imported, LOCAL_SETTINGS, Limits, LocalFittingEnvironment, LocalVariant, PilotPreset,
     RevisionOrigin, RevisionView, SETTINGS, SupportedModule, Variant,
+};
+#[cfg(windows)]
+pub use offline_mcp::{
+    PrepareOfflineSave, PreparedOfflineSave, RecoverSaveReceipt, SaveFit, SaveResult,
+};
+#[cfg(windows)]
+pub use profile_storage::managed_save::{
+    CoordinatedOfflineProfile, ManagedLiveProfile, OfflineSaveCommand, OfflineSaveReceipt,
+    inspect_profile_generation, verify_live_install, verify_offline_save,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
@@ -73,6 +90,8 @@ pub struct Preview {
     engine: Arc<RefineEvaluator>,
     scheduler: Scheduler,
     comparisons: Semaphore,
+    #[cfg(windows)]
+    offline_registration: Option<offline_mcp::OfflineRegistration>,
 }
 
 impl Preview {
@@ -86,6 +105,8 @@ impl Preview {
             scheduler: Scheduler::new(engine.clone(), eve_db.to_path_buf()),
             engine,
             comparisons: Semaphore::new(MAX_COMPARISONS),
+            #[cfg(windows)]
+            offline_registration: None,
         })
     }
 
@@ -142,8 +163,8 @@ impl Preview {
                 mobility_coverage: "The example Kestrel with All 0 or All 5. Afterburner and shield booster may each be active or online. Sample 1 to 201 ordered times from 0 to 3600 seconds. Bump targets default to 1,300,000,000 kg and inertia 0.015. Both inputs must be finite and nonnegative. Mass must remain finite through Pyfa's million-kg conversion.",
                 warp_time_coverage: "The example Kestrel with All 0 or All 5 and afterburner and shield booster active or online. Up to 201 marker distances and a 500-interval plot, in metres, normalized through Pyfa kilometres. Plot bounds clip to the fit warp range. Equal clipped endpoints return one point.",
                 ewar_coverage: "Register a Kestrel with one or two matching 527 webs, 12267 neutralizers, or 1969 dampeners with 29015 range scripts in active or online states. The lock_range_damp series accepts distances through 400000 m; web and neutralizer through 300000 m. All 0 or All 5. Incoming projections are outside scope.",
-                missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1–201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
-                application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0–100000 m and DPS is HP/s: provide 1–201 ordered markers and optionally the full 251-point segment over the chosen 0–100 km range. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
+                missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1Ã¢â‚¬â€œ201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
+                application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0Ã¢â‚¬â€œ100000 m and DPS is HP/s: provide 1Ã¢â‚¬â€œ201 ordered markers and optionally the full 251-point segment over the chosen 0Ã¢â‚¬â€œ100 km range. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
                 spool_time_graph_coverage: "Register the Vedmak capacitor schedule fit (47270, one active 47273 with 47886), All 5, no drones or projections. Damage Stats time markers use 1-201 increasing seconds from 0 to 600, begin at zero spool and include the initial volley. The only admitted physical target has radius 100 m, signature 400 m, speed 0 and angle 0, at 10000 m with zero resists; ignore lock range is true. Attacker speed is zero. Reload occurs outside this window. Select dps, volley or damage. This request returns markers.",
                 missile_time_graph_coverage: "Use the example Kestrel with All 5, four active Light Missile Launcher I with Scourge Light Missile, and the same two explicit targets and resistance fractions as missile_graph. Supply up to 201 ordered times and one optional plot range from 0 to 2500 seconds. Use series dps, volley, or damage. Supply distance_m to apply range and the requested lock cutoff. To check a web projection, replace Cap Recharger I in medium slot 2 with an active Stasis Webifier II (527). apply_projected defaults to true and applies the fitted web at the requested distance. With no distance it applies its full effect. Pyfa's time graph includes the missile magazine reload. Saved sources and other projections are outside this scope.",
             },

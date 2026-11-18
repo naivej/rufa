@@ -1,0 +1,726 @@
+//! One directly spawned cooperating desktop. The parent owns the inherited
+//! anonymous pipe endpoints; no profile path is accepted from a tool call.
+use super::{Issue, OfflineSaveCommand, profile_storage::managed_save::verify_live_install};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
+    os::windows::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawHandle,
+    },
+    path::{Path, PathBuf},
+    process::{Child, ChildStdin, Command, Stdio},
+    sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
+    thread,
+    time::{Duration, Instant},
+};
+use tokio_util::sync::CancellationToken;
+use windows_sys::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+};
+
+const MAX_LINE: usize = 16_384;
+const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    version: u32,
+    source: PathBuf,
+    game_db: PathBuf,
+    profile: PathBuf,
+    backup: PathBuf,
+    native_sha256: String,
+    verifier_sha256: String,
+    launcher_sha256: String,
+    python: PathBuf,
+    python_sha256: String,
+    profile_generation: String,
+    runtime_authority: String,
+}
+
+fn problem(code: &'static str, detail: impl Into<String>, retryable: bool) -> Issue {
+    Issue::new(code, "live", detail, retryable)
+}
+
+fn hold(path: &Path, directory: bool) -> Result<File, Issue> {
+    let flags = FILE_FLAG_OPEN_REPARSE_POINT
+        | if directory {
+            FILE_FLAG_BACKUP_SEMANTICS
+        } else {
+            0
+        };
+    let file = OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .custom_flags(flags)
+        .open(path)
+        .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: file remains open and info points to writable storage.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return Err(problem(
+            "unmanaged_install",
+            std::io::Error::last_os_error().to_string(),
+            false,
+        ));
+    }
+    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || meta.is_dir() != directory
+        || (!directory && info.nNumberOfLinks != 1)
+    {
+        return Err(problem(
+            "unmanaged_install",
+            "Expected a regular single-link installation object.",
+            false,
+        ));
+    }
+    Ok(file)
+}
+
+fn hash(file: &mut File) -> Result<String, Issue> {
+    let mut digest = Sha256::new();
+    std::io::copy(file, &mut digest)
+        .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
+    Ok(format!("{:x}", digest.finalize()))
+}
+
+/// Managed bootstrap inputs supplied by the trusted process owner, never MCP.
+pub struct LiveClient {
+    _child: Child,
+    requests: SyncSender<Outgoing>,
+    replies: Receiver<Result<Vec<u8>, String>>,
+    _held: Vec<File>,
+    generation: String,
+    profile: PathBuf,
+    game_db: PathBuf,
+    next_id: u64,
+    established: bool,
+}
+
+struct Outgoing {
+    bytes: Vec<u8>,
+    cancellation: CancellationToken,
+}
+
+fn writer(
+    mut stdin: ChildStdin,
+    failures: SyncSender<Result<Vec<u8>, String>>,
+) -> SyncSender<Outgoing> {
+    let (sender, receiver) = mpsc::sync_channel::<Outgoing>(1);
+    thread::spawn(move || pump_requests(&mut stdin, receiver, failures));
+    sender
+}
+
+fn pump_requests<W: Write>(
+    output: &mut W,
+    receiver: Receiver<Outgoing>,
+    failures: SyncSender<Result<Vec<u8>, String>>,
+) {
+    while let Ok(request) = receiver.recv() {
+        if request.cancellation.is_cancelled() {
+            continue;
+        }
+        if let Err(error) = output
+            .write_all(&request.bytes)
+            .and_then(|()| output.flush())
+        {
+            let _ = failures.try_send(Err(format!("Desktop request pipe failed: {error}")));
+            break;
+        }
+    }
+}
+
+impl LiveClient {
+    /// Verify the protected installation and start exactly its registered Pyfa.
+    pub fn launch(registration: &Path, expected_hash: &str) -> Result<Self, Issue> {
+        if !registration.is_absolute()
+            || registration.file_name().and_then(|s| s.to_str()) != Some("registration.json")
+        {
+            return Err(problem(
+                "unmanaged_install",
+                "Use an absolute registered installation.",
+                false,
+            ));
+        }
+        let root = registration
+            .parent()
+            .ok_or_else(|| problem("unmanaged_install", "Missing installation root.", false))?;
+        let dir = hold(root, true)?;
+        let mut reg = hold(registration, false)?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut reg)
+            .take(16_385)
+            .read_to_end(&mut bytes)
+            .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
+        if bytes.len() > 16_384 || format!("{:x}", Sha256::digest(&bytes)) != expected_hash {
+            return Err(problem(
+                "unmanaged_install",
+                "Registration hash differs from trusted configuration.",
+                false,
+            ));
+        }
+        let config: Registration = serde_json::from_slice(&bytes)
+            .map_err(|_| problem("unmanaged_install", "Invalid registration.", false))?;
+        if config.version != 1
+            || config.runtime_authority != "operator_certified_private_runtime"
+            || !config.source.is_absolute()
+            || !config.game_db.is_absolute()
+            || !config.profile.is_absolute()
+            || !config.backup.is_absolute()
+            || !config.python.is_absolute()
+        {
+            return Err(problem(
+                "unmanaged_install",
+                "Registration contains unsupported paths or version.",
+                false,
+            ));
+        }
+        let mut held = vec![dir, reg];
+        for (path, expected) in [
+            (root.join("rufa.dll"), &config.native_sha256),
+            (root.join("rufa.exe"), &config.verifier_sha256),
+            (root.join("launcher.py"), &config.launcher_sha256),
+            (config.python.clone(), &config.python_sha256),
+        ] {
+            let mut file = hold(&path, false)?;
+            if hash(&mut file)? != *expected {
+                return Err(problem(
+                    "unmanaged_install",
+                    "An installation file has changed.",
+                    false,
+                ));
+            }
+            held.push(file);
+        }
+        verify_live_install(root)?;
+        let profile = config
+            .profile
+            .canonicalize()
+            .map_err(|e| problem("profile_unavailable", e.to_string(), true))?;
+        let game_db = config
+            .game_db
+            .canonicalize()
+            .map_err(|e| problem("profile_unavailable", e.to_string(), true))?;
+        let mut child = Command::new(&config.python)
+            .arg("-I")
+            .arg("-B")
+            .arg(root.join("launcher.py"))
+            .arg("--registration")
+            .arg(registration)
+            .arg("--registration-sha256")
+            .arg(expected_hash)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .map_err(|e| problem("desktop_unavailable", e.to_string(), true))?;
+        let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
+            (Some(stdin), Some(stdout)) => (stdin, stdout),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(problem(
+                    "desktop_unavailable",
+                    "Desktop pipes are unavailable.",
+                    true,
+                ));
+            }
+        };
+        let (sender, replies) = mpsc::sync_channel(2);
+        let requests = writer(stdin, sender.clone());
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = Vec::new();
+                let result = reader
+                    .by_ref()
+                    .take((MAX_LINE + 1) as u64)
+                    .read_until(b'\n', &mut line);
+                match result {
+                    Ok(0) => {
+                        let _ = sender.send(Err("Desktop pipe closed.".into()));
+                        break;
+                    }
+                    Ok(_) if line.len() <= MAX_LINE && line.last() == Some(&b'\n') => {
+                        if sender.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                    _ => {
+                        let _ = sender.send(Err("Invalid desktop response frame.".into()));
+                        break;
+                    }
+                }
+            }
+        });
+        let mut client = Self {
+            _child: child,
+            requests,
+            replies,
+            _held: held,
+            generation: config.profile_generation,
+            profile,
+            game_db,
+            next_id: 0,
+            established: false,
+        };
+        let hello = client.exchange(
+            json!({"method":"hello"}),
+            Duration::from_secs(60),
+            &CancellationToken::new(),
+        )?;
+        if hello.get("protocol") != Some(&json!(1))
+            || !hello
+                .get("capabilities")
+                .and_then(Value::as_array)
+                .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("save")))
+        {
+            return Err(problem(
+                "desktop_unavailable",
+                "The desktop does not support the registered live protocol.",
+                false,
+            ));
+        }
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let status = client.exchange(
+                json!({"method":"status"}),
+                deadline.saturating_duration_since(Instant::now()),
+                &CancellationToken::new(),
+            )?;
+            if status.get("ready") == Some(&json!(true))
+                && status.get("save_enabled") == Some(&json!(true))
+            {
+                break;
+            }
+            if Instant::now() >= deadline {
+                return Err(problem(
+                    "desktop_unavailable",
+                    "The desktop did not become ready.",
+                    true,
+                ));
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        client.established = true;
+        Ok(client)
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+    pub fn profile(&self) -> &Path {
+        &self.profile
+    }
+    pub fn game_db(&self) -> &Path {
+        &self.game_db
+    }
+
+    /// A timeout after dispatch is outcome-unknown; retry the same command.
+    pub fn save(
+        &mut self,
+        command: &OfflineSaveCommand,
+        captured_source: &str,
+        captured_pilot: &str,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        if command.profile_generation != self.generation {
+            return Err(problem(
+                "profile_changed",
+                "The request targets another profile generation.",
+                false,
+            ));
+        }
+        self.exchange(json!({"method":"save", "command":command, "open":command.open_after_save,
+                             "captured_source_revision":captured_source, "captured_pilot_revision":captured_pilot}), timeout, cancellation)
+    }
+
+    pub(super) fn present(
+        &mut self,
+        operation_id: &str,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        self.exchange(
+            json!({"method":"open_saved", "operation_id":operation_id}),
+            timeout,
+            cancellation,
+        )
+    }
+
+    fn exchange(
+        &mut self,
+        mut request: Value,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        let deadline = Instant::now() + timeout;
+        let operation = request
+            .get("command")
+            .and_then(|value| value.get("operation_id"))
+            .and_then(Value::as_str)
+            .map(str::to_owned);
+        self.next_id = self
+            .next_id
+            .checked_add(1)
+            .ok_or_else(|| problem("resource_limit", "Request IDs exhausted.", false))?;
+        let id = self.next_id.to_string();
+        request["version"] = json!(1);
+        request["id"] = json!(id);
+        let mut bytes = serde_json::to_vec(&request)
+            .map_err(|e| problem("invalid_input", e.to_string(), false))?;
+        bytes.push(b'\n');
+        if bytes.len() > 4096 {
+            return Err(problem(
+                "resource_limit",
+                "Live request exceeds 4096 bytes.",
+                false,
+            ));
+        }
+        if cancellation.is_cancelled() {
+            return Err(problem("cancelled", "Cancelled before dispatch.", true));
+        }
+        if Instant::now() >= deadline {
+            return Err(problem(
+                "cancelled",
+                "The dispatch deadline expired before sending.",
+                true,
+            ));
+        }
+        let queued_cancellation = cancellation.child_token();
+        self.requests
+            .try_send(Outgoing {
+                bytes,
+                cancellation: queued_cancellation.clone(),
+            })
+            .map_err(|e| match e {
+                TrySendError::Full(_) => problem(
+                    "desktop_busy",
+                    "The desktop request queue is full; retry.",
+                    true,
+                ),
+                TrySendError::Disconnected(_) => problem(
+                    "desktop_unavailable",
+                    "The desktop request pipe closed.",
+                    true,
+                ),
+            })?;
+        loop {
+            let cancelled = cancellation.is_cancelled();
+            if cancelled || Instant::now() >= deadline {
+                // The writer rechecks this token immediately before writing.
+                // Once an OS write has started, delivery is still unknown.
+                queued_cancellation.cancel();
+                if let Some(operation) = &operation {
+                    let mut cancel = serde_json::to_vec(&json!({"version":1, "id":"cancel", "method":"cancel", "operation_id":operation})).unwrap_or_default();
+                    cancel.push(b'\n');
+                    let _ = self.requests.try_send(Outgoing {
+                        bytes: cancel,
+                        cancellation: CancellationToken::new(),
+                    });
+                }
+                return Err(problem(
+                    "outcome_unknown",
+                    if cancelled {
+                        "Cancelled after enqueue; retry the same operation to resolve its receipt."
+                    } else {
+                        "Desktop reply timed out after enqueue; retry the same operation to resolve its receipt."
+                    },
+                    true,
+                ));
+            }
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            let line = match self
+                .replies
+                .recv_timeout(remaining.min(Duration::from_millis(50)))
+            {
+                Ok(line) => line,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => {
+                    return Err(problem(
+                        "outcome_unknown",
+                        "Desktop response pipe closed.",
+                        true,
+                    ));
+                }
+            }
+            .map_err(|e| problem("outcome_unknown", e, true))?;
+            // A receive can complete just after the deadline or cancellation.
+            // Route that race through the same token/control path as a timeout.
+            if cancellation.is_cancelled() || Instant::now() >= deadline {
+                continue;
+            }
+            let reply: Value = serde_json::from_slice(&line)
+                .map_err(|_| problem("outcome_unknown", "Invalid desktop reply.", true))?;
+            if reply.get("version") != Some(&json!(1)) {
+                return Err(problem(
+                    "outcome_unknown",
+                    "Incompatible desktop reply.",
+                    true,
+                ));
+            }
+            if reply.get("id").and_then(Value::as_str) == Some(id.as_str()) {
+                return Ok(reply);
+            }
+        }
+    }
+}
+
+impl Drop for LiveClient {
+    fn drop(&mut self) {
+        if !self.established {
+            let _ = self._child.kill();
+            let _ = self._child.wait();
+            return;
+        }
+        let close = self.exchange(
+            json!({"method":"shutdown"}),
+            Duration::from_secs(12),
+            &CancellationToken::new(),
+        );
+        if close
+            .as_ref()
+            .ok()
+            .and_then(|reply| reply.get("shutdown"))
+            .and_then(Value::as_str)
+            != Some("requested")
+        {
+            eprintln!(
+                "The Pyfa desktop remains open and retains its profile lease; close it when its edits are safe."
+            );
+            return;
+        }
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            match self._child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        eprintln!("The Pyfa desktop exited with {status} after shutdown.");
+                    }
+                    return;
+                }
+                Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
+                _ => {
+                    eprintln!(
+                        "The Pyfa desktop did not finish closing and retains its profile lease."
+                    );
+                    return;
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires RUFA_FIXTURE_PYTHON for the delayed writer regression"]
+    fn timed_out_queued_request_is_not_written_later() {
+        use std::sync::{Arc, Mutex};
+
+        struct RecordingWriter(Arc<Mutex<Vec<u8>>>);
+        impl Write for RecordingWriter {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
+        let child = Command::new(python)
+            .args(["-I", "-c", "import time; time.sleep(30)"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let (requests, queued) = mpsc::sync_channel(1);
+        let (failure_sender, replies) = mpsc::sync_channel(2);
+        let (release, gate) = mpsc::sync_channel::<()>(1);
+        let written = Arc::new(Mutex::new(Vec::new()));
+        let recorded = written.clone();
+        let worker = thread::spawn(move || {
+            gate.recv().unwrap();
+            pump_requests(&mut RecordingWriter(recorded), queued, failure_sender);
+        });
+        let mut client = LiveClient {
+            _child: child,
+            requests,
+            replies,
+            _held: Vec::new(),
+            generation: String::new(),
+            profile: PathBuf::new(),
+            game_db: PathBuf::new(),
+            next_id: 0,
+            established: false,
+        };
+        let issue = client
+            .exchange(
+                json!({"method":"save", "command":{"operation_id":"queued"}}),
+                Duration::from_millis(20),
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        assert_eq!(issue.code, "outcome_unknown");
+        // The writer is still gated, so the timed-out request is definitely in
+        // the queue. Let the real pump consume it only after the deadline.
+        release.send(()).unwrap();
+        drop(client);
+        worker.join().unwrap();
+        assert!(
+            written.lock().unwrap().is_empty(),
+            "a timed-out queued request was written"
+        );
+    }
+
+    #[test]
+    #[ignore = "requires RUFA_FIXTURE_PYTHON for the bounded pipe delay regression"]
+    fn late_reply_does_not_satisfy_the_next_request() {
+        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
+        let script = r#"import json,sys,time
+for line in sys.stdin.buffer:
+    request=json.loads(line)
+    if request['id']=='1': time.sleep(.2)
+    print(json.dumps({'version':1,'id':request['id'],'echo':request['id']}),flush=True)
+"#;
+        let mut child = Command::new(python)
+            .args(["-I", "-u", "-c", script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (sender, replies) = mpsc::sync_channel(2);
+        let requests = writer(stdin, sender.clone());
+        thread::spawn(move || {
+            let mut reader = BufReader::new(stdout);
+            loop {
+                let mut line = Vec::new();
+                match reader.read_until(b'\n', &mut line) {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {
+                        if sender.send(Ok(line)).is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+        });
+        let mut client = LiveClient {
+            _child: child,
+            requests,
+            replies,
+            _held: Vec::new(),
+            generation: String::new(),
+            profile: PathBuf::new(),
+            game_db: PathBuf::new(),
+            next_id: 0,
+            established: false,
+        };
+        let error = client
+            .exchange(
+                json!({"method":"status"}),
+                Duration::from_millis(20),
+                &CancellationToken::new(),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "outcome_unknown");
+        let reply = client
+            .exchange(
+                json!({"method":"status"}),
+                Duration::from_secs(3),
+                &CancellationToken::new(),
+            )
+            .unwrap();
+        assert_eq!(reply["echo"], "2");
+    }
+
+    #[test]
+    #[ignore = "requires RUFA_FIXTURE_PYTHON for the wedged pipe regression"]
+    fn wedged_writer_is_bounded_and_cancellation_after_enqueue_is_unknown() {
+        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
+        let mut child = Command::new(python)
+            .args(["-I", "-u", "-c", "import time; time.sleep(30)"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let stdin = child.stdin.take().unwrap();
+        let _stdout = child.stdout.take().unwrap();
+        let (failures, replies) = mpsc::sync_channel(2);
+        let requests = writer(stdin, failures);
+        let mut client = LiveClient {
+            _child: child,
+            requests,
+            replies,
+            _held: Vec::new(),
+            generation: String::new(),
+            profile: PathBuf::new(),
+            game_db: PathBuf::new(),
+            next_id: 0,
+            established: false,
+        };
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            client
+                .exchange(
+                    json!({"method":"status"}),
+                    Duration::from_secs(1),
+                    &cancelled
+                )
+                .unwrap_err()
+                .code,
+            "cancelled"
+        );
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            cancel.cancel();
+        });
+        let started = Instant::now();
+        let issue = client
+            .exchange(
+                json!({"method":"status", "padding":"x".repeat(3900)}),
+                Duration::from_secs(2),
+                &token,
+            )
+            .unwrap_err();
+        assert_eq!(issue.code, "outcome_unknown");
+        assert!(started.elapsed() < Duration::from_secs(1));
+        let mut saw_full = false;
+        for _ in 0..128 {
+            let started = Instant::now();
+            let issue = client
+                .exchange(
+                    json!({"method":"status", "padding":"x".repeat(3900)}),
+                    Duration::from_millis(50),
+                    &CancellationToken::new(),
+                )
+                .unwrap_err();
+            assert!(started.elapsed() < Duration::from_secs(1));
+            assert!(matches!(issue.code, "outcome_unknown" | "desktop_busy"));
+            if issue.code == "desktop_busy" {
+                saw_full = true;
+                break;
+            }
+        }
+        assert!(saw_full, "the bounded request queue never filled");
+    }
+}

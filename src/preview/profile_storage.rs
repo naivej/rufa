@@ -13,6 +13,14 @@ use super::{
     combat_profiles::{SavedCombatProfiles, builtin_incoming, builtin_target},
     model::Issue,
 };
+#[cfg(windows)]
+pub(super) mod managed_backup;
+#[cfg(windows)]
+pub(super) mod managed_save;
+#[cfg(all(test, windows))]
+mod managed_save_tests;
+#[cfg(test)]
+mod offline_save_probe;
 use crate::{
     Fit, Module, ModuleState, Pilot, Slot, TypeId,
     refine_data::{KESTREL, MODULES},

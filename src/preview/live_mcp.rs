@@ -1,0 +1,315 @@
+//! Bind MCP saves to the desktop selected by the server operator.
+use std::{
+    path::PathBuf,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use serde::Deserialize;
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    Issue, OfflineSaveReceipt, Preview, RecoverSaveReceipt, SaveFit, SaveResult,
+    live_client::LiveClient,
+    offline_mcp::{DesktopVisibility, OpenAction, SavedRevisionStatus, join_error},
+    profiles::Attachment,
+};
+
+const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn run_desktop_request<T: Send + 'static>(
+    deadline: Instant,
+    cancellation: &CancellationToken,
+    request: impl FnOnce(CancellationToken) -> Result<T, Issue> + Send + 'static,
+) -> Result<T, Issue> {
+    let cancellation = cancellation.child_token();
+    let _cancel_on_exit = cancellation.clone().drop_guard();
+    let worker = tokio::task::spawn_blocking(move || request(cancellation));
+    tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), worker)
+        .await
+        .map_err(|_| {
+            Issue::new(
+                "outcome_unknown",
+                "save",
+                "The desktop deadline expired. Recover the receipt before retrying.",
+                true,
+            )
+        })?
+        .map_err(join_error)?
+}
+
+#[derive(Clone)]
+pub struct LiveDesktop {
+    profile: PathBuf,
+    generation: String,
+    client: Arc<Mutex<LiveClient>>,
+}
+
+impl LiveDesktop {
+    pub fn new(client: LiveClient) -> Self {
+        Self {
+            profile: client.profile().to_path_buf(),
+            generation: client.generation().to_owned(),
+            client: Arc::new(Mutex::new(client)),
+        }
+    }
+
+    pub fn generation(&self) -> &str {
+        &self.generation
+    }
+
+    fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
+        if attachment.directory_checked()? != self.profile || generation != self.generation {
+            return Err(Issue::new(
+                "profile_changed",
+                "profile_generation",
+                "The request does not identify the registered desktop profile generation.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    pub async fn save(
+        &self,
+        preview: &Preview,
+        request: SaveFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult, Issue> {
+        let deadline = Instant::now() + SAVE_TIMEOUT;
+        let attachment = preview.profiles()?.get(request.profile)?;
+        self.check(&attachment, &request.profile_generation)?;
+        let capture = preview.resolve_save(request)?;
+        let desktop = self.clone();
+        run_desktop_request(deadline, cancellation, move |cancellation| {
+            let mut client = desktop.client.try_lock().map_err(|_| {
+                Issue::new(
+                    "profile_busy",
+                    "profile",
+                    "A desktop request is active.",
+                    true,
+                )
+            })?;
+            desktop.check(&attachment, &capture.command.profile_generation)?;
+            let reply = client.save(
+                &capture.command,
+                &capture.source_revision,
+                &capture.pilot_revision,
+                deadline.saturating_duration_since(Instant::now()),
+                &cancellation,
+            )?;
+            let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
+                Issue::new(
+                    "outcome_unknown",
+                    "save",
+                    format!("The desktop reply was invalid. Recover the receipt. {error}"),
+                    true,
+                )
+            })?;
+            reply.into_result()
+        })
+        .await
+    }
+
+    pub async fn recover(
+        &self,
+        preview: &Preview,
+        request: RecoverSaveReceipt,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult, Issue> {
+        let deadline = Instant::now() + SAVE_TIMEOUT;
+        let attachment = preview.profiles()?.get(request.profile)?;
+        self.check(&attachment, &request.profile_generation)?;
+        let apply = request.apply_to_desktop;
+        let mut stored =
+            Preview::recover_attached_receipt(attachment, request, cancellation).await?;
+        if !apply || !matches!(stored.saved_revision_status, SavedRevisionStatus::Verified) {
+            return Ok(stored);
+        }
+        let desktop = self.clone();
+        let receipt = stored.receipt.clone();
+        let presented = run_desktop_request(deadline, cancellation, move |cancellation| {
+            let mut client = desktop.client.try_lock().map_err(|_| {
+                Issue::new(
+                    "profile_busy",
+                    "profile",
+                    "A desktop request is active.",
+                    true,
+                )
+            })?;
+            let reply = client.present(
+                &receipt.operation_id,
+                deadline.saturating_duration_since(Instant::now()),
+                &cancellation,
+            )?;
+            let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
+                Issue::new(
+                    "presentation_pending",
+                    "presentation",
+                    error.to_string(),
+                    true,
+                )
+            })?;
+            let result = reply.into_result()?;
+            if result.receipt != receipt {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "presentation",
+                    "The desktop returned a different receipt.",
+                    false,
+                ));
+            }
+            Ok(result)
+        })
+        .await;
+        match presented {
+            Ok(result) => Ok(result),
+            Err(mut issue) => {
+                issue.field = "presentation".into();
+                stored
+                    .issues
+                    .retain(|issue| issue.code != "desktop_open_pending");
+                stored.issues.push(issue);
+                Ok(SaveResult::committed(
+                    stored.receipt,
+                    DesktopVisibility::Pending,
+                    stored.open_action,
+                    true,
+                    stored.issues,
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum SaveReply {
+    Committed {
+        receipt: OfflineSaveReceipt,
+        visibility: Visibility,
+        opened: bool,
+        presentation_error: Option<DesktopIssue>,
+    },
+    Rejected {
+        error: DesktopIssue,
+    },
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Visibility {
+    Applied,
+    Pending,
+}
+
+impl SaveReply {
+    fn into_result(self) -> Result<SaveResult, Issue> {
+        match self {
+            Self::Rejected { error } => Err(error.into_issue("live_save_failed")),
+            Self::Committed {
+                receipt,
+                visibility,
+                opened,
+                presentation_error,
+            } => {
+                let applied =
+                    visibility == Visibility::Applied && receipt.open_after_save == opened;
+                let desktop_visibility = if applied {
+                    DesktopVisibility::Applied
+                } else {
+                    DesktopVisibility::Pending
+                };
+                let open_action = if !receipt.open_after_save {
+                    OpenAction::NotRequested
+                } else if applied {
+                    OpenAction::Opened
+                } else {
+                    OpenAction::Pending
+                };
+                let issues = if applied {
+                    Vec::new()
+                } else if let Some(issue) = presentation_error {
+                    vec![issue.into_issue("presentation_pending")]
+                } else {
+                    vec![Issue::new(
+                        "presentation_pending",
+                        "presentation",
+                        "The save committed. Retry the same request to present the saved fit.",
+                        true,
+                    )]
+                };
+                Ok(SaveResult::committed(
+                    receipt,
+                    desktop_visibility,
+                    open_action,
+                    applied,
+                    issues,
+                ))
+            }
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct DesktopIssue {
+    code: String,
+    field: Option<String>,
+    #[serde(alias = "message")]
+    detail: String,
+    retryable: Option<bool>,
+}
+
+impl DesktopIssue {
+    fn into_issue(self, fallback: &'static str) -> Issue {
+        let code = match self.code.as_str() {
+            "desktop_busy" => "desktop_busy",
+            "desktop_pending_edit" => "desktop_pending_edit",
+            "desktop_unavailable" => "desktop_unavailable",
+            "desktop_error" => "desktop_error",
+            "desktop_mismatch" => "desktop_mismatch",
+            "presentation_pending" => "presentation_pending",
+            "revision_changed" => "revision_changed",
+            "verification_unavailable" => "verification_unavailable",
+            "verification_failed" => "verification_failed",
+            "source_conflict" => "source_conflict",
+            "pilot_conflict" => "pilot_conflict",
+            "profile_busy" => "profile_busy",
+            "profile_changed" => "profile_changed",
+            "operation_id_conflict" => "operation_id_conflict",
+            "invalid_input" => "invalid_input",
+            "invalid_operation_id" => "invalid_operation_id",
+            "invalid_title" => "invalid_title",
+            "backup_unavailable" => "backup_unavailable",
+            "resource_limit" => "resource_limit",
+            "cancelled" => "cancelled",
+            "outcome_unknown" => "outcome_unknown",
+            "save_failed" => "save_failed",
+            "unsupported_save" => "unsupported_save",
+            "unsupported_pilot" => "unsupported_pilot",
+            "unsupported_profile_schema" => "unsupported_profile_schema",
+            "unsupported_profile_settings" => "unsupported_profile_settings",
+            "unsupported_charge" => "unsupported_charge",
+            "unsupported_item" => "unsupported_item",
+            "unsupported_module_shape" => "unsupported_module_shape",
+            "unsupported_module_state" => "unsupported_module_state",
+            "unsupported_fit_settings" => "unsupported_fit_settings",
+            "unsupported_profile_input" => "unsupported_profile_input",
+            "unsupported_ship" => "unsupported_ship",
+            "unsupported_slot" => "unsupported_slot",
+            "profile_database_error" => "profile_database_error",
+            "profile_unavailable" => "profile_unavailable",
+            "profile_settings_read_failed" => "profile_settings_read_failed",
+            "fit_not_found" => "fit_not_found",
+            "unmanaged_profile" => "unmanaged_profile",
+            _ => fallback,
+        };
+        Issue::new(
+            code,
+            self.field.unwrap_or_else(|| "save".into()),
+            self.detail,
+            self.retryable
+                .unwrap_or_else(|| fallback == "presentation_pending"),
+        )
+    }
+}

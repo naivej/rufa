@@ -68,3 +68,6 @@ pub use refine_tank::{LayerValues, Resonance, ResonanceLayers, TankEvaluation};
 
 /// Rufa's Cargo package version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[cfg(all(windows, feature = "mcp-preview"))]
+mod live_abi;
