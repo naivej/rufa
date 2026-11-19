@@ -121,6 +121,28 @@ pub enum DeriveFit {
     },
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ExportFormat {
+    Dna,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportFit {
+    pub workspace: u64,
+    pub revision: u64,
+    pub format: ExportFormat,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ExportResult {
+    pub workspace: u64,
+    pub revision: u64,
+    pub format: ExportFormat,
+    pub text: String,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "edit", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FitEdit {

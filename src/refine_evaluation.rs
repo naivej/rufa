@@ -102,6 +102,8 @@ pub struct RefineEvaluator {
     skills: Vec<TypeId>,
     #[cfg(feature = "mcp-preview")]
     fleet_skills: Vec<TypeId>,
+    #[cfg(feature = "mcp-preview")]
+    dna_charges: HashMap<(TypeId, TypeId), u32>,
     local: bool,
     catalog_profile: bool,
     bare_skills: HashMap<TypeId, Vec<TypeId>>,
@@ -144,6 +146,8 @@ impl RefineEvaluator {
             skills: prepared.skills,
             #[cfg(feature = "mcp-preview")]
             fleet_skills: prepared.fleet_skills,
+            #[cfg(feature = "mcp-preview")]
+            dna_charges: prepared.dna_charges,
             local: false,
             catalog_profile: false,
             bare_skills: HashMap::new(),
@@ -153,6 +157,11 @@ impl RefineEvaluator {
             cargo_volumes: None,
             catalog_modules: HashMap::new(),
         })
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn dna_charges(&self) -> &HashMap<(TypeId, TypeId), u32> {
+        &self.dna_charges
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -184,6 +193,8 @@ impl RefineEvaluator {
             skills,
             #[cfg(feature = "mcp-preview")]
                 fleet_skills: _,
+            #[cfg(feature = "mcp-preview")]
+                dna_charges: _,
             bare_skills,
             drone_skills,
             ordinary_drone_hulls,
@@ -200,6 +211,8 @@ impl RefineEvaluator {
             skills,
             #[cfg(feature = "mcp-preview")]
             fleet_skills: Vec::new(),
+            #[cfg(feature = "mcp-preview")]
+            dna_charges: HashMap::new(),
             local: true,
             catalog_profile,
             bare_skills,

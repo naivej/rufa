@@ -1,6 +1,7 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
 mod combat_profiles;
+mod dna;
 mod eft;
 mod ewar;
 mod fleet;
@@ -44,8 +45,9 @@ pub(crate) use live_mcp::inspect_live_replacement;
 pub use model::CaptureLiveFit;
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
-    DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue,
-    LocalEvaluationResult, ReleaseResult, ReleaseWorkspace, RetainFit, RetentionResult,
+    DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
+    ExportFit, ExportResult, Issue, LocalEvaluationResult, ReleaseResult, ReleaseWorkspace,
+    RetainFit, RetentionResult,
 };
 use model::{
     CapacitorEnvironment, Change, FitEdit, FittedModule, GraphEnvironment, Implementation,
@@ -268,6 +270,27 @@ impl Preview {
                 "Profile storage is unavailable.",
                 false,
             )
+        })
+    }
+
+    pub fn export_fit(&self, request: ExportFit) -> Result<ExportResult, Issue> {
+        let revision = self
+            .lock()?
+            .revision(request.workspace, request.revision, "revision")?;
+        if !matches!(&revision.source, RevisionSource::Eft(_)) {
+            return Err(Issue::new(
+                "unsupported_export_origin",
+                "revision",
+                "Export supports Kestrel EFT imports and their edits and forks only.",
+                false,
+            ));
+        }
+        let text = dna::export(&revision.fit, self.engine.dna_charges())?;
+        Ok(ExportResult {
+            workspace: request.workspace,
+            revision: request.revision,
+            format: request.format,
+            text,
         })
     }
 

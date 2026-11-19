@@ -1348,6 +1348,8 @@ pub(crate) struct PreparedLocal {
     pub skills: Vec<TypeId>,
     #[cfg(feature = "mcp-preview")]
     pub fleet_skills: Vec<TypeId>,
+    #[cfg(feature = "mcp-preview")]
+    pub dna_charges: HashMap<(TypeId, TypeId), u32>,
     pub bare_skills: HashMap<TypeId, Vec<TypeId>>,
     pub drone_skills: HashMap<TypeId, Vec<TypeId>>,
     pub ordinary_drone_hulls: HashSet<TypeId>,
@@ -1657,17 +1659,28 @@ fn prepare_slice_inner(
             )
     };
     let effect_ids: HashSet<_> = timings().map(|effect| effect.id).collect();
+    #[cfg(feature = "mcp-preview")]
+    let mut dna_attrs = HashMap::new();
     for id in ids {
         let item_row = item
             .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
             .optional()?
             .ok_or(CatalogError::Missing(id))?;
         export.items.push(item_row);
-        export.item_attrs.extend(
-            attrs
-                .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-                .collect::<Result<Vec<_>, _>>()?,
-        );
+        let item_attrs = attrs
+            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<Vec<(i32, i32, f64)>, _>>()?;
+        #[cfg(feature = "mcp-preview")]
+        if fleet {
+            for &(_, attr, value) in &item_attrs {
+                if (attr == 38 && MODULES.iter().any(|m| m.id == id && !m.charges.is_empty()))
+                    || (attr == 161 && MODULES.iter().any(|m| m.charges.contains(&id)))
+                {
+                    dna_attrs.insert((id, attr), value);
+                }
+            }
+        }
+        export.item_attrs.extend(item_attrs);
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
             if catalog_profile {
@@ -1759,6 +1772,30 @@ fn prepare_slice_inner(
                 .extend([(id, 162, radius), (id, 552, signature), (id, 37, speed)]);
         }
     }
+    #[cfg(feature = "mcp-preview")]
+    let mut dna_charges = HashMap::new();
+    #[cfg(feature = "mcp-preview")]
+    if fleet {
+        for module in MODULES {
+            for &charge in module.charges {
+                let ratio = dna_attrs
+                    .get(&(module.id, 38))
+                    .zip(dna_attrs.get(&(charge, 161)))
+                    .filter(|(capacity, volume)| {
+                        capacity.is_finite()
+                            && **capacity > 0.0
+                            && volume.is_finite()
+                            && **volume > 0.0
+                    })
+                    .map(|(capacity, volume)| capacity / volume)
+                    .filter(|ratio| ratio.is_finite() && *ratio > 0.0);
+                let count = ratio
+                    .map(crate::evaluation::pyfa_charge_count)
+                    .unwrap_or(0.0) as u32;
+                dna_charges.insert((module.id, charge), count.max(1));
+            }
+        }
+    }
     let source = make_source(Arc::new(export), MissileEffects::Pyfa)?;
     Ok(PreparedLocal {
         ordinary_drone_hulls,
@@ -1766,6 +1803,8 @@ fn prepare_slice_inner(
         skills: skills.into_iter().collect(),
         #[cfg(feature = "mcp-preview")]
         fleet_skills: fleet_skills.into_iter().collect(),
+        #[cfg(feature = "mcp-preview")]
+        dna_charges,
         bare_skills: bare,
         drone_skills: drones,
         mixed_skills: mixed_skills.into_iter().collect(),

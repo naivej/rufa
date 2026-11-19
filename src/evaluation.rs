@@ -666,8 +666,7 @@ impl<'catalog> Evaluator<'catalog> {
             // Effect 101 sets a 10-second missile reload. Eos removes floating
             // representation error before converting magazine capacity to int.
             let magazine = item.attr("capacity") / charge.attr("volume");
-            let precision = 10_f64.powf(7.0 - magazine.log10().ceil());
-            let charges = ((magazine * precision).round_ties_even() / precision).floor();
+            let charges = pyfa_charge_count(magazine);
             let shots = (charges / item.attr("chargeRate")).floor();
             if shots > 0.0 {
                 cycle_ms += 10_000.0 / shots;
@@ -675,6 +674,12 @@ impl<'catalog> Evaluator<'catalog> {
         }
         Some((damage, cycle_ms / 1000.0))
     }
+}
+
+// Pyfa's floatUnerr followed by integer truncation for positive quantities.
+pub(crate) fn pyfa_charge_count(magazine: f64) -> f64 {
+    let precision = 10_f64.powf(7.0 - magazine.log10().ceil());
+    ((magazine * precision).round_ties_even() / precision).floor()
 }
 
 fn unknown_type(field: impl Into<String>, id: TypeId) -> EvaluationError {

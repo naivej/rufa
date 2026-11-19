@@ -11,10 +11,10 @@ use rmcp::{
 use rufa::preview::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
     EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
-    EvaluateRemoteRepairTimeGraph, EvaluationResult, FleetEvaluation, Issue, LocalEvaluationResult,
-    Preview, ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation,
-    RemoteRepairTimeEvaluation, RetainFit, RetentionResult, SearchHandle, SearchRequest,
-    SearchStatus,
+    EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, FleetEvaluation,
+    Issue, LocalEvaluationResult, Preview, ReleaseResult, ReleaseWorkspace,
+    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, RetainFit, RetentionResult,
+    SearchHandle, SearchRequest, SearchStatus,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -279,6 +279,16 @@ impl Server {
         Parameters(request): Parameters<DeriveFit>,
     ) -> Result<Json<DeriveResult>, Json<Issue>> {
         self.preview.derive(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Export the effective immutable revision as plain Ship DNA. Use {\"workspace\":1,\"revision\":2,\"format\":\"dna\"}. Supports ordinary Kestrel EFT imports and their edits and forks, including partial effective imports. Check the import response for dropped input. Plain DNA omits fit names, module states and slot positions; offline loaded modules still contribute charges. Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool are outside scope."
+    )]
+    fn export_fit(
+        &self,
+        Parameters(request): Parameters<ExportFit>,
+    ) -> Result<Json<ExportResult>, Json<Issue>> {
+        self.preview.export_fit(request).map(Json).map_err(Json)
     }
 
     #[tool(

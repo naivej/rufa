@@ -314,6 +314,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "describe_environment",
                 "evaluate_fits",
                 "evaluate_local_fits",
+                "export_fit",
                 "get_job",
                 "release_job",
                 "release_workspace",
