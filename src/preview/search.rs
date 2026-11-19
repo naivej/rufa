@@ -466,6 +466,7 @@ mod tests {
             let DeriveResult::Import { workspace, inputs } = preview
                 .derive(DeriveFit::Import {
                     workspace: None,
+                    format: Default::default(),
                     inputs: vec![CAPACITOR_EXAMPLE_EFT.into()],
                 })
                 .unwrap()
@@ -590,6 +591,7 @@ mod tests {
             let DeriveResult::Import { workspace, inputs } = preview
                 .derive(DeriveFit::Import {
                     workspace: None,
+                    format: Default::default(),
                     inputs: vec![CAPACITOR_EXAMPLE_EFT.into()],
                 })
                 .unwrap()

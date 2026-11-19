@@ -46,8 +46,8 @@ pub use model::CaptureLiveFit;
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
-    ExportFit, ExportResult, Issue, LocalEvaluationResult, ReleaseResult, ReleaseWorkspace,
-    RetainFit, RetentionResult,
+    ExportFit, ExportResult, ImportFormat, Issue, LocalEvaluationResult, ReleaseResult,
+    ReleaseWorkspace, RetainFit, RetentionResult,
 };
 use model::{
     CapacitorEnvironment, Change, ExportFormat, FitEdit, FittedModule, GraphEnvironment,
@@ -300,7 +300,11 @@ impl Preview {
 
     pub fn derive(&self, request: DeriveFit) -> Result<DeriveResult, Issue> {
         match request {
-            DeriveFit::Import { workspace, inputs } => self.import(workspace, inputs),
+            DeriveFit::Import {
+                workspace,
+                format,
+                inputs,
+            } => self.import(workspace, format, inputs),
             DeriveFit::Register {
                 workspace,
                 title,
@@ -367,7 +371,12 @@ impl Preview {
         }
     }
 
-    fn import(&self, workspace: Option<u64>, inputs: Vec<String>) -> Result<DeriveResult, Issue> {
+    fn import(
+        &self,
+        workspace: Option<u64>,
+        format: ImportFormat,
+        inputs: Vec<String>,
+    ) -> Result<DeriveResult, Issue> {
         check_length("inputs", inputs.len(), MAX_IMPORTS)?;
         let parsed: Vec<_> = inputs
             .into_iter()
@@ -382,6 +391,13 @@ impl Preview {
                     ));
                 }
                 let raw: Arc<str> = raw.into();
+                if matches!(format, ImportFormat::Dna) {
+                    let (title, fit) = dna::import(&raw).map_err(|mut issue| {
+                        issue.field = format!("inputs[{index}]");
+                        issue
+                    })?;
+                    return Ok((Revision::new(None, title.into(), RevisionSource::Dna(raw), Arc::new(fit))?, Vec::new()));
+                }
                 let imported = self.catalog.import_cached(raw.clone()).map_err(|issue| in_input(index, issue))?;
                 Ok((
                     Revision::new(
@@ -890,6 +906,7 @@ struct Revision {
 #[derive(Clone)]
 enum RevisionSource {
     Eft(Arc<str>),
+    Dna(Arc<str>),
     Typed,
     Saved(Arc<SavedSource>),
     #[cfg(windows)]
@@ -1067,8 +1084,10 @@ impl Revision {
             ship_type_id: self.fit.ship_type_id,
             racks,
             implants: self.fit.implants.clone(),
+            cargo: self.fit.cargo.clone(),
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
+                RevisionSource::Dna(text) => RevisionOrigin::Dna { bytes: text.len() },
                 RevisionSource::Typed => RevisionOrigin::Typed,
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),
@@ -1357,6 +1376,7 @@ mod tests {
         let import = |workspace| {
             preview.derive(DeriveFit::Import {
                 workspace,
+                format: ImportFormat::Eft,
                 inputs: vec!["[Kestrel, Limit check]".into()],
             })
         };

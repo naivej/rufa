@@ -5,6 +5,9 @@ use rusqlite::Connection;
 
 use crate::{CargoStack, EvaluationError, TypeId, catalog::CatalogError};
 
+// The largest pinned loss has 91 stacks.
+pub(crate) const MAX_CARGO_STACKS: usize = 128;
+
 /// Immutable, bounded catalog shared by all local evaluations.
 #[derive(Debug)]
 pub(crate) struct CargoVolumes(HashMap<TypeId, f64>);
@@ -36,8 +39,6 @@ impl CargoVolumes {
     }
 
     pub(crate) fn used(&self, cargo: &[CargoStack]) -> Result<f64, EvaluationError> {
-        // Bound work before scanning. The largest pinned loss has 91 stacks.
-        const MAX_CARGO_STACKS: usize = 128;
         if cargo.len() > MAX_CARGO_STACKS {
             return Err(EvaluationError::new(
                 "unsupported_cargo",

@@ -20,6 +20,14 @@ Configure an MCP client to start `rufa mcp --eve-db PATH` over stdio. Set `PATH`
 
 Call `describe_environment` first for the supported equipment, metrics, settings and limits. Use `derive_fit` to import raw EFT text. Omit `workspace` to create a workspace, or supply its ID to add fits. Each input has an accepted, partial or rejected outcome. Review the issues on partial and rejected inputs.
 
+To import standard Ship DNA, set `format` to `dna` for the whole batch:
+
+```json
+{"operation":"import","format":"dna","inputs":["602:499;4:210;100::"]}
+```
+
+The bounded import accepts Kestrel, the ordinary supported modules within its rack capacities, and their known charges as cargo. It also accepts a complete EVE fitting link and preserves its title. Duplicate non-launcher modules and unsupported items are rejected. Cargo appears in the revision when present; evaluation remains subject to each tool's equipment scope.
+
 ```json
 {"operation":"import","inputs":["[Kestrel, Example]\nLight Missile Launcher I, Scourge Light Missile\n"]}
 ```

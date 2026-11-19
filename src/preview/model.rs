@@ -96,7 +96,10 @@ pub enum DeriveFit {
     Import {
         /// Omit this field to create a workspace for the batch.
         workspace: Option<u64>,
-        /// Raw EFT text for each fit, in input order.
+        /// Import format for the entire batch; defaults to EFT.
+        #[serde(default)]
+        format: ImportFormat,
+        /// Raw fit text for each fit, in input order.
         inputs: Vec<String>,
     },
     /// Store a qualified typed fleet fit as a new immutable revision.
@@ -119,6 +122,14 @@ pub enum DeriveFit {
         /// Source revision; the new revision records this ID as its parent.
         base: u64,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportFormat {
+    #[default]
+    Eft,
+    Dna,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
@@ -543,6 +554,8 @@ pub struct RevisionView {
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub implants: Vec<FitImplant>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cargo: Vec<crate::CargoStack>,
     pub source: RevisionOrigin,
 }
 
@@ -550,6 +563,9 @@ pub struct RevisionView {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RevisionOrigin {
     Eft {
+        bytes: usize,
+    },
+    Dna {
         bytes: usize,
     },
     Typed,
