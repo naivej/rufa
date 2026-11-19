@@ -10,6 +10,7 @@ pub mod live_client;
 #[cfg(windows)]
 mod live_mcp;
 mod model;
+mod multi_buy;
 #[cfg(windows)]
 mod offline_mcp;
 mod price;
@@ -77,6 +78,8 @@ const MAX_REVISIONS: usize = 32;
 const MAX_IMPORTS: usize = 8;
 const MAX_EFT_BYTES: usize = 4096;
 const MAX_EFT_LINES: usize = 32;
+// The only admitted equipment whose group has a one-module fitting restriction.
+const DAMAGE_CONTROL_I: crate::TypeId = 2046;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
@@ -279,26 +282,48 @@ impl Preview {
     }
 
     pub fn export_fit(&self, request: ExportFit) -> Result<ExportResult, Issue> {
-        if !matches!(request.format, ExportFormat::Eft) && request.loaded_charges.is_some() {
+        let multi_buy = matches!(request.format, ExportFormat::MultiBuy);
+        if !multi_buy
+            && !matches!(request.format, ExportFormat::Eft)
+            && request.loaded_charges.is_some()
+        {
             return Err(Issue::new(
                 "unsupported_export_option",
                 "loaded_charges",
-                "The loaded_charges option applies only to EFT export.",
+                "The loaded_charges option applies to EFT and MultiBuy export.",
+                false,
+            ));
+        }
+        if !multi_buy && request.include_cargo.is_some() {
+            return Err(Issue::new(
+                "unsupported_export_option",
+                "include_cargo",
+                "The include_cargo option applies to MultiBuy export.",
                 false,
             ));
         }
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
-        if !matches!(&revision.source, RevisionSource::Eft(_)) {
+        let supported_origin = match &revision.source {
+            RevisionSource::Eft(_) => true,
+            RevisionSource::Dna(_) | RevisionSource::Xml(_) => multi_buy,
+            _ => false,
+        };
+        if !supported_origin {
             return Err(Issue::new(
                 "unsupported_export_origin",
                 "revision",
-                "Export supports Kestrel EFT imports and their edits and forks only.",
+                if multi_buy {
+                    "MultiBuy supports Kestrel EFT, DNA and XML imports and their edits and forks."
+                } else {
+                    "Export supports Kestrel EFT imports and their edits and forks only."
+                },
                 false,
             ));
         }
-        let admitted = dna::validate(&revision.fit, self.engine.dna_charges(), false)?;
+        let quantities = self.engine.dna_charges();
+        let admitted = dna::validate(&revision.fit, quantities, multi_buy)?;
         if let Some(format) = match request.format {
             ExportFormat::Eft => Some("EFT"),
             ExportFormat::Xml => Some("XML"),
@@ -320,10 +345,10 @@ impl Preview {
             }
         }
         let text = match request.format {
-            ExportFormat::Dna => dna::export(&admitted, self.engine.dna_charges()),
+            ExportFormat::Dna => dna::export(&admitted, quantities),
             ExportFormat::ChatLink => format!(
                 "<url=fitting:{}>{}</url>",
-                dna::export(&admitted, self.engine.dna_charges()),
+                dna::export(&admitted, quantities),
                 revision.title
             ),
             ExportFormat::Eft => self.catalog.export(
@@ -331,11 +356,19 @@ impl Preview {
                 &revision.title,
                 request.loaded_charges.unwrap_or(true),
             ),
-            ExportFormat::Xml => xml::export(
+            ExportFormat::Xml => {
+                xml::export(&self.catalog, &admitted, quantities, &revision.title)?
+            }
+            ExportFormat::MultiBuy => multi_buy::export(
                 &self.catalog,
                 &admitted,
-                self.engine.dna_charges(),
-                &revision.title,
+                quantities,
+                request.loaded_charges.unwrap_or(true),
+                if request.include_cargo.unwrap_or(true) {
+                    &revision.fit.cargo
+                } else {
+                    &[]
+                },
             )?,
         };
         Ok(ExportResult {

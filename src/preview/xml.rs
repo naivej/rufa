@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::HashMap, fmt::Write};
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-use super::{EftCatalog, Issue, KESTREL_RACKS, dna};
+use super::{DAMAGE_CONTROL_I, EftCatalog, Issue, KESTREL_RACKS, dna};
 use crate::{
     CargoStack, Fit, Module, Slot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
@@ -13,8 +13,6 @@ use crate::{
 
 pub(super) const MAX_BYTES: usize = 4096;
 const MAX_NODES: u32 = MAX_BYTES as u32;
-// In the admitted equipment, only this module's group has maxGroupFitted set.
-const DAMAGE_CONTROL_I: TypeId = 2046;
 
 pub(super) fn import(
     catalog: &EftCatalog,

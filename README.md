@@ -34,7 +34,7 @@ To import a single-fitting EVE XML document, set `format` to `xml` for the whole
 {"operation":"import","format":"xml","inputs":["<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<fittings><fitting name=\"Example\"><description value=\"\"/><shipType value=\"Kestrel\"/><hardware slot=\"hi slot 0\" type=\"Light Missile Launcher I\"/></fitting></fittings>"]}
 ```
 
-Each document contains one fitting in the standard EVE XML shape without namespaces. Use an XML 1.0 declaration with a double-quoted version and optional double-quoted UTF-8 encoding. Insignificant spaces are accepted. Supported modules are placed in compact rack order, use Pyfa's default online or active state and have no loaded charges. Supported ammunition in cargo remains in separate ordered stacks. Cargo flags are case-insensitive and quantities are ASCII decimal integers from 0 to 4294967295. Review warnings for ammunition outside cargo, overfull racks and duplicate Damage Control I dropped by Pyfa. Repeated other supported non-launchers are allowed within rack capacity. Unfamiliar names and historical aliases, other hulls, known out-of-scope equipment, notes, mutations, DTDs and noncanonical or multi-fit documents are rejected. Empty descriptions, including `<description/>`, are required. Absent or empty titles become empty, and Pyfa applies an additional literal `&lt;` and `&gt;` decode after XML decoding. XML source and provenance are retained. XML-origin revisions are outside export scope.
+Each document contains one fitting in the standard EVE XML shape without namespaces. Use an XML 1.0 declaration with a double-quoted version and optional double-quoted UTF-8 encoding. Insignificant spaces are accepted. Supported modules are placed in compact rack order, use Pyfa's default online or active state and have no loaded charges. Supported ammunition in cargo remains in separate ordered stacks. Cargo flags are case-insensitive and quantities are ASCII decimal integers from 0 to 4294967295. Review warnings for ammunition outside cargo, overfull racks and duplicate Damage Control I dropped by Pyfa. Repeated other supported non-launchers are allowed within rack capacity. Unfamiliar names and historical aliases, other hulls, known out-of-scope equipment, notes, mutations, DTDs and noncanonical or multi-fit documents are rejected. Empty descriptions, including `<description/>`, are required. Absent or empty titles become empty, and Pyfa applies an additional literal `&lt;` and `&gt;` decode after XML decoding. XML source and provenance are retained. XML-origin revisions are supported for MultiBuy export.
 
 ```json
 {"operation":"import","inputs":["[Kestrel, Example]\nLight Missile Launcher I, Scourge Light Missile\n"]}
@@ -46,22 +46,31 @@ Use the returned workspace and revision IDs to make an edit. The following chang
 {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_charge","slot":"high","slot_index":0,"charge_type_id":211}]}
 ```
 
-Use `export_fit` to return text for an effective Kestrel EFT revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA, `chat_link` for an EVE fitting link with the effective title, `eft` for EFT text, or `xml` for a single-fit XML export. EFT includes offline markers and all materialized empty low, medium, high and rig slots. Loaded charges are included by default; set `loaded_charges` to `false` to omit them.
+Use `export_fit` to return text for an effective ordinary Kestrel revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA, `chat_link` for an EVE fitting link with the effective title, `eft` for EFT text, `xml` for a single-fit XML export, or `multi_buy` for an unoptimized shopping list. The existing formats support EFT origins. MultiBuy also supports DNA and XML origins.
 
-EFT and XML export reject duplicate non-launcher modules. The `loaded_charges` option applies only to EFT and is rejected for the other formats. XML writes occupied low, medium and high slots in compact rack order and aggregates fitted charge capacities as cargo in first-encounter order, including charges on offline modules. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. XML-origin revisions, actual cargo, batch export and XML backup are outside export scope.
-EFT import rejects known items with numeric quantity lines and bracketed numeric mutation references, including non-ASCII numeric characters.
+EFT includes offline markers and materialized empty low, medium, high and rig slots. EFT and XML reject duplicate non-launcher modules. XML writes occupied low, medium and high slots in compact rack order and aggregates fitted charge capacities as cargo in first-encounter order, including charges on offline modules. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. Batch export and XML backup are outside scope. EFT import rejects known items with numeric quantity lines and bracketed numeric mutation references, including non-ASCII numeric characters.
 
 ```json
 {"workspace":1,"revision":2,"format":"chat_link"}
 ```
 
-For XML export:
+For XML export use the following request.
 
 ```json
 {"workspace":1,"revision":2,"format":"xml"}
 ```
 
-The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA omits module states and slot positions. Loaded offline modules still contribute charges. Plain DNA also omits the fit name. This scope supports ordinary Kestrel EFT equipment and rejects Light Missile Launcher II (type 2404), DNA, typed, saved and live origins, cargo, special equipment, mutations, range and spool.
+For MultiBuy use the following request.
+
+```json
+{"workspace":1,"revision":2,"format":"multi_buy","loaded_charges":true,"include_cargo":true}
+```
+
+MultiBuy puts the hull first and then one canonical English item per line, sorted by Pyfa category, group and item name. It combines repeated modules and ammunition, including loaded and carried quantities, and includes offline modules. Quantity one has no suffix, while zero and other quantities use ` x0` and ` xN`. The text uses LF line endings with no terminal newline. It performs no market lookup. Duplicate Damage Control I from EFT is rejected because Pyfa drops extras during import. Other admitted repeated items are allowed.
+
+`loaded_charges` is a boolean that defaults to true for EFT and MultiBuy and is rejected for other formats. `include_cargo` is a boolean that defaults to true for MultiBuy and is rejected for other formats. Set either to false to omit that contribution.
+
+The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA and chat links omit module states and slot positions. Loaded offline modules still contribute charges. Plain DNA also omits the fit name. Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool are outside scope. Actual cargo and DNA or XML origins are supported only for MultiBuy export.
 
 Use `estimate_fit_price` for a read-only estimate of an ordinary Kestrel EFT or DNA revision from fixed ISK quotes supplied in the request.
 

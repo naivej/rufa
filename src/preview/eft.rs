@@ -47,8 +47,13 @@ pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
     names: HashMap<String, TypeId>,
-    export_names: HashMap<TypeId, String>,
+    export_items: HashMap<TypeId, ExportItem>,
     cache: Mutex<VecDeque<(Arc<str>, CachedImport)>>,
+}
+
+struct ExportItem {
+    name: String,
+    multi_buy_order: usize,
 }
 
 pub(super) struct ImportedFit {
@@ -80,25 +85,50 @@ impl EftCatalog {
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<HashMap<String, TypeId>, _>>()?;
         // Detect a wrong or incomplete database before accepting any input.
-        let mut find = db.prepare("SELECT typeName FROM invtypes WHERE typeID = ?1")?;
-        let mut export_names = HashMap::new();
+        let mut find = db.prepare(
+            "SELECT c.name, g.name, t.typeName FROM invtypes t
+            JOIN invgroups g USING (groupID) JOIN invcategories c USING (categoryID)
+            WHERE t.typeID = ?1",
+        )?;
+        let mut export_items = Vec::new();
         for id in std::iter::once(KESTREL).chain(
             MODULES
                 .iter()
                 .flat_map(|m| std::iter::once(m.id).chain(m.charges.iter().copied())),
         ) {
-            let name: Option<String> = find.query_row([id], |row| row.get(0)).optional()?;
-            export_names.insert(id, name.ok_or(CatalogError::Missing(id))?);
+            let names: Option<(String, String, String)> = find
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                .optional()?;
+            export_items.push((names.ok_or(CatalogError::Missing(id))?, id));
         }
+        // Pyfa groups by category, then group and item name. Keep only the resulting order.
+        export_items.sort_unstable();
+        let export_items = export_items
+            .into_iter()
+            .enumerate()
+            .map(|(multi_buy_order, ((_, _, name), id))| {
+                (
+                    id,
+                    ExportItem {
+                        name,
+                        multi_buy_order,
+                    },
+                )
+            })
+            .collect();
         Ok(Self {
             names,
-            export_names,
+            export_items,
             cache: Mutex::new(VecDeque::new()),
         })
     }
 
     pub(super) fn export_name(&self, id: TypeId) -> &str {
-        &self.export_names[&id]
+        &self.export_items[&id].name
+    }
+
+    pub(super) fn multi_buy_order(&self, id: TypeId) -> usize {
+        self.export_items[&id].multi_buy_order
     }
 
     pub(super) fn type_id(&self, name: &str) -> Option<TypeId> {
@@ -421,7 +451,7 @@ mod tests {
 
     fn catalog() -> EftCatalog {
         EftCatalog {
-            export_names: HashMap::new(),
+            export_items: HashMap::new(),
             names: [
                 ("Kestrel", KESTREL),
                 ("Light Missile Launcher I", 499),

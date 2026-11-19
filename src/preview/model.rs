@@ -140,6 +140,7 @@ pub enum ExportFormat {
     ChatLink,
     Eft,
     Xml,
+    MultiBuy,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -148,13 +149,17 @@ pub struct ExportFit {
     pub workspace: u64,
     pub revision: u64,
     pub format: ExportFormat,
-    /// Include fitted charges in EFT output; defaults to true.
-    #[serde(default, deserialize_with = "deserialize_loaded_charges")]
+    /// Include fitted charges in EFT or MultiBuy output. Defaults to true.
+    #[serde(default, deserialize_with = "deserialize_export_toggle")]
     #[schemars(with = "bool")]
     pub loaded_charges: Option<bool>,
+    /// Include carried ammunition in MultiBuy output. Defaults to true.
+    #[serde(default, deserialize_with = "deserialize_export_toggle")]
+    #[schemars(with = "bool")]
+    pub include_cargo: Option<bool>,
 }
 
-fn deserialize_loaded_charges<'de, D: serde::Deserializer<'de>>(
+fn deserialize_export_toggle<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<bool>, D::Error> {
     bool::deserialize(deserializer).map(Some)
