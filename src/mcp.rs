@@ -17,8 +17,8 @@ use rufa::preview::{
 };
 #[cfg(windows)]
 use rufa::preview::{
-    LiveDesktop, PrepareOfflineSave, PreparedOfflineSave, RecoverSaveReceipt, SaveFit, SaveResult,
-    live_client::LiveClient,
+    CaptureLiveFit, LiveDesktop, PrepareOfflineSave, PreparedOfflineSave, RecoverSaveReceipt,
+    SaveFit, SaveResult, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -38,6 +38,7 @@ struct Server {
 #[derive(Serialize, JsonSchema)]
 struct LiveDeployment {
     profile_generation: String,
+    effective_fit_capture: bool,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -126,7 +127,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Show the registered desktop profile generation. Attach the registered profile and use this generation in save_fit."
+        description = "Show the registered desktop profile generation and whether its launcher supports effective fit capture. Attach the registered profile and use this generation in capture_live_fit or save_fit."
     )]
     fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
         self.live
@@ -134,6 +135,7 @@ impl Server {
             .map(|desktop| {
                 Json(LiveDeployment {
                     profile_generation: desktop.generation().to_owned(),
+                    effective_fit_capture: desktop.capture_enabled(),
                 })
             })
             .ok_or_else(|| {
@@ -144,6 +146,30 @@ impl Server {
                     true,
                 ))
             })
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Capture the active, visible Pyfa Kestrel from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from describe_live_desktop. Omit workspace to create one. Supports the qualified M6 Kestrel and Scourge (210) or Inferno (211) in its first launcher, the qualified custom pilot and default nullsec calculation settings. Enable Pyfa's Ammo, Base Name and State columns and finish open edits. Retry desktop_busy after the view refreshes. Use the returned revision with evaluate_fits, pilots [\"captured\"], and metrics omitted. Live capture is read-only."
+    )]
+    async fn capture_live_fit(
+        &self,
+        Parameters(request): Parameters<CaptureLiveFit>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<CaptureResult>, Json<Issue>> {
+        let desktop = self.live.as_ref().ok_or_else(|| {
+            Json(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "Start MCP with the cooperating desktop registration.",
+                true,
+            ))
+        })?;
+        desktop
+            .capture_fit(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
     }
 
     #[cfg(windows)]
@@ -259,7 +285,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to import EFT or register a qualified typed fleet fit. Use attach_profile and capture_fit to capture a saved fit. Compare the returned revisions with evaluate_fits. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits and pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to import EFT or register a qualified typed fleet fit. Use attach_profile and capture_fit for committed fits. On a cooperating Windows desktop, discover the registration with describe_live_desktop and use capture_live_fit for the effective selected Kestrel. Compare the returned revisions with evaluate_fits. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits and pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 

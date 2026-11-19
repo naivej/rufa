@@ -20,7 +20,8 @@ import threading
 import time
 import types
 
-MAX_LINE = 4096
+MAX_REQUEST_LINE = 4_096
+MAX_REPLY_LINE = 16_384  # Match the Rust client's bounded reply reader.
 LEASE = "rufa-profile.lease"
 SOURCE_HASH = "d04f30e0b009c96cfa7157dc8d398b37f68aed79c8a0b88d66b5f95cce66662b"
 GAME_HASH = "995cf52041ace2dadac2d21f14fe2e474ac607678def95ab4e6e38cb55fd5245"
@@ -95,10 +96,10 @@ def descendants(window):
         yield from descendants(child)
 
 
-def session_has_pending_work(session):
+def session_has_pending_work(session, *, check_dirty_skills=True):
     """A flush clears ORM sets but leaves SQLite's transaction open."""
     if (session.new or session.dirty or session.deleted
-            or any(getattr(value, "dirtySkills", None) for value in session.identity_map.values())):
+            or (check_dirty_skills and any(getattr(value, "dirtySkills", None) for value in session.identity_map.values()))):
         return True
     driver = session.connection().connection.driver_connection
     return driver.in_transaction
@@ -139,6 +140,129 @@ def selection_would_rewrite_null_notes(frame, profile):
     return False
 
 
+class CaptureIssue(Exception):
+    def __init__(self, code, field, detail, retryable=False):
+        self.issue = dict(code=code, field=field, detail=detail, retryable=retryable)
+
+
+def capture_active_fit(app, wx, profile):
+    """Copy the completed, visible Kestrel and its calculation inputs on the wx lane."""
+    import eos.config
+    import eos.db
+    from eos.const import FittingSlot, FitSystemSecurity, ImplantLocation
+    from eos.saveddata.module import Module, Rack
+    from gui.builtinViewColumns.ammo import Ammo
+    from gui.builtinViewColumns.baseName import BaseName
+    from gui.builtinViewColumns.state import State
+    from gui.builtinViews.fittingView import FittingView
+    from service.character import UpdateAPIThread
+    from service.fit import Fit
+
+    def pending_work():
+        if any(isinstance(thread, UpdateAPIThread) for thread in threading.enumerate()):
+            raise CaptureIssue("desktop_busy", "fit.pilot", "Pyfa is still synchronizing skills. Retry when it finishes.", True)
+        if session_has_pending_work(session, check_dirty_skills=False):
+            raise CaptureIssue("desktop_busy", "profile", "Pyfa has pending session work.", True)
+
+    def refreshing():
+        return CaptureIssue("desktop_busy", "fit", "The selected fitting view is still updating. Retry capture.", True)
+
+    frame = app.GetTopWindow()
+    if frame is None or not frame.IsShownOnScreen():
+        raise CaptureIssue("desktop_unavailable", "profile", "The Pyfa window is unavailable.", True)
+    session = eos.db.saveddata_session
+    with eos.db.sd_lock, session.no_autoflush:
+        if other_editors_open(frame, wx) or notes_have_pending_edit(frame, profile):
+            raise CaptureIssue("desktop_pending_edit", "profile", "Finish or dismiss the open Pyfa editor before capture.", True)
+        pending_work()
+        switch = frame.fitMultiSwitch
+        view = switch.GetSelectedPage()
+        fit_id = frame.getActiveFit()
+        if not isinstance(view, FittingView) or fit_id is None:
+            raise CaptureIssue("no_active_fit", "fit", "Select a saved Kestrel in Pyfa.", True)
+        if not view.IsShownOnScreen() or view.mods is None or view.GetItemCount() != len(view.mods):
+            raise refreshing()
+        if len(view.mods) > 24 or switch.GetPageCount() > 32:
+            raise CaptureIssue("resource_limit", "fit", "Capture is limited to 24 fitting rows and 32 tabs.")
+        displayed = [(row, mod) for row, mod in enumerate(view.mods)
+                     if isinstance(mod, Module) and not isinstance(mod, Rack)]
+        fit = next((mod.owner for _, mod in displayed if not mod.isEmpty), None)
+        if fit is None:
+            raise CaptureIssue("unsupported_live_fit", "fit", "Select the qualified Kestrel loadout.")
+        if fit.ID != fit_id or not fit.calculated:
+            raise refreshing()
+        if fit.shipID != 602 or len(fit.modules) != 13:
+            raise CaptureIssue("unsupported_live_fit", "fit.modules", "Capture covers the 13-slot Kestrel loadout.")
+        if (fit.mode or fit.booster or fit.ignoreRestrictions or fit.pilotSecurity is not None
+                or fit.implantLocation != ImplantLocation.CHARACTER
+                or fit.getSystemSecurity() != FitSystemSecurity.NULLSEC
+                or fit.damagePattern.ID != -1 or fit.targetProfile is not None):
+            raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires nullsec, character implants, default profiles and fitting restrictions.")
+        options = Fit.getInstance().serviceFittingOptions
+        if (fit.factorReload or options["useGlobalForceReload"] or options["useGlobalCharacter"]
+                or options["useGlobalDamagePattern"] or not eos.config.settings["strictSkillLevels"]
+                or eos.config.settings["globalDefaultSpoolupPercentage"] != 1.0
+                or eos.config.settings["useStaticAdaptiveArmorHardener"]):
+            raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires local pilot and damage choices, reload off, strict skills and default spool.")
+        if (any((fit.cargo, fit.drones, fit.fighters, fit.implants, fit.boosters, fit.commandLinks,
+                 fit.projectedFitDict, fit.commandFitDict, fit.projectedModules,
+                 fit.projectedDrones, fit.projectedFighters))
+                or session.connection().exec_driver_sql("SELECT EXISTS(SELECT 1 FROM overrides)").scalar()):
+            raise CaptureIssue("unsupported_profile_input", "fit", "Capture covers local modules and charges without extra equipment, projections, boosts or game data overrides.")
+
+        ammo_column = view.getColIndex(Ammo)
+        name_column = view.getColIndex(BaseName)
+        state_column = view.getColIndex(State)
+        if None in (ammo_column, name_column, state_column):
+            raise CaptureIssue("unsupported_live_view", "fit", "Enable the Ammo, Base Name and State columns in the Pyfa fitting view.")
+        if sorted(mod.position for _, mod in displayed) != list(range(13)):
+            raise refreshing()
+        rows_by_position = {mod.position: (row, mod) for row, mod in displayed}
+        modules = []
+        next_slot_index = {}
+        for pos, mod in enumerate(fit.modules):
+            row, visible = rows_by_position[pos]
+            if mod is not visible or mod.position != pos:
+                raise refreshing()
+            if pos >= 10:
+                if not mod.isEmpty or mod.slot != FittingSlot.RIG:
+                    raise CaptureIssue("unsupported_live_fit", "fit.modules", "Capture requires the three empty rig slots.")
+                continue
+            if (mod.isEmpty or mod.projected or mod.mutaplasmidID is not None or mod.baseItemID is not None
+                    or mod.spoolType is not None or mod.spoolAmount is not None
+                    or mod.forceReload is not None or mod.projectionRange is not None):
+                raise CaptureIssue("unsupported_module_shape", "fit.modules", "Capture requires ordinary local modules with default firing settings.")
+            if (view.GetItemText(row, ammo_column) != view.activeColumns[ammo_column].getText(mod)
+                    or view.GetItemText(row, name_column) != view.activeColumns[name_column].getText(mod)
+                    or view.GetItem(row, state_column).GetImage() != view.activeColumns[state_column].getImageId(mod)):
+                raise refreshing()
+            slot_index = next_slot_index.get(mod.slot, 0)
+            next_slot_index[mod.slot] = slot_index + 1
+            modules.append(dict(type_id=mod.item.ID, charge_type_id=mod.charge.ID if mod.charge else None,
+                                state=int(mod.state), slot_index=slot_index))
+
+        if fit.characterID is None:
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Select the qualified custom pilot.")
+        if frame.charSelection.getActiveCharacter() != fit.characterID:
+            raise refreshing()
+        # Fit.character can create and commit a built-in pilot if the relationship is absent.
+        pilot = fit._Fit__character
+        if (pilot is None or fit.characterID != pilot.ID or pilot.name in ("All 0", "All 5")
+                or pilot.alphaCloneID is not None or pilot.implants):
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Capture requires the qualified custom pilot without implants or clone limits.")
+        if len(pilot.skills) > 1000 or any(len(name.encode("utf-8")) > 512 for name in (fit.name, pilot.name)):
+            raise CaptureIssue("resource_limit", "fit", "The live pilot or name exceeds the capture limit.")
+        if pilot.isDirty or any(skill.isDirty for skill in pilot.skills):
+            raise CaptureIssue("desktop_pending_edit", "fit.pilot", "Save or revert the pilot's temporary skill levels before capture.", True)
+        skills = {skill.itemID: skill.activeLevel or 0 for skill in pilot.skills}
+        open_fit_ids = [page.activeFitID for page in map(switch.GetPage, range(switch.GetPageCount()))
+                        if isinstance(page, FittingView) and page.activeFitID is not None]
+        pending_work()
+        return dict(fit_id=fit_id, ship_type_id=fit.shipID, title=fit.name, modules=modules,
+                    pilot_id=pilot.ID, pilot_name=pilot.name, open_fit_ids=open_fit_ids,
+                    pilot=dict(default_skill_level=pilot.defaultLevel, skill_levels=skills))
+
+
 def serve(reader, writer, wx, app, profile, verifier, library):
     """Serve one bounded request at a time and dispatch on the wx lane."""
     def respond(request):
@@ -152,9 +276,9 @@ def serve(reader, writer, wx, app, profile, verifier, library):
     incoming = queue.Queue(maxsize=2)
     def read_frames():
         while True:
-            line = reader.readline(MAX_LINE + 1)
+            line = reader.readline(MAX_REQUEST_LINE + 1)
             incoming.put(line)
-            if not line or len(line) > MAX_LINE or not line.endswith(b"\n"):
+            if not line or len(line) > MAX_REQUEST_LINE or not line.endswith(b"\n"):
                 return
     threading.Thread(target=read_frames, daemon=True).start()
     pending = []
@@ -163,7 +287,7 @@ def serve(reader, writer, wx, app, profile, verifier, library):
         line = pending.pop(0) if pending else incoming.get()
         if not line:
             return
-        if len(line) > MAX_LINE or not line.endswith(b"\n"):
+        if len(line) > MAX_REQUEST_LINE or not line.endswith(b"\n"):
             return  # Framing is no longer trustworthy.
         try:
             request = json.loads(line)
@@ -218,7 +342,9 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                     open_saved(request["operation_id"], profile, verifier, wx, app, result, done, select=None)
                     return
                 if request["method"] == "hello":
-                    result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown"])
+                    result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown", "capture_active_fit"])
+                elif request["method"] == "capture_active_fit":
+                    result["capture"] = capture_active_fit(app, wx, profile)
                 elif request["method"] == "shutdown":
                     shutdown_when_quiescent(wx, app, profile, result, done)
                     return
@@ -227,8 +353,10 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                     return
                 else:
                     result.update(respond(request))
+            except CaptureIssue as error:
+                result["error"] = error.issue
             except Exception:
-                result.update(error={"code": "desktop_error", "message": "Desktop status failed."})
+                result.update(error={"code": "desktop_error", "message": "Pyfa could not complete the desktop request."})
             done.set()
 
         if not done.is_set():
@@ -267,7 +395,12 @@ def serve(reader, writer, wx, app, profile, verifier, library):
             handshake = True
         reply = {"version": 1, "id": request["id"], **result}
         try:
-            writer.write(json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n")
+            encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
+            if len(encoded) > MAX_REPLY_LINE:
+                reply = {"version": 1, "id": request["id"], "error": {
+                    "code": "resource_limit", "field": "fit", "detail": "The desktop response exceeds its frame limit."}}
+                encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
+            writer.write(encoded)
             writer.flush()
         except (OSError, ValueError):
             return

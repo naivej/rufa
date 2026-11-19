@@ -37,6 +37,8 @@ pub use fleet::{
 };
 #[cfg(windows)]
 pub use live_mcp::LiveDesktop;
+#[cfg(windows)]
+pub use model::CaptureLiveFit;
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue,
@@ -819,6 +821,8 @@ enum RevisionSource {
     Eft(Arc<str>),
     Typed,
     Saved(Arc<SavedSource>),
+    #[cfg(windows)]
+    Live(Arc<live_mcp::LiveSource>),
 }
 
 impl Revision {
@@ -831,6 +835,17 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        #[cfg(windows)]
+        if matches!(&self.source, RevisionSource::Live(_))
+            && !matches!(&metrics, ComparisonRequest::Fitting)
+        {
+            return Err(Issue::new(
+                "unsupported_capture_scope",
+                "metrics",
+                "Omit metrics to compare live Kestrel captures with the fitting workflow.",
+                false,
+            ));
+        }
         if self.fit.modules.iter().any(|m| m.type_id == 2404)
             && (!matches!(&metrics, ComparisonRequest::ApplicationProfile { .. })
                 || !matches!(&self.source, RevisionSource::Eft(_)))
@@ -987,6 +1002,10 @@ impl Revision {
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),
                 },
+                #[cfg(windows)]
+                RevisionSource::Live(source) => RevisionOrigin::Live {
+                    capture: Box::new(source.provenance.clone()),
+                },
             },
         }
     }
@@ -999,11 +1018,21 @@ impl Revision {
         if pilot != PilotPreset::Captured {
             return Ok((ScheduledPilot::Preset(pilot), None));
         }
+        #[cfg(windows)]
+        if let RevisionSource::Live(source) = &self.source {
+            return Ok((
+                ScheduledPilot::Saved {
+                    scenario: source.scenario.clone(),
+                    scenario_hash: source.scenario_hash,
+                },
+                None,
+            ));
+        }
         let RevisionSource::Saved(source) = &self.source else {
             return Err(Issue::new(
                 "missing_captured_pilot",
                 "pilots",
-                "Select a saved fit revision to use its captured pilot.",
+                "Select a captured fit revision to use its pilot.",
                 false,
             ));
         };

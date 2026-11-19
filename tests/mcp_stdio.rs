@@ -317,6 +317,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             ];
             if cfg!(windows) {
                 expected.extend([
+                    "capture_live_fit",
                     "describe_live_desktop",
                     "prepare_offline_save",
                     "recover_save_receipt",
@@ -325,6 +326,27 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             }
             expected.sort_unstable();
             assert_eq!(tools, expected);
+            if cfg!(windows) {
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+                        "_meta":meta,"name":"capture_live_fit",
+                        "arguments":{"profile":1,"profile_generation":"unregistered"}
+                    }})
+                )
+                .unwrap();
+                input.flush().unwrap();
+                line.clear();
+                assert!(output.read_line(&mut line).unwrap() > 0);
+                let capture: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(capture["id"], 3);
+                assert_eq!(capture["result"]["isError"], true, "{capture}");
+                assert_eq!(
+                    capture["result"]["structuredContent"]["code"], "desktop_unavailable",
+                    "{capture}"
+                );
+            }
         }
         drop(input);
         assert!(child.wait().unwrap().success());

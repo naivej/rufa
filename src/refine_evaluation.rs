@@ -313,7 +313,11 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
-    fn check_captured_scope(&self, fit: &Fit, scenario: &Scenario) -> Result<(), EvaluationError> {
+    pub(crate) fn check_captured_scope(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<(), EvaluationError> {
         if !supported_captured_pilot(&scenario.pilot, self.skills.iter().copied()) {
             return Err(EvaluationError::new(
                 "unsupported_captured_pilot",

@@ -872,6 +872,13 @@ impl Preview {
             .into_iter()
             .map(|(id, revision)| {
                 let saved = matches!(&revision.source, super::RevisionSource::Saved(_));
+                #[cfg(windows)]
+                if matches!(&revision.source, super::RevisionSource::Live(_)) {
+                    return (id, (Err(Issue::new(
+                        "unsupported_capture_scope", "revision",
+                        "Use the fitting comparison for a live capture.", false,
+                    )), saved));
+                }
                 let resolved = if revision.saved_missile_context() {
                     Err(Issue::new("unsupported_capture_scope", "fit.settings",
                         "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.", false))

@@ -245,6 +245,23 @@ The returned revision has `saved` provenance with the fit and pilot revisions an
 The captured calculation currently supports the qualified Kestrel loadout and this charge variant with default compatible settings. The saved custom pilot has default skill level 3 and Missile Launcher Operation (type `3319`) at level 4. The handoff reads committed profile state.
 
 
+## Capturing the live desktop
+
+The first live capture slice is qualified for the scope below. On Windows, start a registered managed desktop as described in the [adapter setup](pyfa_adapter/README.md). Attach the profile and call `describe_live_desktop`. Its `effective_fit_capture` capability describes the supported scope. Call `capture_live_fit` with the returned profile and generation. Omit `workspace` to create one or supply an existing workspace ID.
+
+```json
+{"profile":1,"profile_generation":"<generation>"}
+```
+
+The workflow captures the active stored Kestrel in the approved fixture shape, with the Ammo, Base Name and State columns shown. Its first launcher supports the Scourge Light Missile type `210` and Inferno Light Missile type `211` charge variant. The scope uses nullsec, character implants with no implants, local pilot and damage profile, uniform incoming damage and no pending edits. The selected custom pilot has default skill level 3 and Missile Launcher Operation type `3319` at level 4. Skills must be clean. Unsupported or unfinished state is rejected with a cause.
+
+The response identifies the open fit and includes `pilot_has_temporary_skill_edits: false`, `effective_revision` and `settings_revision`. Use the returned workspace and revision IDs to evaluate fitting, reload-off DPS and volley with the captured pilot and omitted metrics.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["captured"]}
+```
+
+The captured revision remains in memory in its workspace. `save_fit` currently requires persisted provenance. Pyfa commits the charge edit and undo as desktop commands before posting `FitChanged`. Capture itself adds no writes.
 ## Saving a fit
 
 The Windows save workflow creates a new fit from a captured Kestrel with the first launcher charge changed from type 210 to 211. The operator registers one trusted offline profile or one managed live desktop at server startup. [Pyfa adapter setup](pyfa_adapter/README.md)

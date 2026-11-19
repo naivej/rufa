@@ -1,4 +1,4 @@
-//! Bind MCP saves to the desktop selected by the server operator.
+//! Bind MCP requests to the desktop selected by the server operator.
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
@@ -9,17 +9,32 @@ use serde::Deserialize;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Issue, OfflineSaveReceipt, Preview, RecoverSaveReceipt, SaveFit, SaveResult,
+    CaptureLiveFit, CaptureResult, Issue, OfflineSaveReceipt, Preview, RecoverSaveReceipt,
+    Revision, RevisionSource, SaveFit, SaveResult, content_hash,
     live_client::LiveClient,
+    model::{LiveProvenance, SETTINGS},
     offline_mcp::{DesktopVisibility, OpenAction, SavedRevisionStatus, join_error},
     profiles::Attachment,
 };
+use crate::{Fit, Module, ModuleState, Pilot, TypeId};
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
+
+fn save_timeout() -> Issue {
+    Issue::new(
+        "outcome_unknown",
+        "save",
+        "The desktop deadline expired. Recover the receipt before retrying.",
+        true,
+    )
+}
 
 async fn run_desktop_request<T: Send + 'static>(
     deadline: Instant,
     cancellation: &CancellationToken,
+    timeout_issue: fn() -> Issue,
+    worker_issue: fn(tokio::task::JoinError) -> Issue,
     request: impl FnOnce(CancellationToken) -> Result<T, Issue> + Send + 'static,
 ) -> Result<T, Issue> {
     let cancellation = cancellation.child_token();
@@ -27,21 +42,15 @@ async fn run_desktop_request<T: Send + 'static>(
     let worker = tokio::task::spawn_blocking(move || request(cancellation));
     tokio::time::timeout_at(tokio::time::Instant::from_std(deadline), worker)
         .await
-        .map_err(|_| {
-            Issue::new(
-                "outcome_unknown",
-                "save",
-                "The desktop deadline expired. Recover the receipt before retrying.",
-                true,
-            )
-        })?
-        .map_err(join_error)?
+        .map_err(|_| timeout_issue())?
+        .map_err(worker_issue)?
 }
 
 #[derive(Clone)]
 pub struct LiveDesktop {
     profile: PathBuf,
     generation: String,
+    capture_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
 }
 
@@ -50,12 +59,17 @@ impl LiveDesktop {
         Self {
             profile: client.profile().to_path_buf(),
             generation: client.generation().to_owned(),
+            capture_enabled: client.capture_enabled(),
             client: Arc::new(Mutex::new(client)),
         }
     }
 
     pub fn generation(&self) -> &str {
         &self.generation
+    }
+
+    pub fn capture_enabled(&self) -> bool {
+        self.capture_enabled
     }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
@@ -70,6 +84,141 @@ impl LiveDesktop {
         Ok(())
     }
 
+    pub async fn capture_fit(
+        &self,
+        preview: &Preview,
+        request: CaptureLiveFit,
+        cancellation: &CancellationToken,
+    ) -> Result<CaptureResult, Issue> {
+        let deadline = Instant::now() + CAPTURE_TIMEOUT;
+        let attachment = preview.profiles()?.get(request.profile)?;
+        let desktop = self.clone();
+        let workspace = request.workspace;
+        let capture = run_desktop_request(
+            deadline,
+            cancellation,
+            || {
+                Issue::new(
+                    "desktop_busy",
+                    "fit",
+                    "The desktop capture deadline expired. Retry capture.",
+                    true,
+                )
+            },
+            |_| {
+                Issue::new(
+                    "desktop_error",
+                    "fit",
+                    "The desktop capture worker stopped. Retry capture.",
+                    true,
+                )
+            },
+            move |cancellation| {
+                let mut client = desktop.client.try_lock().map_err(|_| {
+                    Issue::new(
+                        "desktop_busy",
+                        "profile",
+                        "A desktop request is active. Retry capture.",
+                        true,
+                    )
+                })?;
+                desktop.check(&attachment, &request.profile_generation)?;
+                let reply = client.capture_active_fit(
+                    deadline.saturating_duration_since(Instant::now()),
+                    &cancellation,
+                )?;
+                desktop.check(&attachment, &request.profile_generation)?;
+                let reply: CaptureReply = serde_json::from_value(reply).map_err(|_| {
+                    Issue::new(
+                        "desktop_error",
+                        "fit",
+                        "The desktop capture reply was invalid.",
+                        true,
+                    )
+                })?;
+                match (reply.capture, reply.error) {
+                    (Some(capture), None) => Ok(capture),
+                    (None, Some(error)) => Err(error.into_issue("desktop_error")),
+                    _ => Err(Issue::new(
+                        "desktop_error",
+                        "fit",
+                        "The desktop returned an ambiguous capture reply.",
+                        true,
+                    )),
+                }
+            },
+        )
+        .await?;
+        let (fit, scenario) = capture.calculation_inputs()?;
+        preview
+            .engine
+            .check_captured_scope(&fit, &scenario)
+            .map_err(Issue::from)?;
+        let scenario_hash = content_hash(&scenario, "scenario")?.into();
+        let settings_revision = format!("{:x}", content_hash(&SETTINGS, "settings")?);
+        let pilot_revision = format!(
+            "{:x}",
+            content_hash(
+                &(capture.pilot_id, &capture.pilot_name, &capture.pilot,),
+                "pilot"
+            )?
+        );
+        let effective_revision = format!(
+            "{:x}",
+            content_hash(
+                &(
+                    &self.generation,
+                    capture.fit_id,
+                    &capture.title,
+                    &fit,
+                    &pilot_revision,
+                    &settings_revision,
+                ),
+                "fit"
+            )?
+        );
+        let origin = LiveSource {
+            provenance: LiveProvenance {
+                source_state: "effective",
+                profile: request.profile,
+                profile_generation: self.generation.clone(),
+                fit_id: capture.fit_id,
+                effective_revision,
+                open_fit_ids: capture.open_fit_ids,
+                pilot_id: capture.pilot_id,
+                pilot_name: capture.pilot_name,
+                pilot_revision,
+                pilot: capture.pilot,
+                pilot_has_temporary_skill_edits: false,
+                settings: SETTINGS,
+                settings_revision,
+            },
+            scenario: Arc::new(scenario),
+            scenario_hash,
+        };
+        let revision = Revision::new(
+            None,
+            capture.title.into(),
+            RevisionSource::Live(Arc::new(origin)),
+            Arc::new(fit),
+        )?;
+        let mut workspaces = preview.lock()?;
+        if cancellation.is_cancelled() {
+            return Err(Issue::new(
+                "cancelled",
+                "fit",
+                "Capture was cancelled.",
+                true,
+            ));
+        }
+        let workspace = workspaces.select(workspace)?;
+        let revision = workspaces.insert(workspace, revision)?;
+        Ok(CaptureResult {
+            workspace,
+            revision,
+        })
+    }
+
     pub async fn save(
         &self,
         preview: &Preview,
@@ -81,33 +230,39 @@ impl LiveDesktop {
         self.check(&attachment, &request.profile_generation)?;
         let capture = preview.resolve_save(request)?;
         let desktop = self.clone();
-        run_desktop_request(deadline, cancellation, move |cancellation| {
-            let mut client = desktop.client.try_lock().map_err(|_| {
-                Issue::new(
-                    "profile_busy",
-                    "profile",
-                    "A desktop request is active.",
-                    true,
-                )
-            })?;
-            desktop.check(&attachment, &capture.command.profile_generation)?;
-            let reply = client.save(
-                &capture.command,
-                &capture.source_revision,
-                &capture.pilot_revision,
-                deadline.saturating_duration_since(Instant::now()),
-                &cancellation,
-            )?;
-            let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
-                Issue::new(
-                    "outcome_unknown",
-                    "save",
-                    format!("The desktop reply was invalid. Recover the receipt. {error}"),
-                    true,
-                )
-            })?;
-            reply.into_result()
-        })
+        run_desktop_request(
+            deadline,
+            cancellation,
+            save_timeout,
+            join_error,
+            move |cancellation| {
+                let mut client = desktop.client.try_lock().map_err(|_| {
+                    Issue::new(
+                        "profile_busy",
+                        "profile",
+                        "A desktop request is active.",
+                        true,
+                    )
+                })?;
+                desktop.check(&attachment, &capture.command.profile_generation)?;
+                let reply = client.save(
+                    &capture.command,
+                    &capture.source_revision,
+                    &capture.pilot_revision,
+                    deadline.saturating_duration_since(Instant::now()),
+                    &cancellation,
+                )?;
+                let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
+                    Issue::new(
+                        "outcome_unknown",
+                        "save",
+                        format!("The desktop reply was invalid. Recover the receipt. {error}"),
+                        true,
+                    )
+                })?;
+                reply.into_result()
+            },
+        )
         .await
     }
 
@@ -128,39 +283,45 @@ impl LiveDesktop {
         }
         let desktop = self.clone();
         let receipt = stored.receipt.clone();
-        let presented = run_desktop_request(deadline, cancellation, move |cancellation| {
-            let mut client = desktop.client.try_lock().map_err(|_| {
-                Issue::new(
-                    "profile_busy",
-                    "profile",
-                    "A desktop request is active.",
-                    true,
-                )
-            })?;
-            let reply = client.present(
-                &receipt.operation_id,
-                deadline.saturating_duration_since(Instant::now()),
-                &cancellation,
-            )?;
-            let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
-                Issue::new(
-                    "presentation_pending",
-                    "presentation",
-                    error.to_string(),
-                    true,
-                )
-            })?;
-            let result = reply.into_result()?;
-            if result.receipt != receipt {
-                return Err(Issue::new(
-                    "desktop_mismatch",
-                    "presentation",
-                    "The desktop returned a different receipt.",
-                    false,
-                ));
-            }
-            Ok(result)
-        })
+        let presented = run_desktop_request(
+            deadline,
+            cancellation,
+            save_timeout,
+            join_error,
+            move |cancellation| {
+                let mut client = desktop.client.try_lock().map_err(|_| {
+                    Issue::new(
+                        "profile_busy",
+                        "profile",
+                        "A desktop request is active.",
+                        true,
+                    )
+                })?;
+                let reply = client.present(
+                    &receipt.operation_id,
+                    deadline.saturating_duration_since(Instant::now()),
+                    &cancellation,
+                )?;
+                let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
+                    Issue::new(
+                        "presentation_pending",
+                        "presentation",
+                        error.to_string(),
+                        true,
+                    )
+                })?;
+                let result = reply.into_result()?;
+                if result.receipt != receipt {
+                    return Err(Issue::new(
+                        "desktop_mismatch",
+                        "presentation",
+                        "The desktop returned a different receipt.",
+                        false,
+                    ));
+                }
+                Ok(result)
+            },
+        )
         .await;
         match presented {
             Ok(result) => Ok(result),
@@ -179,6 +340,85 @@ impl LiveDesktop {
                 ))
             }
         }
+    }
+}
+
+pub(super) struct LiveSource {
+    pub(super) provenance: LiveProvenance,
+    pub(super) scenario: Arc<crate::Scenario>,
+    pub(super) scenario_hash: [u8; 32],
+}
+
+#[derive(Deserialize)]
+struct CaptureReply {
+    capture: Option<ActiveFit>,
+    error: Option<DesktopIssue>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveFit {
+    fit_id: u64,
+    ship_type_id: TypeId,
+    title: String,
+    modules: Vec<ActiveModule>,
+    pilot_id: u64,
+    pilot_name: String,
+    open_fit_ids: Vec<u64>,
+    pilot: Pilot,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveModule {
+    type_id: TypeId,
+    charge_type_id: Option<TypeId>,
+    slot_index: u32,
+    state: i32,
+}
+
+impl ActiveFit {
+    fn calculation_inputs(&self) -> Result<(Fit, crate::Scenario), Issue> {
+        if self.fit_id == 0 || self.pilot_id == 0 || !self.open_fit_ids.contains(&self.fit_id) {
+            return Err(Issue::new(
+                "desktop_mismatch",
+                "fit",
+                "The desktop returned an incomplete fitting snapshot.",
+                true,
+            ));
+        }
+        let modules = self
+            .modules
+            .iter()
+            .map(|module| {
+                let state = match module.state {
+                    -1 => ModuleState::Offline,
+                    0 => ModuleState::Online,
+                    1 => ModuleState::Active,
+                    _ => {
+                        return Err(Issue::new(
+                            "unsupported_module_state",
+                            "fit.modules",
+                            "The live module state is outside the qualified Kestrel scope.",
+                            false,
+                        ));
+                    }
+                };
+                Ok(Module {
+                    type_id: module.type_id,
+                    charge_type_id: module.charge_type_id,
+                    slot_index: Some(module.slot_index),
+                    state: Some(state),
+                    range_m: None,
+                    spool: None,
+                    mutation: None,
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok((
+            Fit::from_modules(self.ship_type_id, modules),
+            SETTINGS.scenario(self.pilot.clone()),
+        ))
     }
 }
 
@@ -268,6 +508,9 @@ impl DesktopIssue {
             "desktop_unavailable" => "desktop_unavailable",
             "desktop_error" => "desktop_error",
             "desktop_mismatch" => "desktop_mismatch",
+            "no_active_fit" => "no_active_fit",
+            "unsupported_live_fit" => "unsupported_live_fit",
+            "unsupported_live_view" => "unsupported_live_view",
             "presentation_pending" => "presentation_pending",
             "revision_changed" => "revision_changed",
             "verification_unavailable" => "verification_unavailable",
@@ -311,5 +554,32 @@ impl DesktopIssue {
             self.retryable
                 .unwrap_or_else(|| fallback == "presentation_pending"),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CaptureReply;
+    use serde_json::json;
+
+    #[test]
+    fn capture_reply_decodes_pyfa_skill_ids_as_numeric_keys() {
+        let reply: CaptureReply = serde_json::from_value(json!({
+            "version": 1,
+            "id": "1",
+            "capture": {
+                "fit_id": 1,
+                "ship_type_id": 602,
+                "title": "Kestrel",
+                "modules": [],
+                "pilot_id": 3,
+                "pilot_name": "Fixture pilot",
+                "open_fit_ids": [1],
+                "pilot": {"default_skill_level": 3, "skill_levels": {"3319": 4}},
+            }
+        }))
+        .unwrap();
+        assert!(reply.error.is_none());
+        assert_eq!(reply.capture.unwrap().pilot.skill_levels[&3319], 4);
     }
 }

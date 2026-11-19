@@ -104,6 +104,7 @@ pub struct LiveClient {
     game_db: PathBuf,
     next_id: u64,
     established: bool,
+    capture_enabled: bool,
 }
 
 struct Outgoing {
@@ -272,24 +273,25 @@ impl LiveClient {
             game_db,
             next_id: 0,
             established: false,
+            capture_enabled: false,
         };
         let hello = client.exchange(
             json!({"method":"hello"}),
             Duration::from_secs(60),
             &CancellationToken::new(),
         )?;
-        if hello.get("protocol") != Some(&json!(1))
-            || !hello
-                .get("capabilities")
-                .and_then(Value::as_array)
-                .is_some_and(|items| items.iter().any(|item| item.as_str() == Some("save")))
-        {
+        let capabilities = hello.get("capabilities").and_then(Value::as_array);
+        let supports = |method| {
+            capabilities.is_some_and(|items| items.iter().any(|item| item.as_str() == Some(method)))
+        };
+        if hello.get("protocol") != Some(&json!(1)) || !supports("save") {
             return Err(problem(
                 "desktop_unavailable",
                 "The desktop does not support the registered live protocol.",
                 false,
             ));
         }
+        client.capture_enabled = supports("capture_active_fit");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let status = client.exchange(
@@ -323,6 +325,29 @@ impl LiveClient {
     }
     pub fn game_db(&self) -> &Path {
         &self.game_db
+    }
+
+    pub(super) fn capture_enabled(&self) -> bool {
+        self.capture_enabled
+    }
+
+    pub(super) fn capture_active_fit(
+        &mut self,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        if !self.capture_enabled {
+            return Err(problem(
+                "desktop_unavailable",
+                "The registered launcher does not support effective fit capture.",
+                false,
+            ));
+        }
+        self.exchange(
+            json!({"method":"capture_active_fit"}),
+            timeout,
+            cancellation,
+        )
     }
 
     /// A timeout after dispatch is outcome-unknown; retry the same command.
@@ -365,6 +390,12 @@ impl LiveClient {
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
         let deadline = Instant::now() + timeout;
+        let capture = request.get("method").and_then(Value::as_str) == Some("capture_active_fit");
+        let reply_error = if capture {
+            "desktop_unavailable"
+        } else {
+            "outcome_unknown"
+        };
         let operation = request
             .get("command")
             .and_then(|value| value.get("operation_id"))
@@ -429,6 +460,21 @@ impl LiveClient {
                         cancellation: CancellationToken::new(),
                     });
                 }
+                if capture {
+                    return Err(problem(
+                        if cancelled {
+                            "cancelled"
+                        } else {
+                            "desktop_busy"
+                        },
+                        if cancelled {
+                            "Capture was cancelled."
+                        } else {
+                            "The desktop did not finish capture before the deadline."
+                        },
+                        true,
+                    ));
+                }
                 return Err(problem(
                     "outcome_unknown",
                     if cancelled {
@@ -447,27 +493,19 @@ impl LiveClient {
                 Ok(line) => line,
                 Err(RecvTimeoutError::Timeout) => continue,
                 Err(RecvTimeoutError::Disconnected) => {
-                    return Err(problem(
-                        "outcome_unknown",
-                        "Desktop response pipe closed.",
-                        true,
-                    ));
+                    return Err(problem(reply_error, "Desktop response pipe closed.", true));
                 }
             }
-            .map_err(|e| problem("outcome_unknown", e, true))?;
+            .map_err(|e| problem(reply_error, e, true))?;
             // A receive can complete just after the deadline or cancellation.
             // Route that race through the same token/control path as a timeout.
             if cancellation.is_cancelled() || Instant::now() >= deadline {
                 continue;
             }
             let reply: Value = serde_json::from_slice(&line)
-                .map_err(|_| problem("outcome_unknown", "Invalid desktop reply.", true))?;
+                .map_err(|_| problem(reply_error, "Invalid desktop reply.", true))?;
             if reply.get("version") != Some(&json!(1)) {
-                return Err(problem(
-                    "outcome_unknown",
-                    "Incompatible desktop reply.",
-                    true,
-                ));
+                return Err(problem(reply_error, "Incompatible desktop reply.", true));
             }
             if reply.get("id").and_then(Value::as_str) == Some(id.as_str()) {
                 return Ok(reply);
@@ -567,6 +605,7 @@ mod tests {
             game_db: PathBuf::new(),
             next_id: 0,
             established: false,
+            capture_enabled: false,
         };
         let issue = client
             .exchange(
@@ -631,6 +670,7 @@ for line in sys.stdin.buffer:
             game_db: PathBuf::new(),
             next_id: 0,
             established: false,
+            capture_enabled: false,
         };
         let error = client
             .exchange(
@@ -674,6 +714,7 @@ for line in sys.stdin.buffer:
             game_db: PathBuf::new(),
             next_id: 0,
             established: false,
+            capture_enabled: false,
         };
         let cancelled = CancellationToken::new();
         cancelled.cancel();

@@ -250,6 +250,15 @@ pub struct CaptureFit {
     pub workspace: Option<u64>,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CaptureLiveFit {
+    pub profile: u64,
+    pub profile_generation: String,
+    pub workspace: Option<u64>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CaptureResult {
     pub workspace: u64,
@@ -459,9 +468,35 @@ pub struct RevisionView {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RevisionOrigin {
-    Eft { bytes: usize },
+    Eft {
+        bytes: usize,
+    },
     Typed,
-    Saved { capture: Box<SavedProvenance> },
+    Saved {
+        capture: Box<SavedProvenance>,
+    },
+    #[cfg(windows)]
+    Live {
+        capture: Box<LiveProvenance>,
+    },
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct LiveProvenance {
+    pub source_state: &'static str,
+    pub profile: u64,
+    pub profile_generation: String,
+    pub fit_id: u64,
+    pub effective_revision: String,
+    pub open_fit_ids: Vec<u64>,
+    pub pilot_id: u64,
+    pub pilot_name: String,
+    pub pilot_revision: String,
+    pub pilot: Pilot,
+    pub pilot_has_temporary_skill_edits: bool,
+    pub settings: Settings,
+    pub settings_revision: String,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
