@@ -125,6 +125,7 @@ pub enum DeriveFit {
 #[serde(rename_all = "snake_case")]
 pub enum ExportFormat {
     Dna,
+    ChatLink,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -30,13 +30,13 @@ Use the returned workspace and revision IDs to make an edit. The following chang
 {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_charge","slot":"high","slot_index":0,"charge_type_id":211}]}
 ```
 
-Use `export_fit` to return plain Ship DNA for an effective Kestrel EFT revision, including supported edits and forks:
+Use `export_fit` to return Ship DNA for an effective Kestrel EFT revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA or `chat_link` for an EVE fitting link with the effective title.
 
 ```json
-{"workspace":1,"revision":2,"format":"dna"}
+{"workspace":1,"revision":2,"format":"chat_link"}
 ```
 
-The response identifies the workspace, revision and format and includes the DNA as `text`. Check the import response for dropped input: a partial import exports the effective revision. Plain DNA omits the fit name, module states and slot positions; loaded offline modules still contribute charges. This scope supports ordinary Kestrel EFT equipment and rejects Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool.
+The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA omits module states and slot positions. Loaded offline modules still contribute charges. Plain DNA also omits the fit name. This scope supports ordinary Kestrel EFT equipment and rejects Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool.
 
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 

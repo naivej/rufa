@@ -18,6 +18,27 @@ use crate::{
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
 
+/// Match the line boundaries of Pyfa's `str.splitlines()` before parsing EFT.
+pub(super) fn lines(raw: &str) -> impl Iterator<Item = &str> {
+    let mut previous_cr = false;
+    raw.split_inclusive(is_line_boundary)
+        .filter_map(move |line| {
+            let after_cr = std::mem::replace(&mut previous_cr, line.ends_with('\r'));
+            if after_cr && line == "\n" {
+                return None;
+            }
+            Some(line.trim_end_matches(is_line_boundary))
+        })
+}
+
+fn is_line_boundary(c: char) -> bool {
+    matches!(
+        c,
+        '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{001c}'
+            ..='\u{001e}' | '\u{0085}' | '\u{2028}' | '\u{2029}'
+    )
+}
+
 pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
@@ -94,17 +115,14 @@ impl EftCatalog {
     }
 
     pub(super) fn import(&self, raw: &str) -> Result<ImportedFit, ImportIssue> {
-        let mut lines = raw
-            .lines()
-            .enumerate()
-            .map(|(i, line)| (i + 1, line.trim()));
+        let mut lines = lines(raw).enumerate().map(|(i, line)| (i + 1, line.trim()));
         let (header_line, header) = lines
             .by_ref()
             .find(|(_, line)| !line.is_empty())
             .ok_or_else(|| issue("invalid_header", 1, "Expected [ship, fit name]."))?;
         let header = header
             .strip_prefix('[')
-            .and_then(|s| s.split_once(']'))
+            .and_then(|s| s.rsplit_once(']'))
             .map(|(s, _)| s)
             .ok_or_else(|| issue("invalid_header", header_line, "Expected [ship, fit name]."))?;
         let (ship, title) = header

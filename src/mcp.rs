@@ -282,7 +282,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Export the effective immutable revision as plain Ship DNA. Use {\"workspace\":1,\"revision\":2,\"format\":\"dna\"}. Supports ordinary Kestrel EFT imports and their edits and forks, including partial effective imports. Check the import response for dropped input. Plain DNA omits fit names, module states and slot positions; offline loaded modules still contribute charges. Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool are outside scope."
+        description = "Export the effective immutable revision as text. Use {\"workspace\":1,\"revision\":2,\"format\":\"chat_link\"} for the EVE chat link with the revision title verbatim, or dna for plain Ship DNA. Supports ordinary Kestrel EFT imports and their edits and forks, including partial effective imports. Check the import response for dropped input. Both formats omit module states and slot positions. Loaded offline modules still contribute charges. Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool are outside scope."
     )]
     fn export_fit(
         &self,

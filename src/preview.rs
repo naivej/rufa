@@ -50,9 +50,9 @@ pub use model::{
     RetainFit, RetentionResult,
 };
 use model::{
-    CapacitorEnvironment, Change, FitEdit, FittedModule, GraphEnvironment, Implementation,
-    Imported, LOCAL_SETTINGS, Limits, LocalFittingEnvironment, LocalVariant, PilotPreset,
-    RevisionOrigin, RevisionView, SETTINGS, SupportedModule, Variant,
+    CapacitorEnvironment, Change, ExportFormat, FitEdit, FittedModule, GraphEnvironment,
+    Implementation, Imported, LOCAL_SETTINGS, Limits, LocalFittingEnvironment, LocalVariant,
+    PilotPreset, RevisionOrigin, RevisionView, SETTINGS, SupportedModule, Variant,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -285,7 +285,11 @@ impl Preview {
                 false,
             ));
         }
-        let text = dna::export(&revision.fit, self.engine.dna_charges())?;
+        let dna = dna::export(&revision.fit, self.engine.dna_charges())?;
+        let text = match request.format {
+            ExportFormat::Dna => dna,
+            ExportFormat::ChatLink => format!("<url=fitting:{dna}>{}</url>", revision.title),
+        };
         Ok(ExportResult {
             workspace: request.workspace,
             revision: request.revision,
@@ -369,7 +373,7 @@ impl Preview {
             .into_iter()
             .enumerate()
             .map(|(index, raw)| {
-                if raw.len() > MAX_EFT_BYTES || raw.lines().take(MAX_EFT_LINES + 1).count() > MAX_EFT_LINES {
+                if raw.len() > MAX_EFT_BYTES || eft::lines(&raw).take(MAX_EFT_LINES + 1).count() > MAX_EFT_LINES {
                     return Err(Issue::new(
                         "resource_limit",
                         format!("inputs[{index}]"),
