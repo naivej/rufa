@@ -248,7 +248,11 @@ pub(super) fn export(
     for (_, module) in admitted {
         add_quantity(&mut modules, module.type_id, 1);
         if let Some(charge) = module.charge_type_id {
-            add_quantity(&mut charges, charge, quantities[&(module.type_id, charge)]);
+            add_quantity(
+                &mut charges,
+                charge,
+                u64::from(quantities[&(module.type_id, charge)]),
+            );
         }
     }
     let mut text = refine_data::KESTREL.to_string();
@@ -263,7 +267,7 @@ fn unsupported(field: impl Into<String>, detail: impl Into<String>) -> Issue {
     Issue::new("unsupported_export_fit", field, detail, false)
 }
 
-pub(super) fn add_quantity(items: &mut Vec<(TypeId, u32)>, id: TypeId, quantity: u32) {
+pub(super) fn add_quantity(items: &mut Vec<(TypeId, u64)>, id: TypeId, quantity: u64) {
     if let Some((_, count)) = items.iter_mut().find(|(key, _)| *key == id) {
         *count += quantity;
     } else {

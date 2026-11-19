@@ -290,6 +290,7 @@ pub(super) fn export(
     catalog: &EftCatalog,
     admitted: &[(Slot, &Module)],
     quantities: &HashMap<(TypeId, TypeId), u32>,
+    cargo: &[CargoStack],
     title: &str,
 ) -> Result<String, Issue> {
     if title.chars().any(|c| !is_xml_char(c)) {
@@ -323,8 +324,15 @@ pub(super) fn export(
             .expect("writing to String cannot fail");
         rack_counts[rack] += 1;
         if let Some(charge) = module.charge_type_id {
-            dna::add_quantity(&mut charges, charge, quantities[&(module.type_id, charge)]);
+            dna::add_quantity(
+                &mut charges,
+                charge,
+                u64::from(quantities[&(module.type_id, charge)]),
+            );
         }
+    }
+    for stack in cargo {
+        dna::add_quantity(&mut charges, stack.type_id, u64::from(stack.quantity));
     }
     for (id, count) in charges {
         write!(xml, "\t\t<hardware qty=\"{count}\" slot=\"cargo\" type=\"")

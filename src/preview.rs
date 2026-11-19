@@ -290,6 +290,7 @@ impl Preview {
         let cargo_format = match request.format {
             ExportFormat::MultiBuy => Some("MultiBuy"),
             ExportFormat::Esi => Some("ESI"),
+            ExportFormat::Xml => Some("XML"),
             _ => None,
         };
         if !multi_buy
@@ -317,15 +318,17 @@ impl Preview {
         let supported_origin = match &revision.source {
             RevisionSource::Eft(_) => true,
             RevisionSource::Dna(_) | RevisionSource::Xml(_) => cargo_format.is_some(),
-            RevisionSource::Esi(_) => matches!(request.format, ExportFormat::Esi),
+            RevisionSource::Esi(_) => {
+                matches!(request.format, ExportFormat::Esi | ExportFormat::Xml)
+            }
             _ => false,
         };
         if !supported_origin {
             return Err(Issue::new(
                 "unsupported_export_origin",
                 "revision",
-                if matches!(request.format, ExportFormat::Esi) {
-                    "ESI supports Kestrel EFT, DNA, XML and ESI imports and their edits and forks."
+                if matches!(request.format, ExportFormat::Esi | ExportFormat::Xml) {
+                    "XML and ESI support Kestrel EFT, DNA, XML and ESI imports and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
@@ -355,11 +358,7 @@ impl Preview {
                 false,
             ));
         }
-        if let Some(format) = match request.format {
-            ExportFormat::Eft => Some("EFT"),
-            ExportFormat::Xml => Some("XML"),
-            _ => None,
-        } {
+        if matches!(request.format, ExportFormat::Eft) {
             let mut seen = std::collections::HashSet::new();
             for (slot, module) in &admitted {
                 if *slot != Slot::High && !seen.insert(module.type_id) {
@@ -367,7 +366,7 @@ impl Preview {
                         "unsupported_export_fit",
                         "fit.modules",
                         format!(
-                            "Multiple non-launcher modules of type {} are outside the {format} export scope.",
+                            "Multiple non-launcher modules of type {} are outside the EFT export scope.",
                             module.type_id
                         ),
                         false,
@@ -387,9 +386,13 @@ impl Preview {
                 &revision.title,
                 request.loaded_charges.unwrap_or(true),
             ),
-            ExportFormat::Xml => {
-                xml::export(&self.catalog, &admitted, quantities, &revision.title)?
-            }
+            ExportFormat::Xml => xml::export(
+                &self.catalog,
+                &admitted,
+                quantities,
+                &revision.fit.cargo,
+                &revision.title,
+            )?,
             ExportFormat::MultiBuy => multi_buy::export(
                 &self.catalog,
                 &admitted,
