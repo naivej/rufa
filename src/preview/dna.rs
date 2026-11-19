@@ -134,10 +134,10 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     Ok((title, fit))
 }
 
-pub(super) fn export(
-    fit: &Fit,
+pub(super) fn validate<'a>(
+    fit: &'a Fit,
     quantities: &HashMap<(TypeId, TypeId), u32>,
-) -> Result<String, Issue> {
+) -> Result<Vec<(Slot, &'a Module)>, Issue> {
     if fit.ship_type_id != refine_data::KESTREL {
         return Err(unsupported(
             "fit.ship_type_id",
@@ -150,7 +150,7 @@ pub(super) fn export(
     if let Some(field) = fit.unsupported_equipment(false) {
         return Err(unsupported(
             format!("fit.{field}"),
-            format!("{field} is outside the plain DNA export scope."),
+            format!("{field} is outside the export scope."),
         ));
     }
     let max_modules: usize = super::KESTREL_RACKS[..3]
@@ -163,8 +163,7 @@ pub(super) fn export(
             format!("The Kestrel supports at most {max_modules} modules in the admitted racks."),
         ));
     }
-    let mut modules = Vec::new();
-    let mut charges = Vec::new();
+    let mut admitted = Vec::with_capacity(fit.modules.len());
     let mut previous = None;
     for (module_index, module) in fit.modules.iter().enumerate() {
         let field = format!("fit.modules[{module_index}]");
@@ -216,31 +215,45 @@ pub(super) fn export(
             if present {
                 return Err(unsupported(
                     format!("{field}.{name}"),
-                    format!("Module {name} is outside the plain DNA export scope."),
+                    format!("Module {name} is outside the export scope."),
                 ));
             }
         }
         previous = Some(position);
+        if let Some(charge) = module.charge_type_id
+            && !quantities.contains_key(&(module.type_id, charge))
+        {
+            return Err(unsupported(
+                format!("{field}.charge_type_id"),
+                format!(
+                    "Charge type {charge} on module type {} is outside the export scope.",
+                    module.type_id
+                ),
+            ));
+        }
+        admitted.push((spec.slot(), module));
+    }
+    Ok(admitted)
+}
+
+pub(super) fn export(
+    admitted: &[(Slot, &Module)],
+    quantities: &HashMap<(TypeId, TypeId), u32>,
+) -> String {
+    let mut modules = Vec::new();
+    let mut charges = Vec::new();
+    for (_, module) in admitted {
         add(&mut modules, module.type_id, 1);
         if let Some(charge) = module.charge_type_id {
-            let Some(&quantity) = quantities.get(&(module.type_id, charge)) else {
-                return Err(unsupported(
-                    format!("{field}.charge_type_id"),
-                    format!(
-                        "Charge type {charge} on module type {} is outside the export scope.",
-                        module.type_id
-                    ),
-                ));
-            };
-            add(&mut charges, charge, quantity);
+            add(&mut charges, charge, quantities[&(module.type_id, charge)]);
         }
     }
-    let mut text = fit.ship_type_id.to_string();
+    let mut text = refine_data::KESTREL.to_string();
     for (id, count) in modules.into_iter().chain(charges) {
         write!(&mut text, ":{id};{count}").expect("writing to String cannot fail");
     }
     text.push_str("::");
-    Ok(text)
+    text
 }
 
 fn unsupported(field: impl Into<String>, detail: impl Into<String>) -> Issue {

@@ -274,6 +274,14 @@ impl Preview {
     }
 
     pub fn export_fit(&self, request: ExportFit) -> Result<ExportResult, Issue> {
+        if !matches!(request.format, ExportFormat::Eft) && request.loaded_charges.is_some() {
+            return Err(Issue::new(
+                "unsupported_export_option",
+                "loaded_charges",
+                "The loaded_charges option applies only to EFT export.",
+                false,
+            ));
+        }
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
@@ -285,10 +293,35 @@ impl Preview {
                 false,
             ));
         }
-        let dna = dna::export(&revision.fit, self.engine.dna_charges())?;
+        let admitted = dna::validate(&revision.fit, self.engine.dna_charges())?;
+        if matches!(request.format, ExportFormat::Eft) {
+            let mut seen = std::collections::HashSet::new();
+            for (slot, module) in &admitted {
+                if *slot != Slot::High && !seen.insert(module.type_id) {
+                    return Err(Issue::new(
+                        "unsupported_export_fit",
+                        "fit.modules",
+                        format!(
+                            "Multiple non-launcher modules of type {} are outside the EFT export scope.",
+                            module.type_id
+                        ),
+                        false,
+                    ));
+                }
+            }
+        }
         let text = match request.format {
-            ExportFormat::Dna => dna,
-            ExportFormat::ChatLink => format!("<url=fitting:{dna}>{}</url>", revision.title),
+            ExportFormat::Dna => dna::export(&admitted, self.engine.dna_charges()),
+            ExportFormat::ChatLink => format!(
+                "<url=fitting:{}>{}</url>",
+                dna::export(&admitted, self.engine.dna_charges()),
+                revision.title
+            ),
+            ExportFormat::Eft => self.catalog.export(
+                &admitted,
+                &revision.title,
+                request.loaded_charges.unwrap_or(true),
+            ),
         };
         Ok(ExportResult {
             workspace: request.workspace,

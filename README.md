@@ -38,13 +38,16 @@ Use the returned workspace and revision IDs to make an edit. The following chang
 {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_charge","slot":"high","slot_index":0,"charge_type_id":211}]}
 ```
 
-Use `export_fit` to return Ship DNA for an effective Kestrel EFT revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA or `chat_link` for an EVE fitting link with the effective title.
+Use `export_fit` to return text for an effective Kestrel EFT revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA, `chat_link` for an EVE fitting link with the effective title, or `eft` for EFT text. EFT includes offline markers and all materialized empty low, medium, high and rig slots. Loaded charges are included by default; set `loaded_charges` to `false` to omit them.
+
+EFT export rejects duplicate non-launcher modules. The `loaded_charges` option applies only to EFT and is rejected for the other formats.
+EFT import rejects known items with numeric quantity lines and bracketed numeric mutation references, including non-ASCII numeric characters.
 
 ```json
 {"workspace":1,"revision":2,"format":"chat_link"}
 ```
 
-The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA omits module states and slot positions. Loaded offline modules still contribute charges. Plain DNA also omits the fit name. This scope supports ordinary Kestrel EFT equipment and rejects Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool.
+The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA omits module states and slot positions. Loaded offline modules still contribute charges. Plain DNA also omits the fit name. This scope supports ordinary Kestrel EFT equipment and rejects Light Missile Launcher II (type 2404), DNA, typed, saved and live origins, cargo, special equipment, mutations, range and spool.
 
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 

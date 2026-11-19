@@ -39,10 +39,15 @@ fn is_line_boundary(c: char) -> bool {
     )
 }
 
+fn is_pyfa_whitespace(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}')
+}
+
 pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
     names: HashMap<String, TypeId>,
+    export_names: HashMap<TypeId, String>,
     cache: Mutex<VecDeque<(Arc<str>, CachedImport)>>,
 }
 
@@ -76,20 +81,72 @@ impl EftCatalog {
             .collect::<Result<HashMap<String, TypeId>, _>>()?;
         // Detect a wrong or incomplete database before accepting any input.
         let mut find = db.prepare("SELECT typeName FROM invtypes WHERE typeID = ?1")?;
+        let mut export_names = HashMap::new();
         for id in std::iter::once(KESTREL).chain(
             MODULES
                 .iter()
                 .flat_map(|m| std::iter::once(m.id).chain(m.charges.iter().copied())),
         ) {
             let name: Option<String> = find.query_row([id], |row| row.get(0)).optional()?;
-            if name.is_none() {
-                return Err(CatalogError::Missing(id));
-            }
+            export_names.insert(id, name.ok_or(CatalogError::Missing(id))?);
         }
         Ok(Self {
             names,
+            export_names,
             cache: Mutex::new(VecDeque::new()),
         })
+    }
+
+    pub(super) fn export(
+        &self,
+        admitted: &[(crate::Slot, &Module)],
+        title: &str,
+        loaded_charges: bool,
+    ) -> String {
+        let mut sections = Vec::new();
+        let mut modules = admitted.iter().peekable();
+        for &(slot, capacity) in super::KESTREL_RACKS
+            .iter()
+            .take(3)
+            .rev()
+            .chain(super::KESTREL_RACKS.iter().skip(3))
+        {
+            let label = match slot {
+                crate::Slot::Low => "Low",
+                crate::Slot::Med => "Med",
+                crate::Slot::High => "High",
+                crate::Slot::Rig => "Rig",
+                _ => unreachable!("Kestrel rack"),
+            };
+            let mut rows = Vec::with_capacity(capacity);
+            for index in 0..capacity {
+                let module = modules
+                    .next_if(|(rack, module)| {
+                        *rack == slot && module.slot_index == Some(index as u32)
+                    })
+                    .map(|(_, module)| *module);
+                let Some(module) = module else {
+                    rows.push(format!("[Empty {label} slot]"));
+                    continue;
+                };
+                let mut row = self.export_names[&module.type_id].clone();
+                if let Some(charge) = module.charge_type_id.filter(|_| loaded_charges) {
+                    row.push_str(", ");
+                    row.push_str(&self.export_names[&charge]);
+                }
+                if module.state == Some(ModuleState::Offline) {
+                    row.push_str(" /offline");
+                }
+                rows.push(row);
+            }
+            sections.push(rows.join("\n"));
+        }
+        format!(
+            "[{}, {}]\n\n{}",
+            self.export_names[&KESTREL],
+            title,
+            sections.join("\n\n")
+        )
     }
 
     pub(super) fn import_cached(&self, raw: Arc<str>) -> Result<Arc<ImportedFit>, ImportIssue> {
@@ -115,7 +172,9 @@ impl EftCatalog {
     }
 
     pub(super) fn import(&self, raw: &str) -> Result<ImportedFit, ImportIssue> {
-        let mut lines = lines(raw).enumerate().map(|(i, line)| (i + 1, line.trim()));
+        let mut lines = lines(raw)
+            .enumerate()
+            .map(|(i, line)| (i + 1, line.trim_matches(is_pyfa_whitespace)));
         let (header_line, header) = lines
             .by_ref()
             .find(|(_, line)| !line.is_empty())
@@ -128,7 +187,10 @@ impl EftCatalog {
         let (ship, title) = header
             .split_once(',')
             .ok_or_else(|| issue("invalid_header", header_line, "Expected [ship, fit name]."))?;
-        let (ship, title) = (ship.trim(), title.trim());
+        let (ship, title) = (
+            ship.trim_matches(is_pyfa_whitespace),
+            title.trim_matches(is_pyfa_whitespace),
+        );
         if ship.is_empty() || title.is_empty() {
             return Err(issue(
                 "invalid_header",
@@ -162,14 +224,20 @@ impl EftCatalog {
                 flush_section(&mut section, &mut racks)?;
                 continue;
             }
+            if line == "[]" {
+                continue;
+            }
+            if let Some((reference, _)) = line.strip_prefix('[').and_then(|s| s.split_once(']'))
+                && !reference.is_empty()
+                && reference.chars().all(char::is_numeric)
+            {
+                return Err(issue(
+                    "unsupported_syntax",
+                    line_no,
+                    "Mutation data is outside the preview.",
+                ));
+            }
             if line.starts_with('[') && line.ends_with(']') {
-                if line[1..line.len() - 1].parse::<u32>().is_ok() {
-                    return Err(issue(
-                        "unsupported_syntax",
-                        line_no,
-                        "Mutation data is outside the preview.",
-                    ));
-                }
                 section.push(None);
                 continue;
             }
@@ -184,10 +252,13 @@ impl EftCatalog {
                 .strip_suffix("/offline")
                 .or_else(|| line.strip_suffix("/OFFLINE"))
             {
-                (s.trim_end(), true)
+                (s, true)
             } else {
                 (line, false)
             };
+            if item.trim_matches(is_pyfa_whitespace).is_empty() {
+                continue;
+            }
             if item.contains('/') {
                 return Err(issue(
                     "unsupported_syntax",
@@ -196,7 +267,14 @@ impl EftCatalog {
                 ));
             }
             let (name, charge) = match item.split_once(',') {
-                Some((name, charge)) if !charge.contains(',') => (name.trim(), Some(charge.trim())),
+                Some((name, charge))
+                    if !charge.contains(',') && (name.is_empty() || charge.is_empty()) =>
+                {
+                    continue;
+                }
+                Some((name, charge)) if !charge.contains(',') => {
+                    (name, Some(charge.trim_matches(is_pyfa_whitespace)))
+                }
                 Some(_) => {
                     return Err(issue(
                         "unsupported_syntax",
@@ -204,11 +282,11 @@ impl EftCatalog {
                         format!("The item syntax '{line}' is outside the preview."),
                     ));
                 }
-                None => (item.trim(), None),
+                None => (item.trim_matches(is_pyfa_whitespace), None),
             };
             if let Some((base, amount)) = name.rsplit_once(" x")
                 && !amount.is_empty()
-                && amount.bytes().all(|b| b.is_ascii_digit())
+                && amount.chars().all(char::is_numeric)
                 && self.names.contains_key(base)
             {
                 return Err(issue(
@@ -335,6 +413,7 @@ mod tests {
 
     fn catalog() -> EftCatalog {
         EftCatalog {
+            export_names: HashMap::new(),
             names: [
                 ("Kestrel", KESTREL),
                 ("Light Missile Launcher I", 499),
@@ -410,6 +489,46 @@ mod tests {
     }
 
     #[test]
+    fn empty_brackets_do_not_create_a_rack_slot() {
+        let imported = catalog()
+            .import("[Kestrel, test]\nLight Missile Launcher I\n[]\nRocket Launcher I")
+            .unwrap();
+        assert_eq!(
+            imported
+                .fit
+                .modules
+                .iter()
+                .map(|m| (m.type_id, m.slot_index))
+                .collect::<Vec<_>>(),
+            vec![(499, Some(0)), (10629, Some(1))]
+        );
+    }
+
+    #[test]
+    fn comma_boundaries_match_pyfa_slot_handling() {
+        for line in ["Light Missile Launcher I,", ", Scourge Light Missile"] {
+            let fit = catalog()
+                .import(&format!("[Kestrel, test]\n{line}\nRocket Launcher I"))
+                .unwrap();
+            assert!(fit.issues.is_empty());
+            assert_eq!(fit.fit.modules[0].slot_index, Some(0));
+        }
+        let fit = catalog().import("[Kestrel, test]\nLight Missile Launcher I ,Scourge Light Missile\nRocket Launcher I").unwrap();
+        assert_eq!(fit.issues.len(), 1);
+        assert_eq!(fit.fit.modules[0].slot_index, Some(1));
+    }
+
+    #[test]
+    fn pyfa_whitespace_and_bare_offline_do_not_shift_slots() {
+        let fit = catalog()
+            .import("[Kestrel, \u{1f}A\u{1f}]\n/offline\n\u{1f}Rocket Launcher I\u{1f}")
+            .unwrap();
+        assert_eq!(&*fit.title, "A");
+        assert!(fit.issues.is_empty());
+        assert_eq!(fit.fit.modules[0].slot_index, Some(0));
+    }
+
+    #[test]
     fn quantity_items_are_not_misreported_as_unknown_modules() {
         let err = catalog()
             .import("[Kestrel, test]\n\nHobgoblin I x5")
@@ -417,6 +536,26 @@ mod tests {
             .unwrap();
         assert_eq!(err.code, "unsupported_item");
         assert_eq!(err.line, 3);
+    }
+
+    #[test]
+    fn numeric_mutation_headers_and_unicode_quantities_are_rejected() {
+        for line in ["[123] suffix", "[4294967296]", "[٢] suffix"] {
+            let err = catalog()
+                .import(&format!("[Kestrel, test]\n{line}\nRocket Launcher I"))
+                .err()
+                .unwrap();
+            assert_eq!(err.code, "unsupported_syntax");
+        }
+        let err = catalog()
+            .import("[Kestrel, test]\nScourge Light Missile x٢")
+            .err()
+            .unwrap();
+        assert_eq!(err.code, "unsupported_item");
+        let fit = catalog()
+            .import("[Kestrel, test]\n[+1]\nRocket Launcher I")
+            .unwrap();
+        assert_eq!(fit.fit.modules[0].slot_index, Some(1));
     }
 
     #[test]

@@ -282,7 +282,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Export the effective immutable revision as text. Use {\"workspace\":1,\"revision\":2,\"format\":\"chat_link\"} for the EVE chat link with the revision title verbatim, or dna for plain Ship DNA. Supports ordinary Kestrel EFT imports and their edits and forks, including partial effective imports. Check the import response for dropped input. Both formats omit module states and slot positions. Loaded offline modules still contribute charges. Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool are outside scope."
+        description = "Export the effective immutable revision as text. Choose dna, chat_link, or eft. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"loaded_charges\":false}; loaded_charges defaults to true and is rejected for other formats. EFT includes offline markers and materialized empty low, med, high and rig slots, and rejects duplicate non-launcher modules. Supports ordinary Kestrel EFT imports and their edits and forks, including partial effective imports. Check the import response for dropped input. DNA and chat links omit module states and slot positions; loaded offline modules still contribute charges. Light Missile Launcher II (type 2404), DNA, typed, saved and live origins, cargo, special equipment, mutations, range and spool are outside scope."
     )]
     fn export_fit(
         &self,

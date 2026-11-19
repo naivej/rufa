@@ -137,6 +137,7 @@ pub enum ImportFormat {
 pub enum ExportFormat {
     Dna,
     ChatLink,
+    Eft,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -145,6 +146,16 @@ pub struct ExportFit {
     pub workspace: u64,
     pub revision: u64,
     pub format: ExportFormat,
+    /// Include fitted charges in EFT output; defaults to true.
+    #[serde(default, deserialize_with = "deserialize_loaded_charges")]
+    #[schemars(with = "bool")]
+    pub loaded_charges: Option<bool>,
+}
+
+fn deserialize_loaded_charges<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<bool>, D::Error> {
+    bool::deserialize(deserializer).map(Some)
 }
 
 #[derive(Serialize, JsonSchema)]
