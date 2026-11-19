@@ -28,6 +28,14 @@ To import standard Ship DNA, set `format` to `dna` for the whole batch:
 
 The bounded import accepts Kestrel, the ordinary supported modules within its rack capacities, and their known charges as cargo. It also accepts a complete EVE fitting link and preserves its title. Duplicate non-launcher modules and unsupported items are rejected. Cargo appears in the revision when present; evaluation remains subject to each tool's equipment scope.
 
+To import a single-fitting EVE XML document, set `format` to `xml` for the whole batch.
+
+```json
+{"operation":"import","format":"xml","inputs":["<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<fittings><fitting name=\"Example\"><description value=\"\"/><shipType value=\"Kestrel\"/><hardware slot=\"hi slot 0\" type=\"Light Missile Launcher I\"/></fitting></fittings>"]}
+```
+
+Each document contains one fitting in the standard EVE XML shape without namespaces. Use an XML 1.0 declaration with a double-quoted version and optional double-quoted UTF-8 encoding. Insignificant spaces are accepted. Supported modules are placed in compact rack order, use Pyfa's default online or active state and have no loaded charges. Supported ammunition in cargo remains in separate ordered stacks. Cargo flags are case-insensitive and quantities are ASCII decimal integers from 0 to 4294967295. Review warnings for ammunition outside cargo, overfull racks and duplicate Damage Control I dropped by Pyfa. Repeated other supported non-launchers are allowed within rack capacity. Unfamiliar names and historical aliases, other hulls, known out-of-scope equipment, notes, mutations, DTDs and noncanonical or multi-fit documents are rejected. Empty descriptions, including `<description/>`, are required. Absent or empty titles become empty, and Pyfa applies an additional literal `&lt;` and `&gt;` decode after XML decoding. XML source and provenance are retained. XML-origin revisions are outside export scope.
+
 ```json
 {"operation":"import","inputs":["[Kestrel, Example]\nLight Missile Launcher I, Scourge Light Missile\n"]}
 ```
@@ -40,7 +48,7 @@ Use the returned workspace and revision IDs to make an edit. The following chang
 
 Use `export_fit` to return text for an effective Kestrel EFT revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA, `chat_link` for an EVE fitting link with the effective title, `eft` for EFT text, or `xml` for a single-fit XML export. EFT includes offline markers and all materialized empty low, medium, high and rig slots. Loaded charges are included by default; set `loaded_charges` to `false` to omit them.
 
-EFT and XML export reject duplicate non-launcher modules. The `loaded_charges` option applies only to EFT and is rejected for the other formats. XML writes occupied low, medium and high slots in compact rack order and aggregates fitted charge capacities as cargo in first-encounter order, including charges on offline modules. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. XML import, actual cargo, batch export and XML backup are outside scope.
+EFT and XML export reject duplicate non-launcher modules. The `loaded_charges` option applies only to EFT and is rejected for the other formats. XML writes occupied low, medium and high slots in compact rack order and aggregates fitted charge capacities as cargo in first-encounter order, including charges on offline modules. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. XML-origin revisions, actual cargo, batch export and XML backup are outside export scope.
 EFT import rejects known items with numeric quantity lines and bracketed numeric mutation references, including non-ASCII numeric characters.
 
 ```json
@@ -69,7 +77,7 @@ Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot pr
 {"workspace":1,"revisions":[1,2],"pilots":["all_0","all_5"]}
 ```
 
-Call `release_workspace` with the workspace ID when you finish. Workspaces and revisions exist in memory for the server process. The preview supports eight workspaces and 32 revisions per workspace. Each import accepts up to eight EFT inputs of 4,096 bytes and 32 lines each. Each edit accepts up to eight edits, and each comparison accepts up to eight revisions. The server allows 16 comparisons, 32 pending evaluations, two evaluation workers and 64 cached results.
+Call `release_workspace` with the workspace ID when you finish. Workspaces and revisions exist in memory for the server process. The preview supports eight workspaces and 32 revisions per workspace. Each import accepts up to eight inputs. EFT inputs allow 4,096 bytes and 32 lines each; XML inputs allow 4,096 UTF-8 bytes each. Each edit accepts up to eight edits, and each comparison accepts up to eight revisions. The server allows 16 comparisons, 32 pending evaluations, two evaluation workers and 64 cached results.
 
 The workspace scope is the Kestrel equipment and unheated states reported by `describe_environment`, with All 0 or All 5 skills and the fixed settings it reports. It covers fitting resources and issues, missing skills, paper DPS and volley.
 

@@ -219,6 +219,8 @@ impl Preview {
                 eft_inputs_per_call: MAX_IMPORTS,
                 eft_bytes: MAX_EFT_BYTES,
                 eft_lines: MAX_EFT_LINES,
+                xml_inputs_per_call: MAX_IMPORTS,
+                xml_bytes: xml::MAX_BYTES,
                 edits_per_call: MAX_EDITS,
                 revisions_per_comparison: MAX_VARIANTS,
                 comparisons_in_progress: MAX_COMPARISONS,
@@ -428,6 +430,10 @@ impl Preview {
             .into_iter()
             .enumerate()
             .map(|(index, raw)| {
+                if matches!(format, ImportFormat::Xml) {
+                    let (title, fit, issues) = xml::import(&self.catalog, &raw, index)?;
+                    return Ok((Revision::new(None, title.into(), RevisionSource::Xml(raw.into()), Arc::new(fit))?, issues));
+                }
                 if raw.len() > MAX_EFT_BYTES || eft::lines(&raw).take(MAX_EFT_LINES + 1).count() > MAX_EFT_LINES {
                     return Err(Issue::new(
                         "resource_limit",
@@ -953,6 +959,7 @@ struct Revision {
 enum RevisionSource {
     Eft(Arc<str>),
     Dna(Arc<str>),
+    Xml(Arc<str>),
     Typed,
     Saved(Arc<SavedSource>),
     #[cfg(windows)]
@@ -1134,6 +1141,7 @@ impl Revision {
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
                 RevisionSource::Dna(text) => RevisionOrigin::Dna { bytes: text.len() },
+                RevisionSource::Xml(text) => RevisionOrigin::Xml { bytes: text.len() },
                 RevisionSource::Typed => RevisionOrigin::Typed,
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),

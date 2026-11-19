@@ -130,6 +130,7 @@ pub enum ImportFormat {
     #[default]
     Eft,
     Dna,
+    Xml,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
@@ -498,6 +499,8 @@ pub struct Limits {
     pub eft_inputs_per_call: usize,
     pub eft_bytes: usize,
     pub eft_lines: usize,
+    pub xml_inputs_per_call: usize,
+    pub xml_bytes: usize,
     pub edits_per_call: usize,
     pub revisions_per_comparison: usize,
     pub comparisons_in_progress: usize,
@@ -578,6 +581,9 @@ pub enum RevisionOrigin {
         bytes: usize,
     },
     Dna {
+        bytes: usize,
+    },
+    Xml {
         bytes: usize,
     },
     Typed,

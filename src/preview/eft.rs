@@ -101,6 +101,10 @@ impl EftCatalog {
         &self.export_names[&id]
     }
 
+    pub(super) fn type_id(&self, name: &str) -> Option<TypeId> {
+        self.names.get(name).copied()
+    }
+
     pub(super) fn export(
         &self,
         admitted: &[(crate::Slot, &Module)],
