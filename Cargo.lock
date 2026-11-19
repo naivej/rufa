@@ -776,6 +776,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "tokio-util",
+ "uuid",
  "windows-sys",
 ]
 

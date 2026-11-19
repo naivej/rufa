@@ -15,6 +15,7 @@ mod profile_settings;
 mod profile_storage;
 mod profiles;
 mod scheduler;
+mod search;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -42,7 +43,7 @@ pub use model::CaptureLiveFit;
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult, Issue,
-    LocalEvaluationResult, ReleaseResult, ReleaseWorkspace,
+    LocalEvaluationResult, ReleaseResult, ReleaseWorkspace, RetainFit, RetentionResult,
 };
 use model::{
     CapacitorEnvironment, Change, FitEdit, FittedModule, GraphEnvironment, Implementation,
@@ -60,6 +61,7 @@ pub use profile_storage::managed_save::{
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
+pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
 
 const MAX_WORKSPACES: usize = 8;
 const MAX_REVISIONS: usize = 32;
@@ -92,6 +94,7 @@ pub struct Preview {
     engine: Arc<RefineEvaluator>,
     scheduler: Scheduler,
     comparisons: Semaphore,
+    searches: search::Searches,
     #[cfg(windows)]
     offline_registration: Option<offline_mcp::OfflineRegistration>,
 }
@@ -107,6 +110,7 @@ impl Preview {
             scheduler: Scheduler::new(engine.clone(), eve_db.to_path_buf()),
             engine,
             comparisons: Semaphore::new(MAX_COMPARISONS),
+            searches: search::Searches::new(),
             #[cfg(windows)]
             offline_registration: None,
         })
@@ -322,6 +326,13 @@ impl Preview {
                 base,
                 edits,
             } => self.edit(workspace, base, edits),
+            DeriveFit::Fork { workspace, base } => {
+                let (workspace, revision) = self.lock()?.fork(workspace, base)?;
+                Ok(DeriveResult::Fork {
+                    workspace,
+                    revision,
+                })
+            }
         }
     }
 
@@ -713,6 +724,20 @@ impl Preview {
         })
     }
 
+    pub fn retain_in_memory(
+        &self,
+        workspace: u64,
+        revision: u64,
+    ) -> Result<RetentionResult, Issue> {
+        self.lock()?.revision(workspace, revision, "revision")?;
+        Ok(RetentionResult::Memory {
+            workspace,
+            revision,
+            pinned: true,
+            expiry: "workspace_release_or_process_exit",
+        })
+    }
+
     pub fn release(&self, request: ReleaseWorkspace) -> Result<ReleaseResult, Issue> {
         let revisions = self
             .lock()?
@@ -757,6 +782,21 @@ struct Workspaces {
 }
 
 impl Workspaces {
+    fn fork(&mut self, workspace: u64, base: u64) -> Result<(u64, RevisionView), Issue> {
+        let original = self.revision(workspace, base, "base")?;
+        let revision = Revision {
+            parent: Some(base),
+            title: original.title.clone(),
+            source: original.source.clone(),
+            fit: original.fit.clone(),
+            content_hash: original.content_hash,
+        };
+        let destination = self.select(None)?;
+        // A newly allocated workspace has room for its first revision.
+        let view = self.insert(destination, revision)?;
+        Ok((destination, view))
+    }
+
     fn select(&mut self, workspace: Option<u64>) -> Result<u64, Issue> {
         if let Some(workspace) = workspace {
             self.get(workspace)?;
@@ -1184,6 +1224,90 @@ fn check_length(field: &str, count: usize, limit: usize) -> Result<(), Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fork_retains_source_after_release_and_isolates_new_revisions() {
+        let mut workspaces = Workspaces::default();
+        let source = workspaces.select(None).unwrap();
+        let original = Revision::new(
+            None,
+            "captured".into(),
+            RevisionSource::Eft("source text".into()),
+            Arc::new(Fit::from_modules(refine_data::KESTREL, vec![])),
+        )
+        .unwrap();
+        let base = workspaces.insert(source, original).unwrap().id;
+        let (branch, fork) = workspaces.fork(source, base).unwrap();
+        assert_ne!(source, branch);
+        assert_ne!(base, fork.id);
+        assert_eq!(fork.parent, Some(base));
+        assert!(matches!(fork.source, RevisionOrigin::Eft { bytes: 11 }));
+        let original = workspaces.revision(source, base, "base").unwrap();
+        let copied = workspaces.revision(branch, fork.id, "base").unwrap();
+        assert!(Arc::ptr_eq(&original.fit, &copied.fit));
+        assert_eq!(original.content_hash, copied.content_hash);
+        assert_eq!(
+            workspaces
+                .revision(source, fork.id, "base")
+                .err()
+                .unwrap()
+                .code,
+            "unknown_revision"
+        );
+        assert_eq!(
+            workspaces
+                .revision(branch, base, "base")
+                .err()
+                .unwrap()
+                .code,
+            "unknown_revision"
+        );
+        workspaces.entries.remove(&source);
+        assert_eq!(
+            workspaces
+                .revision(branch, fork.id, "base")
+                .unwrap()
+                .title
+                .as_ref(),
+            "captured"
+        );
+    }
+
+    #[test]
+    fn failed_fork_does_not_allocate_workspace_and_respects_capacity() {
+        let mut workspaces = Workspaces::default();
+        let source = workspaces.select(None).unwrap();
+        assert_eq!(
+            workspaces.fork(source, 99).unwrap_err().code,
+            "unknown_revision"
+        );
+        assert_eq!(
+            workspaces.fork(99, 99).unwrap_err().code,
+            "unknown_workspace"
+        );
+        assert_eq!(workspaces.entries.len(), 1);
+        let base = workspaces
+            .insert(
+                source,
+                Revision::new(
+                    None,
+                    "source".into(),
+                    RevisionSource::Typed,
+                    Arc::new(Fit::from_modules(refine_data::KESTREL, vec![])),
+                )
+                .unwrap(),
+            )
+            .unwrap()
+            .id;
+        for _ in 1..MAX_WORKSPACES {
+            workspaces.fork(source, base).unwrap();
+        }
+        assert_eq!(
+            workspaces.fork(source, base).unwrap_err().code,
+            "resource_limit"
+        );
+        assert_eq!(workspaces.entries.len(), MAX_WORKSPACES);
+    }
 
     #[test]
     fn reported_refine_revision_matches_the_cargo_pin() {

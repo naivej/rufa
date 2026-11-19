@@ -13,7 +13,8 @@ use rufa::preview::{
     EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, FleetEvaluation, Issue, LocalEvaluationResult,
     Preview, ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation,
-    RemoteRepairTimeEvaluation,
+    RemoteRepairTimeEvaluation, RetainFit, RetentionResult, SearchHandle, SearchRequest,
+    SearchStatus,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -85,6 +86,37 @@ enum EvaluateResponse {
 
 #[tool_router]
 impl Server {
+    #[tool(
+        description = "Choose where to keep a fit revision. Use destination memory with workspace and revision to confirm it stays pinned until the workspace is released or this server exits. On a managed Windows profile use destination pyfa with save containing the save_fit request to create the named fit. Check persistence and desktop visibility in the receipt. Retry the same save and operation_id for the same result.",
+        input_schema = object_schema::<RetainFit>()
+    )]
+    async fn retain_fit(
+        &self,
+        Parameters(request): Parameters<RetainFit>,
+        _context: RequestContext<RoleServer>,
+    ) -> Result<Json<RetentionResult>, Json<Issue>> {
+        match request {
+            RetainFit::Memory {
+                workspace,
+                revision,
+            } => self
+                .preview
+                .retain_in_memory(workspace, revision)
+                .map(Json)
+                .map_err(Json),
+            #[cfg(windows)]
+            RetainFit::Pyfa { save } => {
+                self.save_fit(Parameters(*save), _context)
+                    .await
+                    .map(|Json(result)| {
+                        Json(RetentionResult::Pyfa {
+                            save: Box::new(result),
+                        })
+                    })
+            }
+        }
+    }
+
     #[tool(
         description = "Show the engine, supported inputs, metrics, resource_fields, and validation status. Call this tool before you evaluate fits. Use resource_fields to identify the fitting resource values in each result."
     )]
@@ -214,13 +246,53 @@ impl Server {
 
     #[tool(
         input_schema = object_schema::<DeriveFit>(),
-        description = "Import EFT text, register a typed fleet fit, or edit a fit revision. For EFT use {\"operation\":\"import\",\"inputs\":[\"[Kestrel, Test]\\n\"]}. For a fleet fit use operation register with title and fit from describe_environment fleet.example_fits. Omit workspace to create one. Supply the same workspace for later revisions in a fleet. For an edit, supply workspace, base revision, and edits. For example, set a Basilisk repair module online with {\"operation\":\"edit\",\"workspace\":1,\"base\":2,\"edits\":[{\"edit\":\"set_state\",\"slot\":\"high\",\"slot_index\":0,\"state\":\"online\"}]}. Slot positions start at zero. Keep the returned revision IDs for evaluation."
+        description = "Import EFT text, register a typed fleet fit, edit a revision, or fork a revision into a fresh workspace. For a fork use {\"operation\":\"fork\",\"workspace\":1,\"base\":2}. The returned revision shares the original immutable inputs and can be edited independently. For EFT use {\"operation\":\"import\",\"inputs\":[\"[Kestrel, Test]\\n\"]}. For a fleet fit use operation register with title and fit from describe_environment fleet.example_fits. Omit workspace to create one. Supply the same workspace for later revisions in a fleet. For an edit, supply workspace, base revision, and edits. For example, set a Basilisk repair module online with {\"operation\":\"edit\",\"workspace\":1,\"base\":2,\"edits\":[{\"edit\":\"set_state\",\"slot\":\"high\",\"slot_index\":0,\"state\":\"online\"}]}. Slot positions start at zero. Keep the returned revision IDs for evaluation."
     )]
     fn derive_fit(
         &self,
         Parameters(request): Parameters<DeriveFit>,
     ) -> Result<Json<DeriveResult>, Json<Issue>> {
         self.preview.derive(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Start a memory-only search over first-launcher charges 210 and 211 on a qualified Kestrel. Supply workspace, base, pilot, objective (thermal_dps, kinetic_dps, total_dps), and budget 1 or 2. Candidates run in that order and ties favor 210. One search runs at a time, with up to three queued and eight retained. The source and pilot are snapshotted before acceptance. Poll get_job, cancel with cancel_job, and release finished results with release_job. Job handles expire when the server process exits."
+    )]
+    fn start_search(
+        &self,
+        Parameters(request): Parameters<SearchRequest>,
+    ) -> Result<Json<SearchStatus>, Json<Issue>> {
+        self.preview.start_search(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Get progress and completed candidate scores for a search job in this server process. Coverage is partial unless both candidates succeeded."
+    )]
+    fn get_job(
+        &self,
+        Parameters(handle): Parameters<SearchHandle>,
+    ) -> Result<Json<SearchStatus>, Json<Issue>> {
+        self.preview.get_search(handle).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Request cancellation of a search. The current candidate completes before the search stops. Poll get_job for its terminal state and retained partial results."
+    )]
+    fn cancel_job(
+        &self,
+        Parameters(handle): Parameters<SearchHandle>,
+    ) -> Result<Json<SearchStatus>, Json<Issue>> {
+        self.preview.cancel_search(handle).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Release a completed or cancelled memory-only search and its results. Active jobs must be cancelled and allowed to stop first."
+    )]
+    fn release_job(
+        &self,
+        Parameters(handle): Parameters<SearchHandle>,
+    ) -> Result<Json<SearchStatus>, Json<Issue>> {
+        self.preview.release_search(handle).map(Json).map_err(Json)
     }
 
     #[tool(

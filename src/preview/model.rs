@@ -91,6 +91,13 @@ pub enum DeriveFit {
         /// Apply these edits in order to one new revision.
         edits: Vec<FitEdit>,
     },
+    /// Copy an immutable revision into a new, independent workspace.
+    Fork {
+        /// Workspace containing the source revision.
+        workspace: u64,
+        /// Source revision; the new revision records this ID as its parent.
+        base: u64,
+    },
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -225,6 +232,32 @@ pub struct ReleaseWorkspace {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+#[serde(tag = "destination", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RetainFit {
+    Memory {
+        workspace: u64,
+        revision: u64,
+    },
+    #[cfg(windows)]
+    Pyfa {
+        save: Box<super::SaveFit>,
+    },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "destination", rename_all = "snake_case")]
+pub enum RetentionResult {
+    Memory {
+        workspace: u64,
+        revision: u64,
+        pinned: bool,
+        expiry: &'static str,
+    },
+    #[cfg(windows)]
+    Pyfa { save: Box<super::SaveResult> },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttachProfile {
     pub save_directory: String,
@@ -324,7 +357,7 @@ pub struct LocalFittingEnvironment {
     pub modules_per_fit: usize,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Implementation {
     pub schema_version: u32,
     pub rufa_version: &'static str,
@@ -432,6 +465,10 @@ pub enum DeriveResult {
         revision: RevisionView,
         changes: Vec<Change>,
     },
+    Fork {
+        workspace: u64,
+        revision: RevisionView,
+    },
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -452,7 +489,7 @@ pub enum Imported {
     },
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RevisionView {
     pub id: u64,
     pub parent: Option<u64>,
@@ -465,7 +502,7 @@ pub struct RevisionView {
     pub source: RevisionOrigin,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RevisionOrigin {
     Eft {

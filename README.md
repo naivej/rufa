@@ -255,13 +255,33 @@ Live capture supports the bounded scope below. On Windows, start a registered ma
 
 The workflow captures the active stored Kestrel in the fixture shape, with the Ammo, Base Name and State columns shown. Its first launcher supports Scourge Light Missile type `210` and Inferno Light Missile type `211`. The supported settings are nullsec, character implants with no implants, local pilot and damage profile, uniform incoming damage, fitting restrictions, strict skills, default spool and reload off. The custom pilot has default skill level 3 and Missile Launcher Operation type `3319` at level 4 or 5. The supported temporary edit raises that skill from saved level 4 to active level 5. Other temporary skill edits and unsupported or unfinished state are rejected with a cause.
 
-The response identifies the open fit and reports `effective_revision`, `settings_revision`, and whether the pilot has temporary skill edits. When present, `pilot_skill_edits` gives the active and saved levels. Settings include per-field origins; an older adapter that does not report settings identifies the guarded values as `qualified_defaults`. Use the returned workspace and revision IDs to evaluate fitting, reload-off DPS and volley with the captured pilot and omitted metrics.
+The response identifies the open fit and reports `effective_revision`, `settings_revision`, and whether the pilot has temporary skill edits. When present, `pilot_skill_edits` gives the active and saved levels. Settings include per-field origins. An older adapter that does not report settings identifies the guarded values as `qualified_defaults`. Use the returned workspace and revision IDs to evaluate fitting, reload-off DPS and volley with the captured pilot and omitted metrics.
 
 ```json
 {"workspace":1,"revisions":[1],"pilots":["captured"]}
 ```
 
 The captured revision remains in memory in its workspace. `save_fit` currently requires persisted provenance. Pyfa commits the charge edit and undo as desktop commands before posting `FitChanged`. Capture itself adds no writes.
+
+## Forking, searching and retaining fits
+
+Fork a supported revision into an independent workspace with `derive_fit`:
+
+```json
+{"operation":"fork","workspace":1,"base":1}
+```
+
+Use the returned workspace and revision to edit or compare the fork. Releasing the source workspace does not release the fork.
+
+For a supported Kestrel with a Light Missile Launcher I in high slot 0, `start_search` compares charges 210 and 211 in that order. Choose `thermal_dps`, `kinetic_dps` or `total_dps` and a budget of 1 or 2:
+
+```json
+{"workspace":1,"base":1,"pilot":"all_5","objective":"thermal_dps","budget":2}
+```
+
+Poll `get_job` with the returned `job`, request cancellation with `cancel_job`, and release a finished job with `release_job`. Jobs and their results are memory-only and expire when the server exits. Check coverage and candidate issues before using the winner.
+
+Call `retain_fit` with `{"destination":"memory","workspace":1,"revision":1}` to confirm retention until workspace release or process exit. On a managed Windows profile, use `destination: pyfa` and place the save request described below in `save`. Read the save receipt and presentation status in the response.
 
 ## Saving a fit
 

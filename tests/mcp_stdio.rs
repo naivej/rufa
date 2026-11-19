@@ -308,12 +308,17 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             tools.sort_unstable();
             let mut expected = vec![
                 "attach_profile",
+                "cancel_job",
                 "capture_fit",
                 "derive_fit",
                 "describe_environment",
                 "evaluate_fits",
                 "evaluate_local_fits",
+                "get_job",
+                "release_job",
                 "release_workspace",
+                "retain_fit",
+                "start_search",
             ];
             if cfg!(windows) {
                 expected.extend([

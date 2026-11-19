@@ -6,7 +6,7 @@ description = "Agent native fitting tools for EVE Online"
 
 [features]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "dep:rmcp", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:windows-sys", "rusqlite/backup"]
+mcp-preview = ["refine-engine", "dep:rmcp", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "rusqlite/backup"]
 
 [dependencies]
 refine-core = { git = "https://github.com/naivej/refine", rev = "6c4b7617b52dd6ea6172d6723b45ffcd8e3a416e", optional = true }
@@ -20,6 +20,7 @@ sha2 = "0.10"
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 tokio-util = { version = "0.7", optional = true }
+uuid = { version = "1", features = ["v4"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Threading"] }

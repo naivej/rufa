@@ -211,6 +211,7 @@ impl<T> RetryInit<T> {
 struct Entry {
     cancel: CancellationToken,
     result: watch::Sender<Option<Result<Product, EvaluationError>>>,
+    started: Mutex<bool>,
 }
 
 struct State {
@@ -692,7 +693,7 @@ impl Scheduler {
     }
 
     #[cfg(test)]
-    fn with_work(
+    pub(super) fn with_work(
         work: impl Fn(&Fit, ScheduledPilot, ComparisonRequest, &CancellationToken) -> Outcome
         + Send
         + Sync
@@ -869,10 +870,40 @@ impl Scheduler {
         }
     }
 
+    pub(super) async fn evaluate_search_candidate(
+        &self,
+        fit: Arc<Fit>,
+        content_key: [u8; 32],
+        pilot: ScheduledPilot,
+        request: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        let key = Key::Fit(content_key, pilot.key(), MetricKey::Fitting);
+        let work = self.shared.work.clone();
+        match self
+            .schedule_with_policy(key, request, true, move |cancellation| {
+                work(&fit, pilot, ComparisonRequest::Fitting, cancellation).map(Product::Fit)
+            })
+            .await?
+        {
+            Product::Fit(result) => Ok(result),
+            _ => unreachable!("fit cache key returns fit metrics"),
+        }
+    }
+
     async fn schedule(
         &self,
         key: Key,
         request: &CancellationToken,
+        work: impl FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send + 'static,
+    ) -> Result<Product, Issue> {
+        self.schedule_with_policy(key, request, false, work).await
+    }
+
+    async fn schedule_with_policy(
+        &self,
+        key: Key,
+        request: &CancellationToken,
+        finish_running: bool,
         work: impl FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send + 'static,
     ) -> Result<Product, Issue> {
         if request.is_cancelled() {
@@ -902,13 +933,14 @@ impl Scheduler {
                 let entry = Arc::new(Entry {
                     cancel: CancellationToken::new(),
                     result: sender,
+                    started: Mutex::new(false),
                 });
                 state.entries.insert(key, (entry.clone(), 1));
                 state.outstanding += 1;
                 (entry, receiver, true)
             }
         };
-        let _waiter = Waiter {
+        let waiter = Waiter {
             shared: self.shared.clone(),
             key,
             entry: entry.clone(),
@@ -927,9 +959,16 @@ impl Scheduler {
                         None
                     } else {
                         let cancellation = job_entry.cancel.clone();
+                        let running = job_entry.clone();
                         let result = tokio::task::spawn_blocking(move || {
                             let _permit = permit;
-                            (!cancellation.is_cancelled()).then(|| work(&cancellation))
+                            let mut started = running.started.lock().unwrap();
+                            if cancellation.is_cancelled() {
+                                return None;
+                            }
+                            *started = true;
+                            drop(started);
+                            Some(work(&cancellation))
                         })
                         .await;
                         result.unwrap_or_else(|error| {
@@ -963,10 +1002,22 @@ impl Scheduler {
                 }
             });
         }
+        let mut wait_for_result = false;
         loop {
             tokio::select! {
                 biased;
-                _ = request.cancelled() => return Err(cancelled()),
+                _ = request.cancelled(), if !wait_for_result => {
+                    if !finish_running {
+                        return Err(cancelled());
+                    }
+                    let started = entry.started.lock().unwrap();
+                    if !*started {
+                        // Unsubscribe before a queued worker can announce its start.
+                        drop(waiter);
+                        return Err(cancelled());
+                    }
+                    wait_for_result = true;
+                }
                 changed = receiver.changed() => {
                     if changed.is_err() {
                         return Err(Issue::new("evaluation_failed", "evaluation", "The evaluation worker stopped.", true));
@@ -1079,6 +1130,57 @@ mod tests {
             Ok(result())
         });
         (Arc::new(scheduler), count, TestGate(gate))
+    }
+
+    #[test]
+    fn cancelling_search_waiting_for_a_worker_never_starts_its_candidate() {
+        runtime().block_on(async {
+            let (scheduler, calls, gate) = blocked_scheduler();
+            let workers = (0..MAX_WORKERS)
+                .map(|slot| {
+                    let scheduler = scheduler.clone();
+                    tokio::spawn(async move {
+                        scheduler
+                            .evaluate(
+                                fit(),
+                                [slot as u8; 32],
+                                ScheduledPilot::Preset(PilotPreset::All5),
+                                ComparisonRequest::Fitting,
+                                &CancellationToken::new(),
+                            )
+                            .await
+                            .unwrap();
+                    })
+                })
+                .collect::<Vec<_>>();
+            until(|| calls.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            let cancel = CancellationToken::new();
+            let candidate_scheduler = scheduler.clone();
+            let candidate_cancel = cancel.clone();
+            let candidate = tokio::spawn(async move {
+                candidate_scheduler
+                    .evaluate_search_candidate(
+                        fit(),
+                        [99; 32],
+                        ScheduledPilot::Preset(PilotPreset::All5),
+                        &candidate_cancel,
+                    )
+                    .await
+                    .err()
+                    .unwrap()
+                    .code
+            });
+            until(|| scheduler.shared.state.lock().unwrap().outstanding == MAX_WORKERS + 1).await;
+            cancel.cancel();
+            let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), candidate).await;
+            gate.open();
+            assert_eq!(outcome.unwrap().unwrap(), "cancelled");
+            for worker in workers {
+                worker.await.unwrap();
+            }
+            until(|| scheduler.shared.state.lock().unwrap().outstanding == 0).await;
+            assert_eq!(calls.load(Ordering::SeqCst), MAX_WORKERS);
+        });
     }
 
     #[test]
