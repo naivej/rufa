@@ -49,6 +49,14 @@ EFT import rejects known items with numeric quantity lines and bracketed numeric
 
 The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA omits module states and slot positions. Loaded offline modules still contribute charges. Plain DNA also omits the fit name. This scope supports ordinary Kestrel EFT equipment and rejects Light Missile Launcher II (type 2404), DNA, typed, saved and live origins, cargo, special equipment, mutations, range and spool.
 
+Use `estimate_fit_price` for a read-only estimate of an ordinary Kestrel EFT or DNA revision from fixed ISK quotes supplied in the request.
+
+```json
+{"workspace":1,"revision":1,"quotes":[{"type_id":602,"unit_isk":1000000},{"type_id":499,"unit_isk":null}]}
+```
+
+The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote. The scope covers caller-supplied prices and excludes market data, price freshness and optimization.
+
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 
 ```json

@@ -10,9 +10,9 @@ use rmcp::{
 };
 use rufa::preview::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, DeriveFit, DeriveResult, Environment,
-    EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
+    EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, FleetEvaluation,
-    Issue, LocalEvaluationResult, Preview, ReleaseResult, ReleaseWorkspace,
+    Issue, LocalEvaluationResult, Preview, PriceEstimate, ReleaseResult, ReleaseWorkspace,
     RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, RetainFit, RetentionResult,
     SearchHandle, SearchRequest, SearchStatus,
 };
@@ -289,6 +289,19 @@ impl Server {
         Parameters(request): Parameters<ExportFit>,
     ) -> Result<Json<ExportResult>, Json<Issue>> {
         self.preview.export_fit(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Estimate a Kestrel EFT or DNA revision from caller-supplied fixed ISK quotes; no market data is fetched. Use {\"workspace\":1,\"revision\":1,\"quotes\":[{\"type_id\":602,\"unit_isk\":1000000},{\"type_id\":499,\"unit_isk\":null}],\"include_cargo\":true}. Omitted quotes and null are unavailable; zero is a known quote. Cargo is included in total by default. Results provide known subtotals, completeness, missing IDs and per-component type lines. Offline modules count; loaded charges do not unless carried in cargo. Zero-quantity cargo needs no quote. Duplicate quotes, nonfinite or negative prices, arithmetic overflow and unsupported types, equipment or origins are rejected. Duplicate non-launcher modules are outside scope. No provider, freshness or optimization behavior is implied."
+    )]
+    fn estimate_fit_price(
+        &self,
+        Parameters(request): Parameters<EstimateFitPrice>,
+    ) -> Result<Json<PriceEstimate>, Json<Issue>> {
+        self.preview
+            .estimate_fit_price(request)
+            .map(Json)
+            .map_err(Json)
     }
 
     #[tool(

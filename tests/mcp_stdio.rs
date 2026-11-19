@@ -312,6 +312,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "capture_fit",
                 "derive_fit",
                 "describe_environment",
+                "estimate_fit_price",
                 "evaluate_fits",
                 "evaluate_local_fits",
                 "export_fit",

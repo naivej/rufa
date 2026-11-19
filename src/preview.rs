@@ -12,6 +12,7 @@ mod live_mcp;
 mod model;
 #[cfg(windows)]
 mod offline_mcp;
+mod price;
 mod profile_settings;
 mod profile_storage;
 mod profiles;
@@ -59,6 +60,7 @@ pub use offline_mcp::{
     PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit, RecoverSaveReceipt, SaveFit,
     SaveResult,
 };
+pub use price::{EstimateFitPrice, PriceEstimate};
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
     CoordinatedOfflineProfile, LiveReplacement, ManagedLiveProfile, ManagedWrite,
@@ -293,7 +295,7 @@ impl Preview {
                 false,
             ));
         }
-        let admitted = dna::validate(&revision.fit, self.engine.dna_charges())?;
+        let admitted = dna::validate(&revision.fit, self.engine.dna_charges(), false)?;
         if matches!(request.format, ExportFormat::Eft) {
             let mut seen = std::collections::HashSet::new();
             for (slot, module) in &admitted {

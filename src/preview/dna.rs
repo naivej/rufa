@@ -137,20 +137,23 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
 pub(super) fn validate<'a>(
     fit: &'a Fit,
     quantities: &HashMap<(TypeId, TypeId), u32>,
+    allow_cargo: bool,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
     if fit.ship_type_id != refine_data::KESTREL {
         return Err(unsupported(
             "fit.ship_type_id",
             format!(
-                "Ship type {} is outside the Kestrel export scope.",
+                "Ship type {} is outside the ordinary Kestrel scope.",
                 fit.ship_type_id
             ),
         ));
     }
-    if let Some(field) = fit.unsupported_equipment(false) {
+    if let Some(field) = fit.unsupported_equipment(false)
+        && !(allow_cargo && field == "cargo")
+    {
         return Err(unsupported(
             format!("fit.{field}"),
-            format!("{field} is outside the export scope."),
+            format!("{field} is outside the ordinary Kestrel scope."),
         ));
     }
     let max_modules: usize = super::KESTREL_RACKS[..3]
@@ -174,7 +177,7 @@ pub(super) fn validate<'a>(
             return Err(unsupported(
                 format!("{field}.type_id"),
                 format!(
-                    "Module type {} is outside the ordinary Kestrel export scope.",
+                    "Module type {} is outside the ordinary Kestrel scope.",
                     module.type_id
                 ),
             ));
@@ -192,7 +195,7 @@ pub(super) fn validate<'a>(
             _ => {
                 return Err(unsupported(
                     format!("{field}.type_id"),
-                    "The module rack is outside the export scope.",
+                    "The module rack is outside the ordinary Kestrel scope.",
                 ));
             }
         };
@@ -215,7 +218,7 @@ pub(super) fn validate<'a>(
             if present {
                 return Err(unsupported(
                     format!("{field}.{name}"),
-                    format!("Module {name} is outside the export scope."),
+                    format!("Module {name} is outside the ordinary Kestrel scope."),
                 ));
             }
         }
@@ -226,7 +229,7 @@ pub(super) fn validate<'a>(
             return Err(unsupported(
                 format!("{field}.charge_type_id"),
                 format!(
-                    "Charge type {charge} on module type {} is outside the export scope.",
+                    "Charge type {charge} on module type {} is outside the ordinary Kestrel scope.",
                     module.type_id
                 ),
             ));
