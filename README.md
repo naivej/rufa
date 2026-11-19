@@ -261,7 +261,7 @@ The response identifies the open fit and reports `effective_revision`, `settings
 {"workspace":1,"revisions":[1],"pilots":["captured"]}
 ```
 
-The captured revision remains in memory in its workspace. `save_fit` currently requires persisted provenance. Pyfa commits the charge edit and undo as desktop commands before posting `FitChanged`. Capture itself adds no writes.
+The captured revision remains in memory in its workspace. A replacement-capable adapter can also report a `save_base` for an eligible live capture. Pyfa commits the charge edit and undo as desktop commands before posting `FitChanged`. Capture itself adds no writes.
 
 ## Forking, searching and retaining fits
 
@@ -300,3 +300,21 @@ Call `save_fit` with these fields. Read `persistence`, `desktop_visibility` and 
 ```
 
 Call `recover_save_receipt` with these fields to verify the stored revision and reapply its durable open choice to the registered desktop. Recovery does not need a workspace or repeat the write. Omit `apply_to_desktop` for read-only recovery, including while the desktop is busy. If presentation is pending, the response retains the committed receipt and explains what remains.
+
+### Live replacement and deleted-fit recovery
+
+These workflows support the bounded Kestrel scope described here. For live replacement, check `describe_live_desktop.replace_active_fit`, capture the active fit and inspect its `save_base`. An eligible base supplies `saved_fit_revision` and `pilot_revision`. Derive a candidate that changes only the first launcher's charge between types 210 and 211. The supported pilot is clean, with default skill level 3 and Missile Launcher Operation at level 4. The fit must be independent of projected and command relationships.
+
+Call `save_fit` with `mode: replace`, the candidate workspace and revision, the captured fit ID, the two revisions from `save_base` and the original `effective_revision`. Supply the registered generation and a unique operation ID. The replacement keeps the fit ID and name and adds a Pyfa Undo entry. Check persistence and desktop visibility separately. A conflict leaves the candidate available. Retry identical inputs with the same operation ID or recover the receipt if the outcome is uncertain.
+
+```json
+{"mode":"replace","profile":1,"profile_generation":"<generation>","workspace":1,"revision":2,"source_fit_id":1,"expected_source_revision":"<save_base saved_fit_revision>","expected_pilot_revision":"<save_base pilot_revision>","expected_effective_revision":"<capture effective_revision>","operation_id":"replace-example-1","open_after_save":false}
+```
+
+For a deleted qualified fit, close the managed desktop and register the profile for offline access. `recover_deleted_fit` uses the original attested save receipt and its protected pre-write backup. The supported fit and pilot are local and have no account owner. The pilot has default skill level 3 and Missile Launcher Operation at level 4. Recovery requires free fit and module IDs and matching pilot, settings and dependencies. It preserves unrelated current fits and records a new receipt. Older receipts without backup attestation cannot authorize this recovery. The server registers one managed profile or desktop at a time.
+
+```json
+{"profile":1,"profile_generation":"<generation>","original_operation_id":"save-example-1","operation_id":"restore-example-1","open_after_save":true}
+```
+
+Retry the same recovery request with the same operation ID. If opening was requested, restart with the managed desktop and call `recover_save_receipt` with the recovery operation ID and `apply_to_desktop: true`. Check the returned persistence and presentation independently.

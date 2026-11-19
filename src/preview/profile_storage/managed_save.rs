@@ -1,4 +1,4 @@
-//! Schema-51 offline create under a cooperating profile lease.
+//! Schema-51 creation and live replacement under a cooperating profile lease.
 use std::{
     ffi::OsStr,
     fs::{File, OpenOptions, TryLockError},
@@ -22,7 +22,9 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 use super::{
     Connection, Fit, Issue, OpenFlags, OptionalExtension, Path, PathBuf, ProfileStorage,
-    check_schema, connect, managed_backup::ManagedBackup, params, problem, read_fit_with_revisions,
+    check_schema, connect,
+    managed_backup::{HeldBackup, ManagedBackup},
+    params, problem, read_fit_with_revisions,
 };
 use crate::{
     preview::{content_hash, profile_settings::ProfileSettings, profiles::saved_revisions},
@@ -73,6 +75,28 @@ pub fn inspect_profile_generation(profile: &Path) -> Result<String, Issue> {
 }
 
 impl ManagedLiveProfile {
+    pub(crate) fn current_replacement_revision(&self, fit_id: u64) -> Result<String, Issue> {
+        Ok(self
+            .capture_saved_source(fit_id, false)?
+            .origin
+            .provenance
+            .saved_fit_revision
+            .clone())
+    }
+    pub(in crate::preview) fn capture_saved_source(
+        &self,
+        fit_id: u64,
+        undo_history: bool,
+    ) -> Result<crate::preview::profiles::Captured, Issue> {
+        self.generation()?;
+        let source = crate::preview::profiles::Attachment::open(&self.directory)?.capture_scoped(
+            0,
+            fit_id,
+            super::SnapshotScope::Replacement { undo_history },
+        )?;
+        self.generation()?;
+        Ok(source)
+    }
     pub fn generation(&self) -> Result<String, Issue> {
         ensure_profile_generation(&self.directory, &self.expected_generation)?;
         Ok(self.expected_generation.clone())
@@ -120,6 +144,48 @@ impl ManagedLiveProfile {
         captured_pilot_revision: &str,
         cancellation: &CancellationToken,
     ) -> Result<OfflineSaveReceipt, Issue> {
+        self.write_captured(
+            command,
+            captured_source_revision,
+            captured_pilot_revision,
+            None,
+            cancellation,
+        )
+        .map(|write| write.receipt)
+    }
+
+    /// The caller holds Pyfa's saved-data lock on the UI thread. Resolve the
+    /// expected effective revision from the immutable workspace source, then
+    /// observe the current completed UI state on that same lane.
+    pub fn replace_captured(
+        &self,
+        request: &LiveReplacement,
+        captured: &ReplacementBase,
+        observed_effective_revision: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<ManagedWrite, Issue> {
+        let guard = ReplacementGuard {
+            expected: &request.expected_effective_revision,
+            captured: &captured.effective_revision,
+            observed: observed_effective_revision,
+        };
+        self.write_captured(
+            &request.command,
+            &captured.source_revision,
+            &captured.pilot_revision,
+            Some(guard),
+            cancellation,
+        )
+    }
+
+    fn write_captured(
+        &self,
+        command: &OfflineSaveCommand,
+        captured_source_revision: &str,
+        captured_pilot_revision: &str,
+        replacement: Option<ReplacementGuard<'_>>,
+        cancellation: &CancellationToken,
+    ) -> Result<ManagedWrite, Issue> {
         self.generation()?;
         if command.profile_generation != self.expected_generation {
             return Err(problem(
@@ -128,18 +194,33 @@ impl ManagedLiveProfile {
                 "The command does not match the registered profile generation.",
             ));
         }
-        CoordinatedOfflineProfile::open(&self.directory, &self.backup_directory)?
-            .create_under_lease(
-                command,
-                Some((captured_source_revision, captured_pilot_revision)),
-                cancellation,
-                &self.lease,
-            )
+        CoordinatedOfflineProfile::open(&self.directory, &self.backup_directory)?.write_under_lease(
+            command,
+            Some((captured_source_revision, captured_pilot_revision)),
+            replacement,
+            cancellation,
+            &self.lease,
+        )
     }
 
     pub fn resolve(
         &self,
         command: &OfflineSaveCommand,
+    ) -> Result<Option<OfflineSaveReceipt>, Issue> {
+        self.resolve_write(command, None)
+    }
+
+    pub fn resolve_replacement(
+        &self,
+        request: &LiveReplacement,
+    ) -> Result<Option<OfflineSaveReceipt>, Issue> {
+        self.resolve_write(&request.command, Some(&request.expected_effective_revision))
+    }
+
+    fn resolve_write(
+        &self,
+        command: &OfflineSaveCommand,
+        effective_revision: Option<&str>,
     ) -> Result<Option<OfflineSaveReceipt>, Issue> {
         self.generation()?;
         if command.profile_generation != self.expected_generation {
@@ -165,7 +246,7 @@ impl ManagedLiveProfile {
         let key = format!("rufa.operation.v1/{}", command.operation_id);
         let receipt = lookup_receipt(&snapshot, &key)?;
         if let Some(receipt) = &receipt {
-            let request_hash = format!("{:x}", content_hash(command, "save")?);
+            let request_hash = write_request_hash(command, effective_revision)?;
             if receipt.request_hash != request_hash
                 || receipt.profile_generation != profile.generation
                 || receipt.operation_id != command.operation_id
@@ -199,6 +280,77 @@ pub struct OfflineSaveCommand {
     pub open_after_save: bool,
 }
 
+/// Only the live coordinator can replace a fit. Bind the operation ID to both
+/// the immutable effective base and the saved source and dependency revisions.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveReplacement {
+    pub command: OfflineSaveCommand,
+    pub expected_effective_revision: String,
+}
+
+/// Immutable source provenance retained with the candidate's live capture.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplacementBase {
+    pub source_revision: String,
+    pub pilot_revision: String,
+    pub effective_revision: String,
+}
+
+#[derive(Clone, Copy)]
+struct ReplacementGuard<'a> {
+    expected: &'a str,
+    captured: &'a str,
+    observed: &'a str,
+}
+
+fn write_request_hash(
+    command: &OfflineSaveCommand,
+    effective_revision: Option<&str>,
+) -> Result<String, Issue> {
+    let hash = match effective_revision {
+        // Preserve the exact M6 request hash for every existing create receipt.
+        None => content_hash(command, "save")?,
+        Some(expected) => {
+            validate_effective_revision(expected)?;
+            content_hash(&("replace", command, expected), "save")?
+        }
+    };
+    Ok(format!("{hash:x}"))
+}
+
+pub(in crate::preview) fn validate_effective_revision(revision: &str) -> Result<(), Issue> {
+    if revision.len() != 64
+        || !revision
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    {
+        return Err(problem(
+            "invalid_effective_revision",
+            "expected_effective_revision",
+            "Use the captured effective revision.",
+        ));
+    }
+    Ok(())
+}
+
+/// The original commit's exact position and charge pair for UI undo/redo.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct ReplacedCharge {
+    pub position: u32,
+    pub before_type_id: u32,
+    pub after_type_id: u32,
+}
+
+/// Only a freshly committed replacement introduces a new desktop undo action.
+#[derive(Debug, Serialize)]
+pub struct ManagedWrite {
+    pub receipt: OfflineSaveReceipt,
+    pub newly_committed: bool,
+}
+
 /// Durable result from the same transaction as the saved fit.
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
@@ -209,12 +361,311 @@ pub struct OfflineSaveReceipt {
     pub saved_fit_id: u64,
     pub saved_revision: String,
     pub backup_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_attestation: Option<BackupAttestation>,
     /// Preserve the requested presentation intent across recovery.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub open_after_save: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replacement: Option<ReplacedCharge>,
+    /// Original before and after graph fingerprints for the live wx command.
+    /// Kept with the receipt so a lost native reply can finish its enrollment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_revisions: Option<[String; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovered_from: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct BackupAttestation {
+    pub sha256: String,
+    pub source_fit_id: u64,
+    pub source_revision: String,
+    pub pilot_revision: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct SelectiveRestoreCommand {
+    pub operation_id: String,
+    pub profile_generation: String,
+    pub original_operation_id: String,
     pub open_after_save: bool,
 }
 
 impl CoordinatedOfflineProfile {
+    /// Restore the exact qualified preimage named by a durable attested save receipt.
+    pub fn selective_restore(
+        &self,
+        command: &SelectiveRestoreCommand,
+        cancellation: &CancellationToken,
+    ) -> Result<OfflineSaveReceipt, Issue> {
+        validate_operation_id(&command.operation_id)?;
+        validate_operation_id(&command.original_operation_id)?;
+        check_cancel(cancellation)?;
+        let _lease = acquire_lease(self.storage.directory())?;
+        self.check_identity()?;
+        if command.profile_generation != self.generation {
+            return Err(problem(
+                "profile_changed",
+                "profile_generation",
+                "The profile generation changed.",
+            ));
+        }
+        let request_hash = format!("{:x}", content_hash(command, "selective_restore")?);
+        let key = format!("rufa.operation.v1/{}", command.operation_id);
+        let mut db = Connection::open_with_flags(
+            self.storage.directory().join("saveddata.db"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(storage_error)?;
+        db.busy_timeout(Duration::from_millis(100))
+            .map_err(storage_error)?;
+        db.pragma_update(None, "foreign_keys", true)
+            .map_err(storage_error)?;
+        db.pragma_update(None, "synchronous", "FULL")
+            .map_err(storage_error)?;
+        let tx = db
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(begin_error)?;
+        check_schema(&tx)?;
+        let previous: Option<String> = tx.query_row("SELECT fieldValue FROM miscdata WHERE fieldName=?1 AND length(CAST(fieldValue AS BLOB)) <= 4096", [&key], |r| r.get(0)).optional().map_err(storage_error)?;
+        if let Some(previous) = previous {
+            let prior: OfflineSaveReceipt = serde_json::from_str(&previous).map_err(|_| {
+                problem(
+                    "operation_id_conflict",
+                    "operation_id",
+                    "This operation ID belongs to another request.",
+                )
+            })?;
+            if prior.request_hash != request_hash
+                || prior.profile_generation != self.generation
+                || prior.operation_id != command.operation_id
+            {
+                return Err(problem(
+                    "operation_id_conflict",
+                    "operation_id",
+                    "Use a new operation ID for changed recovery inputs.",
+                ));
+            }
+            return Ok(prior);
+        }
+        let original = lookup_receipt(
+            &tx,
+            &format!("rufa.operation.v1/{}", command.original_operation_id),
+        )?
+        .ok_or_else(|| {
+            problem(
+                "receipt_not_found",
+                "original_operation_id",
+                "The original save receipt is unavailable.",
+            )
+        })?;
+        if original.operation_id != command.original_operation_id
+            || original.profile_generation != self.generation
+        {
+            return Err(problem(
+                "profile_changed",
+                "original_operation_id",
+                "The original receipt belongs to another generation.",
+            ));
+        }
+        let attestation = original.backup_attestation.as_ref().ok_or_else(|| {
+            problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                "This older receipt has no backup attestation.",
+            )
+        })?;
+        let fit_id = i64::try_from(attestation.source_fit_id).map_err(storage_error)?;
+        let exists: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM fits WHERE ID=?1)",
+                [fit_id],
+                |r| r.get(0),
+            )
+            .map_err(storage_error)?;
+        if exists {
+            return Err(problem(
+                "target_exists",
+                "original_operation_id",
+                "The original fit ID already exists.",
+            ));
+        }
+        reject_replacement_links(&tx, fit_id)?;
+        let mut held =
+            HeldBackup::open(&self.backup_directory, &original.backup_id).map_err(backup_error)?;
+        if held
+            .sha256(BACKUP_LIMIT_BYTES as u64)
+            .map_err(backup_error)?
+            != attestation.sha256
+        {
+            return Err(problem(
+                "backup_unavailable",
+                "backup",
+                "The backup digest differs from its receipt.",
+            ));
+        }
+        let source = open_immutable_backup(held.path())?;
+        check_schema(&source)?;
+        reject_replacement_links(&source, fit_id)?;
+        let owned: bool = source
+            .query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM fits f LEFT JOIN characters c ON c.ID=f.characterID
+                    WHERE f.ID=?1 AND (f.ownerID IS NOT NULL OR c.ownerID IS NOT NULL)
+                 )",
+                [fit_id],
+                |row| row.get(0),
+            )
+            .map_err(backup_error)?;
+        if owned {
+            return Err(problem(
+                "dependency_conflict",
+                "fit.dependencies",
+                "Recovery requires a local fit and pilot without an account owner.",
+            ));
+        }
+        let check: String = source
+            .query_row("PRAGMA quick_check", [], |r| r.get(0))
+            .map_err(backup_error)?;
+        if check != "ok" {
+            return Err(problem(
+                "backup_unavailable",
+                "backup",
+                "The backup failed quick_check.",
+            ));
+        }
+        let settings = ProfileSettings::read(self.storage.directory())?;
+        let loaded = read_fit_with_revisions(&source, fit_id)?;
+        let (revision, pilot_revision) =
+            saved_revisions(attestation.source_fit_id, &loaded, &settings)?;
+        if revision != attestation.source_revision || pilot_revision != attestation.pilot_revision {
+            return Err(problem(
+                "source_conflict",
+                "profile.settings",
+                "The backed-up fit or current settings differ from the original preimage.",
+            ));
+        }
+        if !supported_captured_pilot(
+            &loaded.pilot,
+            loaded.pilot.skill_levels.keys().copied(),
+            &[4],
+        ) {
+            return Err(problem(
+                "unsupported_pilot",
+                "backup",
+                "The backed-up pilot is outside the qualified scope.",
+            ));
+        }
+        check_captured_fit(&loaded.fit).map_err(Issue::from)?;
+        let pilot_id = i64::try_from(loaded.pilot_id).map_err(storage_error)?;
+        if pilot_raw_revision(&tx, pilot_id)? != loaded.raw_pilot_revision {
+            return Err(problem(
+                "pilot_conflict",
+                "pilot",
+                "The current pilot differs from the backed-up pilot.",
+            ));
+        }
+        let fit_rows = bounded_rows(&source, &tx, "fits", fit_id, 1)?;
+        let module_rows = bounded_rows(&source, &tx, "modules", fit_id, 13)?;
+        // Preserve primary keys and reject conflicting reuse rather than overwrite a human row.
+        for row in &module_rows {
+            let id = match row.first() {
+                Some(rusqlite::types::Value::Integer(id)) => *id,
+                _ => {
+                    return Err(problem(
+                        "unsupported_recovery",
+                        "backup",
+                        "Unexpected module identity.",
+                    ));
+                }
+            };
+            let collision: bool = tx
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM modules WHERE ID=?1)",
+                    [id],
+                    |r| r.get(0),
+                )
+                .map_err(storage_error)?;
+            if collision {
+                return Err(problem(
+                    "target_exists",
+                    "backup",
+                    "A module ID in the backup is already in use.",
+                ));
+            }
+        }
+        let (backup_id, _) = self.backup(
+            &tx,
+            BackupGuard::Absent(fit_id, pilot_id, &loaded.raw_pilot_revision),
+            &settings,
+            cancellation,
+        )?;
+        check_cancel(cancellation)?;
+        insert_rows(&tx, "fits", &fit_rows)?;
+        insert_rows(&tx, "modules", &module_rows)?;
+        let written = read_fit_with_revisions(&tx, fit_id)?;
+        let (observed, observed_pilot) =
+            saved_revisions(attestation.source_fit_id, &written, &settings)?;
+        if observed != revision || observed_pilot != pilot_revision {
+            return Err(problem(
+                "save_failed",
+                "backup",
+                "The restored graph differs from its attested preimage.",
+            ));
+        }
+        let receipt = OfflineSaveReceipt {
+            operation_id: command.operation_id.clone(),
+            profile_generation: self.generation.clone(),
+            request_hash,
+            saved_fit_id: attestation.source_fit_id,
+            saved_revision: revision,
+            backup_id,
+            backup_attestation: None,
+            open_after_save: command.open_after_save,
+            replacement: None,
+            undo_revisions: None,
+            recovered_from: Some(command.original_operation_id.clone()),
+        };
+        tx.execute(
+            "INSERT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
+            params![key, serde_json::to_string(&receipt).map_err(storage_error)?],
+        )
+        .map_err(storage_error)?;
+        self.check_identity()?;
+        if ProfileSettings::read(self.storage.directory())? != settings {
+            return Err(problem(
+                "source_conflict",
+                "profile.settings",
+                "Settings changed during recovery.",
+            ));
+        }
+        check_cancel(cancellation)?;
+        tx.commit().map_err(unknown_outcome)?;
+        let mut fresh = connect(self.storage.directory()).map_err(unknown_outcome_issue)?;
+        let snapshot = fresh.transaction().map_err(unknown_outcome)?;
+        let value: String = snapshot
+            .query_row(
+                "SELECT fieldValue FROM miscdata WHERE fieldName=?1",
+                [&key],
+                |r| r.get(0),
+            )
+            .map_err(unknown_outcome)?;
+        let observed_receipt: OfflineSaveReceipt =
+            serde_json::from_str(&value).map_err(unknown_outcome)?;
+        let fresh_fit =
+            read_fit_with_revisions(&snapshot, fit_id).map_err(unknown_outcome_issue)?;
+        let (fresh_revision, _) = saved_revisions(attestation.source_fit_id, &fresh_fit, &settings)
+            .map_err(unknown_outcome_issue)?;
+        if observed_receipt != receipt || fresh_revision != receipt.saved_revision {
+            return Err(unknown_outcome(
+                "Fresh reader could not verify restored graph and receipt.",
+            ));
+        }
+        Ok(receipt)
+    }
     /// Open an explicitly managed deployment. Keep the backup directory
     /// outside the profile in a provisioned current-user-only location.
     pub fn open(profile: &Path, backup_directory: &Path) -> Result<Self, Issue> {
@@ -258,7 +709,8 @@ impl CoordinatedOfflineProfile {
     ) -> Result<OfflineSaveReceipt, Issue> {
         check_cancel(cancellation)?;
         let lease = acquire_lease(self.storage.directory())?;
-        self.create_under_lease(command, None, cancellation, &lease)
+        self.write_under_lease(command, None, None, cancellation, &lease)
+            .map(|write| write.receipt)
     }
 
     /// Validate a candidate's captured provenance after receipt lookup, under the same lease.
@@ -271,23 +723,26 @@ impl CoordinatedOfflineProfile {
     ) -> Result<OfflineSaveReceipt, Issue> {
         check_cancel(cancellation)?;
         let lease = acquire_lease(self.storage.directory())?;
-        self.create_under_lease(
+        self.write_under_lease(
             command,
             Some((captured_source_revision, captured_pilot_revision)),
+            None,
             cancellation,
             &lease,
         )
+        .map(|write| write.receipt)
     }
 
-    fn create_under_lease(
+    fn write_under_lease(
         &self,
         command: &OfflineSaveCommand,
         captured: Option<(&str, &str)>,
+        replacement: Option<ReplacementGuard<'_>>,
         cancellation: &CancellationToken,
         _lease: &File,
-    ) -> Result<OfflineSaveReceipt, Issue> {
+    ) -> Result<ManagedWrite, Issue> {
         let source_fit_id = validate_command(command)?;
-        let request_hash = format!("{:x}", content_hash(command, "save")?);
+        let request_hash = write_request_hash(command, replacement.map(|guard| guard.expected))?;
         let key = format!("rufa.operation.v1/{}", command.operation_id);
         check_cancel(cancellation)?;
         let profile = self.storage.directory();
@@ -326,7 +781,10 @@ impl CoordinatedOfflineProfile {
                     "Use a new operation ID for changed save inputs.",
                 ));
             }
-            return Ok(previous);
+            return Ok(ManagedWrite {
+                receipt: previous,
+                newly_committed: false,
+            });
         }
         if let Some((source_revision, pilot_revision)) = captured {
             if command.expected_source_revision != source_revision {
@@ -344,22 +802,60 @@ impl CoordinatedOfflineProfile {
                 ));
             }
         }
+        if let Some(guard) = replacement {
+            if guard.captured != guard.expected {
+                return Err(problem(
+                    "effective_conflict",
+                    "expected_effective_revision",
+                    "The candidate was captured from a different effective revision.",
+                ));
+            }
+            reject_replacement_links(&tx, source_fit_id)
+                .map_err(|issue| with_conflict(issue, command, Some(guard), &tx, None))?;
+        }
         let settings = ProfileSettings::read(profile)?;
-        let loaded = read_fit_with_revisions(&tx, source_fit_id)?;
+        let loaded = super::read_versioned_fit(&tx, source_fit_id, false, replacement.is_some())?;
         let (fit_revision, pilot_revision) =
             saved_revisions(command.source_fit_id, &loaded, &settings)?;
         if pilot_revision != command.expected_pilot_revision {
-            return Err(problem(
-                "pilot_conflict",
-                "expected_pilot_revision",
-                "The persisted pilot revision changed.",
+            return Err(with_conflict(
+                problem(
+                    "pilot_conflict",
+                    "expected_pilot_revision",
+                    "The persisted pilot revision changed.",
+                ),
+                command,
+                replacement,
+                &tx,
+                Some((&fit_revision, &pilot_revision)),
             ));
         }
         if fit_revision != command.expected_source_revision {
-            return Err(problem(
-                "source_conflict",
-                "expected_source_revision",
-                "The persisted fit or settings revision changed.",
+            return Err(with_conflict(
+                problem(
+                    "source_conflict",
+                    "expected_source_revision",
+                    "The persisted fit or settings revision changed.",
+                ),
+                command,
+                replacement,
+                &tx,
+                Some((&fit_revision, &pilot_revision)),
+            ));
+        }
+        if let Some(guard) = replacement
+            && guard.observed != guard.expected
+        {
+            return Err(with_conflict(
+                problem(
+                    "effective_conflict",
+                    "expected_effective_revision",
+                    "The active fit, pilot or settings changed since capture.",
+                ),
+                command,
+                replacement,
+                &tx,
+                Some((&fit_revision, &pilot_revision)),
             ));
         }
         if !supported_captured_pilot(
@@ -373,12 +869,56 @@ impl CoordinatedOfflineProfile {
                 "Use the qualified custom pilot with default level 3 and Missile Launcher Operation at level 4.",
             ));
         }
-        verify_candidate(&loaded.fit, &command.candidate)?;
-        let backup_id = self.backup(&tx, source_fit_id, &fit_revision, &settings, cancellation)?;
+        let (before, after) =
+            verify_candidate(&loaded.fit, &command.candidate, replacement.is_some())?;
+        let history_revision = |fit: &super::PersistedFit| -> Result<Option<String>, Issue> {
+            fit.undo_rows
+                .as_ref()
+                .map(|(raw_fit, raw_pilot)| {
+                    crate::preview::profiles::revisions_from_rows(
+                        command.source_fit_id,
+                        fit,
+                        &settings,
+                        raw_fit,
+                        raw_pilot,
+                    )
+                    .map(|pair| pair.0)
+                })
+                .transpose()
+        };
+        let charge = if replacement.is_some() {
+            if command.name != loaded.title {
+                return Err(problem(
+                    "unsupported_replace",
+                    "name",
+                    "Keep the existing fit name when replacing its first launcher charge.",
+                ));
+            }
+            Some(replacement_charge(&tx, source_fit_id, before, after)?)
+        } else {
+            None
+        };
+        let before_history = history_revision(&loaded)?;
+        let (backup_id, backup_attestation) = self.backup(
+            &tx,
+            BackupGuard::Existing {
+                source: source_fit_id,
+                fit_revision: &fit_revision,
+                pilot_revision: &pilot_revision,
+            },
+            &settings,
+            cancellation,
+        )?;
         check_cancel(cancellation)?;
-        let saved = write_fit(&tx, source_fit_id, &command.name)?;
+        let saved = match &charge {
+            Some(charge) => {
+                replace_charge(&tx, source_fit_id, charge)?;
+                source_fit_id
+            }
+            None => write_fit(&tx, source_fit_id, &command.name)?,
+        };
         let saved_fit_id = u64::try_from(saved).map_err(storage_error)?;
-        let written = read_fit_with_revisions(&tx, saved)?;
+        let written = super::read_versioned_fit(&tx, saved, false, replacement.is_some())?;
         if written.title != command.name
             || written.pilot_id != loaded.pilot_id
             || content_hash(&written.fit, "saved_fit")?
@@ -391,6 +931,9 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let (saved_revision, _) = saved_revisions(saved_fit_id, &written, &settings)?;
+        let undo_history = before_history
+            .zip(history_revision(&written)?)
+            .map(|(before, after)| [before, after]);
         let receipt = OfflineSaveReceipt {
             operation_id: command.operation_id.clone(),
             profile_generation: self.generation.clone(),
@@ -398,7 +941,11 @@ impl CoordinatedOfflineProfile {
             saved_fit_id,
             saved_revision,
             backup_id,
+            backup_attestation,
             open_after_save: command.open_after_save,
+            replacement: charge,
+            undo_revisions: undo_history,
+            recovered_from: None,
         };
         tx.execute(
             "INSERT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
@@ -444,7 +991,10 @@ impl CoordinatedOfflineProfile {
                 "The fresh reader observed a different saved revision.",
             ));
         }
-        Ok(receipt)
+        Ok(ManagedWrite {
+            receipt,
+            newly_committed: true,
+        })
     }
 
     pub(in crate::preview) fn check_identity(&self) -> Result<(), Issue> {
@@ -461,11 +1011,10 @@ impl CoordinatedOfflineProfile {
     fn backup(
         &self,
         tx: &Connection,
-        source: i64,
-        fit_revision: &str,
+        guard: BackupGuard<'_>,
         settings: &ProfileSettings,
         cancellation: &CancellationToken,
-    ) -> Result<String, Issue> {
+    ) -> Result<(String, Option<BackupAttestation>), Issue> {
         let pages: i64 = tx
             .query_row("PRAGMA page_count", [], |row| row.get(0))
             .map_err(backup_error)?;
@@ -485,7 +1034,7 @@ impl CoordinatedOfflineProfile {
             .as_nanos();
         let id = format!("rufa-{}-{timestamp}.db", std::process::id());
         // The stage holds the backup-root lock while checking its capacity.
-        let file =
+        let mut file =
             ManagedBackup::create(&self.backup_directory, OsStr::new(&id)).map_err(backup_error)?;
         let mut count = 0;
         for (index, entry) in std::fs::read_dir(&self.backup_directory)
@@ -551,8 +1100,7 @@ impl CoordinatedOfflineProfile {
             }
         }
         target.close().map_err(|(_, error)| backup_error(error))?;
-        let backup_db = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .map_err(backup_error)?;
+        let backup_db = open_immutable_backup(file.path())?;
         check_schema(&backup_db)?;
         let check: String = backup_db
             .query_row("PRAGMA quick_check", [], |row| row.get(0))
@@ -564,21 +1112,219 @@ impl CoordinatedOfflineProfile {
                 "The pre-write backup failed SQLite quick_check.",
             ));
         }
-        let loaded = read_fit_with_revisions(&backup_db, source)?;
-        let (revision, _) = saved_revisions(source as u64, &loaded, settings)?;
-        if revision != fit_revision {
-            return Err(problem(
-                "backup_unavailable",
-                "backup",
-                "The backup does not contain the expected source revision.",
-            ));
-        }
+        let attested = match guard {
+            BackupGuard::Existing {
+                source,
+                fit_revision,
+                pilot_revision,
+            } => {
+                let loaded = read_fit_with_revisions(&backup_db, source)?;
+                let (revision, pilot) = saved_revisions(source as u64, &loaded, settings)?;
+                if revision != fit_revision || pilot != pilot_revision {
+                    return Err(problem(
+                        "backup_unavailable",
+                        "backup",
+                        "The backup does not contain the expected source and pilot revisions.",
+                    ));
+                }
+                Some((source as u64, revision, pilot))
+            }
+            BackupGuard::Absent(source, pilot_id, pilot_raw) => {
+                let exists: bool = backup_db
+                    .query_row(
+                        "SELECT EXISTS(SELECT 1 FROM fits WHERE ID=?1)",
+                        [source],
+                        |r| r.get(0),
+                    )
+                    .map_err(backup_error)?;
+                let observed = pilot_raw_revision(&backup_db, pilot_id)?;
+                if exists || observed != pilot_raw {
+                    return Err(problem(
+                        "backup_unavailable",
+                        "backup",
+                        "The pre-recovery backup does not match the target and pilot state.",
+                    ));
+                }
+                None
+            }
+        };
         backup_db
             .close()
             .map_err(|(_, error)| backup_error(error))?;
+        let attestation = if let Some((source_fit_id, source_revision, pilot_revision)) = attested {
+            check_cancel(cancellation)?;
+            // Hash the verified staging file under the same private root lock.
+            let sha256 = file
+                .sha256(BACKUP_LIMIT_BYTES as u64)
+                .map_err(backup_error)?;
+            Some(BackupAttestation {
+                sha256,
+                source_fit_id,
+                source_revision,
+                pilot_revision,
+            })
+        } else {
+            None
+        };
+        check_cancel(cancellation)?;
         file.publish().map_err(backup_error)?;
-        Ok(id)
+        Ok((id, attestation))
     }
+}
+
+enum BackupGuard<'a> {
+    Existing {
+        source: i64,
+        fit_revision: &'a str,
+        pilot_revision: &'a str,
+    },
+    Absent(i64, i64, &'a str),
+}
+
+// The protected handle makes the database immutable for this reader. Ignore
+// sidecar files, which are not included in the attested main-file digest.
+fn open_immutable_backup(path: &Path) -> Result<Connection, Issue> {
+    let text = path
+        .to_str()
+        .ok_or_else(|| backup_error("Backup path is not Unicode."))?;
+    let text = text
+        .strip_prefix(r"\\?\")
+        .unwrap_or(text)
+        .replace('\\', "/");
+    if text.starts_with('/') || text.starts_with("UNC/") {
+        return Err(backup_error("Backup requires a local drive path."));
+    }
+    let mut uri = String::from("file:///");
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.push_str("?immutable=1&mode=ro");
+    Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+    )
+    .map_err(backup_error)
+}
+
+fn pilot_raw_revision(db: &Connection, id: i64) -> Result<String, Issue> {
+    super::raw_rows_revision(
+        db,
+        id,
+        &[
+            "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
+        ],
+    )
+}
+
+fn bounded_rows(
+    source: &Connection,
+    current: &Connection,
+    table: &str,
+    fit_id: i64,
+    expected: usize,
+) -> Result<Vec<Vec<rusqlite::types::Value>>, Issue> {
+    use rusqlite::types::ValueRef;
+
+    let sql = match table {
+        "fits" => "SELECT * FROM fits WHERE ID=?1",
+        "modules" => "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
+        _ => {
+            return Err(problem(
+                "unsupported_recovery",
+                "backup",
+                "Unexpected graph table.",
+            ));
+        }
+    };
+    let schema = |db: &Connection| -> Result<String, Issue> {
+        db.query_row(
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
+            [table],
+            |r| r.get(0),
+        )
+        .map_err(storage_error)
+    };
+    if schema(source)? != schema(current)? {
+        return Err(problem(
+            "unsupported_profile_schema",
+            "backup",
+            "The backup and current graph schemas differ.",
+        ));
+    }
+    let mut statement = source.prepare(sql).map_err(storage_error)?;
+    let columns = statement.column_count();
+    if columns == 0 || columns > 128 {
+        return Err(problem(
+            "resource_limit",
+            "backup",
+            "The graph has too many columns.",
+        ));
+    }
+    let mut cursor = statement.query([fit_id]).map_err(storage_error)?;
+    let mut result = Vec::new();
+    let mut bytes = 0usize;
+    while let Some(row) = cursor.next().map_err(storage_error)? {
+        if result.len() >= expected {
+            return Err(problem(
+                "unsupported_recovery",
+                "backup",
+                "Unexpected graph row count.",
+            ));
+        }
+        let mut values = Vec::with_capacity(columns);
+        for index in 0..columns {
+            bytes = bytes.saturating_add(match row.get_ref(index).map_err(storage_error)? {
+                ValueRef::Text(value) | ValueRef::Blob(value) => value.len(),
+                _ => 8,
+            });
+            if bytes > 4 * 1024 * 1024 {
+                return Err(problem(
+                    "resource_limit",
+                    "backup",
+                    "The graph exceeds the recovery size limit.",
+                ));
+            }
+            values.push(row.get(index).map_err(storage_error)?);
+        }
+        result.push(values);
+    }
+    if result.len() != expected {
+        return Err(problem(
+            "unsupported_recovery",
+            "backup",
+            "Unexpected graph row count.",
+        ));
+    }
+    Ok(result)
+}
+
+fn insert_rows(
+    db: &Connection,
+    table: &str,
+    rows: &[Vec<rusqlite::types::Value>],
+) -> Result<(), Issue> {
+    if !matches!(table, "fits" | "modules") || rows.is_empty() {
+        return Err(problem(
+            "unsupported_recovery",
+            "backup",
+            "Unexpected graph table.",
+        ));
+    }
+    let placeholders = (1..=rows[0].len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let sql = format!("INSERT INTO {table} VALUES ({placeholders})");
+    for row in rows {
+        db.execute(&sql, rusqlite::params_from_iter(row.iter()))
+            .map_err(storage_error)?;
+    }
+    Ok(())
 }
 
 /// Under the already-held profile lease, establish the supported schema and
@@ -868,7 +1614,7 @@ pub fn verify_offline_save(
     Ok(receipt)
 }
 
-fn validate_operation_id(id: &str) -> Result<(), Issue> {
+pub(in crate::preview) fn validate_operation_id(id: &str) -> Result<(), Issue> {
     if id.is_empty()
         || id.len() > 96
         || !id
@@ -897,7 +1643,7 @@ fn validate_command(command: &OfflineSaveCommand) -> Result<i64, Issue> {
     i64::try_from(command.source_fit_id).map_err(storage_error)
 }
 
-fn verify_candidate(source: &Fit, candidate: &Fit) -> Result<(), Issue> {
+fn verify_candidate(source: &Fit, candidate: &Fit, replacing: bool) -> Result<(u32, u32), Issue> {
     check_captured_fit(source).map_err(Issue::from)?;
     let mut expected = source.clone();
     let first_launcher = expected
@@ -905,19 +1651,144 @@ fn verify_candidate(source: &Fit, candidate: &Fit) -> Result<(), Issue> {
         .iter_mut()
         .find(|module| module.type_id == 499 && module.slot_index == Some(0))
         .expect("qualified Kestrel has its first launcher");
-    if first_launcher.charge_type_id != Some(210) {
-        return Err(problem(
-            "unsupported_save",
-            "candidate",
-            "The source first launcher must use charge type 210.",
-        ));
-    }
-    first_launcher.charge_type_id = Some(211);
+    let (before, after) = match first_launcher.charge_type_id {
+        Some(210) => (210, 211),
+        Some(211) if replacing => (211, 210),
+        _ => {
+            return Err(problem(
+                "unsupported_save",
+                "candidate",
+                "The source first launcher must use charge type 210.",
+            ));
+        }
+    };
+    first_launcher.charge_type_id = Some(after);
     if content_hash(&expected, "candidate")? != content_hash(candidate, "candidate")? {
         return Err(problem(
             "unsupported_save",
             "candidate",
-            "Change only the first launcher charge to type 211.",
+            format!("Change only the first launcher charge to type {after}."),
+        ));
+    }
+    Ok((before, after))
+}
+
+pub(super) fn reject_replacement_links(tx: &Connection, fit_id: i64) -> Result<(), Issue> {
+    // A fit used as a projection or command source can have no inbound links
+    // itself. Its loaded victims would also need their state refreshed.
+    let linked: bool = tx
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM projectedFits WHERE sourceID=?1 OR victimID=?1)
+             OR EXISTS(SELECT 1 FROM commandFits WHERE boosterID=?1 OR boostedID=?1)",
+            [fit_id],
+            |row| row.get(0),
+        )
+        .map_err(storage_error)?;
+    if linked {
+        return Err(problem(
+            "dependency_conflict",
+            "fit.dependencies",
+            "The fit participates in a projection or command relationship. This operation requires an independent fit.",
+        ));
+    }
+    Ok(())
+}
+
+fn with_conflict(
+    mut issue: Issue,
+    command: &OfflineSaveCommand,
+    guard: Option<ReplacementGuard<'_>>,
+    db: &Connection,
+    current: Option<(&str, &str)>,
+) -> Issue {
+    if let Some(guard) = guard {
+        let first = i64::try_from(command.source_fit_id).ok().and_then(|id| db.query_row(
+            "SELECT chargeID FROM modules WHERE fitID=?1 AND itemID=499 AND projected=0 ORDER BY position,ID LIMIT 1",
+            [id],|row| row.get::<_,Option<u32>>(0)).optional().ok().flatten().flatten());
+        let requested = command
+            .candidate
+            .modules
+            .iter()
+            .find(|m| m.type_id == 499 && m.slot_index == Some(0))
+            .and_then(|m| m.charge_type_id);
+        issue.conflict = Some(Box::new(crate::preview::model::ReplacementConflict {
+            fit_id: command.source_fit_id,
+            active_fit_id: None,
+            expected_source_revision: command.expected_source_revision.clone(),
+            current_source_revision: current.map(|pair| pair.0.to_owned()),
+            expected_pilot_revision: command.expected_pilot_revision.clone(),
+            current_pilot_revision: current.map(|pair| pair.1.to_owned()),
+            expected_effective_revision: guard.expected.to_owned(),
+            current_effective_revision: guard.observed.to_owned(),
+            current_first_launcher_charge_type_id: first,
+            requested_first_launcher_charge_type_id: requested,
+        }));
+    }
+    issue
+}
+
+fn replacement_charge(
+    tx: &Connection,
+    fit_id: i64,
+    before: u32,
+    after: u32,
+) -> Result<ReplacedCharge, Issue> {
+    let (position, count, empty_rigs): (u32, u32, u32) = tx.query_row(
+        "SELECT min(CASE WHEN itemID=499 THEN position END), count(*),
+                count(*) FILTER (WHERE position BETWEEN 10 AND 12 AND itemID IS NULL AND dummySlot=4)
+         FROM modules WHERE fitID=?1", [fit_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+    ).map_err(storage_error)?;
+    if count != 13 || empty_rigs != 3 {
+        return Err(problem(
+            "unsupported_replace",
+            "fit.modules",
+            "Replacement requires the 13 ordered module rows with three empty rig slots at the end.",
+        ));
+    }
+    Ok(ReplacedCharge {
+        position,
+        before_type_id: before,
+        after_type_id: after,
+    })
+}
+
+fn replace_charge(tx: &Connection, fit_id: i64, change: &ReplacedCharge) -> Result<(), Issue> {
+    // Pinned Pyfa updates the module and owning fit's local, microsecond
+    // modification timestamps. Leave creation time, row IDs and all other
+    // fields intact so existing browser and ORM handles keep their identity.
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(storage_error)?;
+    let timestamp: String = tx.query_row(
+        "SELECT strftime('%Y-%m-%d %H:%M:%S', ?1, 'unixepoch', 'localtime') || printf('.%06d', ?2)",
+        params![i64::try_from(now.as_secs()).map_err(storage_error)?, now.subsec_micros()], |row| row.get(0),
+    ).map_err(storage_error)?;
+    let changed = tx
+        .execute(
+            "UPDATE modules SET chargeID=?1, modified=?2
+         WHERE fitID=?3 AND position=?4 AND itemID=499 AND projected=0 AND chargeID=?5",
+            params![
+                change.after_type_id,
+                timestamp,
+                fit_id,
+                change.position,
+                change.before_type_id
+            ],
+        )
+        .map_err(storage_error)?;
+    if changed != 1
+        || tx
+            .execute(
+                "UPDATE fits SET modified=?1 WHERE ID=?2",
+                params![timestamp, fit_id],
+            )
+            .map_err(storage_error)?
+            != 1
+    {
+        return Err(problem(
+            "source_conflict",
+            "source_fit_id",
+            "The expected launcher or its owning fit changed.",
         ));
     }
     Ok(())

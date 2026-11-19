@@ -128,15 +128,15 @@ def other_editors_open(frame, wx):
                for view in descendants(frame))
 
 
-def selection_would_rewrite_null_notes(frame, profile):
+def selection_would_rewrite_null_notes(frame, profile, target_fit_id=None):
     """Pyfa fitChanged saves the previous notes control as an empty string."""
-    for view in descendants(frame):
-        if type(view).__name__ != "NotesView" or view.lastFitId is None:
-            continue
-        with sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True) as db:
-            row = db.execute("SELECT notes FROM fits WHERE ID=?", (view.lastFitId,)).fetchone()
-        if row is None or row[0] is None:
-            return True
+    fit_ids = {view.lastFitId for view in descendants(frame) if type(view).__name__ == "NotesView"}
+    fit_ids.add(target_fit_id)
+    with sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True) as db:
+        for fit_id in fit_ids - {None}:
+            row = db.execute("SELECT notes IS NULL FROM fits WHERE ID=?", (fit_id,)).fetchone()
+            if row is None or row[0]:
+                return True
     return False
 
 
@@ -336,6 +336,8 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 fields.add("operation_id")
             elif request.get("method") == "save":
                 fields.update(("command", "open", "captured_source_revision", "captured_pilot_revision"))
+            elif request.get("method") == "replace":
+                fields.update(("command", "expected_effective_revision", "captured"))
             if (set(request) != fields or type(request["version"]) is not int or request["version"] != 1
                     or not isinstance(request["id"], str) or not 1 <= len(request["id"]) <= 128
                     or not isinstance(request["method"], str) or len(request["method"]) > 128):
@@ -345,13 +347,21 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 if (not isinstance(operation, str) or not 1 <= len(operation) <= 96
                         or not all(c.isascii() and (c.isalnum() or c in "-_") for c in operation)):
                     raise ValueError("Invalid operation ID")
-            if request["method"] == "save" and (not isinstance(request["command"], dict) or type(request["open"]) is not bool):
+            if request["method"] in ("save","replace") and not isinstance(request["command"],dict):
+                raise ValueError("Invalid command")
+            if request["method"] == "save" and type(request["open"]) is not bool:
                 raise ValueError("Invalid save")
-            if request["method"] == "save":
+            if request["method"] in ("save","replace"):
                 operation = request["command"].get("operation_id")
                 if (not isinstance(operation, str) or not 1 <= len(operation) <= 96
                         or not all(c.isascii() and (c.isalnum() or c in "-_") for c in operation)):
                     raise ValueError("Invalid operation ID")
+            if request["method"] == "replace":
+                captured = request["captured"]
+                keys = {"source_revision","pilot_revision","effective_revision"}
+                if (not isinstance(captured,dict) or set(captured) != keys
+                        or any(not isinstance(v,str) or len(v) != 64 for v in (*captured.values(),request["expected_effective_revision"]))):
+                    raise ValueError("Invalid replacement base")
             if request["method"] == "save" and any(not isinstance(request[key], str) or len(request[key]) != 64 for key in ("captured_source_revision", "captured_pilot_revision")):
                 raise ValueError("Invalid capture revision")
             if not handshake and request["method"] != "hello":
@@ -366,7 +376,7 @@ def serve(reader, writer, wx, app, profile, verifier, library):
         cancelled = threading.Event()
         result = {}
         registered = False
-        if request["method"] == "save":
+        if request["method"] in ("save","replace"):
             begun = native_call(library, library.rufa_live_v1_begin, operation.encode())
             if begun["status"] != "ok":
                 result["error"] = {"code":begun["code"], "field":begun["field"], "detail":begun["detail"], "retryable":begun["retryable"]}
@@ -377,13 +387,23 @@ def serve(reader, writer, wx, app, profile, verifier, library):
         def dispatch():
             try:
                 if request["method"] == "open_saved":
-                    open_saved(request["operation_id"], profile, verifier, wx, app, result, done, select=None)
+                    pending_replace = getattr(app, "rufa_replacement", None)
+                    if pending_replace is not None and pending_replace["request"]["command"]["operation_id"] == request["operation_id"]:
+                        recover_pending_replace(pending_replace, profile, verifier, library, wx, app, result, done)
+                        return
+                    open_saved(request["operation_id"], profile, verifier, library, wx, app, result, done)
                     return
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
-                                                           "capture_active_fit", "capture_temporary_skills"])
+                                                           "capture_active_fit", "capture_temporary_skills", "replace_active_fit"])
                 elif request["method"] == "capture_active_fit":
-                    result["capture"] = capture_active_fit(app, wx, profile)
+                    import eos.db
+                    with eos.db.sd_lock:
+                        result["capture"] = capture_active_fit(app, wx, profile)
+                        result["save_base"] = inspect_replace(library, result["capture"], True)
+                elif request["method"] == "replace":
+                    replace_live(request,profile,verifier,library,wx,app,result,done,cancelled)
+                    return
                 elif request["method"] == "shutdown":
                     shutdown_when_quiescent(wx, app, profile, result, done)
                     return
@@ -492,6 +512,330 @@ def shutdown_when_quiescent(wx, app, profile, result, done):
     poll()
 
 
+def replacement_call(library, name, value):
+    answer = native_call(library, getattr(library, "rufa_live_v1_" + name),
+                         json.dumps(value, separators=(",", ":")).encode())
+    if answer["status"] != "ok":
+        failure = CaptureIssue(answer["code"], answer["field"], answer["detail"], answer["retryable"])
+        if "conflict" in answer:
+            failure.issue["conflict"] = answer["conflict"]
+        raise failure
+    return answer["result"]
+
+
+def inspect_replace(library, capture, include_saved_base, *, undo_history=False):
+    return replacement_call(library, "inspect_replace",
+                            {"capture": capture, "include_saved_base": include_saved_base, "undo_history": undo_history})
+
+
+def check_replace_controls(app, wx, profile):
+    import eos.db
+    from service.character import UpdateAPIThread
+    frame = app.GetTopWindow()
+    if frame is None or not frame.IsShownOnScreen():
+        raise CaptureIssue("desktop_unavailable", "profile", "The desktop is unavailable.", True)
+    if any(isinstance(t, UpdateAPIThread) for t in threading.enumerate()) or session_has_pending_work(eos.db.saveddata_session):
+        raise CaptureIssue("desktop_busy", "profile", "Finish pending profile or skill work before replacement.", True)
+    if notes_have_pending_edit(frame,profile) or other_editors_open(frame,wx):
+        raise CaptureIssue("desktop_pending_edit","profile","Finish the active Pyfa editor first.",True)
+    return frame
+
+
+def check_replacement_refresh(frame, profile, fit_id):
+    if selection_would_rewrite_null_notes(frame, profile, fit_id):
+        raise CaptureIssue("desktop_pending_edit", "fit.notes",
+                           "Pyfa would rewrite NULL notes during this fit refresh.", True)
+
+
+def refresh_replacement_charge(session, service, fit, module, expected):
+    """Reload mapped columns and Pyfa's separately cached charge without writing."""
+    import eos.db
+    with session.no_autoflush:
+        session.refresh(module, attribute_names=["chargeID", "modified"])
+        session.refresh(fit, attribute_names=["modified"])
+        if module.chargeID != expected:
+            raise CaptureIssue("saved_revision_changed", "saved_revision", "The persisted launcher charge changed.")
+        module.charge = eos.db.getItem(expected)
+        service.recalc(fit)
+        service.fill(fit)
+        if (session.new or session.deleted or any(session.is_modified(obj) for obj in session.dirty)
+                or session.connection().connection.driver_connection.in_transaction):
+            raise CaptureIssue("desktop_mismatch", "presentation", "Pyfa requested an unexpected profile write.", True)
+        session.flush()
+
+
+def restore_replacement_cache(session, service, fit, module, expected):
+    # Rollback expires SQLAlchemy attributes but leaves Pyfa's private
+    # charge and calculation caches holding the failed command's item.
+    session.rollback()
+    try:
+        refresh_replacement_charge(session, service, fit, module, expected)
+    except Exception:
+        session.rollback()
+        raise
+
+
+def replacement_undo(wx, app, profile, library, receipt):
+    import eos.db
+    from gui import globalEvents as GE
+    from gui.fitCommands.calc.module.changeCharges import CalcChangeModuleChargesCommand
+    from service.fit import Fit
+    fit_id = receipt["saved_fit_id"]
+    change = receipt["replacement"]
+
+    class ReplaceCharge(wx.Command):
+        def __init__(self):
+            super().__init__(True, "Replace first launcher charge")
+            self.rufa_operation_id = receipt["operation_id"]
+
+        def apply(self, old, new, expected_revision):
+            session = eos.db.saveddata_session
+            with eos.db.sd_lock, session.no_autoflush:
+                reserved = attempted = committed = False
+                try:
+                    frame = check_replace_controls(app,wx,profile)
+                    visible = capture_active_fit(app,wx,profile)
+                    if visible["fit_id"] != fit_id:
+                        return False
+                    check_replacement_refresh(frame, profile, fit_id)
+                    service = Fit.getInstance()
+                    fit = service.getFit(fit_id, basic=True)
+                    module = fit.modules[change["position"]]
+                    if module.itemID != 499 or module.chargeID != old or module.charge.ID != old:
+                        return False
+                    # Recheck dependencies and both sources under SQLite's
+                    # writer reservation before the ordinary Pyfa command.
+                    session.connection().exec_driver_sql("BEGIN IMMEDIATE")
+                    reserved = True
+                    observation = inspect_replace(library,visible,True,undo_history=True)
+                    if observation.get("undo_history_revision") != expected_revision:
+                        session.commit()
+                        return False
+                    attempted = True
+                    command = CalcChangeModuleChargesCommand(fit_id,False,{change["position"]:new})
+                    if not command.Do():
+                        raise ValueError("Pyfa declined the charge change.")
+                    if command.needsGuiRecalc:
+                        service.recalc(fit)
+                    service.fill(fit)
+                    eos.db.commit()
+                    committed = True
+                    wx.PostEvent(frame, GE.FitChanged(fitIDs=(fit_id,)))
+                    return True
+                except Exception:
+                    if attempted and not committed:
+                        try:
+                            restore_replacement_cache(session,service,fit,module,old)
+                        except Exception:
+                            pass  # A retry still validates the rendered, ORM and persisted state.
+                    elif reserved and not committed:
+                        session.rollback()
+                    return committed
+
+        def Undo(self):
+            return self.apply(change["after_type_id"],change["before_type_id"],receipt["undo_revisions"][1])
+
+        def Do(self):
+            return self.apply(change["before_type_id"],change["after_type_id"],receipt["undo_revisions"][0])
+
+    return ReplaceCharge()
+
+
+def finish_replacement(receipt, pending, profile, verifier, library, wx, app, result, done):
+    """Complete only an original in-process enrollment. Retries observe the current state."""
+    import eos.db
+    from gui import globalEvents as GE
+    from gui.builtinShipBrowser.events import FitSelected, Stage3Selected
+    from service.fit import Fit
+    result.update(persistence="committed", receipt=receipt, visibility="pending", opened=False,
+                  saved_revision_verified=False)
+    fit_id = receipt["saved_fit_id"]
+    select = receipt.get("open_after_save", False)
+
+    def verify_saved():
+        result["saved_revision_verified"] = False
+        current = replacement_call(library, "replacement_revision", fit_id)
+        if current != receipt["saved_revision"]:
+            if pending is not None:
+                app.rufa_replacement = None
+            raise CaptureIssue("saved_revision_changed", "saved_revision", "The saved fit changed after the replacement.")
+        result["saved_revision_verified"] = True
+
+    def fail(issue):
+        result["presentation_error"] = issue
+        done.set()
+    try:
+        with eos.db.sd_lock:
+            verify_saved()
+            frame = check_replace_controls(app,wx,profile)
+            if frame.getActiveFit() != fit_id:
+                if not select or pending is not None:
+                    raise CaptureIssue("presentation_pending","fit","Select the replaced fit to verify its rendered launcher.",True)
+                check_replacement_refresh(frame, profile, fit_id)
+                frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=602))
+                check_replace_controls(app, wx, profile)
+                check_replacement_refresh(frame, profile, fit_id)
+                frame.GetEventHandler().ProcessEvent(FitSelected(fitID=fit_id))
+            if pending is not None:
+                check_replacement_refresh(frame, profile, fit_id)
+                session, service = eos.db.saveddata_session, Fit.getInstance()
+                fit = service.getFit(fit_id,basic=True)
+                if fit is not pending["fit"]:
+                    raise CaptureIssue("desktop_mismatch","fit","The original loaded fit object changed.",True)
+                delta = receipt["replacement"]
+                module = fit.modules[delta["position"]]
+                if (module is not pending["module"] or module.itemID != 499 or module.charge is None or
+                        module.charge.ID not in (delta["before_type_id"],delta["after_type_id"])):
+                    raise CaptureIssue("desktop_mismatch","fit.modules","The loaded launcher changed before acknowledgement.",True)
+                try:
+                    refresh_replacement_charge(session, service, fit, module, delta["after_type_id"])
+                except Exception:
+                    restore_replacement_cache(session, service, fit, module, delta["after_type_id"])
+                    raise
+                history = service.getCommandProcessor(fit_id)
+                if not any(getattr(c,"rufa_operation_id",None) == receipt["operation_id"] for c in history.Commands):
+                    history.Store(replacement_undo(wx,app,profile,library,receipt))
+                app.rufa_replacement = None
+                wx.PostEvent(frame, GE.FitChanged(fitIDs=(fit_id,)))
+        # Let FitChanged handlers refresh their actual cells before making any
+        # visibility claim. The native inspection uses a fresh SQLite reader.
+        deadline = time.monotonic() + 12
+        def observe():
+            try:
+                with eos.db.sd_lock:
+                    frame = check_replace_controls(app,wx,profile)
+                    visible = capture_active_fit(app,wx,profile)
+                    if visible["fit_id"] != fit_id:
+                        raise CaptureIssue("presentation_pending","fit","The desktop selection changed.",True)
+                    checked = inspect_replace(library,visible,True)["save_base"]
+                    if checked.get("saved_fit_revision") != receipt["saved_revision"]:
+                        verify_saved()
+                        raise CaptureIssue("desktop_mismatch","presentation","The rendered fit, pilot or settings differ from the saved replacement.",True)
+                    browser = [item for item in descendants(frame.shipBrowser) if type(item).__name__ == "FitItem" and item.fitID == fit_id and item.IsShownOnScreen()]
+                    if not browser or browser[0].fitName != visible["title"]:
+                        if not getattr(observe,"requested_browser",False):
+                            observe.requested_browser = True
+                            frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=602))
+                        raise CaptureIssue("desktop_busy","presentation","The ship browser is still refreshing.",True)
+                    result.update(visibility="applied", opened=select)
+                    done.set()
+            except CaptureIssue as error:
+                if error.issue["code"] in ("desktop_busy", "no_active_fit") and time.monotonic() < deadline:
+                    wx.CallLater(65,observe)
+                else:
+                    try:
+                        verify_saved()
+                        fail(error.issue)
+                    except CaptureIssue as saved_error:
+                        fail(saved_error.issue)
+            except Exception:
+                fail(dict(code="presentation_pending",message="Could not verify the replaced fit's desktop view."))
+        wx.CallLater(65,observe)
+    except CaptureIssue as error:
+        fail(error.issue)
+    except Exception:
+        fail(dict(code="presentation_pending",message="The replacement committed and its desktop refresh is pending."))
+
+
+def recover_pending_replace(pending, profile, verifier, library, wx, app, result, done):
+    try:
+        receipt = replacement_call(library,"resolve_replace",pending["request"])
+        if receipt is None:
+            app.rufa_replacement = None
+            raise CaptureIssue("unknown_operation","operation_id","No replacement receipt was committed.")
+        finish_replacement(receipt,pending,profile,verifier,library,wx,app,result,done)
+    except CaptureIssue as error:
+        result["error"] = error.issue
+        done.set()
+
+
+def reconcile_pending_replacement(app, library, pending):
+    previous = pending["request"]
+    operation = previous["command"]["operation_id"]
+    receipt = replacement_call(library, "resolve_replace", previous)
+    if receipt is None:
+        app.rufa_replacement = None
+        return
+    try:
+        current = replacement_call(library, "replacement_revision", receipt["saved_fit_id"])
+    except CaptureIssue as error:
+        code = error.issue["code"]
+        if not error.issue["retryable"] and (
+                code in ("fit_not_found", "dependency_conflict") or code.startswith("unsupported_")):
+            app.rufa_replacement = None
+            return
+        raise
+    if current != receipt["saved_revision"]:
+        app.rufa_replacement = None
+        return
+    raise CaptureIssue("desktop_busy", "operation_id",
+                       f"Recover replacement {operation} in Pyfa before starting another replacement.", True)
+
+
+def replace_live(message, profile, verifier, library, wx, app, result, done, cancelled):
+    import eos.db
+    from service.fit import Fit
+    command = message["command"]
+    request = dict(command=command,expected_effective_revision=message["expected_effective_revision"])
+    try:
+        with eos.db.sd_lock:
+            pending = getattr(app,"rufa_replacement",None)
+            receipt = replacement_call(library,"resolve_replace",request)
+            matching = pending is not None and pending["request"] == request
+            if receipt is None:
+                if pending is not None and not matching:
+                    reconcile_pending_replacement(app, library, pending)
+                frame = check_replace_controls(app,wx,profile)
+                current = capture_active_fit(app,wx,profile)
+                if current["fit_id"] != command["source_fit_id"]:
+                    observed = inspect_replace(library, current, True)
+                    saved = observed.get("save_base") or {}
+                    def first_charge(modules):
+                        return next((mod.get("charge_type_id") for mod in modules
+                                     if mod["type_id"] == 499 and mod.get("slot_index") == 0), None)
+                    conflict = CaptureIssue("source_conflict", "source_fit_id",
+                                            "The active tab identifies a different saved fit. Select the original fit or capture the active tab.")
+                    conflict.issue["conflict"] = dict(
+                        fit_id=command["source_fit_id"], active_fit_id=current["fit_id"],
+                        expected_source_revision=command["expected_source_revision"],
+                        current_source_revision=saved.get("saved_fit_revision"),
+                        expected_pilot_revision=command["expected_pilot_revision"],
+                        current_pilot_revision=saved.get("pilot_revision"),
+                        expected_effective_revision=request["expected_effective_revision"],
+                        current_effective_revision=observed["effective_revision"],
+                        current_first_launcher_charge_type_id=first_charge(current["modules"]),
+                        requested_first_launcher_charge_type_id=first_charge(command["candidate"]["modules"]))
+                    raise conflict
+                check_replacement_refresh(frame, profile, current["fit_id"])
+                observation = inspect_replace(library,current,False)
+                fit = Fit.getInstance().getFit(frame.getActiveFit(),basic=True)
+                module = next(m for m in fit.modules if not m.isEmpty and m.itemID == 499)
+                if cancelled.is_set():
+                    raise CaptureIssue("cancelled","save","Cancelled before the write.",True)
+                pending = dict(request=request,fit=fit,module=module)
+                app.rufa_replacement = pending
+                encoded = dict(request=request,captured=message["captured"],
+                               observed_effective_revision=observation["effective_revision"])
+                try:
+                    write = replacement_call(library,"replace",encoded)
+                except CaptureIssue as error:
+                    if error.issue["code"] != "outcome_unknown":
+                        app.rufa_replacement = None
+                    raise
+                receipt = write["receipt"]
+                if not write["newly_committed"]:
+                    app.rufa_replacement = pending = None
+            else:
+                pending = pending if matching else None
+        finish_replacement(receipt,pending,profile,verifier,library,wx,app,result,done)
+    except CaptureIssue as error:
+        result["error"] = error.issue
+        done.set()
+    except Exception:
+        result["error"] = dict(code="outcome_unknown",field="save",detail="Recover this replacement operation ID.",retryable=True)
+        done.set()
+
+
 def save_live(request, profile, verifier, library, wx, app, result, done, cancelled=None):
     import eos.db
     command = request["command"]
@@ -546,7 +890,7 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
         result["visibility"] = "pending"
         # The durable result must survive any presentation failure.
         presentation, presented = {}, threading.Event()
-        open_saved(command["operation_id"], profile, verifier, wx, app, presentation, presented, select=request["open"])
+        open_saved(command["operation_id"], profile, verifier, library, wx, app, presentation, presented, select=request["open"])
         def finish():
             if not presented.is_set():
                 wx.CallLater(50, finish)
@@ -565,7 +909,7 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
         done.set()
 
 
-def open_saved(operation, profile, verifier, wx, app, result, done, select=None):
+def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None):
     """Observe an offline receipt and the opened view; never mutate profile rows."""
     def fail(code, message):
         result.update(error={"code": code, "message": message})
@@ -588,6 +932,10 @@ def open_saved(operation, profile, verifier, wx, app, result, done, select=None)
     try:
         import eos.db
         with eos.db.sd_lock:
+            receipt = verify()
+            if receipt.get("replacement") is not None:
+                finish_replacement(receipt, None, profile, verifier, library, wx, app, result, done)
+                return
             session = eos.db.saveddata_session
             if session_has_pending_work(session):
                 fail("desktop_busy", "The Pyfa session has pending edits.")
@@ -595,7 +943,6 @@ def open_saved(operation, profile, verifier, wx, app, result, done, select=None)
             if notes_have_pending_edit(app.GetTopWindow(), profile) or other_editors_open(app.GetTopWindow(), wx):
                 fail("desktop_pending_edit", "Pyfa has a pending notes edit.")
                 return
-            receipt = verify()
             if select is None:
                 select = receipt.get("open_after_save", False)
             fit_id = receipt["saved_fit_id"]
@@ -762,6 +1109,10 @@ def main():
     library.rufa_live_v1_create.restype = ctypes.c_void_p
     library.rufa_live_v1_resolve.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
     library.rufa_live_v1_resolve.restype = ctypes.c_void_p
+    for function in (library.rufa_live_v1_inspect_replace, library.rufa_live_v1_resolve_replace,
+                     library.rufa_live_v1_replace, library.rufa_live_v1_replacement_revision):
+        function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+        function.restype = ctypes.c_void_p
     for function in (library.rufa_live_v1_begin, library.rufa_live_v1_cancel, library.rufa_live_v1_end):
         function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
         function.restype = ctypes.c_void_p

@@ -3,7 +3,8 @@ use super::{
     Issue, Preview, RevisionSource,
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
-        CoordinatedOfflineProfile, OfflineSaveCommand, OfflineSaveReceipt, read_offline_receipt,
+        CoordinatedOfflineProfile, OfflineSaveCommand, OfflineSaveReceipt, SelectiveRestoreCommand,
+        read_offline_receipt, validate_effective_revision, validate_operation_id,
         verify_offline_save,
     },
 };
@@ -29,6 +30,11 @@ pub struct PreparedOfflineSave {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveFit {
+    /// Omit for named creation. Replacement uses the active live source.
+    #[serde(default)]
+    pub mode: SaveMode,
+    #[serde(default)]
+    pub expected_effective_revision: Option<String>,
     pub profile: u64,
     pub profile_generation: String,
     pub workspace: u64,
@@ -39,10 +45,18 @@ pub struct SaveFit {
     /// Unique ID: retry identical mutation inputs with the same ID.
     pub operation_id: String,
     /// Name of the new fit; the source remains intact.
+    #[serde(default)]
     pub name: String,
     /// Request that the managed desktop open the new fit.
     #[serde(default)]
     pub open_after_save: bool,
+}
+#[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum SaveMode {
+    #[default]
+    Create,
+    Replace,
 }
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -53,6 +67,16 @@ pub struct RecoverSaveReceipt {
     /// Verify and present the previously committed fit in the registered desktop.
     #[serde(default)]
     pub apply_to_desktop: bool,
+}
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecoverDeletedFit {
+    pub profile: u64,
+    pub profile_generation: String,
+    pub original_operation_id: String,
+    pub operation_id: String,
+    /// Explicitly choose whether to open the restored fit after desktop restart.
+    pub open_after_save: bool,
 }
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -151,6 +175,7 @@ pub(super) struct CapturedSave {
     pub(super) command: OfflineSaveCommand,
     pub(super) source_revision: String,
     pub(super) pilot_revision: String,
+    pub(super) effective_revisions: Option<(String, String)>,
 }
 
 pub(super) fn join_error(error: tokio::task::JoinError) -> Issue {
@@ -169,6 +194,33 @@ pub(super) struct OfflineRegistration {
     coordinator: Arc<CoordinatedOfflineProfile>,
 }
 impl Preview {
+    pub async fn recover_deleted_fit(
+        &self,
+        request: RecoverDeletedFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        let coordinator = self
+            .offline_registration_for(&attachment)?
+            .coordinator
+            .clone();
+        let command = SelectiveRestoreCommand {
+            operation_id: request.operation_id,
+            profile_generation: request.profile_generation,
+            original_operation_id: request.original_operation_id,
+            open_after_save: request.open_after_save,
+        };
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let directory = attachment.directory_checked()?;
+            let receipt = coordinator.selective_restore(&command, &cancellation)?;
+            let verification = verify_offline_save(directory, &receipt.operation_id)
+                .and_then(|_| attachment.directory_checked().map(|_| ()));
+            Ok(SaveResult::from_disk(receipt, verification))
+        })
+        .await
+        .map_err(join_error)?
+    }
     /// Enable one explicitly managed offline profile and existing private backup root.
     /// The operator must ensure every profile launcher and migration cooperates with the lease.
     pub fn register_offline_deployment(
@@ -236,23 +288,80 @@ impl Preview {
         })
     }
     pub(super) fn resolve_save(&self, request: SaveFit) -> Result<CapturedSave, Issue> {
+        validate_operation_id(&request.operation_id)?;
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
-        let source = match &revision.source {
-            RevisionSource::Saved(source) => source,
+        let (profile, source_fit_id, source_revision, pilot_revision, effective_revisions) = match (
+            &revision.source,
+            request.mode,
+        ) {
+            (RevisionSource::Saved(source), SaveMode::Create)
+                if request.expected_effective_revision.is_none() =>
+            {
+                let saved = &source.provenance;
+                (
+                    saved.profile,
+                    saved.saved_fit_id,
+                    saved.saved_fit_revision.clone(),
+                    saved.pilot_revision.clone(),
+                    None,
+                )
+            }
+            (RevisionSource::Live(source), SaveMode::Replace) => {
+                let live = &source.provenance;
+                if live.profile_generation != request.profile_generation {
+                    return Err(Issue::new(
+                        "profile_changed",
+                        "profile_generation",
+                        "The captured candidate belongs to another profile generation.",
+                        false,
+                    ));
+                }
+                let (saved_revision, saved_pilot) = match &live.save_base {
+                    Some(super::model::LiveSaveBase::Eligible {
+                        saved_fit_revision,
+                        pilot_revision,
+                    }) => (saved_fit_revision.clone(), pilot_revision.clone()),
+                    Some(super::model::LiveSaveBase::Unavailable { field, detail, .. }) => {
+                        return Err(Issue::new("unsupported_replace", field, detail, false));
+                    }
+                    None => {
+                        return Err(Issue::new(
+                            "unsupported_replace",
+                            "revision",
+                            "Capture the active fit with a replacement-capable managed desktop.",
+                            false,
+                        ));
+                    }
+                };
+                let expected = request.expected_effective_revision.ok_or_else(|| {
+                    Issue::new(
+                        "invalid_input",
+                        "expected_effective_revision",
+                        "Supply the original effective_revision from the live capture.",
+                        false,
+                    )
+                })?;
+                validate_effective_revision(&expected)?;
+                (
+                    live.profile,
+                    live.fit_id,
+                    saved_revision,
+                    saved_pilot,
+                    Some((expected, live.effective_revision.clone())),
+                )
+            }
             _ => {
                 return Err(Issue::new(
                     "unsupported_save",
                     "revision",
-                    "Save a candidate derived from a captured saved fit.",
+                    "Create from a saved capture or replace from an eligible live capture.",
                     false,
                 ));
             }
         };
-        if source.provenance.profile != request.profile
-            || source.provenance.saved_fit_id != request.source_fit_id
-        {
+        if profile != request.profile || source_fit_id != request.source_fit_id {
             return Err(Issue::new(
                 "source_conflict",
                 "source_fit_id",
@@ -267,12 +376,17 @@ impl Preview {
                 source_fit_id: request.source_fit_id,
                 expected_source_revision: request.expected_source_revision,
                 expected_pilot_revision: request.expected_pilot_revision,
-                name: request.name,
+                name: if request.mode == SaveMode::Replace && request.name.is_empty() {
+                    revision.title.to_string()
+                } else {
+                    request.name
+                },
                 candidate: (*revision.fit).clone(),
                 open_after_save: request.open_after_save,
             },
-            source_revision: source.provenance.saved_fit_revision.clone(),
-            pilot_revision: source.provenance.pilot_revision.clone(),
+            source_revision,
+            pilot_revision,
+            effective_revisions,
         })
     }
 
@@ -282,6 +396,14 @@ impl Preview {
         request: SaveFit,
         cancellation: &CancellationToken,
     ) -> Result<SaveResult, Issue> {
+        if request.mode == SaveMode::Replace {
+            return Err(Issue::new(
+                "desktop_unavailable",
+                "mode",
+                "Replacement requires the registered managed desktop.",
+                false,
+            ));
+        }
         let attachment = self.profiles()?.get(request.profile)?;
         let coordinator = self
             .offline_registration_for(&attachment)?

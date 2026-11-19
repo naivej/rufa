@@ -16,6 +16,25 @@ pub struct Issue {
     pub field: String,
     pub detail: String,
     pub retryable: bool,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub conflict: Option<Box<ReplacementConflict>>,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub struct ReplacementConflict {
+    pub fit_id: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_fit_id: Option<u64>,
+    pub expected_source_revision: String,
+    pub current_source_revision: Option<String>,
+    pub expected_pilot_revision: String,
+    pub current_pilot_revision: Option<String>,
+    pub expected_effective_revision: String,
+    pub current_effective_revision: String,
+    pub current_first_launcher_charge_type_id: Option<u32>,
+    pub requested_first_launcher_charge_type_id: Option<u32>,
 }
 
 impl Issue {
@@ -30,6 +49,8 @@ impl Issue {
             field: field.into(),
             detail: detail.into(),
             retryable,
+            #[cfg(windows)]
+            conflict: None,
         }
     }
 }
@@ -526,6 +547,9 @@ pub struct LiveProvenance {
     pub profile_generation: String,
     pub fit_id: u64,
     pub effective_revision: String,
+    /// The saved base verified against this completed desktop capture.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub save_base: Option<LiveSaveBase>,
     pub open_fit_ids: Vec<u64>,
     pub pilot_id: u64,
     pub pilot_name: String,
@@ -541,6 +565,21 @@ pub struct LiveProvenance {
     pub settings_source: &'static str,
     pub settings_provenance: LiveSettingsProvenance,
     pub settings_revision: String,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LiveSaveBase {
+    Eligible {
+        saved_fit_revision: String,
+        pilot_revision: String,
+    },
+    Unavailable {
+        code: String,
+        field: String,
+        detail: String,
+    },
 }
 
 #[cfg(windows)]

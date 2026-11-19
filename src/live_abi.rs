@@ -4,8 +4,10 @@
 //! are owned UTF-8 JSON strings, limited to 16 KiB, released exactly once with
 //! `rufa_live_v1_free`. The lease remains owned until process exit.
 
-use crate::preview::{Issue, ManagedLiveProfile, OfflineSaveCommand};
-use serde::Deserialize;
+use crate::preview::{
+    Issue, LiveReplacement, ManagedLiveProfile, OfflineSaveCommand, ReplacementBase,
+};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use std::{
     ffi::{CString, c_char},
@@ -18,13 +20,15 @@ static LIVE: Mutex<Option<ManagedLiveProfile>> = Mutex::new(None);
 static IN_FLIGHT: Mutex<Option<(String, CancellationToken)>> = Mutex::new(None);
 const MAX_INPUT: usize = 262_144;
 
-type Failure = (String, String, String, bool);
+type Failure = Issue;
 
 fn output(result: Result<Value, Failure>) -> *mut c_char {
     let value = match result {
         Ok(value) => json!({"status":"ok", "result":value}),
-        Err((code, field, detail, retryable)) => {
-            json!({"status":"error", "code":code, "field":field, "detail":detail, "retryable":retryable})
+        Err(issue) => {
+            let mut error = json!(issue);
+            error["status"] = json!("error");
+            error
         }
     };
     let mut text = value.to_string();
@@ -38,25 +42,17 @@ fn output(result: Result<Value, Failure>) -> *mut c_char {
 
 fn invoke(f: impl FnOnce() -> Result<Value, Failure> + std::panic::UnwindSafe) -> *mut c_char {
     output(std::panic::catch_unwind(f).unwrap_or_else(|_| {
-        Err((
-            "native_panic".into(),
-            "adapter".into(),
-            "The native adapter failed.".into(),
+        Err(Issue::new(
+            "native_panic",
+            "adapter",
+            "The native adapter failed.",
             false,
         ))
     }))
 }
 
-fn issue(e: Issue) -> Failure {
-    (e.code.to_string(), e.field, e.detail, e.retryable)
-}
 fn invalid(detail: &str) -> Failure {
-    (
-        "invalid_input".into(),
-        "adapter".into(),
-        detail.into(),
-        false,
-    )
+    Issue::new("invalid_input", "adapter", detail, false)
 }
 
 unsafe fn input<'a>(p: *const u8, n: usize, limit: usize) -> Result<&'a [u8], Failure> {
@@ -85,10 +81,10 @@ pub unsafe extern "C" fn rufa_live_v1_acquire(
             .lock()
             .map_err(|_| invalid("Live bridge unavailable."))?;
         if live.is_some() {
-            return Err((
-                "profile_busy".into(),
-                "profile".into(),
-                "A live profile is already attached.".into(),
+            return Err(Issue::new(
+                "profile_busy",
+                "profile",
+                "A live profile is already attached.",
                 true,
             ));
         }
@@ -99,15 +95,14 @@ pub unsafe extern "C" fn rufa_live_v1_acquire(
             &path(profile, profile_len)?,
             &path(backup, backup_len)?,
             expected_generation,
-        )
-        .map_err(issue)?;
-        let generation = acquired.generation().map_err(issue)?;
+        )?;
+        let generation = acquired.generation()?;
         *live = Some(acquired);
         Ok(json!({"lease_held":true, "profile_generation":generation}))
     })
 }
 
-unsafe fn command(p: *const u8, n: usize) -> Result<OfflineSaveCommand, Failure> {
+unsafe fn command<T: DeserializeOwned>(p: *const u8, n: usize) -> Result<T, Failure> {
     serde_json::from_slice(unsafe { input(p, n, MAX_INPUT) }?)
         .map_err(|_| invalid("Invalid save command."))
 }
@@ -133,10 +128,10 @@ pub unsafe extern "C" fn rufa_live_v1_begin(p: *const u8, n: usize) -> *mut c_ch
             .lock()
             .map_err(|_| invalid("Cancellation state unavailable."))?;
         if slot.is_some() {
-            return Err((
-                "profile_busy".into(),
-                "profile".into(),
-                "Another save is active.".into(),
+            return Err(Issue::new(
+                "profile_busy",
+                "profile",
+                "Another save is active.",
                 true,
             ));
         }
@@ -184,15 +179,57 @@ pub unsafe extern "C" fn rufa_live_v1_end(p: *const u8, n: usize) -> *mut c_char
 pub unsafe extern "C" fn rufa_live_v1_resolve(p: *const u8, n: usize) -> *mut c_char {
     invoke(|| {
         let command = unsafe { command(p, n) }?;
-        let live = LIVE
-            .lock()
-            .map_err(|_| invalid("Live bridge unavailable."))?;
-        let profile = live
-            .as_ref()
-            .ok_or_else(|| invalid("No profile lease is held."))?;
-        serde_json::to_value(profile.resolve(&command).map_err(issue)?)
-            .map_err(|_| invalid("Cannot encode receipt."))
+        use_profile(|profile| profile.resolve(&command))
     })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rufa_live_v1_inspect_replace(p: *const u8, n: usize) -> *mut c_char {
+    invoke(|| {
+        let bytes = unsafe { input(p, n, MAX_INPUT) }?;
+        use_profile(|profile| crate::preview::inspect_live_replacement(profile, bytes))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rufa_live_v1_replacement_revision(p: *const u8, n: usize) -> *mut c_char {
+    invoke(|| {
+        let id: u64 = unsafe { command(p, n) }?;
+        use_profile(|live| live.current_replacement_revision(id))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rufa_live_v1_resolve_replace(p: *const u8, n: usize) -> *mut c_char {
+    invoke(|| {
+        let request = unsafe { command(p, n) }?;
+        use_profile(|profile| profile.resolve_replacement(&request))
+    })
+}
+
+fn use_profile<T: Serialize>(
+    run: impl FnOnce(&ManagedLiveProfile) -> Result<T, Issue>,
+) -> Result<Value, Failure> {
+    let live = LIVE
+        .lock()
+        .map_err(|_| invalid("Live bridge unavailable."))?;
+    let profile = live
+        .as_ref()
+        .ok_or_else(|| invalid("No profile lease is held."))?;
+    serde_json::to_value(run(profile)?).map_err(|_| invalid("Cannot encode receipt."))
+}
+
+fn active_cancellation(id: &str) -> Result<CancellationToken, Failure> {
+    let slot = IN_FLIGHT
+        .lock()
+        .map_err(|_| invalid("Cancellation state unavailable."))?;
+    let (active, token) = slot
+        .as_ref()
+        .ok_or_else(|| invalid("No registered live operation."))?;
+    if active != id {
+        return Err(invalid("A different live operation is registered."));
+    }
+    Ok(token.clone())
 }
 
 #[derive(Deserialize)]
@@ -206,37 +243,40 @@ struct LiveWrite {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rufa_live_v1_create(p: *const u8, n: usize) -> *mut c_char {
     invoke(|| {
-        let request: LiveWrite = serde_json::from_slice(unsafe { input(p, n, MAX_INPUT) }?)
-            .map_err(|_| invalid("Invalid live save request."))?;
-        let cancellation = {
-            let slot = IN_FLIGHT
-                .lock()
-                .map_err(|_| invalid("Cancellation state unavailable."))?;
-            let (active, token) = slot
-                .as_ref()
-                .ok_or_else(|| invalid("No registered live operation."))?;
-            if active != &request.command.operation_id {
-                return Err(invalid("A different live operation is registered."));
-            }
-            token.clone()
-        };
-        let live = LIVE
-            .lock()
-            .map_err(|_| invalid("Live bridge unavailable."))?;
-        let profile = live
-            .as_ref()
-            .ok_or_else(|| invalid("No profile lease is held."))?;
-        serde_json::to_value(
-            profile
-                .create_captured(
-                    &request.command,
-                    &request.captured_source_revision,
-                    &request.captured_pilot_revision,
-                    &cancellation,
-                )
-                .map_err(issue)?,
-        )
-        .map_err(|_| invalid("Cannot encode receipt."))
+        let request: LiveWrite = unsafe { command(p, n) }?;
+        let cancellation = active_cancellation(&request.command.operation_id)?;
+        use_profile(|profile| {
+            profile.create_captured(
+                &request.command,
+                &request.captured_source_revision,
+                &request.captured_pilot_revision,
+                &cancellation,
+            )
+        })
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct LiveReplaceWrite {
+    request: LiveReplacement,
+    captured: ReplacementBase,
+    observed_effective_revision: String,
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rufa_live_v1_replace(p: *const u8, n: usize) -> *mut c_char {
+    invoke(|| {
+        let write: LiveReplaceWrite = unsafe { command(p, n) }?;
+        let cancellation = active_cancellation(&write.request.command.operation_id)?;
+        use_profile(|profile| {
+            profile.replace_captured(
+                &write.request,
+                &write.captured,
+                &write.observed_effective_revision,
+                &cancellation,
+            )
+        })
     })
 }
 

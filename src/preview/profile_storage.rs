@@ -30,6 +30,16 @@ pub(super) struct ProfileStorage {
     directory: PathBuf,
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SnapshotScope {
+    Fit,
+    CombatProfiles,
+    #[cfg(windows)]
+    Replacement {
+        undo_history: bool,
+    },
+}
+
 pub(super) struct PersistedFit {
     /// Hisec and fit implants are admitted together for a saved missile target capture.
     pub(super) hisec_fit_implants: bool,
@@ -40,6 +50,7 @@ pub(super) struct PersistedFit {
     pub(super) pilot_name: String,
     pub(super) raw_fit_revision: String,
     pub(super) raw_pilot_revision: String,
+    pub(super) undo_rows: Option<(String, String)>,
     pub(super) combat_profiles: Option<SavedCombatProfiles>,
 }
 
@@ -109,15 +120,16 @@ impl ProfileStorage {
         &self.directory
     }
 
+    #[cfg(test)]
     pub(super) fn capture(&self, fit_id: u64) -> Result<PersistedFit, Issue> {
-        self.capture_internal(fit_id, false)
+        self.capture_scoped(fit_id, SnapshotScope::Fit)
     }
 
-    pub(super) fn capture_combat_profiles(&self, fit_id: u64) -> Result<PersistedFit, Issue> {
-        self.capture_internal(fit_id, true)
-    }
-
-    fn capture_internal(&self, fit_id: u64, include_profiles: bool) -> Result<PersistedFit, Issue> {
+    pub(super) fn capture_scoped(
+        &self,
+        fit_id: u64,
+        scope: SnapshotScope,
+    ) -> Result<PersistedFit, Issue> {
         let fit_id = i64::try_from(fit_id).map_err(|_| {
             problem(
                 "fit_not_found",
@@ -128,10 +140,14 @@ impl ProfileStorage {
         let mut db = connect(&self.directory)?;
         let tx = db.transaction().map_err(db_error)?;
         check_schema(&tx)?;
-        let fit = if include_profiles {
-            read_fit_snapshot(&tx, fit_id, true)?
-        } else {
-            read_fit_with_revisions(&tx, fit_id)?
+        let fit = match scope {
+            SnapshotScope::Fit => read_fit_with_revisions(&tx, fit_id)?,
+            SnapshotScope::CombatProfiles => read_fit_snapshot(&tx, fit_id, true)?,
+            #[cfg(windows)]
+            SnapshotScope::Replacement { undo_history } => {
+                managed_save::reject_replacement_links(&tx, fit_id)?;
+                read_versioned_fit(&tx, fit_id, false, undo_history)?
+            }
         };
         tx.commit().map_err(db_error)?;
         Ok(fit)
@@ -147,41 +163,80 @@ fn read_fit_snapshot(
     fit_id: i64,
     include_profiles: bool,
 ) -> Result<PersistedFit, Issue> {
+    read_versioned_fit(db, fit_id, include_profiles, false)
+}
+
+fn read_versioned_fit(
+    db: &Connection,
+    fit_id: i64,
+    include_profiles: bool,
+    omit_modified: bool,
+) -> Result<PersistedFit, Issue> {
     let mut fit = read_fit(db, fit_id, include_profiles)?;
-    fit.raw_fit_revision = raw_rows_revision(
+    let (raw_fit, history_fit) = revision_rows(
         db,
         fit_id,
         &[
             "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
             "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
         ],
+        omit_modified,
     )?;
-    fit.raw_pilot_revision = raw_rows_revision(
+    let (raw_pilot, history_pilot) = revision_rows(
         db,
         fit.pilot_id as i64,
         &[
             "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
             "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
         ],
+        omit_modified,
     )?;
+    fit.raw_fit_revision = raw_fit;
+    fit.raw_pilot_revision = raw_pilot;
+    fit.undo_rows = history_fit.zip(history_pilot);
     Ok(fit)
 }
 
 // Hash each SQLite value with a type tag and length. This includes fields that
 // capture does not interpret but a schema-51 graph copy would preserve.
+#[cfg(windows)]
 fn raw_rows_revision(db: &Connection, id: i64, queries: &[&str]) -> Result<String, Issue> {
+    Ok(revision_rows(db, id, queries, false)?.0)
+}
+
+// Pyfa stamps a human change, Undo and Redo separately. Ignore only the
+// modification timestamp for undo history. Save receipts use every column.
+fn revision_rows(
+    db: &Connection,
+    id: i64,
+    queries: &[&str],
+    include_history: bool,
+) -> Result<(String, Option<String>), Issue> {
     use rusqlite::types::ValueRef;
     let mut hash = Sha256::new();
     hash.update(b"rufa.profile.raw-rows.v1\0");
+    let mut history = include_history.then(|| {
+        let mut history = hash.clone();
+        history.update(b"rufa.wx-undo.v1\0");
+        history
+    });
     let mut bytes = 0usize;
     for sql in queries {
         hash.update((sql.len() as u64).to_le_bytes());
         hash.update(sql.as_bytes());
+        if let Some(history) = &mut history {
+            history.update((sql.len() as u64).to_le_bytes());
+            history.update(sql.as_bytes());
+        }
         let mut statement = db.prepare(sql).map_err(db_error)?;
+        let modified = statement.column_index("modified").ok();
         let columns = statement.column_count();
         let mut rows = statement.query([id]).map_err(db_error)?;
         while let Some(row) = rows.next().map_err(db_error)? {
             hash.update(b"row\0");
+            if let Some(history) = &mut history {
+                history.update(b"row\0");
+            }
             for index in 0..columns {
                 let value = row.get_ref(index).map_err(db_error)?;
                 let value_bytes = match value {
@@ -206,11 +261,21 @@ fn raw_rows_revision(db: &Connection, id: i64, queries: &[&str]) -> Result<Strin
                 };
                 hash.update([tag]);
                 hash.update((payload.len() as u64).to_le_bytes());
-                hash.update(payload);
+                hash.update(&payload);
+                if modified != Some(index)
+                    && let Some(history) = &mut history
+                {
+                    history.update([tag]);
+                    history.update((payload.len() as u64).to_le_bytes());
+                    history.update(&payload);
+                }
             }
         }
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok((
+        format!("{:x}", hash.finalize()),
+        history.map(|h| format!("{:x}", h.finalize())),
+    ))
 }
 
 fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), Issue> {
@@ -426,6 +491,7 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
         pilot_name,
         raw_fit_revision: String::new(),
         raw_pilot_revision: String::new(),
+        undo_rows: None,
         combat_profiles,
     })
 }
@@ -655,6 +721,29 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn replacement_history_ignores_only_modified_and_preserves_raw_receipt_identity() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE modules (ID INTEGER, chargeID INTEGER, modified TEXT, notes TEXT);
+            INSERT INTO modules VALUES (1,210,'original',NULL)",
+        )
+        .unwrap();
+        let revisions =
+            || revision_rows(&db, 1, &["SELECT * FROM modules WHERE ID=?1"], true).unwrap();
+        let (raw, original) = revisions();
+        db.execute("UPDATE modules SET modified='human undo'", [])
+            .unwrap();
+        let (edited, history) = revisions();
+        assert_ne!(raw, edited);
+        assert_eq!(original, history);
+        db.execute("UPDATE modules SET chargeID=211", []).unwrap();
+        assert_ne!(original, revisions().1);
+        db.execute("UPDATE modules SET chargeID=210,notes=''", [])
+            .unwrap();
+        assert_ne!(original, revisions().1);
+    }
 
     #[test]
     #[ignore = "requires the generated disposable Pyfa profile"]

@@ -103,13 +103,26 @@ impl Attachment {
         fit_id: u64,
         include_profiles: bool,
     ) -> Result<Captured, Issue> {
+        use super::profile_storage::SnapshotScope;
+        let scope = if include_profiles {
+            SnapshotScope::CombatProfiles
+        } else {
+            SnapshotScope::Fit
+        };
+        self.capture_scoped(profile, fit_id, scope)
+    }
+
+    pub(super) fn capture_scoped(
+        &self,
+        profile: u64,
+        fit_id: u64,
+        scope: super::profile_storage::SnapshotScope,
+    ) -> Result<Captured, Issue> {
+        let include_profiles =
+            matches!(scope, super::profile_storage::SnapshotScope::CombatProfiles);
         self.check_identity()?;
         let before = ProfileSettings::read_for_capture(self.storage.directory(), include_profiles)?;
-        let mut loaded = if include_profiles {
-            self.storage.capture_combat_profiles(fit_id)?
-        } else {
-            self.storage.capture(fit_id)?
-        };
+        let mut loaded = self.storage.capture_scoped(fit_id, scope)?;
         if let Some(profiles) = &mut loaded.combat_profiles {
             profiles.global_incoming_damage = before.global_incoming_damage;
         }
@@ -134,7 +147,11 @@ impl Attachment {
                 SETTINGS
             }
         };
-        let (saved_fit_revision, pilot_revision) = saved_revisions(fit_id, &loaded, &before)?;
+        let (saved_fit_revision, pilot_revision) = if let Some((fit, pilot)) = &loaded.undo_rows {
+            revisions_from_rows(fit_id, &loaded, &before, fit, pilot)?
+        } else {
+            saved_revisions(fit_id, &loaded, &before)?
+        };
         let scenario = settings.scenario(loaded.pilot.clone());
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
         Ok(Captured {
@@ -186,6 +203,22 @@ pub(super) fn saved_revisions(
     loaded: &PersistedFit,
     settings: &ProfileSettings,
 ) -> Result<(String, String), Issue> {
+    revisions_from_rows(
+        fit_id,
+        loaded,
+        settings,
+        &loaded.raw_fit_revision,
+        &loaded.raw_pilot_revision,
+    )
+}
+
+pub(super) fn revisions_from_rows(
+    fit_id: u64,
+    loaded: &PersistedFit,
+    settings: &ProfileSettings,
+    fit_rows: &str,
+    pilot_rows: &str,
+) -> Result<(String, String), Issue> {
     let pilot = format!(
         "{:x}",
         content_hash(
@@ -193,7 +226,7 @@ pub(super) fn saved_revisions(
                 loaded.pilot_id,
                 &loaded.pilot_name,
                 &loaded.pilot,
-                &loaded.raw_pilot_revision
+                pilot_rows
             ),
             "pilot"
         )?
@@ -205,7 +238,7 @@ pub(super) fn saved_revisions(
                 fit_id,
                 &loaded.title,
                 &loaded.fit,
-                &loaded.raw_fit_revision,
+                fit_rows,
                 &pilot,
                 settings
             ),

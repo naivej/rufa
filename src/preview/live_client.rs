@@ -106,6 +106,7 @@ pub struct LiveClient {
     established: bool,
     capture_enabled: bool,
     temporary_skill_capture: bool,
+    replace_enabled: bool,
 }
 
 struct Outgoing {
@@ -276,6 +277,7 @@ impl LiveClient {
             established: false,
             capture_enabled: false,
             temporary_skill_capture: false,
+            replace_enabled: false,
         };
         let hello = client.exchange(
             json!({"method":"hello"}),
@@ -295,6 +297,7 @@ impl LiveClient {
         }
         client.capture_enabled = supports("capture_active_fit");
         client.temporary_skill_capture = supports("capture_temporary_skills");
+        client.replace_enabled = supports("replace_active_fit");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let status = client.exchange(
@@ -336,6 +339,34 @@ impl LiveClient {
 
     pub(super) fn temporary_skill_capture(&self) -> bool {
         self.temporary_skill_capture
+    }
+    pub(super) fn replace_enabled(&self) -> bool {
+        self.replace_enabled
+    }
+
+    pub(super) fn replace(
+        &mut self,
+        command: &OfflineSaveCommand,
+        expected: &str,
+        base: &super::ReplacementBase,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        if !self.replace_enabled {
+            return Err(problem(
+                "desktop_unavailable",
+                "The registered desktop does not support replacement.",
+                false,
+            ));
+        }
+        if command.profile_generation != self.generation {
+            return Err(problem(
+                "profile_changed",
+                "The request targets another profile generation.",
+                false,
+            ));
+        }
+        self.exchange(json!({"method":"replace","command":command,"expected_effective_revision":expected,"captured":base}),timeout,cancellation)
     }
 
     pub(super) fn capture_active_fit(
@@ -614,6 +645,7 @@ mod tests {
             established: false,
             capture_enabled: false,
             temporary_skill_capture: false,
+            replace_enabled: false,
         };
         let issue = client
             .exchange(
@@ -680,6 +712,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             temporary_skill_capture: false,
+            replace_enabled: false,
         };
         let error = client
             .exchange(
@@ -725,6 +758,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             temporary_skill_capture: false,
+            replace_enabled: false,
         };
         let cancelled = CancellationToken::new();
         cancelled.cancel();

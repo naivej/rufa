@@ -44,6 +44,103 @@ pub(in crate::preview) struct ManagedBackup {
     published: bool,
 }
 
+/// A validated private backup, held against replacement or modification.
+pub(in crate::preview) struct HeldBackup {
+    _directory: File,
+    file: File,
+    path: PathBuf,
+}
+
+impl HeldBackup {
+    pub(in crate::preview) fn open(root: &Path, name: &str) -> io::Result<Self> {
+        let stem = name
+            .strip_prefix("rufa-")
+            .and_then(|s| s.strip_suffix(".db"));
+        if !root.is_absolute()
+            || name.len() > 128
+            || !stem.is_some_and(|s| {
+                !s.is_empty()
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            })
+            || !matches!(
+                Path::new(name).components().collect::<Vec<_>>().as_slice(),
+                [Component::Normal(_)]
+            )
+        {
+            return Err(invalid("Invalid managed backup identity."));
+        }
+        let user_buffer = current_user()?;
+        let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+        let directory = open(
+            root,
+            OPEN_EXISTING,
+            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        let dir_info = info(&directory, true)?;
+        check_ntfs(&directory)?;
+        check_acl(&directory, user, true)?;
+        let lock = open(
+            &root.join("rufa-backup.lock"),
+            OPEN_EXISTING,
+            FILE_FLAG_OPEN_REPARSE_POINT,
+        )?;
+        let lock_info = info(&lock, false)?;
+        if lock_info.dwVolumeSerialNumber != dir_info.dwVolumeSerialNumber {
+            return Err(invalid("Backup lock changed volumes."));
+        }
+        check_acl(&lock, user, false)?;
+        lock.try_lock()
+            .map_err(|e| io::Error::other(format!("Backup root is busy: {e}")))?;
+        let path = root.join(name);
+        let file = open_validation(&path, false)?;
+        let file_info = info(&file, false)?;
+        if file_info.dwVolumeSerialNumber != dir_info.dwVolumeSerialNumber {
+            return Err(invalid("Backup changed volumes."));
+        }
+        check_acl(&file, user, false)?;
+        // The file handle denies write and delete sharing, so it remains pinned
+        // after releasing the root lock for the recovery's own pre-write backup.
+        drop(lock);
+        Ok(Self {
+            _directory: directory,
+            file,
+            path,
+        })
+    }
+    pub(in crate::preview) fn path(&self) -> &Path {
+        &self.path
+    }
+    pub(in crate::preview) fn sha256(&mut self, limit: u64) -> io::Result<String> {
+        backup_sha256(&mut self.file, limit)
+    }
+}
+
+fn backup_sha256(file: &mut File, limit: u64) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+
+    if file.metadata()?.len() > limit {
+        return Err(invalid("Backup exceeds the size limit."));
+    }
+    file.seek(SeekFrom::Start(0))?;
+    let mut hash = Sha256::new();
+    let mut buffer = [0u8; 65_536];
+    let mut total = 0u64;
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        if total > limit {
+            return Err(invalid("Backup exceeds the size limit."));
+        }
+        hash.update(&buffer[..count]);
+    }
+    Ok(format!("{:x}", hash.finalize()))
+}
+
 fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
@@ -353,6 +450,14 @@ impl ManagedBackup {
         &self.path
     }
 
+    pub(in crate::preview) fn sha256(&mut self, limit: u64) -> io::Result<String> {
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| invalid("Backup staging file is unavailable."))?;
+        backup_sha256(file, limit)
+    }
+
     pub(in crate::preview) fn publish(mut self) -> io::Result<()> {
         self.file
             .as_ref()
@@ -512,6 +617,14 @@ mod tests {
         backup.publish().unwrap();
         assert!(path.join("rufa-backup.db").exists());
         assert!(!path.join("rufa-stage.tmp").exists());
+        let mut held = HeldBackup::open(&path, "rufa-backup.db").unwrap();
+        assert_eq!(held.sha256(1024 * 1024).unwrap().len(), 64);
+        assert!(held.sha256(1).is_err());
+        assert!(HeldBackup::open(&path, "../rufa-backup.db").is_err());
+        assert!(HeldBackup::open(&path, "rufa-backup.db:stream").is_err());
+        assert!(fs::write(path.join("rufa-backup.db"), b"changed").is_err());
+        assert!(fs::remove_file(path.join("rufa-backup.db")).is_err());
+        drop(held);
         let collision = ManagedBackup::create(&path, OsStr::new("rufa-backup.db")).unwrap();
         assert!(collision.publish().is_err());
         assert!(!path.join("rufa-stage.tmp").exists());

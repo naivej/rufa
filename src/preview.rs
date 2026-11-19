@@ -39,6 +39,8 @@ pub use fleet::{
 #[cfg(windows)]
 pub use live_mcp::LiveDesktop;
 #[cfg(windows)]
+pub(crate) use live_mcp::inspect_live_replacement;
+#[cfg(windows)]
 pub use model::CaptureLiveFit;
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
@@ -52,12 +54,14 @@ use model::{
 };
 #[cfg(windows)]
 pub use offline_mcp::{
-    PrepareOfflineSave, PreparedOfflineSave, RecoverSaveReceipt, SaveFit, SaveResult,
+    PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit, RecoverSaveReceipt, SaveFit,
+    SaveResult,
 };
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
-    CoordinatedOfflineProfile, ManagedLiveProfile, OfflineSaveCommand, OfflineSaveReceipt,
-    inspect_profile_generation, verify_live_install, verify_offline_save,
+    CoordinatedOfflineProfile, LiveReplacement, ManagedLiveProfile, ManagedWrite,
+    OfflineSaveCommand, OfflineSaveReceipt, ReplacementBase, inspect_profile_generation,
+    verify_live_install, verify_offline_save,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};

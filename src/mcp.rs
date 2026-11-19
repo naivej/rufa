@@ -18,8 +18,8 @@ use rufa::preview::{
 };
 #[cfg(windows)]
 use rufa::preview::{
-    CaptureLiveFit, LiveDesktop, PrepareOfflineSave, PreparedOfflineSave, RecoverSaveReceipt,
-    SaveFit, SaveResult, live_client::LiveClient,
+    CaptureLiveFit, LiveDesktop, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
+    RecoverSaveReceipt, SaveFit, SaveResult, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,7 @@ struct LiveDeployment {
     profile_generation: String,
     effective_fit_capture: bool,
     temporary_skill_capture: bool,
+    replace_active_fit: bool,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -87,7 +88,7 @@ enum EvaluateResponse {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Choose where to keep a fit revision. Use destination memory with workspace and revision to confirm it stays pinned until the workspace is released or this server exits. On a managed Windows profile use destination pyfa with save containing the save_fit request to create the named fit. Check persistence and desktop visibility in the receipt. Retry the same save and operation_id for the same result.",
+        description = "Choose where to keep a fit revision. Use destination memory with workspace and revision to confirm it stays pinned until the workspace is released or this server exits. On a managed Windows profile use destination pyfa with save containing a save_fit request. Use mode replace for a live candidate with eligible save_base, expected_source_revision and expected_pilot_revision from that base, and expected_effective_revision from the live capture. This changes the first launcher charge of the active Kestrel and gives Pyfa one Undo entry. Check persistence and desktop visibility in the receipt. Retry the same save and operation_id for the same result.",
         input_schema = object_schema::<RetainFit>()
     )]
     async fn retain_fit(
@@ -160,7 +161,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Show the registered desktop profile generation, effective fit capture capability and temporary skill capture capability. Attach the registered profile and use this generation in capture_live_fit or save_fit."
+        description = "Show the registered desktop profile generation, effective capture, temporary skill and active replacement capabilities. Attach the registered profile and use this generation in capture_live_fit or save_fit."
     )]
     fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
         self.live
@@ -170,6 +171,7 @@ impl Server {
                     profile_generation: desktop.generation().to_owned(),
                     effective_fit_capture: desktop.capture_enabled(),
                     temporary_skill_capture: desktop.temporary_skill_capture(),
+                    replace_active_fit: desktop.replace_enabled(),
                 })
             })
             .ok_or_else(|| {
@@ -208,7 +210,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Create a named fit from a captured Kestrel candidate with the first launcher charge changed from 210 to 211. Use the attached profile, registered profile_generation, workspace, revision, source_fit_id and the source and pilot revisions from the capture. The server operator selects the offline profile or managed Pyfa desktop at startup. Retry identical inputs with the same operation_id. Changing open_after_save or any command input with that operation ID returns a conflict. A committed receipt identifies the saved fit and verified pre-write backup. Check desktop_visibility and open_action separately. With an offline save, a requested open stays pending. Recover uncertain outcomes with recover_save_receipt. The candidate stays in its workspace if the save fails."
+        description = "Create a named fit from a saved Kestrel candidate with the first launcher changed from 210 to 211. For an eligible live-derived candidate set mode to replace and supply the expected_effective_revision from the live capture plus the source and pilot revisions from its save_base. Replacement keeps the active fit name and ID and supports 210 or 211 in the first launcher. Use the attached profile, registered profile_generation, workspace, revision, source_fit_id and the source and pilot revisions from the capture. The server operator selects the offline profile or managed Pyfa desktop at startup. Retry identical inputs with the same operation_id. Changing open_after_save or any command input with that operation ID returns a conflict. A committed receipt identifies the saved fit and verified pre-write backup. Check desktop_visibility and open_action separately. With an offline save, a requested open stays pending. Recover uncertain outcomes with recover_save_receipt. The candidate stays in its workspace if the save fails."
     )]
     async fn save_fit(
         &self,
@@ -242,6 +244,30 @@ impl Server {
         }
         .map(Json)
         .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Recover the deleted qualified Kestrel preimage from a prior attested save receipt in the registered offline profile. Supply the attached profile, matching profile_generation, original_operation_id, a fresh operation_id and explicit open_after_save. Rejects existing IDs, changed pilot or settings, unattested backups and conflicts. Retry identical inputs with the same operation_id. Recovery preserves unrelated fits and returns its durable receipt. With open_after_save true, presentation is pending; after a managed desktop restart use recover_save_receipt with apply_to_desktop true."
+    )]
+    async fn recover_deleted_fit(
+        &self,
+        Parameters(request): Parameters<RecoverDeletedFit>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SaveResult>, Json<Issue>> {
+        if self.live.is_some() {
+            return Err(Json(Issue::new(
+                "profile_busy",
+                "profile",
+                "Selective recovery requires the managed desktop to be closed and the offline profile registered.",
+                true,
+            )));
+        }
+        self.preview
+            .recover_deleted_fit(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
     }
 
     #[tool(

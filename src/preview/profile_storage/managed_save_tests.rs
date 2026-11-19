@@ -1,6 +1,9 @@
 use super::{
     managed_backup::provision_test_root,
-    managed_save::{CoordinatedOfflineProfile, ManagedLiveProfile, OfflineSaveCommand},
+    managed_save::{
+        CoordinatedOfflineProfile, LiveReplacement, ManagedLiveProfile, OfflineSaveCommand,
+        ReplacementBase, read_offline_receipt, verify_offline_save,
+    },
     *,
 };
 use crate::preview::profiles::Attachment;
@@ -12,6 +15,398 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
+
+#[test]
+#[ignore = "requires a marked disposable M6 handoff profile and NTFS"]
+fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
+    use super::managed_save::SelectiveRestoreCommand;
+    let seed = PathBuf::from(std::env::var_os("RUFA_RECOVERY_TEST_SEED").unwrap());
+    assert!(seed.join("rufa-fixture-owner").is_file());
+    for journal in ["delete", "wal"] {
+        let root = DisposableRoot::new(journal);
+        let profile = root.0.join("profile");
+        let backups = root.0.join("backups");
+        fs::create_dir(&profile).unwrap();
+        fs::create_dir(profile.join("settings")).unwrap();
+        for entry in fs::read_dir(seed.join("settings")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(
+                    entry.path(),
+                    profile.join("settings").join(entry.file_name()),
+                )
+                .unwrap();
+            }
+        }
+        connect(&seed)
+            .unwrap()
+            .execute(
+                "VACUUM INTO ?1",
+                [profile.join("saveddata.db").to_str().unwrap()],
+            )
+            .unwrap();
+        fs::write(profile.join("rufa-profile.lease"), [0]).unwrap();
+        provision_test_root(&backups).unwrap();
+        let db = Connection::open(profile.join("saveddata.db")).unwrap();
+        db.pragma_update(None, "journal_mode", journal).unwrap();
+        let coordinator = CoordinatedOfflineProfile::open(&profile, &backups).unwrap();
+        let captured = Attachment::open(&profile).unwrap().capture(1, 42).unwrap();
+        let original_revision = captured.origin.provenance.saved_fit_revision.clone();
+        let mut candidate = captured.fit;
+        candidate
+            .modules
+            .iter_mut()
+            .find(|m| m.type_id == 499 && m.slot_index == Some(0))
+            .unwrap()
+            .charge_type_id = Some(211);
+        let command = OfflineSaveCommand {
+            operation_id: "recovery-original".into(),
+            profile_generation: coordinator.generation().into(),
+            source_fit_id: 42,
+            expected_source_revision: original_revision.clone(),
+            expected_pilot_revision: captured.origin.provenance.pilot_revision.clone(),
+            name: "Recovery original".into(),
+            candidate,
+            open_after_save: false,
+        };
+        let cancellation = CancellationToken::new();
+        // Existing create supports a source projecting at another fit. Recovery must
+        // refuse that preimage because it only restores the independent graph.
+        db.execute(
+            "INSERT INTO projectedFits(sourceID,victimID,active,amount) VALUES(42,43,1,1)",
+            [],
+        )
+        .unwrap();
+        let linked_create = OfflineSaveCommand {
+            operation_id: "recovery-linked".into(),
+            name: "Linked recovery preimage".into(),
+            ..command.clone()
+        };
+        assert!(
+            coordinator
+                .create(&linked_create, &cancellation)
+                .unwrap()
+                .backup_attestation
+                .is_some()
+        );
+        db.execute("DELETE FROM projectedFits WHERE sourceID=42", [])
+            .unwrap();
+        db.execute(
+            "INSERT INTO users(ID,username,password,admin) VALUES(810001,'fixture owner','fixture',0)",
+            [],
+        )
+        .unwrap();
+        db.execute("UPDATE fits SET ownerID=810001 WHERE ID=42", [])
+            .unwrap();
+        let owned_source = Attachment::open(&profile).unwrap().capture(1, 42).unwrap();
+        let owned_create = OfflineSaveCommand {
+            operation_id: "recovery-owned".into(),
+            name: "Account-owned recovery preimage".into(),
+            expected_source_revision: owned_source.origin.provenance.saved_fit_revision.clone(),
+            ..command.clone()
+        };
+        assert!(
+            coordinator
+                .create(&owned_create, &cancellation)
+                .unwrap()
+                .backup_attestation
+                .is_some()
+        );
+        db.execute("UPDATE fits SET ownerID=NULL WHERE ID=42", [])
+            .unwrap();
+        let saved = coordinator.create(&command, &cancellation).unwrap();
+        assert!(saved.backup_attestation.is_some());
+        let restore = SelectiveRestoreCommand {
+            operation_id: "recover-1".into(),
+            profile_generation: coordinator.generation().into(),
+            original_operation_id: command.operation_id.clone(),
+            open_after_save: true,
+        };
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "target_exists"
+        );
+        db.execute("DELETE FROM modules WHERE fitID=42", [])
+            .unwrap();
+        db.execute("DELETE FROM fits WHERE ID=42", []).unwrap();
+        db.execute("UPDATE fits SET notes='new human edit' WHERE ID=43", [])
+            .unwrap();
+        let linked_restore = SelectiveRestoreCommand {
+            original_operation_id: linked_create.operation_id,
+            ..restore.clone()
+        };
+        let checkpoint_count = fs::read_dir(&backups).unwrap().count();
+        assert_eq!(
+            coordinator
+                .selective_restore(&linked_restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "dependency_conflict"
+        );
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), checkpoint_count);
+        db.execute(
+            "UPDATE users SET username='different owner' WHERE ID=810001",
+            [],
+        )
+        .unwrap();
+        let owned_restore = SelectiveRestoreCommand {
+            original_operation_id: owned_create.operation_id,
+            ..restore.clone()
+        };
+        assert_eq!(
+            coordinator
+                .selective_restore(&owned_restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "dependency_conflict"
+        );
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), checkpoint_count);
+        let original_key = format!("rufa.operation.v1/{}", command.operation_id);
+        let encoded: String = db
+            .query_row(
+                "SELECT fieldValue FROM miscdata WHERE fieldName=?1",
+                [&original_key],
+                |r| r.get(0),
+            )
+            .unwrap();
+        let mut legacy: serde_json::Value = serde_json::from_str(&encoded).unwrap();
+        legacy.as_object_mut().unwrap().remove("backup_attestation");
+        db.execute(
+            "UPDATE miscdata SET fieldValue=?1 WHERE fieldName=?2",
+            params![legacy.to_string(), original_key],
+        )
+        .unwrap();
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "unsupported_recovery"
+        );
+        db.execute(
+            "UPDATE miscdata SET fieldValue=?1 WHERE fieldName=?2",
+            params![encoded, original_key],
+        )
+        .unwrap();
+        let backup_path = backups.join(&saved.backup_id);
+        let backup_bytes = fs::read(&backup_path).unwrap();
+        let mut altered = backup_bytes.clone();
+        let last = altered.len() - 1;
+        altered[last] ^= 1;
+        fs::write(&backup_path, altered).unwrap();
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "backup_unavailable"
+        );
+        fs::write(&backup_path, backup_bytes).unwrap();
+        let source_module_id: i64 =
+            Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .unwrap()
+                .query_row(
+                    "SELECT ID FROM modules WHERE fitID=42 ORDER BY ID LIMIT 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+        let other_module_id: i64 = db
+            .query_row(
+                "SELECT ID FROM modules WHERE fitID=43 ORDER BY ID LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        db.execute(
+            "UPDATE modules SET ID=?1 WHERE ID=?2",
+            params![source_module_id, other_module_id],
+        )
+        .unwrap();
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "target_exists"
+        );
+        db.execute(
+            "UPDATE modules SET ID=?1 WHERE ID=?2",
+            params![other_module_id, source_module_id],
+        )
+        .unwrap();
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancelled)
+                .unwrap_err()
+                .code,
+            "cancelled"
+        );
+        let pilot: i64 = db
+            .query_row("SELECT characterID FROM fits WHERE ID=43", [], |r| r.get(0))
+            .unwrap();
+        db.execute("UPDATE characters SET defaultLevel=0 WHERE ID=?1", [pilot])
+            .unwrap();
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "pilot_conflict"
+        );
+        db.execute("UPDATE characters SET defaultLevel=3 WHERE ID=?1", [pilot])
+            .unwrap();
+        let settings = profile.join("settings/pyfaEOSSettings");
+        let original_settings = fs::read(&settings).unwrap();
+        fs::remove_file(&settings).unwrap();
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancellation)
+                .unwrap_err()
+                .code,
+            "source_conflict"
+        );
+        fs::write(&settings, original_settings).unwrap();
+        let receipt = coordinator
+            .selective_restore(&restore, &cancellation)
+            .unwrap();
+        assert_eq!(receipt.saved_fit_id, 42);
+        assert_eq!(receipt.saved_revision, original_revision);
+        assert!(receipt.open_after_save);
+        assert_eq!(
+            super::managed_save::verify_offline_save(&profile, &restore.operation_id).unwrap(),
+            receipt
+        );
+        assert_eq!(
+            db.query_row("SELECT notes FROM fits WHERE ID=43", [], |r| r
+                .get::<_, String>(0))
+                .unwrap(),
+            "new human edit"
+        );
+        let fresh = Attachment::open(&profile).unwrap().capture(1, 42).unwrap();
+        assert_eq!(
+            fresh.origin.provenance.saved_fit_revision,
+            original_revision
+        );
+        let copies = fs::read_dir(&backups).unwrap().count();
+        // A retry resolves the durable receipt before checking target existence or backup availability.
+        fs::remove_file(backups.join(&saved.backup_id)).unwrap();
+        assert_eq!(
+            coordinator
+                .selective_restore(&restore, &cancellation)
+                .unwrap(),
+            receipt
+        );
+        assert_eq!(fs::read_dir(&backups).unwrap().count(), copies - 1);
+        let conflict = SelectiveRestoreCommand {
+            original_operation_id: "different".into(),
+            ..restore
+        };
+        assert_eq!(
+            coordinator
+                .selective_restore(&conflict, &cancellation)
+                .unwrap_err()
+                .code,
+            "operation_id_conflict"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires a marked disposable M6 handoff profile and NTFS"]
+fn burst_retains_each_attested_checkpoint_and_rejects_ninth_write() {
+    let seed = PathBuf::from(std::env::var_os("RUFA_RECOVERY_TEST_SEED").unwrap());
+    assert!(seed.join("rufa-fixture-owner").is_file());
+    for journal in ["delete", "wal"] {
+        let root = DisposableRoot::new(journal);
+        let profile = root.0.join("profile");
+        let backups = root.0.join("backups");
+        fs::create_dir(&profile).unwrap();
+        fs::create_dir(profile.join("settings")).unwrap();
+        for entry in fs::read_dir(seed.join("settings")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(
+                    entry.path(),
+                    profile.join("settings").join(entry.file_name()),
+                )
+                .unwrap();
+            }
+        }
+        connect(&seed)
+            .unwrap()
+            .execute(
+                "VACUUM INTO ?1",
+                [profile.join("saveddata.db").to_str().unwrap()],
+            )
+            .unwrap();
+        fs::write(profile.join("rufa-profile.lease"), [0]).unwrap();
+        provision_test_root(&backups).unwrap();
+        let db = Connection::open(profile.join("saveddata.db")).unwrap();
+        db.pragma_update(None, "journal_mode", journal).unwrap();
+        let coordinator = CoordinatedOfflineProfile::open(&profile, &backups).unwrap();
+        let capture = Attachment::open(&profile).unwrap().capture(1, 42).unwrap();
+        let mut candidate = capture.fit;
+        candidate
+            .modules
+            .iter_mut()
+            .find(|m| m.type_id == 499 && m.slot_index == Some(0))
+            .unwrap()
+            .charge_type_id = Some(211);
+        let base = OfflineSaveCommand {
+            operation_id: "burst-0".into(),
+            profile_generation: coordinator.generation().into(),
+            source_fit_id: 42,
+            expected_source_revision: capture.origin.provenance.saved_fit_revision.clone(),
+            expected_pilot_revision: capture.origin.provenance.pilot_revision.clone(),
+            name: "Burst".into(),
+            candidate,
+            open_after_save: false,
+        };
+        let cancellation = CancellationToken::new();
+        let before = count_fits(&db);
+        let mut receipts = Vec::new();
+        for i in 0..8 {
+            let command = OfflineSaveCommand {
+                operation_id: format!("burst-{i}"),
+                ..base.clone()
+            };
+            let receipt = coordinator.create(&command, &cancellation).unwrap();
+            let mut held =
+                super::managed_backup::HeldBackup::open(&backups, &receipt.backup_id).unwrap();
+            assert_eq!(
+                held.sha256(128 * 1024 * 1024).unwrap(),
+                receipt.backup_attestation.as_ref().unwrap().sha256
+            );
+            let snapshot =
+                Connection::open_with_flags(held.path(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+            assert_eq!(count_fits(&snapshot), before + i);
+            receipts.push(receipt);
+        }
+        let ninth = OfflineSaveCommand {
+            operation_id: "burst-8".into(),
+            ..base.clone()
+        };
+        assert_eq!(
+            coordinator.create(&ninth, &cancellation).unwrap_err().code,
+            "resource_limit"
+        );
+        assert_eq!(count_fits(&db), before + 8);
+        for receipt in receipts {
+            let mut held =
+                super::managed_backup::HeldBackup::open(&backups, &receipt.backup_id).unwrap();
+            assert_eq!(
+                held.sha256(128 * 1024 * 1024).unwrap(),
+                receipt.backup_attestation.unwrap().sha256
+            );
+        }
+    }
+}
 
 struct DisposableRoot(PathBuf, bool);
 
@@ -47,6 +442,411 @@ fn managed_save_rejects_conflicts_and_retries_the_same_receipt() {
     for journal in ["delete", "wal"] {
         verify_managed_save(journal);
     }
+}
+
+#[test]
+#[ignore = "requires a marked disposable Pyfa profile on a local NTFS volume"]
+fn live_replace_preserves_row_identity_and_undo_survives_a_retried_operation() {
+    for journal in ["delete", "wal"] {
+        verify_live_replacement(journal);
+    }
+}
+
+fn replacement_from(
+    attachment: &Attachment,
+    generation: &str,
+    id: &str,
+    after: u32,
+    effective: &str,
+) -> (LiveReplacement, ReplacementBase) {
+    let snapshot = attachment.capture(1, 1).unwrap();
+    let base = ReplacementBase {
+        source_revision: snapshot.origin.provenance.saved_fit_revision.clone(),
+        pilot_revision: snapshot.origin.provenance.pilot_revision.clone(),
+        effective_revision: effective.to_owned(),
+    };
+    let mut candidate = snapshot.fit;
+    candidate
+        .modules
+        .iter_mut()
+        .find(|module| module.type_id == 499 && module.slot_index == Some(0))
+        .unwrap()
+        .charge_type_id = Some(after);
+    let command = OfflineSaveCommand {
+        operation_id: id.to_owned(),
+        profile_generation: generation.to_owned(),
+        source_fit_id: 1,
+        expected_source_revision: base.source_revision.clone(),
+        expected_pilot_revision: base.pilot_revision.clone(),
+        candidate,
+        name: snapshot.title,
+        open_after_save: true,
+    };
+    (
+        LiveReplacement {
+            command,
+            expected_effective_revision: effective.to_owned(),
+        },
+        base,
+    )
+}
+
+fn ordered_rows(db: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> {
+    let mut query = db.prepare(sql).unwrap();
+    let columns = query.column_count();
+    query
+        .query_map([], |row| (0..columns).map(|index| row.get(index)).collect())
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn verify_live_replacement(journal: &str) {
+    let seed = PathBuf::from(std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE").unwrap());
+    assert!(seed.join("rufa-fixture-owner").is_file());
+    let root = DisposableRoot::new(&format!("replace-{journal}"));
+    let profile = root.0.join("profile");
+    let backup = root.0.join("backup");
+    fs::create_dir(&profile).unwrap();
+    fs::write(profile.join("rufa-fixture-owner"), "rufa-replacement-test").unwrap();
+    fs::write(profile.join("rufa-profile.lease"), [0]).unwrap();
+    fs::create_dir(profile.join("settings")).unwrap();
+    for entry in fs::read_dir(seed.join("settings")).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_file() {
+            fs::copy(
+                entry.path(),
+                profile.join("settings").join(entry.file_name()),
+            )
+            .unwrap();
+        }
+    }
+    provision_test_root(&backup).unwrap();
+    let database = profile.join("saveddata.db");
+    connect(&seed)
+        .unwrap()
+        .execute("VACUUM INTO ?1", [database.to_str().unwrap()])
+        .unwrap();
+    let db = Connection::open(database).unwrap();
+    db.pragma_update(None, "journal_mode", journal).unwrap();
+    db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+    db.pragma_update(None, "foreign_keys", true).unwrap();
+    db.execute(
+        "INSERT INTO fits(ID,shipID,name,timestamp,booster,implantLocation,notes)
+                VALUES(810001,602,'Other fit',0,0,1,'newer human edit')",
+        [],
+    )
+    .unwrap();
+    let attachment = Attachment::open(&profile).unwrap();
+    let generation = super::managed_save::inspect_profile_generation(&profile).unwrap();
+    let live = ManagedLiveProfile::acquire(&profile, &backup, &generation).unwrap();
+    let cancellation = CancellationToken::new();
+    let effective = "a".repeat(64);
+    let (request, base) = replacement_from(&attachment, &generation, "replace-a", 211, &effective);
+    let apply = |request: &LiveReplacement| {
+        live.replace_captured(request, &base, &effective, &cancellation)
+    };
+    let charge = || -> u32 {
+        db.query_row(
+            "SELECT chargeID FROM modules WHERE fitID=1 AND position=6",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    let backups = || {
+        fs::read_dir(&backup)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|f| f.path().extension().is_some_and(|e| e == "db"))
+            .count()
+    };
+    let original_receipts = receipt_count(&db);
+    let original_modules = ordered_rows(&db, "SELECT * FROM modules WHERE fitID=1 ORDER BY ID");
+    let original_other = ordered_rows(&db, "SELECT * FROM fits WHERE ID=810001");
+    let module_ids = ordered_rows(
+        &db,
+        "SELECT ID FROM modules WHERE fitID=1 ORDER BY position",
+    );
+    assert_eq!(live.resolve_replacement(&request).unwrap(), None);
+    assert_eq!(charge(), 210);
+    assert_eq!(
+        live.replace_captured(&request, &base, &"b".repeat(64), &cancellation)
+            .unwrap_err()
+            .code,
+        "effective_conflict"
+    );
+    let false_base = ReplacementBase {
+        effective_revision: "b".repeat(64),
+        ..base.clone()
+    };
+    assert_eq!(
+        live.replace_captured(&request, &false_base, &effective, &cancellation)
+            .unwrap_err()
+            .code,
+        "effective_conflict"
+    );
+    let mut renamed = request.clone();
+    renamed.command.name = "Rename is outside replacement".into();
+    assert_eq!(apply(&renamed).unwrap_err().code, "unsupported_replace");
+    let mut unchanged = request.clone();
+    unchanged
+        .command
+        .candidate
+        .modules
+        .iter_mut()
+        .find(|module| module.type_id == 499)
+        .unwrap()
+        .charge_type_id = Some(210);
+    assert_eq!(apply(&unchanged).unwrap_err().code, "unsupported_save");
+    let mut changed_settings = request.clone();
+    changed_settings
+        .command
+        .candidate
+        .cargo
+        .push(crate::CargoStack {
+            type_id: 210,
+            quantity: 1,
+        });
+    assert_eq!(
+        apply(&changed_settings).unwrap_err().code,
+        "unsupported_save"
+    );
+    let notes: Option<String> = db
+        .query_row("SELECT notes FROM fits WHERE ID=1", [], |r| r.get(0))
+        .unwrap();
+    db.execute("UPDATE fits SET notes='intervening edit' WHERE ID=1", [])
+        .unwrap();
+    assert_eq!(apply(&request).unwrap_err().code, "source_conflict");
+    db.execute("UPDATE fits SET notes=?1 WHERE ID=1", [notes])
+        .unwrap();
+    let pilot_name: String = db
+        .query_row(
+            "SELECT name FROM characters WHERE ID=(SELECT characterID FROM fits WHERE ID=1)",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    db.execute("UPDATE characters SET name='intervening pilot' WHERE ID=(SELECT characterID FROM fits WHERE ID=1)", []).unwrap();
+    assert_eq!(apply(&request).unwrap_err().code, "pilot_conflict");
+    db.execute(
+        "UPDATE characters SET name=?1 WHERE ID=(SELECT characterID FROM fits WHERE ID=1)",
+        [pilot_name],
+    )
+    .unwrap();
+    for (table, first, second, extra) in [
+        ("projectedFits", "sourceID", "victimID", ",amount"),
+        ("commandFits", "boosterID", "boostedID", ""),
+    ] {
+        for (source, victim) in [(1, 810001), (810001, 1)] {
+            let value = if extra.is_empty() { "" } else { ",1" };
+            db.execute(
+                &format!(
+                    "INSERT INTO {table}({first},{second},active{extra}) VALUES(?1,?2,1{value})"
+                ),
+                [source, victim],
+            )
+            .unwrap();
+            assert_eq!(apply(&request).unwrap_err().code, "dependency_conflict");
+            db.execute(
+                &format!("DELETE FROM {table} WHERE {first}=?1 AND {second}=?2"),
+                [source, victim],
+            )
+            .unwrap();
+        }
+    }
+    // A change between two supported persisted settings representations still
+    // invalidates the original source and dependency fingerprint.
+    let settings_file = profile.join("settings/pyfaServiceFittingOptions");
+    let settings_bytes = fs::read(&settings_file).ok();
+    let empty_defaults = b"\x80\x05\x95\x03\0\0\0\0\0\0\0}\x94.";
+    assert_ne!(settings_bytes.as_deref(), Some(empty_defaults.as_slice()));
+    fs::write(&settings_file, empty_defaults).unwrap();
+    assert_eq!(apply(&request).unwrap_err().code, "source_conflict");
+    match settings_bytes {
+        Some(bytes) => fs::write(settings_file, bytes).unwrap(),
+        None => fs::remove_file(settings_file).unwrap(),
+    }
+    let already_cancelled = CancellationToken::new();
+    already_cancelled.cancel();
+    assert_eq!(
+        live.replace_captured(&request, &base, &effective, &already_cancelled)
+            .unwrap_err()
+            .code,
+        "cancelled"
+    );
+    assert_eq!(backups(), 0);
+    assert_eq!(receipt_count(&db), original_receipts);
+
+    // Failing receipt insertion rolls back both row updates. The verified
+    // checkpoint published before the failed transaction remains available.
+    db.execute_batch(
+        "CREATE TRIGGER reject_replacement_receipt BEFORE INSERT ON miscdata
+                      WHEN NEW.fieldName GLOB 'rufa.operation.v1/*'
+                      BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END",
+    )
+    .unwrap();
+    assert_eq!(apply(&request).unwrap_err().code, "save_failed");
+    assert_eq!(
+        original_modules,
+        ordered_rows(&db, "SELECT * FROM modules WHERE fitID=1 ORDER BY ID")
+    );
+    assert_eq!((backups(), receipt_count(&db)), (1, original_receipts));
+    db.execute_batch("DROP TRIGGER reject_replacement_receipt")
+        .unwrap();
+
+    // Independent agents start from the same captured base. SQLite's writer
+    // reservation must let at most one of them replace the original graph.
+    let mut competing = request.clone();
+    competing.command.operation_id = "replace-b".into();
+    let barrier = std::sync::Barrier::new(2);
+    let (one, two) = std::thread::scope(|scope| {
+        let a = scope.spawn(|| {
+            barrier.wait();
+            apply(&request)
+        });
+        let b = scope.spawn(|| {
+            barrier.wait();
+            apply(&competing)
+        });
+        (a.join().unwrap(), b.join().unwrap())
+    });
+    let (winner, loser, write, lost) = match (one, two) {
+        (Ok(write), Err(issue)) => (&request, &competing, write, issue),
+        (Err(issue), Ok(write)) => (&competing, &request, write, issue),
+        others => panic!("Expected just one replacement: {others:?}"),
+    };
+    assert!(matches!(lost.code, "source_conflict" | "profile_busy"));
+    assert_eq!(apply(loser).unwrap_err().code, "source_conflict");
+    assert!(write.newly_committed);
+    let receipt = write.receipt;
+    assert_eq!(receipt.saved_fit_id, 1);
+    let delta = receipt.replacement.as_ref().unwrap();
+    assert_eq!(
+        (delta.position, delta.before_type_id, delta.after_type_id),
+        (6, 210, 211)
+    );
+    assert_eq!(charge(), 211);
+    assert_eq!(
+        module_ids,
+        ordered_rows(
+            &db,
+            "SELECT ID FROM modules WHERE fitID=1 ORDER BY position"
+        )
+    );
+    let preimage = Connection::open_with_flags(
+        backup.join(&receipt.backup_id),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    assert_eq!(
+        original_modules,
+        ordered_rows(&preimage, "SELECT * FROM modules WHERE fitID=1 ORDER BY ID")
+    );
+    assert_eq!(
+        original_other,
+        ordered_rows(&db, "SELECT * FROM fits WHERE ID=810001")
+    );
+    assert_eq!(
+        ordered_rows(
+            &preimage,
+            "SELECT * FROM modules WHERE fitID=1 AND position!=6 ORDER BY ID"
+        ),
+        ordered_rows(
+            &db,
+            "SELECT * FROM modules WHERE fitID=1 AND position!=6 ORDER BY ID"
+        )
+    );
+    assert_eq!(
+        verify_offline_save(&profile, &winner.command.operation_id).unwrap(),
+        receipt
+    );
+    assert!(!apply(winner).unwrap().newly_committed);
+    assert_eq!(
+        live.resolve(&winner.command).unwrap_err().code,
+        "operation_id_conflict"
+    );
+    let changed_identity = LiveReplacement {
+        expected_effective_revision: "c".repeat(64),
+        ..winner.clone()
+    };
+    assert_eq!(
+        live.resolve_replacement(&changed_identity)
+            .unwrap_err()
+            .code,
+        "operation_id_conflict"
+    );
+    assert_eq!((backups(), receipt_count(&db)), (2, original_receipts + 1));
+
+    // Undo/redo in wx changes the active graph. A later retry of the original
+    // operation must leave that work alone and cannot enroll a second command.
+    let new_effective = "d".repeat(64);
+    let (inverse, inverse_base) = replacement_from(
+        &attachment,
+        &generation,
+        "new-explicit-reverse",
+        210,
+        &new_effective,
+    );
+    let reversed = live
+        .replace_captured(&inverse, &inverse_base, &new_effective, &cancellation)
+        .unwrap();
+    assert!(reversed.newly_committed);
+    let reverse_delta = reversed.receipt.replacement.as_ref().unwrap();
+    assert_eq!(
+        (reverse_delta.before_type_id, reverse_delta.after_type_id),
+        (211, 210)
+    );
+    assert_eq!(charge(), 210);
+    let retry = live
+        .replace_captured(winner, &false_base, "state after undo", &cancellation)
+        .unwrap();
+    assert_eq!(retry.receipt, receipt);
+    assert!(!retry.newly_committed);
+    assert_eq!(charge(), 210);
+    assert_eq!((backups(), receipt_count(&db)), (3, original_receipts + 2));
+    assert_eq!(
+        verify_offline_save(&profile, &winner.command.operation_id)
+            .unwrap_err()
+            .code,
+        "saved_revision_changed"
+    );
+    assert_eq!(
+        read_offline_receipt(&profile, &winner.command.operation_id).unwrap(),
+        receipt
+    );
+    drop(live);
+    let restarted = ManagedLiveProfile::acquire(&profile, &backup, &generation).unwrap();
+    assert_eq!(
+        restarted.resolve_replacement(winner).unwrap(),
+        Some(receipt)
+    );
+    assert_eq!(charge(), 210);
+    // Losing the native result after COMMIT still resolves the original
+    // receipt. Any pending UI enrollment belongs to the original attempt.
+    let after_undo = "e".repeat(64);
+    let (uncertain, uncertain_base) = replacement_from(
+        &attachment,
+        &generation,
+        "test-injected-postcommit-unknown",
+        211,
+        &after_undo,
+    );
+    assert_eq!(
+        restarted
+            .replace_captured(&uncertain, &uncertain_base, &after_undo, &cancellation)
+            .unwrap_err()
+            .code,
+        "outcome_unknown"
+    );
+    let durable = restarted.resolve_replacement(&uncertain).unwrap().unwrap();
+    assert_eq!(charge(), 211);
+    let recovered = restarted
+        .replace_captured(&uncertain, &uncertain_base, &after_undo, &cancellation)
+        .unwrap();
+    assert_eq!(recovered.receipt, durable);
+    assert!(!recovered.newly_committed);
+    assert_eq!((backups(), receipt_count(&db)), (4, original_receipts + 3));
 }
 
 fn verify_managed_save(journal: &str) {

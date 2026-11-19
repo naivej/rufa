@@ -325,6 +325,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "capture_live_fit",
                     "describe_live_desktop",
                     "prepare_offline_save",
+                    "recover_deleted_fit",
                     "recover_save_receipt",
                     "save_fit",
                 ]);

@@ -52,6 +52,7 @@ pub struct LiveDesktop {
     generation: String,
     capture_enabled: bool,
     temporary_skill_capture: bool,
+    replace_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
 }
 
@@ -62,6 +63,7 @@ impl LiveDesktop {
             generation: client.generation().to_owned(),
             capture_enabled: client.capture_enabled(),
             temporary_skill_capture: client.temporary_skill_capture(),
+            replace_enabled: client.replace_enabled(),
             client: Arc::new(Mutex::new(client)),
         }
     }
@@ -76,6 +78,9 @@ impl LiveDesktop {
 
     pub fn temporary_skill_capture(&self) -> bool {
         self.temporary_skill_capture
+    }
+    pub fn replace_enabled(&self) -> bool {
+        self.replace_enabled
     }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
@@ -100,7 +105,7 @@ impl LiveDesktop {
         let attachment = preview.profiles()?.get(request.profile)?;
         let desktop = self.clone();
         let workspace = request.workspace;
-        let capture = run_desktop_request(
+        let (capture, save_base) = run_desktop_request(
             deadline,
             cancellation,
             || {
@@ -143,7 +148,7 @@ impl LiveDesktop {
                     )
                 })?;
                 match (reply.capture, reply.error) {
-                    (Some(capture), None) => Ok(capture),
+                    (Some(capture), None) => Ok((capture, reply.save_base)),
                     (None, Some(error)) => Err(error.into_issue("desktop_error")),
                     _ => Err(Issue::new(
                         "desktop_error",
@@ -164,42 +169,27 @@ impl LiveDesktop {
             .engine
             .check_captured_fitting(&fit, &scenario)
             .map_err(Issue::from)?;
+        let (effective_revision, pilot_revision, settings_revision) =
+            capture.fingerprints(&self.generation, &fit, settings, settings_provenance)?;
+        let save_base = match save_base {
+            Some(observation) if observation.effective_revision == effective_revision => {
+                observation.save_base
+            }
+            Some(_) => {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "save_base",
+                    "The saved base and effective capture refer to different observations.",
+                    true,
+                ));
+            }
+            None => None,
+        };
         let (skill_edits, unlearned_skill_ids) = capture
             .details
             .map(|details| (details.skill_edits, details.unlearned_skill_ids))
             .unwrap_or_default();
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
-        let settings_revision = format!(
-            "{:x}",
-            content_hash(&(settings, settings_provenance), "settings")?
-        );
-        let pilot_revision = format!(
-            "{:x}",
-            content_hash(
-                &(
-                    capture.pilot_id,
-                    &capture.pilot_name,
-                    &capture.pilot,
-                    &skill_edits,
-                    &unlearned_skill_ids,
-                ),
-                "pilot"
-            )?
-        );
-        let effective_revision = format!(
-            "{:x}",
-            content_hash(
-                &(
-                    &self.generation,
-                    capture.fit_id,
-                    &capture.title,
-                    &fit,
-                    &pilot_revision,
-                    &settings_revision,
-                ),
-                "fit"
-            )?
-        );
         let origin = LiveSource {
             provenance: LiveProvenance {
                 source_state: "effective",
@@ -207,6 +197,7 @@ impl LiveDesktop {
                 profile_generation: self.generation.clone(),
                 fit_id: capture.fit_id,
                 effective_revision,
+                save_base,
                 open_fit_ids: capture.open_fit_ids,
                 pilot_id: capture.pilot_id,
                 pilot_name: capture.pilot_name,
@@ -272,13 +263,24 @@ impl LiveDesktop {
                     )
                 })?;
                 desktop.check(&attachment, &capture.command.profile_generation)?;
-                let reply = client.save(
-                    &capture.command,
-                    &capture.source_revision,
-                    &capture.pilot_revision,
-                    deadline.saturating_duration_since(Instant::now()),
-                    &cancellation,
-                )?;
+                let timeout = deadline.saturating_duration_since(Instant::now());
+                let reply =
+                    if let Some((expected, captured_effective)) = &capture.effective_revisions {
+                        let base = super::ReplacementBase {
+                            source_revision: capture.source_revision,
+                            pilot_revision: capture.pilot_revision,
+                            effective_revision: captured_effective.clone(),
+                        };
+                        client.replace(&capture.command, expected, &base, timeout, &cancellation)?
+                    } else {
+                        client.save(
+                            &capture.command,
+                            &capture.source_revision,
+                            &capture.pilot_revision,
+                            timeout,
+                            &cancellation,
+                        )?
+                    };
                 let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
                     Issue::new(
                         "outcome_unknown",
@@ -379,7 +381,130 @@ pub(super) struct LiveSource {
 #[derive(Deserialize)]
 struct CaptureReply {
     capture: Option<ActiveFit>,
+    save_base: Option<LiveObservation>,
     error: Option<DesktopIssue>,
+}
+
+#[derive(Debug, serde::Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LiveObservation {
+    effective_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    save_base: Option<super::model::LiveSaveBase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undo_history_revision: Option<String>,
+}
+
+pub(crate) fn inspect_live_replacement(
+    live: &super::ManagedLiveProfile,
+    bytes: &[u8],
+) -> Result<LiveObservation, Issue> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Inspection {
+        capture: ActiveFit,
+        include_saved_base: bool,
+        #[serde(default)]
+        undo_history: bool,
+    }
+    let inspection: Inspection = serde_json::from_slice(bytes).map_err(|_| {
+        Issue::new(
+            "invalid_input",
+            "capture",
+            "Invalid completed desktop capture.",
+            false,
+        )
+    })?;
+    let capture = inspection.capture;
+    capture.check_protocol(true)?;
+    capture.check_temporary_skills()?;
+    let (settings, _, provenance) = capture.resolved_settings()?;
+    let fit = capture.fitting()?;
+    let generation = live.generation()?;
+    let (effective_revision, _, _) =
+        capture.fingerprints(&generation, &fit, settings, provenance)?;
+    let save_base = inspection.include_saved_base.then(|| {
+        use super::model::LiveSaveBase;
+        let verified = (|| {
+            if capture
+                .details
+                .as_ref()
+                .is_none_or(|d| !d.skill_edits.is_empty() || !d.unlearned_skill_ids.is_empty())
+                || capture.pilot.default_skill_level != 3
+                || capture.pilot.skill_levels.get(&3319) != Some(&4)
+            {
+                return Err(Issue::new(
+                    "unsupported_pilot",
+                    "fit.pilot",
+                    "A live save needs the clean, saved level-4 launcher pilot.",
+                    false,
+                ));
+            }
+            let saved = live.capture_saved_source(capture.fit_id, inspection.undo_history)?;
+            let source = &saved.origin.provenance;
+            let equivalent_pilot = source.pilot.default_skill_level
+                == capture.pilot.default_skill_level
+                && source
+                    .pilot
+                    .skill_levels
+                    .keys()
+                    .chain(capture.pilot.skill_levels.keys())
+                    .all(|id| {
+                        source
+                            .pilot
+                            .skill_levels
+                            .get(id)
+                            .unwrap_or(&source.pilot.default_skill_level)
+                            == capture
+                                .pilot
+                                .skill_levels
+                                .get(id)
+                                .unwrap_or(&capture.pilot.default_skill_level)
+                    });
+            if saved.title != capture.title
+                || source.pilot_id != capture.pilot_id
+                || source.pilot_name != capture.pilot_name
+                || !equivalent_pilot
+                || content_hash(&fit, "fit")? != content_hash(&saved.fit, "fit")?
+                || content_hash(&source.settings, "settings")?
+                    != content_hash(&settings, "settings")?
+            {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "save_base",
+                    "The effective fit, pilot or settings differ from the saved graph.",
+                    true,
+                ));
+            }
+            Ok(LiveSaveBase::Eligible {
+                saved_fit_revision: source.saved_fit_revision.clone(),
+                pilot_revision: source.pilot_revision.clone(),
+            })
+        })();
+        verified.unwrap_or_else(|issue: Issue| LiveSaveBase::Unavailable {
+            code: issue.code.to_owned(),
+            field: issue.field,
+            detail: issue.detail,
+        })
+    });
+    // History can accept Pyfa's timestamp changes. Never publish its token
+    // as a saved source revision usable by an ordinary replacement request.
+    let (save_base, undo_history_revision) = if inspection.undo_history {
+        let revision = match save_base {
+            Some(super::model::LiveSaveBase::Eligible {
+                saved_fit_revision, ..
+            }) => Some(saved_fit_revision),
+            _ => None,
+        };
+        (None, revision)
+    } else {
+        (save_base, None)
+    };
+    Ok(LiveObservation {
+        effective_revision,
+        save_base,
+        undo_history_revision,
+    })
 }
 
 #[derive(Deserialize)]
@@ -427,6 +552,48 @@ struct ActiveModule {
 }
 
 impl ActiveFit {
+    fn fingerprints(
+        &self,
+        generation: &str,
+        fit: &Fit,
+        settings: Settings,
+        provenance: LiveSettingsProvenance,
+    ) -> Result<(String, String, String), Issue> {
+        let (edits, unlearned) = self
+            .details
+            .as_ref()
+            .map(|d| (d.skill_edits.as_slice(), d.unlearned_skill_ids.as_slice()))
+            .unwrap_or_default();
+        let settings_revision = format!("{:x}", content_hash(&(settings, provenance), "settings")?);
+        let pilot_revision = format!(
+            "{:x}",
+            content_hash(
+                &(
+                    self.pilot_id,
+                    &self.pilot_name,
+                    &self.pilot,
+                    edits,
+                    unlearned
+                ),
+                "pilot"
+            )?
+        );
+        let effective_revision = format!(
+            "{:x}",
+            content_hash(
+                &(
+                    generation,
+                    self.fit_id,
+                    &self.title,
+                    fit,
+                    &pilot_revision,
+                    &settings_revision
+                ),
+                "fit"
+            )?
+        );
+        Ok((effective_revision, pilot_revision, settings_revision))
+    }
     fn check_protocol(&self, temporary_skill_capture: bool) -> Result<(), Issue> {
         if temporary_skill_capture != self.details.is_some() {
             return Err(Issue::new(
@@ -589,9 +756,10 @@ impl ActiveFit {
 #[serde(untagged)]
 enum SaveReply {
     Committed {
-        receipt: OfflineSaveReceipt,
+        receipt: Box<OfflineSaveReceipt>,
         visibility: Visibility,
         opened: bool,
+        saved_revision_verified: Option<bool>,
         presentation_error: Option<DesktopIssue>,
     },
     Rejected {
@@ -614,6 +782,7 @@ impl SaveReply {
                 receipt,
                 visibility,
                 opened,
+                saved_revision_verified,
                 presentation_error,
             } => {
                 let applied =
@@ -643,10 +812,10 @@ impl SaveReply {
                     )]
                 };
                 Ok(SaveResult::committed(
-                    receipt,
+                    *receipt,
                     desktop_visibility,
                     open_action,
-                    applied,
+                    saved_revision_verified.unwrap_or(applied),
                     issues,
                 ))
             }
@@ -661,6 +830,7 @@ struct DesktopIssue {
     #[serde(alias = "message")]
     detail: String,
     retryable: Option<bool>,
+    conflict: Option<Box<super::model::ReplacementConflict>>,
 }
 
 impl DesktopIssue {
@@ -675,6 +845,7 @@ impl DesktopIssue {
             "unsupported_live_fit" => "unsupported_live_fit",
             "unsupported_live_view" => "unsupported_live_view",
             "presentation_pending" => "presentation_pending",
+            "saved_revision_changed" => "saved_revision_changed",
             "revision_changed" => "revision_changed",
             "verification_unavailable" => "verification_unavailable",
             "verification_failed" => "verification_failed",
@@ -692,6 +863,10 @@ impl DesktopIssue {
             "outcome_unknown" => "outcome_unknown",
             "save_failed" => "save_failed",
             "unsupported_save" => "unsupported_save",
+            "unsupported_replace" => "unsupported_replace",
+            "effective_conflict" => "effective_conflict",
+            "dependency_conflict" => "dependency_conflict",
+            "invalid_effective_revision" => "invalid_effective_revision",
             "unsupported_pilot" => "unsupported_pilot",
             "unsupported_profile_schema" => "unsupported_profile_schema",
             "unsupported_profile_settings" => "unsupported_profile_settings",
@@ -710,13 +885,15 @@ impl DesktopIssue {
             "unmanaged_profile" => "unmanaged_profile",
             _ => fallback,
         };
-        Issue::new(
+        let mut issue = Issue::new(
             code,
             self.field.unwrap_or_else(|| "save".into()),
             self.detail,
             self.retryable
                 .unwrap_or_else(|| fallback == "presentation_pending"),
-        )
+        );
+        issue.conflict = self.conflict;
+        issue
     }
 }
 
