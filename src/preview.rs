@@ -18,6 +18,7 @@ mod profile_storage;
 mod profiles;
 mod scheduler;
 mod search;
+mod xml;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -296,7 +297,11 @@ impl Preview {
             ));
         }
         let admitted = dna::validate(&revision.fit, self.engine.dna_charges(), false)?;
-        if matches!(request.format, ExportFormat::Eft) {
+        if let Some(format) = match request.format {
+            ExportFormat::Eft => Some("EFT"),
+            ExportFormat::Xml => Some("XML"),
+            _ => None,
+        } {
             let mut seen = std::collections::HashSet::new();
             for (slot, module) in &admitted {
                 if *slot != Slot::High && !seen.insert(module.type_id) {
@@ -304,7 +309,7 @@ impl Preview {
                         "unsupported_export_fit",
                         "fit.modules",
                         format!(
-                            "Multiple non-launcher modules of type {} are outside the EFT export scope.",
+                            "Multiple non-launcher modules of type {} are outside the {format} export scope.",
                             module.type_id
                         ),
                         false,
@@ -324,6 +329,12 @@ impl Preview {
                 &revision.title,
                 request.loaded_charges.unwrap_or(true),
             ),
+            ExportFormat::Xml => xml::export(
+                &self.catalog,
+                &admitted,
+                self.engine.dna_charges(),
+                &revision.title,
+            )?,
         };
         Ok(ExportResult {
             workspace: request.workspace,

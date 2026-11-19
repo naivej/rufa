@@ -97,6 +97,10 @@ impl EftCatalog {
         })
     }
 
+    pub(super) fn export_name(&self, id: TypeId) -> &str {
+        &self.export_names[&id]
+    }
+
     pub(super) fn export(
         &self,
         admitted: &[(crate::Slot, &Module)],
@@ -129,10 +133,10 @@ impl EftCatalog {
                     rows.push(format!("[Empty {label} slot]"));
                     continue;
                 };
-                let mut row = self.export_names[&module.type_id].clone();
+                let mut row = self.export_name(module.type_id).to_owned();
                 if let Some(charge) = module.charge_type_id.filter(|_| loaded_charges) {
                     row.push_str(", ");
-                    row.push_str(&self.export_names[&charge]);
+                    row.push_str(self.export_name(charge));
                 }
                 if module.state == Some(ModuleState::Offline) {
                     row.push_str(" /offline");
@@ -143,7 +147,7 @@ impl EftCatalog {
         }
         format!(
             "[{}, {}]\n\n{}",
-            self.export_names[&KESTREL],
+            self.export_name(KESTREL),
             title,
             sections.join("\n\n")
         )

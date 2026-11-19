@@ -138,6 +138,7 @@ pub enum ExportFormat {
     Dna,
     ChatLink,
     Eft,
+    Xml,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
