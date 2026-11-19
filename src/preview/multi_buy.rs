@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, fmt::Write};
 
-use super::{DAMAGE_CONTROL_I, EftCatalog, Issue};
+use super::EftCatalog;
 use crate::{CargoStack, Module, Slot, TypeId, refine_data::KESTREL};
 
 pub(super) fn export(
@@ -11,19 +11,10 @@ pub(super) fn export(
     quantities: &HashMap<(TypeId, TypeId), u32>,
     loaded_charges: bool,
     cargo: &[CargoStack],
-) -> Result<String, Issue> {
+) -> String {
     let mut counts: HashMap<TypeId, u64> = HashMap::new();
     for (_, module) in admitted {
-        let count = counts.entry(module.type_id).or_default();
-        *count += 1;
-        if module.type_id == DAMAGE_CONTROL_I && *count > 1 {
-            return Err(Issue::new(
-                "unsupported_export_fit",
-                "fit.modules",
-                "MultiBuy supports at most one Damage Control I because Pyfa drops the duplicate during import.",
-                false,
-            ));
-        }
+        *counts.entry(module.type_id).or_default() += 1;
         if let Some(charge) = module.charge_type_id.filter(|_| loaded_charges) {
             *counts.entry(charge).or_default() += u64::from(quantities[&(module.type_id, charge)]);
         }
@@ -41,5 +32,5 @@ pub(super) fn export(
             write!(text, " x{quantity}").expect("writing to String cannot fail");
         }
     }
-    Ok(text)
+    text
 }

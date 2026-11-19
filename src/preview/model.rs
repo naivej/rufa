@@ -141,6 +141,7 @@ pub enum ExportFormat {
     Eft,
     Xml,
     MultiBuy,
+    Esi,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -3,6 +3,7 @@
 mod combat_profiles;
 mod dna;
 mod eft;
+mod esi;
 mod ewar;
 mod fleet;
 #[cfg(windows)]
@@ -283,6 +284,11 @@ impl Preview {
 
     pub fn export_fit(&self, request: ExportFit) -> Result<ExportResult, Issue> {
         let multi_buy = matches!(request.format, ExportFormat::MultiBuy);
+        let cargo_format = match request.format {
+            ExportFormat::MultiBuy => Some("MultiBuy"),
+            ExportFormat::Esi => Some("ESI"),
+            _ => None,
+        };
         if !multi_buy
             && !matches!(request.format, ExportFormat::Eft)
             && request.loaded_charges.is_some()
@@ -307,23 +313,41 @@ impl Preview {
             .revision(request.workspace, request.revision, "revision")?;
         let supported_origin = match &revision.source {
             RevisionSource::Eft(_) => true,
-            RevisionSource::Dna(_) | RevisionSource::Xml(_) => multi_buy,
+            RevisionSource::Dna(_) | RevisionSource::Xml(_) => cargo_format.is_some(),
             _ => false,
         };
         if !supported_origin {
             return Err(Issue::new(
                 "unsupported_export_origin",
                 "revision",
-                if multi_buy {
-                    "MultiBuy supports Kestrel EFT, DNA and XML imports and their edits and forks."
+                if let Some(format) = cargo_format {
+                    format!(
+                        "{format} supports Kestrel EFT, DNA and XML imports and their edits and forks."
+                    )
                 } else {
-                    "Export supports Kestrel EFT imports and their edits and forks only."
+                    "Export supports Kestrel EFT imports and their edits and forks only.".to_owned()
                 },
                 false,
             ));
         }
         let quantities = self.engine.dna_charges();
-        let admitted = dna::validate(&revision.fit, quantities, multi_buy)?;
+        let admitted = dna::validate(&revision.fit, quantities, cargo_format.is_some())?;
+        if let Some(format) = cargo_format
+            && admitted
+                .iter()
+                .filter(|(_, m)| m.type_id == DAMAGE_CONTROL_I)
+                .nth(1)
+                .is_some()
+        {
+            return Err(Issue::new(
+                "unsupported_export_fit",
+                "fit.modules",
+                format!(
+                    "{format} supports at most one Damage Control I because Pyfa drops the duplicate during import."
+                ),
+                false,
+            ));
+        }
         if let Some(format) = match request.format {
             ExportFormat::Eft => Some("EFT"),
             ExportFormat::Xml => Some("XML"),
@@ -369,7 +393,8 @@ impl Preview {
                 } else {
                     &[]
                 },
-            )?,
+            ),
+            ExportFormat::Esi => esi::export(&admitted, &revision.fit.cargo, &revision.title)?,
         };
         Ok(ExportResult {
             workspace: request.workspace,
