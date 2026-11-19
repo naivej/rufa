@@ -4,7 +4,7 @@ use std::{borrow::Cow, collections::HashMap, fmt::Write};
 
 use roxmltree::{Document, Node, ParsingOptions};
 
-use super::{DAMAGE_CONTROL_I, EftCatalog, Issue, KESTREL_RACKS, dna};
+use super::{EftCatalog, Issue, append_imported_module, dna};
 use crate::{
     CargoStack, Fit, Module, Slot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
@@ -169,33 +169,8 @@ pub(super) fn import(
                 format!("'{name}' is outside the supported Kestrel XML modules."),
             )
         })?;
-        let rack = match spec.slot() {
-            Slot::High => 0,
-            Slot::Med => 1,
-            Slot::Low => 2,
-            _ => unreachable!("ordinary Kestrel import rack"),
-        };
-        let modules = &mut racks[rack];
-        if modules.len() == KESTREL_RACKS[rack].1 {
-            issues.push(issue(
-                "rack_full",
-                format!("'{name}' was omitted because its rack is already full."),
-            ));
-        } else if id == DAMAGE_CONTROL_I && modules.iter().any(|module| module.type_id == id) {
-            issues.push(issue(
-                "fitting_restriction",
-                format!("'{name}' was omitted because the fit already has a Damage Control."),
-            ));
-        } else {
-            modules.push(Module {
-                type_id: id,
-                charge_type_id: None,
-                slot_index: Some(modules.len() as u32),
-                state: Some(spec.default_state()),
-                range_m: None,
-                spool: None,
-                mutation: None,
-            });
+        if let Some(issue) = append_imported_module(&mut racks, spec, &field, name) {
+            issues.push(issue);
         }
     }
     let mut fit = Fit::from_modules(KESTREL, racks.into_iter().rev().flatten().collect());

@@ -36,6 +36,13 @@ To import a single-fitting EVE XML document, set `format` to `xml` for the whole
 
 Each document contains one fitting in the standard EVE XML shape without namespaces. Use an XML 1.0 declaration with a double-quoted version and optional double-quoted UTF-8 encoding. Insignificant spaces are accepted. Supported modules are placed in compact rack order, use Pyfa's default online or active state and have no loaded charges. Supported ammunition in cargo remains in separate ordered stacks. Cargo flags are case-insensitive and quantities are ASCII decimal integers from 0 to 4294967295. Review warnings for ammunition outside cargo, overfull racks and duplicate Damage Control I dropped by Pyfa. Repeated other supported non-launchers are allowed within rack capacity. Unfamiliar names and historical aliases, other hulls, known out-of-scope equipment, notes, mutations, DTDs and noncanonical or multi-fit documents are rejected. Empty descriptions, including `<description/>`, are required. Absent or empty titles become empty, and Pyfa applies an additional literal `&lt;` and `&gt;` decode after XML decoding. XML source and provenance are retained. XML-origin revisions are supported for MultiBuy and ESI export.
 
+To import offline ESI fitting JSON, use `format: esi`:
+
+```json
+{"operation":"import","format":"esi","inputs":["{\"name\":\"Example\",\"ship_type_id\":602,\"description\":\"\",\"items\":[{\"flag\":27,\"quantity\":1,\"type_id\":499}]}"]}
+```
+
+A batch accepts up to eight inputs of 8,192 UTF-8 bytes each. Each requires a name, Kestrel ship ID 602, empty description and items array. Known fields must appear once and item numeric fields must be unsigned integers; flags and fitted quantities accept up to 18446744073709551615, while cargo quantities accept up to 4294967295. Extra JSON fields are ignored; malformed or missing fields, nonempty notes and unsupported types are rejected. Items are stably sorted by numeric flag; flag 5 is cargo, flags 87 and 158 are rejected, and other flags place supported modules compactly in their actual racks, ignoring fitted quantity. Modules are unloaded and use Pyfa default states. Supported ammunition cargo remains in separate ordered stacks, up to 128, with quantities from 0 to 4294967295. Ammunition flagged as fitting, duplicate Damage Control I and rack overflow produce partial imports with source item indexes in issues. The verbatim title and source provenance survive edits and forks. Empty items are valid to import but cannot be exported as ESI. ESI-origin revisions can be exported only as ESI in this slice.
 ```json
 {"operation":"import","inputs":["[Kestrel, Example]\nLight Missile Launcher I, Scourge Light Missile\n"]}
 ```
@@ -46,7 +53,7 @@ Use the returned workspace and revision IDs to make an edit. The following chang
 {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_charge","slot":"high","slot_index":0,"charge_type_id":211}]}
 ```
 
-Use `export_fit` to return text for an effective ordinary Kestrel revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA, `chat_link` for an EVE fitting link with the effective title, `eft` for EFT text, `xml` for a single-fit XML export, `multi_buy` for an unoptimized shopping list, or `esi` for offline ESI JSON. The existing formats support EFT origins. MultiBuy and ESI also support DNA and XML origins.
+Use `export_fit` to return text for an effective ordinary Kestrel revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA, `chat_link` for an EVE fitting link with the effective title, `eft` for EFT text, `xml` for a single-fit XML export, `multi_buy` for an unoptimized shopping list, or `esi` for offline ESI JSON. The existing formats support EFT origins. MultiBuy and ESI also support DNA and XML origins; only ESI supports ESI origins.
 
 EFT includes offline markers and materialized empty low, medium, high and rig slots. EFT and XML reject duplicate non-launcher modules. XML writes occupied low, medium and high slots in compact rack order and aggregates fitted charge capacities as cargo in first-encounter order, including charges on offline modules. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. Batch export and XML backup are outside scope. EFT import rejects known items with numeric quantity lines and bracketed numeric mutation references, including non-ASCII numeric characters.
 

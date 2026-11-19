@@ -5,7 +5,7 @@ use std::{borrow::Cow, fmt::Write};
 use super::Issue;
 use crate::{CargoStack, Module, Slot, refine_data::KESTREL};
 
-const CARGO_FLAG: u32 = 5;
+pub(super) const CARGO_FLAG: u32 = 5;
 const FIRST_MODULE_FLAGS: [u32; 3] = [11, 19, 27];
 
 pub(super) fn export(

@@ -4,6 +4,7 @@ mod combat_profiles;
 mod dna;
 mod eft;
 mod esi;
+mod esi_import;
 mod ewar;
 mod fleet;
 #[cfg(windows)]
@@ -225,6 +226,8 @@ impl Preview {
                 eft_lines: MAX_EFT_LINES,
                 xml_inputs_per_call: MAX_IMPORTS,
                 xml_bytes: xml::MAX_BYTES,
+                esi_inputs_per_call: MAX_IMPORTS,
+                esi_bytes: esi_import::MAX_BYTES,
                 edits_per_call: MAX_EDITS,
                 revisions_per_comparison: MAX_VARIANTS,
                 comparisons_in_progress: MAX_COMPARISONS,
@@ -314,13 +317,17 @@ impl Preview {
         let supported_origin = match &revision.source {
             RevisionSource::Eft(_) => true,
             RevisionSource::Dna(_) | RevisionSource::Xml(_) => cargo_format.is_some(),
+            RevisionSource::Esi(_) => matches!(request.format, ExportFormat::Esi),
             _ => false,
         };
         if !supported_origin {
             return Err(Issue::new(
                 "unsupported_export_origin",
                 "revision",
-                if let Some(format) = cargo_format {
+                if matches!(request.format, ExportFormat::Esi) {
+                    "ESI supports Kestrel EFT, DNA, XML and ESI imports and their edits and forks."
+                        .to_owned()
+                } else if let Some(format) = cargo_format {
                     format!(
                         "{format} supports Kestrel EFT, DNA and XML imports and their edits and forks."
                     )
@@ -488,6 +495,10 @@ impl Preview {
             .into_iter()
             .enumerate()
             .map(|(index, raw)| {
+                if matches!(format, ImportFormat::Esi) {
+                    let (title, fit, issues) = esi_import::import(&self.catalog, &raw, index)?;
+                    return Ok((Revision::new(None, title.into(), RevisionSource::Esi(raw.into()), Arc::new(fit))?, issues));
+                }
                 if matches!(format, ImportFormat::Xml) {
                     let (title, fit, issues) = xml::import(&self.catalog, &raw, index)?;
                     return Ok((Revision::new(None, title.into(), RevisionSource::Xml(raw.into()), Arc::new(fit))?, issues));
@@ -1018,6 +1029,7 @@ enum RevisionSource {
     Eft(Arc<str>),
     Dna(Arc<str>),
     Xml(Arc<str>),
+    Esi(Arc<str>),
     Typed,
     Saved(Arc<SavedSource>),
     #[cfg(windows)]
@@ -1200,6 +1212,7 @@ impl Revision {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
                 RevisionSource::Dna(text) => RevisionOrigin::Dna { bytes: text.len() },
                 RevisionSource::Xml(text) => RevisionOrigin::Xml { bytes: text.len() },
+                RevisionSource::Esi(text) => RevisionOrigin::Esi { bytes: text.len() },
                 RevisionSource::Typed => RevisionOrigin::Typed,
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),
@@ -1351,6 +1364,47 @@ fn in_input(index: usize, issue: ImportIssue) -> Issue {
         issue.detail,
         false,
     )
+}
+
+fn append_imported_module(
+    racks: &mut [Vec<Module>; 3],
+    spec: &refine_data::ModuleSupport,
+    field: &str,
+    name: &str,
+) -> Option<Issue> {
+    let rack = match spec.slot() {
+        Slot::High => 0,
+        Slot::Med => 1,
+        Slot::Low => 2,
+        _ => unreachable!("ordinary Kestrel import rack"),
+    };
+    let modules = &mut racks[rack];
+    if modules.len() == KESTREL_RACKS[rack].1 {
+        return Some(Issue::new(
+            "rack_full",
+            field,
+            format!("'{name}' was omitted because its rack is already full."),
+            false,
+        ));
+    }
+    if spec.id == DAMAGE_CONTROL_I && modules.iter().any(|module| module.type_id == spec.id) {
+        return Some(Issue::new(
+            "fitting_restriction",
+            field,
+            format!("'{name}' was omitted because the fit already has a Damage Control."),
+            false,
+        ));
+    }
+    modules.push(Module {
+        type_id: spec.id,
+        charge_type_id: None,
+        slot_index: Some(modules.len() as u32),
+        state: Some(spec.default_state()),
+        range_m: None,
+        spool: None,
+        mutation: None,
+    });
+    None
 }
 
 fn unknown_workspace(id: u64) -> Issue {
