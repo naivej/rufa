@@ -105,6 +105,7 @@ pub struct LiveClient {
     next_id: u64,
     established: bool,
     capture_enabled: bool,
+    temporary_skill_capture: bool,
 }
 
 struct Outgoing {
@@ -274,6 +275,7 @@ impl LiveClient {
             next_id: 0,
             established: false,
             capture_enabled: false,
+            temporary_skill_capture: false,
         };
         let hello = client.exchange(
             json!({"method":"hello"}),
@@ -292,6 +294,7 @@ impl LiveClient {
             ));
         }
         client.capture_enabled = supports("capture_active_fit");
+        client.temporary_skill_capture = supports("capture_temporary_skills");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let status = client.exchange(
@@ -329,6 +332,10 @@ impl LiveClient {
 
     pub(super) fn capture_enabled(&self) -> bool {
         self.capture_enabled
+    }
+
+    pub(super) fn temporary_skill_capture(&self) -> bool {
+        self.temporary_skill_capture
     }
 
     pub(super) fn capture_active_fit(
@@ -606,6 +613,7 @@ mod tests {
             next_id: 0,
             established: false,
             capture_enabled: false,
+            temporary_skill_capture: false,
         };
         let issue = client
             .exchange(
@@ -671,6 +679,7 @@ for line in sys.stdin.buffer:
             next_id: 0,
             established: false,
             capture_enabled: false,
+            temporary_skill_capture: false,
         };
         let error = client
             .exchange(
@@ -715,6 +724,7 @@ for line in sys.stdin.buffer:
             next_id: 0,
             established: false,
             capture_enabled: false,
+            temporary_skill_capture: false,
         };
         let cancelled = CancellationToken::new();
         cancelled.cancel();

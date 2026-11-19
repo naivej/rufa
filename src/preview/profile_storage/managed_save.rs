@@ -362,7 +362,11 @@ impl CoordinatedOfflineProfile {
                 "The persisted fit or settings revision changed.",
             ));
         }
-        if !supported_captured_pilot(&loaded.pilot, loaded.pilot.skill_levels.keys().copied()) {
+        if !supported_captured_pilot(
+            &loaded.pilot,
+            loaded.pilot.skill_levels.keys().copied(),
+            &[4],
+        ) {
             return Err(problem(
                 "unsupported_pilot",
                 "expected_pilot_revision",

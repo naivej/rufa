@@ -287,7 +287,7 @@ impl RefineEvaluator {
     ) -> Result<crate::ProfileEvaluation, EvaluationError> {
         let target = target.refine_resists()?;
         if captured {
-            self.check_captured_scope(fit, scenario)?;
+            self.check_captured_scope(fit, scenario, &[4])?;
         } else {
             Self::check_kestrel_tank_scope(fit, scenario)?;
         }
@@ -307,22 +307,34 @@ impl RefineEvaluator {
         fit: &Fit,
         scenario: &Scenario,
     ) -> Result<Evaluation, EvaluationError> {
-        self.check_captured_scope(fit, scenario)?;
+        self.check_captured_fitting(fit, scenario)?;
         self.evaluate_with_pilot(fit, scenario, true, CalculationRequest::Fitting)
             .map(|result| result.fitting().0)
     }
 
     #[cfg(feature = "mcp-preview")]
-    pub(crate) fn check_captured_scope(
+    pub(crate) fn check_captured_fitting(
         &self,
         fit: &Fit,
         scenario: &Scenario,
     ) -> Result<(), EvaluationError> {
-        if !supported_captured_pilot(&scenario.pilot, self.skills.iter().copied()) {
+        self.check_captured_scope(fit, scenario, &[4, 5])
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    fn check_captured_scope(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        missile_levels: &[u8],
+    ) -> Result<(), EvaluationError> {
+        if !supported_captured_pilot(&scenario.pilot, self.skills.iter().copied(), missile_levels) {
             return Err(EvaluationError::new(
                 "unsupported_captured_pilot",
                 "scenario.pilot",
-                "Captured comparison requires default skill level 3 and Missile Launcher Operation at level 4.",
+                format!(
+                    "Use default skill level 3 and one of the supported Missile Launcher Operation levels {missile_levels:?}."
+                ),
             ));
         }
         check_captured_fit(fit)
@@ -1483,10 +1495,14 @@ fn accepts_local_skill_overrides(fit: &Fit, pilot: &crate::Pilot) -> bool {
 pub(crate) fn supported_captured_pilot(
     pilot: &crate::Pilot,
     mut checked_skills: impl Iterator<Item = TypeId>,
+    missile_levels: &[u8],
 ) -> bool {
     const MISSILE_LAUNCHER_OPERATION: TypeId = 3319;
     pilot.default_skill_level == 3
-        && pilot.skill_levels.get(&MISSILE_LAUNCHER_OPERATION) == Some(&4)
+        && pilot
+            .skill_levels
+            .get(&MISSILE_LAUNCHER_OPERATION)
+            .is_some_and(|level| missile_levels.contains(level))
         && checked_skills.all(|id| {
             id == MISSILE_LAUNCHER_OPERATION
                 || pilot.skill_levels.get(&id).is_none_or(|&level| level == 3)

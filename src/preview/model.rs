@@ -495,8 +495,35 @@ pub struct LiveProvenance {
     pub pilot_revision: String,
     pub pilot: Pilot,
     pub pilot_has_temporary_skill_edits: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pilot_skill_edits: Vec<LiveSkillEdit>,
+    /// Pyfa skill entries with no learned level. The effective calculation level is zero.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pilot_unlearned_skill_ids: Vec<TypeId>,
     pub settings: Settings,
+    pub settings_source: &'static str,
+    pub settings_provenance: LiveSettingsProvenance,
     pub settings_revision: String,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, JsonSchema, Serialize)]
+pub struct LiveSettingsProvenance {
+    pub security: &'static str,
+    pub implant_source: &'static str,
+    pub factor_reload: &'static str,
+    pub strict_skill_levels: &'static str,
+    pub spool_scale: &'static str,
+    pub incoming_damage_weights: &'static str,
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveSkillEdit {
+    pub skill_id: TypeId,
+    pub active_level: u8,
+    pub saved_level: u8,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

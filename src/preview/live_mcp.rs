@@ -12,7 +12,7 @@ use super::{
     CaptureLiveFit, CaptureResult, Issue, OfflineSaveReceipt, Preview, RecoverSaveReceipt,
     Revision, RevisionSource, SaveFit, SaveResult, content_hash,
     live_client::LiveClient,
-    model::{LiveProvenance, SETTINGS},
+    model::{LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings},
     offline_mcp::{DesktopVisibility, OpenAction, SavedRevisionStatus, join_error},
     profiles::Attachment,
 };
@@ -51,6 +51,7 @@ pub struct LiveDesktop {
     profile: PathBuf,
     generation: String,
     capture_enabled: bool,
+    temporary_skill_capture: bool,
     client: Arc<Mutex<LiveClient>>,
 }
 
@@ -60,6 +61,7 @@ impl LiveDesktop {
             profile: client.profile().to_path_buf(),
             generation: client.generation().to_owned(),
             capture_enabled: client.capture_enabled(),
+            temporary_skill_capture: client.temporary_skill_capture(),
             client: Arc::new(Mutex::new(client)),
         }
     }
@@ -70,6 +72,10 @@ impl LiveDesktop {
 
     pub fn capture_enabled(&self) -> bool {
         self.capture_enabled
+    }
+
+    pub fn temporary_skill_capture(&self) -> bool {
+        self.temporary_skill_capture
     }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
@@ -149,17 +155,34 @@ impl LiveDesktop {
             },
         )
         .await?;
-        let (fit, scenario) = capture.calculation_inputs()?;
+        capture.check_protocol(self.temporary_skill_capture)?;
+        let (settings, settings_source, settings_provenance) = capture.resolved_settings()?;
+        let fit = capture.fitting()?;
+        capture.check_temporary_skills()?;
+        let scenario = settings.scenario(capture.pilot.clone());
         preview
             .engine
-            .check_captured_scope(&fit, &scenario)
+            .check_captured_fitting(&fit, &scenario)
             .map_err(Issue::from)?;
+        let (skill_edits, unlearned_skill_ids) = capture
+            .details
+            .map(|details| (details.skill_edits, details.unlearned_skill_ids))
+            .unwrap_or_default();
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
-        let settings_revision = format!("{:x}", content_hash(&SETTINGS, "settings")?);
+        let settings_revision = format!(
+            "{:x}",
+            content_hash(&(settings, settings_provenance), "settings")?
+        );
         let pilot_revision = format!(
             "{:x}",
             content_hash(
-                &(capture.pilot_id, &capture.pilot_name, &capture.pilot,),
+                &(
+                    capture.pilot_id,
+                    &capture.pilot_name,
+                    &capture.pilot,
+                    &skill_edits,
+                    &unlearned_skill_ids,
+                ),
                 "pilot"
             )?
         );
@@ -189,8 +212,12 @@ impl LiveDesktop {
                 pilot_name: capture.pilot_name,
                 pilot_revision,
                 pilot: capture.pilot,
-                pilot_has_temporary_skill_edits: false,
-                settings: SETTINGS,
+                pilot_has_temporary_skill_edits: !skill_edits.is_empty(),
+                pilot_skill_edits: skill_edits,
+                pilot_unlearned_skill_ids: unlearned_skill_ids,
+                settings,
+                settings_source,
+                settings_provenance,
                 settings_revision,
             },
             scenario: Arc::new(scenario),
@@ -366,6 +393,28 @@ struct ActiveFit {
     pilot_name: String,
     open_fit_ids: Vec<u64>,
     pilot: Pilot,
+    details: Option<ActiveDetails>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveDetails {
+    skill_edits: Vec<LiveSkillEdit>,
+    unlearned_skill_ids: Vec<TypeId>,
+    settings: ActiveSettings,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveSettings {
+    security: String,
+    default_security: bool,
+    implant_source: String,
+    default_damage_pattern: bool,
+    factor_reload: bool,
+    strict_skill_levels: bool,
+    spool_scale: f64,
+    incoming_damage_weights: [f64; 4],
 }
 
 #[derive(Deserialize)]
@@ -378,7 +427,124 @@ struct ActiveModule {
 }
 
 impl ActiveFit {
-    fn calculation_inputs(&self) -> Result<(Fit, crate::Scenario), Issue> {
+    fn check_protocol(&self, temporary_skill_capture: bool) -> Result<(), Issue> {
+        if temporary_skill_capture != self.details.is_some() {
+            return Err(Issue::new(
+                "desktop_mismatch",
+                "fit",
+                "The capture reply differs from the negotiated desktop capability.",
+                false,
+            ));
+        }
+        if !temporary_skill_capture && self.pilot.skill_levels.get(&3319) != Some(&4) {
+            return Err(Issue::new(
+                "unsupported_pilot",
+                "fit.pilot",
+                "Update the managed launcher to capture this pilot.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn resolved_settings(&self) -> Result<(Settings, &'static str, LiveSettingsProvenance), Issue> {
+        let Some(details) = &self.details else {
+            // The earlier live adapter only reported fits that passed its default-settings guard.
+            let default = "qualified_defaults";
+            return Ok((
+                SETTINGS,
+                default,
+                LiveSettingsProvenance {
+                    security: default,
+                    implant_source: default,
+                    factor_reload: default,
+                    strict_skill_levels: default,
+                    spool_scale: default,
+                    incoming_damage_weights: default,
+                },
+            ));
+        };
+        let settings = &details.settings;
+        if settings.security != SETTINGS.security
+            || settings.implant_source != SETTINGS.implant_source
+            || settings.factor_reload
+            || !settings.strict_skill_levels
+            || settings.spool_scale != 1.0
+            || settings.incoming_damage_weights != SETTINGS.incoming_damage_weights
+        {
+            return Err(Issue::new(
+                "unsupported_fit_settings",
+                "fit.settings",
+                "Use reload off, strict skills, default spool and uniform incoming damage.",
+                false,
+            ));
+        }
+        Ok((
+            Settings {
+                security: "nullsec",
+                implant_source: "character",
+                factor_reload: settings.factor_reload,
+                strict_skill_levels: settings.strict_skill_levels,
+                spool_scale: Some(settings.spool_scale),
+                incoming_damage_weights: settings.incoming_damage_weights,
+                spool: None,
+            },
+            "live_pyfa",
+            LiveSettingsProvenance {
+                security: if settings.default_security {
+                    "pyfa_default"
+                } else {
+                    "fit"
+                },
+                implant_source: "fit",
+                factor_reload: "pyfa_fitting_options",
+                strict_skill_levels: "pyfa_eos_settings",
+                spool_scale: "pyfa_eos_settings",
+                incoming_damage_weights: if settings.default_damage_pattern {
+                    "pyfa_default"
+                } else {
+                    "fit"
+                },
+            },
+        ))
+    }
+
+    fn check_temporary_skills(&self) -> Result<(), Issue> {
+        let Some(details) = &self.details else {
+            return Ok(());
+        };
+        let unlearned = &details.unlearned_skill_ids;
+        if unlearned.windows(2).any(|ids| ids[0] >= ids[1])
+            || unlearned
+                .iter()
+                .any(|id| self.pilot.skill_levels.get(id) != Some(&0))
+        {
+            return Err(Issue::new(
+                "desktop_mismatch",
+                "fit.pilot",
+                "The desktop returned inconsistent unlearned skill levels.",
+                true,
+            ));
+        }
+        match details.skill_edits.as_slice() {
+            [] => Ok(()),
+            [
+                LiveSkillEdit {
+                    skill_id: 3319,
+                    active_level: 5,
+                    saved_level: 4,
+                },
+            ] if self.pilot.skill_levels.get(&3319) == Some(&5) => Ok(()),
+            _ => Err(Issue::new(
+                "unsupported_pilot",
+                "fit.pilot",
+                "The supported temporary edit raises Missile Launcher Operation from 4 to 5.",
+                false,
+            )),
+        }
+    }
+
+    fn fitting(&self) -> Result<Fit, Issue> {
         if self.fit_id == 0 || self.pilot_id == 0 || !self.open_fit_ids.contains(&self.fit_id) {
             return Err(Issue::new(
                 "desktop_mismatch",
@@ -415,10 +581,7 @@ impl ActiveFit {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok((
-            Fit::from_modules(self.ship_type_id, modules),
-            SETTINGS.scenario(self.pilot.clone()),
-        ))
+        Ok(Fit::from_modules(self.ship_type_id, modules))
     }
 }
 
@@ -575,11 +738,43 @@ mod tests {
                 "pilot_id": 3,
                 "pilot_name": "Fixture pilot",
                 "open_fit_ids": [1],
-                "pilot": {"default_skill_level": 3, "skill_levels": {"3319": 4}},
+                "pilot": {"default_skill_level": 3, "skill_levels": {"3319": 5}},
+                "details": {
+                    "skill_edits": [{"skill_id": 3319, "active_level": 5, "saved_level": 4}],
+                    "unlearned_skill_ids": [],
+                    "settings": {
+                        "security": "nullsec", "default_security": true,
+                        "implant_source": "character", "default_damage_pattern": true,
+                        "factor_reload": false, "strict_skill_levels": true, "spool_scale": 1.0,
+                        "incoming_damage_weights": [25.0, 25.0, 25.0, 25.0]
+                    }
+                },
             }
         }))
         .unwrap();
         assert!(reply.error.is_none());
-        assert_eq!(reply.capture.unwrap().pilot.skill_levels[&3319], 4);
+        let mut capture = reply.capture.unwrap();
+        assert_eq!(capture.pilot.skill_levels[&3319], 5);
+        assert_eq!(
+            capture.details.as_ref().unwrap().skill_edits[0].saved_level,
+            4
+        );
+        assert!(capture.check_protocol(true).is_ok());
+        assert_eq!(
+            capture.check_protocol(false).unwrap_err().code,
+            "desktop_mismatch"
+        );
+        assert!(capture.check_temporary_skills().is_ok());
+        assert_eq!(capture.resolved_settings().unwrap().1, "live_pyfa");
+        capture.pilot.skill_levels.insert(3319, 4);
+        assert_eq!(
+            capture.check_temporary_skills().unwrap_err().code,
+            "unsupported_pilot"
+        );
+        capture.details.as_mut().unwrap().settings.factor_reload = true;
+        assert_eq!(
+            capture.resolved_settings().unwrap_err().code,
+            "unsupported_fit_settings"
+        );
     }
 }

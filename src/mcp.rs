@@ -39,6 +39,7 @@ struct Server {
 struct LiveDeployment {
     profile_generation: String,
     effective_fit_capture: bool,
+    temporary_skill_capture: bool,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -127,7 +128,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Show the registered desktop profile generation and whether its launcher supports effective fit capture. Attach the registered profile and use this generation in capture_live_fit or save_fit."
+        description = "Show the registered desktop profile generation, effective fit capture capability and temporary skill capture capability. Attach the registered profile and use this generation in capture_live_fit or save_fit."
     )]
     fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
         self.live
@@ -136,6 +137,7 @@ impl Server {
                 Json(LiveDeployment {
                     profile_generation: desktop.generation().to_owned(),
                     effective_fit_capture: desktop.capture_enabled(),
+                    temporary_skill_capture: desktop.temporary_skill_capture(),
                 })
             })
             .ok_or_else(|| {
@@ -150,7 +152,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Capture the active, visible Pyfa Kestrel from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from describe_live_desktop. Omit workspace to create one. Supports the qualified M6 Kestrel and Scourge (210) or Inferno (211) in its first launcher, the qualified custom pilot and default nullsec calculation settings. Enable Pyfa's Ammo, Base Name and State columns and finish open edits. Retry desktop_busy after the view refreshes. Use the returned revision with evaluate_fits, pilots [\"captured\"], and metrics omitted. Live capture is read-only."
+        description = "Capture the active, visible Pyfa Kestrel from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from describe_live_desktop. Omit workspace to create one. Supports the qualified Kestrel with Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. For the effective pilot, call evaluate_fits with pilots [\"captured\"] and metrics omitted. Live capture is read-only."
     )]
     async fn capture_live_fit(
         &self,

@@ -145,6 +145,27 @@ class CaptureIssue(Exception):
         self.issue = dict(code=code, field=field, detail=detail, retryable=retryable)
 
 
+def capture_skill_levels(pilot):
+    """Copy effective levels and the saved values masked by temporary edits."""
+    levels = {}
+    edits = []
+    unlearned = []
+    dirty_skills = set()
+    for skill in pilot.skills:
+        levels[skill.itemID] = skill.activeLevel or 0
+        if skill.activeLevel is None:
+            unlearned.append(skill.itemID)
+        if skill.isDirty:
+            dirty_skills.add(skill)
+            edits.append(dict(skill_id=skill.itemID, active_level=skill.activeLevel,
+                              saved_level=skill._Skill__level))
+    if dirty_skills != pilot.dirtySkills:
+        raise CaptureIssue("desktop_busy", "fit.pilot", "Pyfa is still applying temporary skill edits. Retry capture.", True)
+    if edits and edits != [dict(skill_id=3319, active_level=5, saved_level=4)]:
+        raise CaptureIssue("unsupported_pilot", "fit.pilot", "Temporary capture supports raising Missile Launcher Operation from 4 to 5. Save or revert other temporary skill edits.", True)
+    return dict(default_skill_level=pilot.defaultLevel, skill_levels=levels), edits, sorted(unlearned)
+
+
 def capture_active_fit(app, wx, profile):
     """Copy the completed, visible Kestrel and its calculation inputs on the wx lane."""
     import eos.config
@@ -193,10 +214,17 @@ def capture_active_fit(app, wx, profile):
             raise refreshing()
         if fit.shipID != 602 or len(fit.modules) != 13:
             raise CaptureIssue("unsupported_live_fit", "fit.modules", "Capture covers the 13-slot Kestrel loadout.")
+        damage_pattern = fit.damagePattern
+        security = fit.getSystemSecurity()
+        implant_source = fit.implantLocation
+        explicit_damage_pattern = (fit._Fit__builtinDamagePatternID is not None
+                                   or fit._Fit__userDamagePattern is not None)
         if (fit.mode or fit.booster or fit.ignoreRestrictions or fit.pilotSecurity is not None
-                or fit.implantLocation != ImplantLocation.CHARACTER
-                or fit.getSystemSecurity() != FitSystemSecurity.NULLSEC
-                or fit.damagePattern.ID != -1 or fit.targetProfile is not None):
+                or implant_source != ImplantLocation.CHARACTER
+                or security != FitSystemSecurity.NULLSEC
+                or damage_pattern.ID != -1 or fit.targetProfile is not None
+                or fit._Fit__userDamagePattern is not None
+                or fit._Fit__builtinDamagePatternID not in (None, -1)):
             raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires nullsec, character implants, default profiles and fitting restrictions.")
         options = Fit.getInstance().serviceFittingOptions
         if (fit.factorReload or options["useGlobalForceReload"] or options["useGlobalCharacter"]
@@ -247,20 +275,30 @@ def capture_active_fit(app, wx, profile):
             raise refreshing()
         # Fit.character can create and commit a built-in pilot if the relationship is absent.
         pilot = fit._Fit__character
-        if (pilot is None or fit.characterID != pilot.ID or pilot.name in ("All 0", "All 5")
+        if (pilot is None or fit.characterID != pilot.ID or pilot.savedName in ("All 0", "All 5")
                 or pilot.alphaCloneID is not None or pilot.implants):
             raise CaptureIssue("unsupported_pilot", "fit.pilot", "Capture requires the qualified custom pilot without implants or clone limits.")
         if len(pilot.skills) > 1000 or any(len(name.encode("utf-8")) > 512 for name in (fit.name, pilot.name)):
             raise CaptureIssue("resource_limit", "fit", "The live pilot or name exceeds the capture limit.")
-        if pilot.isDirty or any(skill.isDirty for skill in pilot.skills):
-            raise CaptureIssue("desktop_pending_edit", "fit.pilot", "Save or revert the pilot's temporary skill levels before capture.", True)
-        skills = {skill.itemID: skill.activeLevel or 0 for skill in pilot.skills}
+        captured_pilot, pilot_skill_edits, unlearned_skills = capture_skill_levels(pilot)
+        if frame.charSelection.charChoice.GetStringSelection() != pilot.name:
+            raise refreshing()
+        settings = dict(security=FitSystemSecurity(security).name.lower(),
+                        default_security=fit.systemSecurity is None,
+                        implant_source=ImplantLocation(implant_source).name.lower(),
+                        default_damage_pattern=not explicit_damage_pattern,
+                        factor_reload=fit.factorReload,
+                        strict_skill_levels=eos.config.settings["strictSkillLevels"],
+                        spool_scale=eos.config.settings["globalDefaultSpoolupPercentage"],
+                        incoming_damage_weights=[damage_pattern.emAmount, damage_pattern.thermalAmount,
+                                                 damage_pattern.kineticAmount, damage_pattern.explosiveAmount])
         open_fit_ids = [page.activeFitID for page in map(switch.GetPage, range(switch.GetPageCount()))
                         if isinstance(page, FittingView) and page.activeFitID is not None]
         pending_work()
         return dict(fit_id=fit_id, ship_type_id=fit.shipID, title=fit.name, modules=modules,
-                    pilot_id=pilot.ID, pilot_name=pilot.name, open_fit_ids=open_fit_ids,
-                    pilot=dict(default_skill_level=pilot.defaultLevel, skill_levels=skills))
+                    pilot_id=pilot.ID, pilot_name=pilot.savedName, open_fit_ids=open_fit_ids,
+                    pilot=captured_pilot, details=dict(skill_edits=pilot_skill_edits,
+                                                       unlearned_skill_ids=unlearned_skills, settings=settings))
 
 
 def serve(reader, writer, wx, app, profile, verifier, library):
@@ -342,7 +380,8 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                     open_saved(request["operation_id"], profile, verifier, wx, app, result, done, select=None)
                     return
                 if request["method"] == "hello":
-                    result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown", "capture_active_fit"])
+                    result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
+                                                           "capture_active_fit", "capture_temporary_skills"])
                 elif request["method"] == "capture_active_fit":
                     result["capture"] = capture_active_fit(app, wx, profile)
                 elif request["method"] == "shutdown":
