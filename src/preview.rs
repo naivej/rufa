@@ -286,17 +286,15 @@ impl Preview {
     }
 
     pub fn export_fit(&self, request: ExportFit) -> Result<ExportResult, Issue> {
-        let multi_buy = matches!(request.format, ExportFormat::MultiBuy);
         let cargo_format = match request.format {
+            ExportFormat::Eft => Some("EFT"),
             ExportFormat::MultiBuy => Some("MultiBuy"),
             ExportFormat::Esi => Some("ESI"),
             ExportFormat::Xml => Some("XML"),
             _ => None,
         };
-        if !multi_buy
-            && !matches!(request.format, ExportFormat::Eft)
-            && request.loaded_charges.is_some()
-        {
+        let supports_toggles = matches!(request.format, ExportFormat::Eft | ExportFormat::MultiBuy);
+        if !supports_toggles && request.loaded_charges.is_some() {
             return Err(Issue::new(
                 "unsupported_export_option",
                 "loaded_charges",
@@ -304,31 +302,33 @@ impl Preview {
                 false,
             ));
         }
-        if !multi_buy && request.include_cargo.is_some() {
+        if !supports_toggles && request.include_cargo.is_some() {
             return Err(Issue::new(
                 "unsupported_export_option",
                 "include_cargo",
-                "The include_cargo option applies to MultiBuy export.",
+                "The include_cargo option applies to EFT and MultiBuy export.",
                 false,
             ));
         }
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        let supports_esi_origin = matches!(
+            request.format,
+            ExportFormat::Eft | ExportFormat::Esi | ExportFormat::Xml
+        );
         let supported_origin = match &revision.source {
             RevisionSource::Eft(_) => true,
             RevisionSource::Dna(_) | RevisionSource::Xml(_) => cargo_format.is_some(),
-            RevisionSource::Esi(_) => {
-                matches!(request.format, ExportFormat::Esi | ExportFormat::Xml)
-            }
+            RevisionSource::Esi(_) => supports_esi_origin,
             _ => false,
         };
         if !supported_origin {
             return Err(Issue::new(
                 "unsupported_export_origin",
                 "revision",
-                if matches!(request.format, ExportFormat::Esi | ExportFormat::Xml) {
-                    "XML and ESI support Kestrel EFT, DNA, XML and ESI imports and their edits and forks."
+                if supports_esi_origin {
+                    "EFT, XML and ESI export support Kestrel EFT, DNA, XML and ESI imports and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
@@ -358,22 +358,11 @@ impl Preview {
                 false,
             ));
         }
-        if matches!(request.format, ExportFormat::Eft) {
-            let mut seen = std::collections::HashSet::new();
-            for (slot, module) in &admitted {
-                if *slot != Slot::High && !seen.insert(module.type_id) {
-                    return Err(Issue::new(
-                        "unsupported_export_fit",
-                        "fit.modules",
-                        format!(
-                            "Multiple non-launcher modules of type {} are outside the EFT export scope.",
-                            module.type_id
-                        ),
-                        false,
-                    ));
-                }
-            }
-        }
+        let optional_cargo = if request.include_cargo.unwrap_or(true) {
+            &revision.fit.cargo[..]
+        } else {
+            &[]
+        };
         let text = match request.format {
             ExportFormat::Dna => dna::export(&admitted, quantities),
             ExportFormat::ChatLink => format!(
@@ -385,6 +374,7 @@ impl Preview {
                 &admitted,
                 &revision.title,
                 request.loaded_charges.unwrap_or(true),
+                optional_cargo,
             ),
             ExportFormat::Xml => xml::export(
                 &self.catalog,
@@ -398,11 +388,7 @@ impl Preview {
                 &admitted,
                 quantities,
                 request.loaded_charges.unwrap_or(true),
-                if request.include_cargo.unwrap_or(true) {
-                    &revision.fit.cargo
-                } else {
-                    &[]
-                },
+                optional_cargo,
             ),
             ExportFormat::Esi => esi::export(&admitted, &revision.fit.cargo, &revision.title)?,
         };

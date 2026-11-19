@@ -155,7 +155,7 @@ pub struct ExportFit {
     #[serde(default, deserialize_with = "deserialize_export_toggle")]
     #[schemars(with = "bool")]
     pub loaded_charges: Option<bool>,
-    /// Include carried ammunition in MultiBuy output. Defaults to true.
+    /// Include carried ammunition in EFT or MultiBuy output. Defaults to true.
     #[serde(default, deserialize_with = "deserialize_export_toggle")]
     #[schemars(with = "bool")]
     pub include_cargo: Option<bool>,

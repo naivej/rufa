@@ -4,6 +4,7 @@
 //! The qualified slice accepts the supported Kestrel equipment.
 use std::{
     collections::{HashMap, VecDeque},
+    fmt::Write,
     sync::{Arc, Mutex},
 };
 
@@ -140,6 +141,7 @@ impl EftCatalog {
         admitted: &[(crate::Slot, &Module)],
         title: &str,
         loaded_charges: bool,
+        cargo: &[CargoStack],
     ) -> String {
         let mut sections = Vec::new();
         let mut modules = admitted.iter().peekable();
@@ -179,12 +181,27 @@ impl EftCatalog {
             }
             sections.push(rows.join("\n"));
         }
-        format!(
+        let mut text = format!(
             "[{}, {}]\n\n{}",
             self.export_name(KESTREL),
             title,
             sections.join("\n\n")
-        )
+        );
+        if !cargo.is_empty() {
+            let mut stacks: Vec<_> = cargo.iter().collect();
+            stacks.sort_by_key(|stack| self.multi_buy_order(stack.type_id));
+            text.push_str("\n\n");
+            for stack in stacks {
+                write!(
+                    text,
+                    "\n{} x{}",
+                    self.export_name(stack.type_id),
+                    stack.quantity
+                )
+                .expect("writing to String cannot fail");
+            }
+        }
+        text
     }
 
     pub(super) fn import_cached(&self, raw: Arc<str>) -> Result<Arc<ImportedFit>, ImportIssue> {
