@@ -1,0 +1,77 @@
+Arkonor Mining Crystal I
+Arkonor Mining Crystal II
+Bistot Mining Crystal I
+Bistot Mining Crystal II
+Caldari Navy Scourge Auto-Targeting Cruise Missile I
+Caldari Navy Scourge Auto-Targeting Heavy Missile I
+Caldari Navy Scourge Auto-Targeting Light Missile I
+Common Moon Ore Mining Crystal I
+Common Moon Ore Mining Crystal II
+Crokite Mining Crystal I
+Crokite Mining Crystal II
+Dark Ochre Mining Crystal I
+Dark Ochre Mining Crystal II
+Exceptional Moon Ore Mining Crystal I
+Exceptional Moon Ore Mining Crystal II
+Federation Navy Inferno Auto-Targeting Cruise Missile I
+Federation Navy Inferno Auto-Targeting Heavy Missile I
+Federation Navy Inferno Auto-Targeting Light Missile I
+Gneiss Mining Crystal I
+Gneiss Mining Crystal II
+Guristas Inferno Citadel Cruise Missile
+Guristas Inferno Citadel Torpedo
+Guristas Mjolnir Citadel Cruise Missile
+Guristas Mjolnir Citadel Torpedo
+Guristas Nova Citadel Cruise Missile
+Guristas Nova Citadel Torpedo
+Guristas Scourge Citadel Cruise Missile
+Guristas Scourge Citadel Torpedo
+Hedbergite Mining Crystal I
+Hedbergite Mining Crystal II
+Hemorphite Mining Crystal I
+Hemorphite Mining Crystal II
+Imperial Navy Mjolnir Auto-Targeting Cruise Missile I
+Imperial Navy Mjolnir Auto-Targeting Heavy Missile I
+Imperial Navy Mjolnir Auto-Targeting Light Missile I
+Inferno Citadel Cruise Missile
+Inferno Citadel Torpedo
+Jaspet Mining Crystal I
+Jaspet Mining Crystal II
+Kernite Mining Crystal I
+Kernite Mining Crystal II
+Mercoxit Mining Crystal I
+Mercoxit Mining Crystal II
+Mjolnir Citadel Cruise Missile
+Mjolnir Citadel Torpedo
+Nova Citadel Cruise Missile
+Nova Citadel Torpedo
+Omber Mining Crystal I
+Omber Mining Crystal II
+Plagioclase Mining Crystal I
+Plagioclase Mining Crystal II
+Pyroxeres Mining Crystal I
+Pyroxeres Mining Crystal II
+Rare Moon Ore Mining Crystal I
+Rare Moon Ore Mining Crystal II
+Republic Fleet Nova Auto-Targeting Cruise Missile I
+Republic Fleet Nova Auto-Targeting Heavy Missile I
+Republic Fleet Nova Auto-Targeting Light Missile I
+Scordite Mining Crystal I
+Scordite Mining Crystal II
+Scourge Citadel Cruise Missile
+Scourge Citadel Torpedo
+Spodumain Mining Crystal I
+Spodumain Mining Crystal II
+Standup AM Guided Bomb
+Standup AS Guided Bomb
+Standup ASML-LD Missile
+Standup ASML-MD Missile
+Standup ASML-SD Missile
+Standup AXL-C Missile
+Standup AXL-S Missile
+Ubiquitous Moon Ore Mining Crystal I
+Ubiquitous Moon Ore Mining Crystal II
+Uncommon Moon Ore Mining Crystal I
+Uncommon Moon Ore Mining Crystal II
+Veldspar Mining Crystal I
+Veldspar Mining Crystal II

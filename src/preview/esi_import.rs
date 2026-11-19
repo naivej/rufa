@@ -146,9 +146,14 @@ pub(super) fn import(
                     ),
                 )
             })?;
-            if let Some(issue) =
-                append_imported_module(&mut racks, spec, &field, catalog.export_name(item.type_id))
-            {
+            if let Some(issue) = append_imported_module(
+                &mut racks,
+                spec,
+                &field,
+                catalog.export_name(item.type_id),
+                None,
+                false,
+            ) {
                 issues.push(issue);
             }
         }

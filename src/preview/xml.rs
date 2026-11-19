@@ -169,7 +169,7 @@ pub(super) fn import(
                 format!("'{name}' is outside the supported Kestrel XML modules."),
             )
         })?;
-        if let Some(issue) = append_imported_module(&mut racks, spec, &field, name) {
+        if let Some(issue) = append_imported_module(&mut racks, spec, &field, name, None, false) {
             issues.push(issue);
         }
     }

@@ -129,6 +129,7 @@ pub enum DeriveFit {
 pub enum ImportFormat {
     #[default]
     Eft,
+    EftCfg,
     Dna,
     Xml,
     Esi,
@@ -587,6 +588,9 @@ pub struct RevisionView {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RevisionOrigin {
     Eft {
+        bytes: usize,
+    },
+    EftCfg {
         bytes: usize,
     },
     Dna {

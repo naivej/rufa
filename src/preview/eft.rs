@@ -40,7 +40,7 @@ fn is_line_boundary(c: char) -> bool {
     )
 }
 
-fn is_pyfa_whitespace(c: char) -> bool {
+pub(super) fn is_pyfa_whitespace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}')
 }
 

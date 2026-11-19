@@ -3,6 +3,7 @@
 mod combat_profiles;
 mod dna;
 mod eft;
+mod eft_cfg;
 mod esi;
 mod esi_import;
 mod ewar;
@@ -319,7 +320,9 @@ impl Preview {
         );
         let supported_origin = match &revision.source {
             RevisionSource::Eft(_) => true,
-            RevisionSource::Dna(_) | RevisionSource::Xml(_) => cargo_format.is_some(),
+            RevisionSource::Dna(_) | RevisionSource::Xml(_) | RevisionSource::EftCfg(_) => {
+                cargo_format.is_some()
+            }
             RevisionSource::Esi(_) => supports_esi_origin,
             _ => false,
         };
@@ -328,11 +331,11 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT, XML and ESI export support Kestrel EFT, DNA, XML and ESI imports and their edits and forks."
+                    "EFT, XML and ESI export support Kestrel EFT, EFT Config, DNA, XML and ESI imports and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
-                        "{format} supports Kestrel EFT, DNA and XML imports and their edits and forks."
+                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks."
                     )
                 } else {
                     "Export supports Kestrel EFT imports and their edits and forks only.".to_owned()
@@ -501,6 +504,10 @@ impl Preview {
                     ));
                 }
                 let raw: Arc<str> = raw.into();
+                if matches!(format, ImportFormat::EftCfg) {
+                    let (title, fit, issues) = eft_cfg::import(&self.catalog, &raw, index)?;
+                    return Ok((Revision::new(None, title.into(), RevisionSource::EftCfg(raw), Arc::new(fit))?, issues));
+                }
                 if matches!(format, ImportFormat::Dna) {
                     let (title, fit) = dna::import(&raw).map_err(|mut issue| {
                         issue.field = format!("inputs[{index}]");
@@ -1016,6 +1023,7 @@ struct Revision {
 #[derive(Clone)]
 enum RevisionSource {
     Eft(Arc<str>),
+    EftCfg(Arc<str>),
     Dna(Arc<str>),
     Xml(Arc<str>),
     Esi(Arc<str>),
@@ -1199,6 +1207,7 @@ impl Revision {
             cargo: self.fit.cargo.clone(),
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
+                RevisionSource::EftCfg(text) => RevisionOrigin::EftCfg { bytes: text.len() },
                 RevisionSource::Dna(text) => RevisionOrigin::Dna { bytes: text.len() },
                 RevisionSource::Xml(text) => RevisionOrigin::Xml { bytes: text.len() },
                 RevisionSource::Esi(text) => RevisionOrigin::Esi { bytes: text.len() },
@@ -1360,6 +1369,8 @@ fn append_imported_module(
     spec: &refine_data::ModuleSupport,
     field: &str,
     name: &str,
+    charge_type_id: Option<crate::TypeId>,
+    restrict_before_capacity: bool,
 ) -> Option<Issue> {
     let rack = match spec.slot() {
         Slot::High => 0,
@@ -1368,7 +1379,9 @@ fn append_imported_module(
         _ => unreachable!("ordinary Kestrel import rack"),
     };
     let modules = &mut racks[rack];
-    if modules.len() == KESTREL_RACKS[rack].1 {
+    let restricted =
+        spec.id == DAMAGE_CONTROL_I && modules.iter().any(|module| module.type_id == spec.id);
+    if modules.len() == KESTREL_RACKS[rack].1 && !(restrict_before_capacity && restricted) {
         return Some(Issue::new(
             "rack_full",
             field,
@@ -1376,7 +1389,7 @@ fn append_imported_module(
             false,
         ));
     }
-    if spec.id == DAMAGE_CONTROL_I && modules.iter().any(|module| module.type_id == spec.id) {
+    if restricted {
         return Some(Issue::new(
             "fitting_restriction",
             field,
@@ -1386,7 +1399,7 @@ fn append_imported_module(
     }
     modules.push(Module {
         type_id: spec.id,
-        charge_type_id: None,
+        charge_type_id,
         slot_index: Some(modules.len() as u32),
         state: Some(spec.default_state()),
         range_m: None,
