@@ -10,7 +10,7 @@ use std::{
 use rusqlite::{Connection, OptionalExtension};
 
 use crate::{
-    Fit, Module, ModuleState, TypeId,
+    CargoStack, Fit, Module, ModuleState, TypeId,
     catalog::CatalogError,
     refine_data::{APPLICATION_T2_MODULES, KESTREL, MODULES},
 };
@@ -256,10 +256,17 @@ impl EftCatalog {
 
         let mut issues = Vec::new();
         let mut racks: [Vec<Option<Module>>; 3] = Default::default();
+        let mut cargo: Vec<CargoStack> = Vec::new();
+        let mut application_line = None;
         let mut section: Vec<Option<(usize, Module)>> = Vec::new();
+        let mut section_has_cargo = false;
         for (line_no, line) in lines.chain(std::iter::once((0, ""))) {
             if line.is_empty() {
-                flush_section(&mut section, &mut racks)?;
+                flush_section(
+                    &mut section,
+                    &mut racks,
+                    std::mem::take(&mut section_has_cargo),
+                )?;
                 continue;
             }
             if line == "[]" {
@@ -305,14 +312,7 @@ impl EftCatalog {
                 ));
             }
             let (name, charge) = match item.split_once(',') {
-                Some((name, charge))
-                    if !charge.contains(',') && (name.is_empty() || charge.is_empty()) =>
-                {
-                    continue;
-                }
-                Some((name, charge)) if !charge.contains(',') => {
-                    (name, Some(charge.trim_matches(is_pyfa_whitespace)))
-                }
+                Some((name, charge)) if !charge.contains(',') => (name, Some(charge)),
                 Some(_) => {
                     return Err(issue(
                         "unsupported_syntax",
@@ -322,16 +322,48 @@ impl EftCatalog {
                 }
                 None => (item.trim_matches(is_pyfa_whitespace), None),
             };
-            if let Some((base, amount)) = name.rsplit_once(" x")
+            if let Some((base, amount)) =
+                name.trim_end_matches(is_pyfa_whitespace).rsplit_once(" x")
                 && !amount.is_empty()
                 && amount.chars().all(char::is_numeric)
-                && self.names.contains_key(base)
+                && let Some(&type_id) = self.names.get(base)
             {
-                return Err(issue(
-                    "unsupported_item",
-                    line_no,
-                    format!("Quantity item '{base}' is outside the supported preview."),
-                ));
+                if offline
+                    || charge.is_some()
+                    || !amount.bytes().all(|digit| digit.is_ascii_digit())
+                    || !MODULES
+                        .iter()
+                        .any(|module| module.charges.contains(&type_id))
+                {
+                    return Err(issue(
+                        "unsupported_item",
+                        line_no,
+                        format!(
+                            "Use a supported ammunition name followed by x and an ASCII decimal quantity for cargo. '{name}' is outside this scope."
+                        ),
+                    ));
+                }
+                let invalid_quantity = || {
+                    issue(
+                        "invalid_quantity",
+                        line_no,
+                        format!("The total cargo quantity for '{base}' must fit in a u32."),
+                    )
+                };
+                let quantity: u32 = amount.parse().map_err(|_| invalid_quantity())?;
+                if let Some(stack) = cargo.iter_mut().find(|stack| stack.type_id == type_id) {
+                    stack.quantity = stack
+                        .quantity
+                        .checked_add(quantity)
+                        .ok_or_else(invalid_quantity)?;
+                } else {
+                    cargo.push(CargoStack { type_id, quantity });
+                }
+                section_has_cargo = true;
+                continue;
+            }
+            if name.is_empty() || charge == Some("") {
+                continue;
             }
             let Some(&id) = self.names.get(name) else {
                 issues.push(issue("unknown_item", line_no, format!("The pinned catalog has no item named '{name}'. Its slot is empty when the rack can be identified.")));
@@ -349,28 +381,34 @@ impl EftCatalog {
                     format!("Item '{name}' is outside the supported preview equipment."),
                 ));
             };
+            if APPLICATION_T2_MODULES.iter().any(|module| module.id == id) {
+                application_line.get_or_insert(line_no);
+            }
             let charge_type_id = match charge {
                 None => None,
-                Some(charge_name) => match self.names.get(charge_name) {
-                    None => {
-                        issues.push(issue(
+                Some(charge_name) => {
+                    let charge_name = charge_name.trim_matches(is_pyfa_whitespace);
+                    match self.names.get(charge_name) {
+                        None => {
+                            issues.push(issue(
                             "unknown_charge",
                             line_no,
                             format!("The pinned catalog has no charge named '{charge_name}'. The charge was omitted."),
                         ));
-                        None
+                            None
+                        }
+                        Some(id) if support.charges.contains(id) => Some(*id),
+                        Some(_) => {
+                            return Err(issue(
+                                "unsupported_charge",
+                                line_no,
+                                format!(
+                                    "Charge '{charge_name}' for '{name}' is outside the supported preview."
+                                ),
+                            ));
+                        }
                     }
-                    Some(id) if support.charges.contains(id) => Some(*id),
-                    Some(_) => {
-                        return Err(issue(
-                            "unsupported_charge",
-                            line_no,
-                            format!(
-                                "Charge '{charge_name}' for '{name}' is outside the supported preview."
-                            ),
-                        ));
-                    }
-                },
+                }
             };
             let state = if offline {
                 ModuleState::Offline
@@ -390,14 +428,23 @@ impl EftCatalog {
                 },
             )));
         }
+        if let Some(line_no) = application_line.filter(|_| !cargo.is_empty()) {
+            return Err(issue(
+                "unsupported_item",
+                line_no,
+                "EFT ammunition cargo is supported with ordinary Kestrel equipment. Remove the Application Profile launcher or the cargo.",
+            ));
+        }
         let modules = racks
             .into_iter()
             .rev()
             .flat_map(|rack| rack.into_iter().flatten())
             .collect();
+        let mut fit = Fit::from_modules(KESTREL, modules);
+        fit.cargo = cargo;
         Ok(ImportedFit {
             title: title.into(),
-            fit: Arc::new(Fit::from_modules(KESTREL, modules)),
+            fit: Arc::new(fit),
             issues,
         })
     }
@@ -415,13 +462,15 @@ fn rack_index(id: TypeId) -> usize {
 fn flush_section(
     section: &mut Vec<Option<(usize, Module)>>,
     racks: &mut [Vec<Option<Module>>; 3],
+    has_cargo: bool,
 ) -> Result<(), ImportIssue> {
     while section.last().is_some_and(Option::is_none) {
         section.pop();
     }
     let mut types = section.iter().flatten().map(|(_, m)| rack_index(m.type_id));
     let first = types.next();
-    let same_rack = first.is_some() && types.all(|rack| Some(rack) == first);
+    // Pyfa retains rack stubs only in a pure module section.
+    let same_rack = !has_cargo && first.is_some() && types.all(|rack| Some(rack) == first);
     for entry in section.drain(..) {
         match entry {
             None if same_rack => racks[first.unwrap()].push(None),
