@@ -274,6 +274,11 @@ pub enum FitEdit {
         stack_index: usize,
         active_quantity: u32,
     },
+    /// Launch or stow a Thanatos fighter squadron using its zero-based index.
+    SetFighterActive {
+        stack_index: usize,
+        active: bool,
+    },
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -906,6 +911,11 @@ pub enum Change {
         stack_index: usize,
         before: crate::DroneStack,
         after: crate::DroneStack,
+    },
+    FighterActive {
+        stack_index: usize,
+        before: crate::FighterStack,
+        after: crate::FighterStack,
     },
 }
 

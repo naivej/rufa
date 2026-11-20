@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Paper damage uses the default missile and turret attacks with reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. For registered revisions, use set_fighter_active in derive_fit. Paper damage uses the default missile and turret attacks with reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -836,14 +836,7 @@ impl Preview {
     ) -> Result<DeriveResult, Issue> {
         check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
-        if !original.fit.fighters.is_empty() {
-            return Err(Issue::new(
-                "unsupported_fighter_edit",
-                "base",
-                "Register a separate typed fighter fit to compare another fitting or squadron state.",
-                false,
-            ));
-        }
+        let has_fighters = !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
@@ -852,6 +845,14 @@ impl Preview {
         let mut checked_hash = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if has_fighters && !matches!(edit, FitEdit::SetFighterActive { .. }) {
+                return Err(Issue::new(
+                    "unsupported_fighter_edit",
+                    format!("edits[{index}].edit"),
+                    "Use set_fighter_active to launch or stow. Register a separate typed Thanatos to change its equipment or squadron size.",
+                    false,
+                ));
+            }
             let change = apply_edit(
                 Arc::make_mut(&mut fit),
                 index,
@@ -1815,6 +1816,26 @@ fn apply_edit(
         } => {
             return drone_stacks::set_active_quantity(fit, stack_index, active_quantity, field);
         }
+        FitEdit::SetFighterActive {
+            stack_index,
+            active,
+        } => {
+            let stack = fit.fighters.get_mut(stack_index).ok_or_else(|| {
+                Issue::new(
+                    "unknown_fighter_stack",
+                    field("stack_index"),
+                    "Choose an existing fighter stack index.",
+                    false,
+                )
+            })?;
+            let before = stack.clone();
+            stack.active = active;
+            return Ok(Change::FighterActive {
+                stack_index,
+                before,
+                after: stack.clone(),
+            });
+        }
     };
     let position = module_position(fit, slot, slot_index);
     if let FitEdit::InstallModule { type_id, .. } = edit {
@@ -1890,6 +1911,7 @@ fn apply_edit(
         | FitEdit::SplitDroneStack { .. }
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }
+        | FitEdit::SetFighterActive { .. }
         | FitEdit::SetCargoQuantity { .. } => {
             unreachable!("edits handled before existing-slot edits")
         }
@@ -2406,7 +2428,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
-    fn registered_fighter_fit_cannot_enter_edits_combat_graphs_fleet_or_save() {
+    fn registered_fighter_fit_rejects_unrelated_edits_combat_graphs_fleet_and_save() {
         use serde_json::{from_value, json};
 
         let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
@@ -2449,6 +2471,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(change.code, "unsupported_fighter_edit");
+            assert_eq!(change.field, "edits[0].edit");
             assert_eq!(preview.lock().unwrap().get(workspace).unwrap().len(), 1);
 
             let DeriveResult::Create { revision, .. } = preview
