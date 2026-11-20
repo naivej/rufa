@@ -1159,12 +1159,23 @@ pub(crate) const SHIELD_COMMAND_BURST: TypeId = 43555;
 pub(crate) const SHIELD_MINDLINK: TypeId = 21888;
 pub(crate) const CARACAL: TypeId = 621;
 pub(crate) const CARACAL_HIGH_SLOTS: u32 = 5;
+pub(crate) const RIFTER: TypeId = 587;
+pub(crate) const RIFTER_HIGH_SLOTS: u32 = 3;
 pub(crate) const ROCKET_LAUNCHER_I: TypeId = 10629;
 pub(crate) const MJOLNIR_ROCKET: TypeId = 2512;
+pub(crate) const SCOURGE_ROCKET: TypeId = 266;
 pub(crate) const DRONE_DAMAGE_AMPLIFIER_II: TypeId = 4405;
 pub(crate) const LOCAL_LIGHT_CHARGES: &[TypeId] =
     &[210, 211, 212, 213, 27353, 27371, 27375, 27387, 32463];
 pub(crate) const LOCAL_CHARACTER: TypeId = 1373;
+
+pub(crate) fn local_rocket_high_slots(hull: TypeId) -> Option<u32> {
+    match hull {
+        CARACAL => Some(CARACAL_HIGH_SLOTS),
+        RIFTER => Some(RIFTER_HIGH_SLOTS),
+        _ => None,
+    }
+}
 
 pub(crate) struct ModuleSupport {
     pub id: TypeId,
@@ -1180,7 +1191,7 @@ pub(crate) const PASSIVE_HULL_MODULES: &[ModuleSupport] = &[
 
 pub(crate) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(499, ModRack::High, true, &[210, 211]),
-    ModuleSupport::new(ROCKET_LAUNCHER_I, ModRack::High, true, &[266]),
+    ModuleSupport::new(ROCKET_LAUNCHER_I, ModRack::High, true, &[SCOURGE_ROCKET]),
     ModuleSupport::new(399, ModRack::Mid, true, &[]),
     ModuleSupport::new(439, ModRack::Mid, true, &[]),
     ModuleSupport::new(377, ModRack::Mid, false, &[]),

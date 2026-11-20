@@ -1781,8 +1781,8 @@ pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
             (Slot::Low, 4),
             (Slot::Rig, 3),
         ],
-        super::xml::RIFTER => &[
-            (Slot::High, 3),
+        crate::refine_data::RIFTER => &[
+            (Slot::High, crate::refine_data::RIFTER_HIGH_SLOTS as usize),
             (Slot::Med, 3),
             (Slot::Low, 4),
             (Slot::Rig, 3),

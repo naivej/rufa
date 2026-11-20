@@ -161,6 +161,7 @@ impl Preview {
                     charge_type_id,
                 },
                 false,
+                &self.catalog.xml_files,
             )?;
             let revision = Revision::new(
                 None,

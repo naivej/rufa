@@ -830,41 +830,13 @@ impl RefineEvaluator {
                 ),
             ));
         }
-        let (rocket_count, positioned_rockets) = fit
-            .modules
-            .iter()
-            .filter(|module| module.type_id == refine_data::ROCKET_LAUNCHER_I)
-            .fold((0, 0), |(count, positioned), module| {
-                (
-                    count + 1,
-                    positioned + usize::from(module.slot_index.is_some()),
-                )
-            });
-        let caracal_family = self.local
-            && fit.ship_type_id == refine_data::CARACAL
-            && (1..=6).contains(&rocket_count)
-            // An appended module follows the last occupied position. The explicit
-            // workflow admits only fully positioned rockets in the physical rack.
-            && (positioned_rockets == 0
-                || (positioned_rockets == fit.modules.len()
-                    && positioned_rockets <= refine_data::CARACAL_HIGH_SLOTS as usize))
-            && fit
-                .modules
-                .iter()
-                .filter(|module| module.type_id == refine_data::ROCKET_LAUNCHER_I)
-                .all(|module| {
-                    module
-                        .slot_index
-                        .is_none_or(|index| index < refine_data::CARACAL_HIGH_SLOTS)
-                        && module.charge_type_id == Some(refine_data::MJOLNIR_ROCKET)
-                        && module.state != Some(ModuleState::Overheated)
-                });
+        let rocket_family = self.local && supports_local_rocket_fit(fit);
         let kestrel = fit.ship_type_id == refine_data::KESTREL;
         if !kestrel
             && !self.catalog_profile
             && fit.modules.iter().any(|module| {
                 !(refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
-                    || caracal_family && module.type_id == refine_data::ROCKET_LAUNCHER_I)
+                    || rocket_family && module.type_id == refine_data::ROCKET_LAUNCHER_I)
             })
         {
             return Err(EvaluationError::new(
@@ -931,7 +903,7 @@ impl RefineEvaluator {
             bare_skills.unwrap()
         };
         let mut extra_skills = BTreeSet::new();
-        if caracal_family {
+        if rocket_family {
             extra_skills.extend(&self.skills);
         }
         if mixed {
@@ -1134,7 +1106,7 @@ impl RefineEvaluator {
                 module,
                 &mut occupied,
                 self.local,
-                caracal_family,
+                rocket_family,
                 catalog,
             )?;
             module_ids.push(id);
@@ -1491,6 +1463,43 @@ impl RefineEvaluator {
     }
 }
 
+fn supports_local_rocket_fit(fit: &Fit) -> bool {
+    let Some(high_slots) = refine_data::local_rocket_high_slots(fit.ship_type_id) else {
+        return false;
+    };
+    let mut rockets = 0;
+    let mut positioned = 0;
+    for module in fit
+        .modules
+        .iter()
+        .filter(|m| m.type_id == refine_data::ROCKET_LAUNCHER_I)
+    {
+        if module.slot_index.is_some_and(|index| index >= high_slots)
+            || module.charge_type_id != Some(refine_data::MJOLNIR_ROCKET)
+            || module.state == Some(ModuleState::Overheated)
+        {
+            return false;
+        }
+        rockets += 1;
+        positioned += usize::from(module.slot_index.is_some());
+    }
+    if fit.ship_type_id == refine_data::RIFTER
+        && (rockets != fit.modules.len()
+            || !fit.drones.is_empty()
+            || fit
+                .cargo
+                .iter()
+                .any(|stack| stack.type_id != refine_data::MJOLNIR_ROCKET))
+    {
+        return false;
+    }
+    // The compact Caracal corpus includes an intentional six-launcher fit.
+    let compact_limit = high_slots as usize + usize::from(fit.ship_type_id == refine_data::CARACAL);
+    (1..=compact_limit).contains(&rockets)
+        && (positioned == 0
+            || (positioned == fit.modules.len() && positioned <= high_slots as usize))
+}
+
 fn accepts_local_fit_pilot(local: bool, fit: &Fit, pilot: &crate::Pilot) -> bool {
     if pilot.default_skill_level == 5 && pilot.skill_levels.is_empty() {
         return true;
@@ -1715,7 +1724,7 @@ pub(crate) fn add_module(
     module: &Module,
     occupied: &mut BTreeSet<(Slot, u32)>,
     local: bool,
-    caracal_family: bool,
+    rocket_family: bool,
     catalog: Option<refine_data::CatalogModule>,
 ) -> Result<(ResolvedModule, refine_core::ItemId), EvaluationError> {
     let field = |name| format!("fit.modules[{index}].{name}");
@@ -1866,7 +1875,7 @@ pub(crate) fn add_module(
             || (local
                 && module.type_id == 499
                 && refine_data::LOCAL_LIGHT_CHARGES.contains(&charge))
-            || (caracal_family
+            || (rocket_family
                 && module.type_id == refine_data::ROCKET_LAUNCHER_I
                 && charge == refine_data::MJOLNIR_ROCKET))
     {

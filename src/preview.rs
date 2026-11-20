@@ -265,7 +265,7 @@ impl Preview {
             },
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
-                coverage: "Guarded bare hull, selected local modules, cargo, mode and ordinary light-drone families. Hull, equipment, role and state combinations are checked for each candidate. The broader offline catalog is not exposed by this tool.",
+                coverage: "Guarded bare hull, selected local modules, cargo, mode and ordinary light-drone families. Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation.",
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
                 resource_fields: &[
@@ -601,11 +601,13 @@ impl Preview {
                         false,
                     ));
                 }
-                if !matches!(ship_type_id, refine_data::KESTREL | refine_data::CARACAL) {
+                if ship_type_id != refine_data::KESTREL
+                    && refine_data::local_rocket_high_slots(ship_type_id).is_none()
+                {
                     return Err(Issue::new(
                         "unsupported_ship",
                         "ship_type_id",
-                        "Create supports Kestrel (602) and Caracal (621).",
+                        "Create supports Kestrel (602), Caracal (621) and Rifter (587).",
                         false,
                     ));
                 }
@@ -722,7 +724,15 @@ impl Preview {
         let changes = edits
             .into_iter()
             .enumerate()
-            .map(|(index, edit)| apply_edit(&mut fit, index, edit, can_edit_heat))
+            .map(|(index, edit)| {
+                apply_edit(
+                    &mut fit,
+                    index,
+                    edit,
+                    can_edit_heat,
+                    &self.catalog.xml_files,
+                )
+            })
             .collect::<Result<_, _>>()?;
         let updated = Revision::new(
             Some(base),
@@ -1551,6 +1561,7 @@ fn apply_edit(
     index: usize,
     edit: FitEdit,
     can_edit_heat: bool,
+    file_rules: &xml::FileRules,
 ) -> Result<Change, Issue> {
     let field = |name: &str| format!("edits[{index}].{name}");
     let (slot, slot_index) = match edit {
@@ -1589,7 +1600,9 @@ fn apply_edit(
     };
     let position = module_position(fit, slot, slot_index);
     if let FitEdit::InstallModule { type_id, .. } = edit {
-        return install_ordinary_module(fit, slot, slot_index, position, type_id, field);
+        return install_ordinary_module(
+            fit, slot, slot_index, position, type_id, field, file_rules,
+        );
     }
     let position = position.ok_or_else(|| {
         Issue::new(
@@ -1843,13 +1856,14 @@ fn install_ordinary_module(
     occupied: Option<usize>,
     type_id: crate::TypeId,
     field: impl Fn(&str) -> String,
+    file_rules: &xml::FileRules,
 ) -> Result<Change, Issue> {
     let hull = fit.ship_type_id;
-    if !matches!(hull, refine_data::KESTREL | refine_data::CARACAL) {
+    if hull != refine_data::KESTREL && refine_data::local_rocket_high_slots(hull).is_none() {
         return Err(Issue::new(
             "unsupported_ship",
             field("type_id"),
-            "Installation supports qualified Kestrel and Caracal equipment.",
+            "Installation supports qualified Kestrel, Caracal and Rifter equipment.",
             false,
         ));
     }
@@ -1887,6 +1901,14 @@ fn install_ordinary_module(
             "occupied_slot",
             field("slot_index"),
             "Remove the existing module before installing another.",
+            false,
+        ));
+    }
+    if !file_rules.has_free_hardpoint(fit, type_id) {
+        return Err(Issue::new(
+            "hardpoint_limit",
+            field("type_id"),
+            "No matching hardpoint is free on this hull.",
             false,
         ));
     }
@@ -1935,16 +1957,18 @@ fn ordinary_modules(
 ) -> impl Iterator<Item = &'static refine_data::ModuleSupport> {
     refine_data::MODULES.iter().filter(move |spec| match hull {
         refine_data::KESTREL => true,
-        refine_data::CARACAL => spec.id == refine_data::ROCKET_LAUNCHER_I,
+        refine_data::CARACAL | refine_data::RIFTER => spec.id == refine_data::ROCKET_LAUNCHER_I,
         _ => false,
     })
 }
 
 fn editing_charges(hull: crate::TypeId, spec: &refine_data::ModuleSupport) -> &[crate::TypeId] {
-    if hull == refine_data::CARACAL && spec.id == refine_data::ROCKET_LAUNCHER_I {
-        &[refine_data::MJOLNIR_ROCKET]
-    } else {
-        spec.charges
+    match (hull, spec.id) {
+        (refine_data::CARACAL, refine_data::ROCKET_LAUNCHER_I) => &[refine_data::MJOLNIR_ROCKET],
+        (refine_data::RIFTER, refine_data::ROCKET_LAUNCHER_I) => {
+            &[refine_data::SCOURGE_ROCKET, refine_data::MJOLNIR_ROCKET]
+        }
+        _ => spec.charges,
     }
 }
 

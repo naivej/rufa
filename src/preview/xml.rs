@@ -10,12 +10,13 @@ use crate::{
     CargoStack, DroneStack, Fit, Module, Slot, TypeId,
     catalog::CatalogError,
     refine_cargo::MAX_CARGO_STACKS,
-    refine_data::{self, CARACAL, KESTREL, MJOLNIR_ROCKET, ModuleSupport, ROCKET_LAUNCHER_I},
+    refine_data::{
+        self, CARACAL, KESTREL, MJOLNIR_ROCKET, ModuleSupport, RIFTER, ROCKET_LAUNCHER_I,
+    },
 };
 
 pub(super) const MAX_BYTES: usize = 4096;
 const MAX_NODES: u32 = MAX_BYTES as u32;
-pub(super) const RIFTER: TypeId = 587;
 pub(super) const HOBGOBLIN_I: TypeId = 2454;
 pub(super) const MAX_DRONE_STACKS: usize = 64;
 pub(super) const FILE_HULLS: [TypeId; 3] = [KESTREL, RIFTER, CARACAL];
@@ -83,6 +84,24 @@ impl FileRules {
             }
         }
         Ok(Self { hulls, hardpoints })
+    }
+
+    fn hardpoint(&self, hull: TypeId, module: TypeId) -> Option<(usize, usize)> {
+        let &kind = self.hardpoints.get(&module)?;
+        let capacity = self.hulls.get(&hull)?.hardpoints[kind];
+        Some((kind, capacity))
+    }
+
+    pub(super) fn has_free_hardpoint(&self, fit: &Fit, module: TypeId) -> bool {
+        self.hardpoint(fit.ship_type_id, module)
+            .is_none_or(|(kind, capacity)| {
+                fit.modules
+                    .iter()
+                    .filter(|fitted| self.hardpoints.get(&fitted.type_id) == Some(&kind))
+                    .take(capacity)
+                    .count()
+                    < capacity
+            })
     }
 }
 
@@ -420,14 +439,7 @@ fn import_fitting(
             issues.push(omission);
             continue;
         }
-        if let Some(hardpoint) = file_hull.and_then(|rules| {
-            catalog
-                .xml_files
-                .hardpoints
-                .get(&id)
-                .map(|&index| (index, rules.hardpoints[index]))
-        }) {
-            let (index, capacity) = hardpoint;
+        if from_file && let Some((index, capacity)) = catalog.xml_files.hardpoint(hull, id) {
             if used_hardpoints[index] == capacity {
                 racks[spec.slot() as usize].pop();
                 issues.push(issue(

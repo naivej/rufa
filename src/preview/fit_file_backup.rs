@@ -17,10 +17,12 @@ use super::{
     Issue, MAX_REVISIONS, Preview,
     fit_files::local_path,
     profile_storage::{check_schema, connect, db_error, read_module_rows},
-    xml::{self, RIFTER},
+    xml,
 };
 use crate::{
-    CargoStack, DroneStack, Fit, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data::KESTREL,
+    CargoStack, DroneStack, Fit, TypeId,
+    refine_cargo::MAX_CARGO_STACKS,
+    refine_data::{KESTREL, RIFTER},
 };
 
 #[derive(Debug, Deserialize, JsonSchema)]
