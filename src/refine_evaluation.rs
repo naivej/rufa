@@ -2021,7 +2021,7 @@ pub(crate) fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage,
 mod passive_hull_mobility_tests {
     use super::*;
 
-    // Pyfa pinned-source probe: tools/pyfa_passive_hull_fixtures.py and
+    // Pyfa pinned-source probe: fixtures/inputs/passive-hulls.jsonl and
     // the recorded passive-hulls results. Agility is the modified dogma attribute.
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
