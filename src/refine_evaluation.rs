@@ -803,20 +803,24 @@ impl RefineEvaluator {
                 "The local comparison supports up to 64 modules",
             ));
         }
-        if self.local
-            && !qualified_fighter
-            && !fit.fighters.is_empty()
-            && (!self.catalog_profile
+        if self.local && !qualified_fighter && !fit.fighters.is_empty() {
+            let explicit_abilities = refine_fighters::has_explicit_abilities(fit);
+            if !self.catalog_profile
+                || explicit_abilities
                 || fit
                     .fighters
                     .iter()
-                    .any(|stack| stack.active || stack.quantity > 64))
-        {
-            return Err(EvaluationError::new(
-                "unsupported_fighter",
-                "fit.fighters",
-                "Use one Firbolg I squadron of one to six on a Thanatos with an All 5 pilot, default local settings and at most one online Drone Damage Amplifier II",
-            ));
+                    .any(|stack| stack.active || stack.quantity > 64)
+            {
+                let (field, detail) = explicit_abilities
+                    .then(|| refine_fighters::fit_shape_issue(fit))
+                    .flatten()
+                    .unwrap_or((
+                        "fit.fighters",
+                        "Use one Firbolg I squadron of one to six on a Thanatos with an All 5 pilot, default local settings and at most one online Drone Damage Amplifier II.",
+                    ));
+                return Err(EvaluationError::new("unsupported_fighter", field, detail));
+            }
         }
         if let Some(field) = if self.catalog_profile || qualified_fighter {
             fit.unsupported_catalog_equipment(self.local)

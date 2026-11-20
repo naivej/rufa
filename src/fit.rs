@@ -112,6 +112,25 @@ pub struct FighterStack {
     pub type_id: TypeId,
     pub quantity: u32,
     pub active: bool,
+    /// Enabled dogma effect IDs. Omit for Pyfa defaults or supply [] to disable all attacks.
+    #[serde(
+        default,
+        deserialize_with = "deserialize_effect_ids",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[cfg_attr(feature = "mcp-preview", schemars(with = "Vec<u32>"))]
+    pub active_effect_ids: Option<Vec<u32>>,
+}
+
+fn deserialize_effect_ids<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<u32>>, D::Error> {
+    let mut ids = Vec::deserialize(deserializer)?;
+    // The qualified selection has at most two attacks and their order is immaterial.
+    if ids.len() == 2 {
+        ids.sort_unstable();
+    }
+    Ok(Some(ids))
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -252,4 +271,35 @@ pub enum SpoolKind {
     CycleScale,
     Cycles,
     Time,
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::{Value, json};
+
+    use super::FighterStack;
+
+    #[test]
+    fn fighter_selection_preserves_default_and_empty_and_canonicalizes_order() {
+        let default = json!({"type_id": 23059, "quantity": 3, "active": false});
+        let with_effects = |effects: Value| {
+            let mut stack = default.clone();
+            stack["active_effect_ids"] = effects;
+            stack
+        };
+        for (input, expected) in [
+            (default.clone(), default.clone()),
+            (with_effects(json!([])), with_effects(json!([]))),
+            (
+                with_effects(json!([6465, 6431])),
+                with_effects(json!([6431, 6465])),
+            ),
+        ] {
+            let stack: FighterStack = serde_json::from_value(input).unwrap();
+            assert_eq!(json!(stack), expected);
+        }
+        for invalid in [json!(null), json!(6431), json!([-1])] {
+            assert!(serde_json::from_value::<FighterStack>(with_effects(invalid)).is_err());
+        }
+    }
 }

@@ -11,6 +11,32 @@ pub(crate) const THANATOS_LOW_SLOTS: u32 = 6;
 pub(crate) const FIRBOLG_I: TypeId = 23059;
 pub(crate) const MISSILES: i32 = 6431;
 pub(crate) const PRIMARY_ATTACK: i32 = 6465;
+const DEFAULT_ACTIVE_EFFECT_IDS: [u32; 2] = [MISSILES as u32, PRIMARY_ATTACK as u32];
+
+pub(crate) fn active_effect_ids(stack: &FighterStack) -> &[u32] {
+    stack
+        .active_effect_ids
+        .as_deref()
+        .unwrap_or(&DEFAULT_ACTIVE_EFFECT_IDS)
+}
+
+pub(crate) fn has_explicit_abilities(fit: &Fit) -> bool {
+    fit.fighters
+        .iter()
+        .any(|stack| stack.active_effect_ids.is_some())
+}
+
+pub(crate) fn ability_selection_issue(ids: &[u32]) -> Option<&'static str> {
+    if ids.iter().any(|id| !DEFAULT_ACTIVE_EFFECT_IDS.contains(id)) {
+        return Some("Select Missile Attack (6431), Turret Attack (6465), both, or an empty list.");
+    }
+    if ids.len() > DEFAULT_ACTIVE_EFFECT_IDS.len()
+        || matches!(ids, [first, second] if first == second)
+    {
+        return Some("List each enabled fighter ability at most once.");
+    }
+    None
+}
 
 pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)> {
     if fit.ship_type_id != THANATOS {
@@ -24,6 +50,13 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)>
     }
     if !(1..=6).contains(&squadron.quantity) {
         return Some(("fit.fighters[0].quantity", "Supply one to six fighters."));
+    }
+    if let Some(detail) = squadron
+        .active_effect_ids
+        .as_deref()
+        .and_then(ability_selection_issue)
+    {
+        return Some(("fit.fighters[0].active_effect_ids", detail));
     }
     for (field, present) in [
         ("fit.mode_type_id", fit.mode_type_id.is_some()),
@@ -104,10 +137,14 @@ pub(crate) fn add(fit: &mut RefineFit<'_>, stack: &FighterStack) -> ItemId {
     squadron.set_count_override(Some(
         CountNz::from_u32_checked(stack.quantity).expect("qualified fighter count is nonzero"),
     ));
-    // Pyfa defaults both Firbolg attacks to enabled and leaves propulsion off.
-    squadron.set_effect_mode(
-        &EffectId::Dogma(DogmaEffectId::from_i32(MISSILES)),
-        EffectMode::StateCompliance,
-    );
+    let enabled = active_effect_ids(stack);
+    squadron.set_effect_modes([MISSILES, PRIMARY_ATTACK].map(|id| {
+        let mode = if enabled.contains(&(id as u32)) {
+            EffectMode::StateCompliance
+        } else {
+            EffectMode::ForceStop
+        };
+        (EffectId::Dogma(DogmaEffectId::from_i32(id)), mode)
+    }));
     squadron.get_item_id()
 }

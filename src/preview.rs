@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. For registered revisions, use set_fighter_active in derive_fit. Paper damage uses the default missile and turret attacks with reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. For registered revisions, use set_fighter_active in derive_fit. Set the squadron's active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. Paper damage uses reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -555,7 +555,9 @@ impl Preview {
                 fit,
             } => {
                 validate_fit_title(&title)?;
-                let fit = if fit.ship_type_id == refine_fighters::THANATOS {
+                let fit = if fit.ship_type_id == refine_fighters::THANATOS
+                    || refine_fighters::has_explicit_abilities(&fit)
+                {
                     if let Some((field, detail)) = refine_fighters::fit_shape_issue(&fit) {
                         return Err(Issue::new("unsupported_fighter", field, detail, false));
                     }

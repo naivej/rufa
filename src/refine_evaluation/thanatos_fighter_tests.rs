@@ -120,6 +120,21 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
         let error = evaluator.evaluate(&outside_scope, &scenario).unwrap_err();
         assert_eq!(error.code, "unsupported_fighter", "{label}");
         assert_eq!(error.field, "fit.fighters", "{label}");
+
+        // The development catalog's stowed storage path must never discard explicit abilities.
+        let mut stowed = input.clone();
+        for invalid in [vec![6441], vec![6465, 6465]] {
+            stowed.fighters[0].active_effect_ids = Some(invalid);
+            let error = evaluator.evaluate(&stowed, &scenario).unwrap_err();
+            assert_eq!(error.code, "unsupported_fighter", "{label}");
+            assert_eq!(error.field, "fit.fighters[0].active_effect_ids", "{label}");
+        }
+        stowed.fighters[0].active_effect_ids = Some(vec![]);
+        let mut with_reload = scenario.clone();
+        with_reload.factor_reload = true;
+        let error = evaluator.evaluate(&stowed, &with_reload).unwrap_err();
+        assert_eq!(error.code, "unsupported_fighter", "{label}");
+        assert_eq!(error.field, "fit.fighters", "{label}");
     }
 
     for (id, amplified) in [
