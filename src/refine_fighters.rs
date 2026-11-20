@@ -11,6 +11,9 @@ pub(crate) const THANATOS_LOW_SLOTS: u32 = 6;
 pub(crate) const FIRBOLG_I: TypeId = 23059;
 pub(crate) const MISSILES: i32 = 6431;
 pub(crate) const PRIMARY_ATTACK: i32 = 6465;
+pub(crate) const MICROWARPDRIVE: u32 = 6441;
+pub(crate) const MICROWARPDRIVE_ISSUE: &str =
+    "Firbolg I Microwarpdrive (6441) is outside the qualified fighter scope.";
 const DEFAULT_ACTIVE_EFFECT_IDS: [u32; 2] = [MISSILES as u32, PRIMARY_ATTACK as u32];
 
 pub(crate) fn active_effect_ids(stack: &FighterStack) -> &[u32] {
@@ -27,8 +30,12 @@ pub(crate) fn has_explicit_abilities(fit: &Fit) -> bool {
 }
 
 pub(crate) fn ability_selection_issue(ids: &[u32]) -> Option<&'static str> {
-    if ids.iter().any(|id| !DEFAULT_ACTIVE_EFFECT_IDS.contains(id)) {
-        return Some("Select Missile Attack (6431), Turret Attack (6465), both, or an empty list.");
+    if let Some(effect_id) = ids.iter().copied().find(|&id| !supports_ability(id)) {
+        return Some(if effect_id == MICROWARPDRIVE {
+            MICROWARPDRIVE_ISSUE
+        } else {
+            "Select Missile Attack (6431), Turret Attack (6465), both, or an empty list."
+        });
     }
     if ids.len() > DEFAULT_ACTIVE_EFFECT_IDS.len()
         || matches!(ids, [first, second] if first == second)
@@ -36,6 +43,10 @@ pub(crate) fn ability_selection_issue(ids: &[u32]) -> Option<&'static str> {
         return Some("List each enabled fighter ability at most once.");
     }
     None
+}
+
+pub(crate) fn supports_ability(effect_id: u32) -> bool {
+    DEFAULT_ACTIVE_EFFECT_IDS.contains(&effect_id)
 }
 
 pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)> {

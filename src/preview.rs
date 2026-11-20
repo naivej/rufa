@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. For registered revisions, use set_fighter_active in derive_fit. Set the squadron's active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. Paper damage uses reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. For registered revisions, use set_fighter_active and set_fighter_ability in derive_fit. Paper damage uses reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -847,11 +847,16 @@ impl Preview {
         let mut checked_hash = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
-            if has_fighters && !matches!(edit, FitEdit::SetFighterActive { .. }) {
+            if has_fighters
+                && !matches!(
+                    edit,
+                    FitEdit::SetFighterActive { .. } | FitEdit::SetFighterAbility { .. }
+                )
+            {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
                     format!("edits[{index}].edit"),
-                    "Use set_fighter_active to launch or stow. Register a separate typed Thanatos to change its equipment or squadron size.",
+                    "Use set_fighter_active to launch or stow and set_fighter_ability to select an attack. Register a separate typed Thanatos to change its equipment or squadron size.",
                     false,
                 ));
             }
@@ -1821,6 +1826,11 @@ fn apply_edit(
         FitEdit::SetFighterActive {
             stack_index,
             active,
+        }
+        | FitEdit::SetFighterAbility {
+            stack_index,
+            active,
+            ..
         } => {
             let stack = fit.fighters.get_mut(stack_index).ok_or_else(|| {
                 Issue::new(
@@ -1831,8 +1841,12 @@ fn apply_edit(
                 )
             })?;
             let before = stack.clone();
-            stack.active = active;
-            return Ok(Change::FighterActive {
+            if let FitEdit::SetFighterAbility { effect_id, .. } = edit {
+                set_fighter_ability(stack, effect_id, active, field)?;
+            } else {
+                stack.active = active;
+            }
+            return Ok(Change::Fighter {
                 stack_index,
                 before,
                 after: stack.clone(),
@@ -1914,6 +1928,7 @@ fn apply_edit(
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }
         | FitEdit::SetFighterActive { .. }
+        | FitEdit::SetFighterAbility { .. }
         | FitEdit::SetCargoQuantity { .. } => {
             unreachable!("edits handled before existing-slot edits")
         }
@@ -1931,6 +1946,44 @@ fn apply_edit(
         after: Some(after),
         adjusted_states,
     })
+}
+
+fn set_fighter_ability(
+    stack: &mut crate::FighterStack,
+    effect_id: u32,
+    active: bool,
+    field: impl FnOnce(&str) -> String,
+) -> Result<(), Issue> {
+    if effect_id == refine_fighters::MICROWARPDRIVE {
+        return Err(Issue::new(
+            "unsupported_fighter_ability",
+            field("effect_id"),
+            refine_fighters::MICROWARPDRIVE_ISSUE,
+            false,
+        ));
+    }
+    if !refine_fighters::supports_ability(effect_id) {
+        return Err(Issue::new(
+            "unknown_fighter_ability",
+            field("effect_id"),
+            format!(
+                "Firbolg I does not have fighter ability {effect_id}. Use Missile Attack (6431) or Turret Attack (6465)."
+            ),
+            false,
+        ));
+    }
+    let current = refine_fighters::active_effect_ids(stack);
+    if active != current.contains(&effect_id) {
+        let mut updated = current.to_vec();
+        if active {
+            updated.push(effect_id);
+            updated.sort_unstable();
+        } else {
+            updated.retain(|&id| id != effect_id);
+        }
+        stack.active_effect_ids = Some(updated);
+    }
+    Ok(())
 }
 
 fn enforce_afterburner_limit(fit: &mut Fit, selected: u32) -> Vec<AdjustedState> {
@@ -2426,6 +2479,77 @@ mod tests {
             .find(|line| line.starts_with("refine-core = {"))
             .expect("Refine dependency");
         assert!(dependency.contains(&format!("rev = \"{REFINE_REVISION}\"")));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn editing_a_stowed_fighter_ability_updates_the_revision_content_hash() {
+        let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
+        let preview = Preview::open(Path::new(&database)).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let cancel = CancellationToken::new();
+            let mut fit = Fit::from_modules(refine_fighters::THANATOS, vec![]);
+            fit.fighters.push(crate::FighterStack {
+                type_id: refine_fighters::FIRBOLG_I,
+                quantity: 3,
+                active: false,
+                active_effect_ids: None,
+            });
+            let DeriveResult::Register {
+                workspace,
+                revision,
+            } = preview
+                .derive(
+                    DeriveFit::Register {
+                        workspace: None,
+                        title: "Stowed Firbolgs".into(),
+                        fit: Box::new(fit),
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected a typed fighter revision");
+            };
+            let base = revision.id;
+            let DeriveResult::Edit { revision, .. } = preview
+                .derive(
+                    DeriveFit::Edit {
+                        workspace,
+                        base,
+                        enforce_rufa_limits: true,
+                        edits: vec![FitEdit::SetFighterAbility {
+                            stack_index: 0,
+                            effect_id: refine_fighters::MISSILES as u32,
+                            active: false,
+                        }],
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected a fighter edit");
+            };
+            let workspaces = preview.lock().unwrap();
+            let original = workspaces.revision(workspace, base, "base").unwrap();
+            let child = workspaces
+                .revision(workspace, revision.id, "revision")
+                .unwrap();
+            assert_eq!(original.fit.fighters[0].active_effect_ids, None);
+            assert!(!child.fit.fighters[0].active);
+            assert_eq!(
+                refine_fighters::active_effect_ids(&child.fit.fighters[0]),
+                &[refine_fighters::PRIMARY_ATTACK as u32],
+            );
+            assert_ne!(child.content_hash, original.content_hash);
+            assert_eq!(
+                child.content_hash.as_slice(),
+                content_hash(child.fit.as_ref(), "fit").unwrap().as_slice(),
+            );
+        });
     }
 
     #[test]

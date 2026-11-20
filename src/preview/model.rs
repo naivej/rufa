@@ -279,6 +279,15 @@ pub enum FitEdit {
         stack_index: usize,
         active: bool,
     },
+    /// Assign one Firbolg I attack on a registered Thanatos, whether launched or stowed.
+    SetFighterAbility {
+        /// Zero-based squadron index.
+        stack_index: usize,
+        /// Missile Attack (6431) or Turret Attack (6465).
+        effect_id: u32,
+        /// True enables the attack. False disables it.
+        active: bool,
+    },
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -912,7 +921,7 @@ pub enum Change {
         before: crate::DroneStack,
         after: crate::DroneStack,
     },
-    FighterActive {
+    Fighter {
         stack_index: usize,
         before: crate::FighterStack,
         after: crate::FighterStack,
