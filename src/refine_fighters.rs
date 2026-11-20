@@ -9,6 +9,7 @@ use crate::{
 pub(crate) const THANATOS: TypeId = 23911;
 pub(crate) const THANATOS_LOW_SLOTS: u32 = 6;
 pub(crate) const FIRBOLG_I: TypeId = 23059;
+pub(crate) const FIRBOLG_MAX_QUANTITY: u32 = 6;
 pub(crate) const MISSILES: i32 = 6431;
 pub(crate) const PRIMARY_ATTACK: i32 = 6465;
 pub(crate) const MICROWARPDRIVE: u32 = 6441;
@@ -59,7 +60,7 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)>
             if squadron.type_id != FIRBOLG_I {
                 return Some(("fit.fighters[0].type_id", "Use Firbolg I (23059)."));
             }
-            if !(1..=6).contains(&squadron.quantity) {
+            if !(1..=FIRBOLG_MAX_QUANTITY).contains(&squadron.quantity) {
                 return Some(("fit.fighters[0].quantity", "Supply one to six fighters."));
             }
             if let Some(detail) = squadron

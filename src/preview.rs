@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or one Firbolg I (23059) squadron of 1 to 6 fighters. Either allows one optional online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. For registered revisions, use set_fighter_active and set_fighter_ability in derive_fit. Paper damage uses reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or one Firbolg I (23059) squadron of 1 to 6 fighters. Either allows one optional online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. For registered revisions, use set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. Paper damage uses reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -850,16 +850,26 @@ impl Preview {
             if bounded_fighter_fit
                 && !matches!(
                     edit,
-                    FitEdit::SetFighterActive { .. } | FitEdit::SetFighterAbility { .. }
+                    FitEdit::SetFighterActive { .. }
+                        | FitEdit::SetFighterAbility { .. }
+                        | FitEdit::SetFighterQuantity { .. }
                 )
             {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
                     format!("edits[{index}].edit"),
-                    "This revision supports fighter edits only. Register a separate typed Thanatos to change its equipment or squadron size.",
+                    "This revision supports fighter edits only. Use set_fighter_quantity to resize or remove a squadron. Register a separate typed Thanatos to change its equipment.",
                     false,
                 ));
             }
+            let clamped_quantity = match edit {
+                FitEdit::SetFighterQuantity { quantity, .. }
+                    if quantity > refine_fighters::FIRBOLG_MAX_QUANTITY =>
+                {
+                    Some(quantity)
+                }
+                _ => None,
+            };
             let change = apply_edit(
                 Arc::make_mut(&mut fit),
                 index,
@@ -867,6 +877,17 @@ impl Preview {
                 can_edit_heat,
                 &self.catalog.xml_files,
             )?;
+            if let Some(requested) = clamped_quantity {
+                let maximum = refine_fighters::FIRBOLG_MAX_QUANTITY;
+                warnings.push(Issue::new(
+                    "fighter_quantity_clamped",
+                    format!("edits[{index}].quantity"),
+                    format!(
+                        "Requested {requested} fighters. Firbolg I uses its maximum of {maximum}."
+                    ),
+                    false,
+                ));
+            }
             checked_hash = None;
             if let Change::DroneActiveQuantity { before, after, .. } = &change
                 && after.active_quantity > before.active_quantity
@@ -1828,15 +1849,9 @@ fn apply_edit(
         } => {
             return drone_stacks::set_active_quantity(fit, stack_index, active_quantity, field);
         }
-        FitEdit::SetFighterActive {
-            stack_index,
-            active,
-        }
-        | FitEdit::SetFighterAbility {
-            stack_index,
-            active,
-            ..
-        } => {
+        FitEdit::SetFighterActive { stack_index, .. }
+        | FitEdit::SetFighterAbility { stack_index, .. }
+        | FitEdit::SetFighterQuantity { stack_index, .. } => {
             let stack = fit.fighters.get_mut(stack_index).ok_or_else(|| {
                 Issue::new(
                     "unknown_fighter_stack",
@@ -1846,15 +1861,31 @@ fn apply_edit(
                 )
             })?;
             let before = stack.clone();
-            if let FitEdit::SetFighterAbility { effect_id, .. } = edit {
-                set_fighter_ability(stack, effect_id, active, field)?;
-            } else {
-                stack.active = active;
-            }
+            let after = match edit {
+                FitEdit::SetFighterActive { active, .. } => {
+                    stack.active = active;
+                    Some(stack.clone())
+                }
+                FitEdit::SetFighterAbility {
+                    effect_id, active, ..
+                } => {
+                    set_fighter_ability(stack, effect_id, active, field)?;
+                    Some(stack.clone())
+                }
+                FitEdit::SetFighterQuantity { quantity: 0, .. } => {
+                    fit.fighters.remove(stack_index);
+                    None
+                }
+                FitEdit::SetFighterQuantity { quantity, .. } => {
+                    stack.quantity = quantity.min(refine_fighters::FIRBOLG_MAX_QUANTITY);
+                    Some(stack.clone())
+                }
+                _ => unreachable!("matched fighter edit variants"),
+            };
             return Ok(Change::Fighter {
                 stack_index,
                 before,
-                after: stack.clone(),
+                after,
             });
         }
     };
@@ -1934,6 +1965,7 @@ fn apply_edit(
         | FitEdit::SetDroneActiveQuantity { .. }
         | FitEdit::SetFighterActive { .. }
         | FitEdit::SetFighterAbility { .. }
+        | FitEdit::SetFighterQuantity { .. }
         | FitEdit::SetCargoQuantity { .. } => {
             unreachable!("edits handled before existing-slot edits")
         }

@@ -288,6 +288,14 @@ pub enum FitEdit {
         /// True enables the attack. False disables it.
         active: bool,
     },
+    /// Resize or remove a Firbolg I squadron on a registered Thanatos.
+    SetFighterQuantity {
+        /// Zero-based squadron index.
+        stack_index: usize,
+        /// Zero removes the squadron. Requests above six use six and return a warning.
+        #[schemars(range(max = u32::MAX))]
+        quantity: u32,
+    },
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -924,7 +932,8 @@ pub enum Change {
     Fighter {
         stack_index: usize,
         before: crate::FighterStack,
-        after: crate::FighterStack,
+        /// Null when the squadron was removed.
+        after: Option<crate::FighterStack>,
     },
 }
 
