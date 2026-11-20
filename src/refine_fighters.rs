@@ -53,21 +53,24 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)>
     if fit.ship_type_id != THANATOS {
         return Some(("fit.ship_type_id", "Use a Thanatos (23911)."));
     }
-    let [squadron] = fit.fighters.as_slice() else {
-        return Some(("fit.fighters", "Supply exactly one fighter squadron."));
-    };
-    if squadron.type_id != FIRBOLG_I {
-        return Some(("fit.fighters[0].type_id", "Use Firbolg I (23059)."));
-    }
-    if !(1..=6).contains(&squadron.quantity) {
-        return Some(("fit.fighters[0].quantity", "Supply one to six fighters."));
-    }
-    if let Some(detail) = squadron
-        .active_effect_ids
-        .as_deref()
-        .and_then(ability_selection_issue)
-    {
-        return Some(("fit.fighters[0].active_effect_ids", detail));
+    match fit.fighters.as_slice() {
+        [] => {}
+        [squadron] => {
+            if squadron.type_id != FIRBOLG_I {
+                return Some(("fit.fighters[0].type_id", "Use Firbolg I (23059)."));
+            }
+            if !(1..=6).contains(&squadron.quantity) {
+                return Some(("fit.fighters[0].quantity", "Supply one to six fighters."));
+            }
+            if let Some(detail) = squadron
+                .active_effect_ids
+                .as_deref()
+                .and_then(ability_selection_issue)
+            {
+                return Some(("fit.fighters[0].active_effect_ids", detail));
+            }
+        }
+        _ => return Some(("fit.fighters", "Supply at most one fighter squadron.")),
     }
     for (field, present) in [
         ("fit.mode_type_id", fit.mode_type_id.is_some()),
@@ -129,7 +132,8 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)>
 }
 
 pub(crate) fn supports_fitting(fit: &Fit, scenario: &Scenario) -> bool {
-    fit_shape_issue(fit).is_none()
+    !fit.fighters.is_empty()
+        && fit_shape_issue(fit).is_none()
         && scenario.pilot.default_skill_level == 5
         && scenario.pilot.skill_levels.is_empty()
         && scenario.system_security == SystemSecurity::Hisec

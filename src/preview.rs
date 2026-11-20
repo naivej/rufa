@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. For registered revisions, use set_fighter_active and set_fighter_ability in derive_fit. Paper damage uses reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or one Firbolg I (23059) squadron of 1 to 6 fighters. Either allows one optional online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. For registered revisions, use set_fighter_active and set_fighter_ability in derive_fit. Paper damage uses reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -838,7 +838,7 @@ impl Preview {
     ) -> Result<DeriveResult, Issue> {
         check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
-        let has_fighters = !original.fit.fighters.is_empty();
+        let bounded_fighter_fit = original.is_typed_thanatos() || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
@@ -847,7 +847,7 @@ impl Preview {
         let mut checked_hash = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
-            if has_fighters
+            if bounded_fighter_fit
                 && !matches!(
                     edit,
                     FitEdit::SetFighterActive { .. } | FitEdit::SetFighterAbility { .. }
@@ -856,7 +856,7 @@ impl Preview {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
                     format!("edits[{index}].edit"),
-                    "Use set_fighter_active to launch or stow and set_fighter_ability to select an attack. Register a separate typed Thanatos to change its equipment or squadron size.",
+                    "This revision supports fighter edits only. Register a separate typed Thanatos to change its equipment or squadron size.",
                     false,
                 ));
             }
@@ -991,11 +991,11 @@ impl Preview {
                     ));
                 }
                 let (outcome, saved_pilot_revision, profiles) = match &input {
-                    Some(input) if !input.fit.fighters.is_empty() => (
+                    Some(input) if input.is_typed_thanatos() || !input.fit.fighters.is_empty() => (
                         Err(Issue::new(
                             "unsupported_fighter_comparison",
                             "revision",
-                            "Use evaluate_local_fits with this revision and an explicit All 5 pilot.",
+                            "This revision is qualified for local fitting comparisons only. Use evaluate_local_fits with an explicit All 5 pilot.",
                             false,
                         )),
                         None,
@@ -1469,6 +1469,11 @@ impl Revision {
             RevisionSource::Live(_) => true,
             _ => false,
         }
+    }
+
+    fn is_typed_thanatos(&self) -> bool {
+        matches!(self.source, RevisionSource::Typed)
+            && self.fit.ship_type_id == refine_fighters::THANATOS
     }
 
     fn check_local_source(&self) -> Result<(), Issue> {
@@ -2554,22 +2559,25 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
-    fn registered_fighter_fit_rejects_unrelated_edits_combat_graphs_fleet_and_save() {
+    fn registered_fighter_revision_with_or_without_squadrons_rejects_unrelated_workflows() {
         use serde_json::{from_value, json};
 
         let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
-        let preview = Preview::open(Path::new(&database)).unwrap();
+        let preview = &Preview::open(Path::new(&database)).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
-        runtime.block_on(async {
+        let check_guards = |fighters| async move {
             let cancel = CancellationToken::new();
-            let DeriveResult::Register { workspace, revision } = preview
+            let DeriveResult::Register {
+                workspace,
+                revision,
+            } = preview
                 .derive(
                     from_value(json!({
-                        "operation": "register", "title": "Launched Firbolg",
+                        "operation": "register", "title": "Thanatos comparison candidate",
                         "fit": {
                             "ship_type_id": 23911,
                             "modules": [{"type_id": 4405, "slot_index": 5}],
-                            "fighters": [{"type_id": 23059, "quantity": 6, "active": true}]
+                            "fighters": fighters
                         }
                     }))
                     .unwrap(),
@@ -2627,8 +2635,14 @@ mod tests {
                 )
                 .await
                 .unwrap();
-            let [Variant::Failed { revision, issue, .. }, Variant::Complete { revision: control, .. }] =
-                comparison.variants.as_slice()
+            let [
+                Variant::Failed {
+                    revision, issue, ..
+                },
+                Variant::Complete {
+                    revision: control, ..
+                },
+            ] = comparison.variants.as_slice()
             else {
                 panic!("expected a fighter refusal and a Kestrel result");
             };
@@ -2695,7 +2709,11 @@ mod tests {
                     .expect("typed fighter revision must fail provenance checks");
                 assert_eq!(issue.code, "unsupported_save");
             }
-        });
+        };
+        runtime.block_on(check_guards(
+            json!([{"type_id": 23059, "quantity": 6, "active": true}]),
+        ));
+        runtime.block_on(check_guards(json!([])));
     }
 
     #[test]
