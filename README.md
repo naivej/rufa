@@ -18,7 +18,7 @@ cargo build --release --locked --features mcp-preview
 
 Configure an MCP client to start `rufa mcp --eve-db PATH` over stdio. Set `PATH` to the Pyfa v2.70.0 Windows release `app/eve.db`. The server verifies the database when it starts. The preview uses official `rmcp` 3.10.0 and the production Refine evaluator.
 
-Call `describe_environment` first for the supported equipment, metrics, settings and limits. Use `derive_fit` to import raw EFT text. Omit `workspace` to create a workspace, or supply its ID to add fits. Each input has an accepted, partial or rejected outcome. Review the issues on partial and rejected inputs. Ordinary Kestrel EFT accepts `Scourge Light Missile`, `Inferno Light Missile` and `Scourge Rocket` cargo rows in the exact form `Name xN`, with ASCII decimal quantities including zero and leading zeroes. Repeated types are summed in first-encounter order across sections, up to 4294967295 per type. Cargo rows do not occupy rack slots. Mixed cargo and module sections collapse empty slots; separate rack sections preserve them. Quantity rows for other items, non-ASCII quantities, mutations and cargo rows combined with offline or charge syntax remain outside scope. EFT inputs remain limited to 32 lines and 4,096 UTF-8 bytes.
+Call `describe_environment` first for the supported equipment, metrics, settings and limits. Use `derive_fit` to import fitting text. With no `format`, Rufa detects supported EFT, EVE XML, offline ESI JSON, standard Ship DNA and named fitting links for each input. Supply `eft_cfg` explicitly for EFT Config text. Omit `workspace` to create a workspace, or supply its ID to add fits. Each input has an accepted, partial or rejected outcome. Review the issues on partial and rejected inputs. Ordinary Kestrel EFT accepts `Scourge Light Missile`, `Inferno Light Missile` and `Scourge Rocket` cargo rows in the exact form `Name xN`, with ASCII decimal quantities including zero and leading zeroes. Repeated types are summed in first-encounter order across sections, up to 4294967295 per type. Cargo rows do not occupy rack slots. Mixed cargo and module sections collapse empty slots; separate rack sections preserve them. Quantity rows for other items, non-ASCII quantities, mutations and cargo rows combined with offline or charge syntax remain outside scope. EFT inputs remain limited to 32 lines and 4,096 UTF-8 bytes.
 
 To import one bounded Kestrel EFT Config per input, set `format` to `eft_cfg`:
 
@@ -44,6 +44,10 @@ To import a single-fitting EVE XML document, set `format` to `xml` for the whole
 
 Each document contains one fitting in the standard EVE XML shape without namespaces. Use an XML 1.0 declaration with a double-quoted version and optional double-quoted UTF-8 encoding. Insignificant spaces are accepted. Supported modules are placed in compact rack order, use Pyfa's default online or active state and have no loaded charges. Supported ammunition in cargo remains in separate ordered stacks. Cargo flags are case-insensitive and quantities are ASCII decimal integers from 0 to 4294967295. Review warnings for ammunition outside cargo, overfull racks and duplicate Damage Control I dropped by Pyfa. Repeated other supported non-launchers are allowed within rack capacity. Unfamiliar names and historical aliases, other hulls, known out-of-scope equipment, notes, mutations, DTDs and noncanonical or multi-fit documents are rejected. Empty descriptions, including `<description/>`, are required. Absent or empty titles become empty, and Pyfa applies an additional literal `&lt;` and `&gt;` decode after XML decoding. XML source and provenance are retained. XML-origin revisions are supported for EFT, XML, MultiBuy and ESI export.
 
+Use `import_fit_files` to open up to eight absolute local fitting file paths into a workspace. The request accepts `paths` and an optional `workspace`. An XML declaration takes precedence over the filename. For bracketed EFT Config headings, the filename before the first dot supplies the hull. A Kestrel Config file may contain multiple sections with notes. Pyfa uses the first location of each repeated header to split the file. Files support UTF-8, UTF-8 with BOM and BOM-marked UTF-16, up to 64 KiB per file and 32 fittings in the selection. Multi-fit XML supports Kestrels, Rifters and Caracals with notes, ordinary supported low, medium and high modules, and up to 128 published cargo stacks in source order. Rifter and Caracal support Hobgoblin I drone stacks. Pyfa dispatches drones from the item type, even when the XML labels the row as cargo. Review the per-file format, per-fitting outcomes and notes. Pyfa omits modules after the rack or hardpoints fill and omits duplicate Damage Control I modules. Unreadable, unrecognized and malformed XML or JSON files stop the batch before any revisions are added. Import creates workspace candidates for review.
+
+Use `backup_saved_fits` with an attached `profile` and a new absolute output `path` to write a collection as EVE XML. It appends `.xml` if the filename has no dot. A committed profile snapshot supplies fit IDs, names, notes and equipment for the same three hulls supported by XML file import. The receipt identifies the output bytes and SHA-256. Existing destinations and an unsupported collection prevent publication. XML truncates notes past 400 characters according to Pyfa's rule and consolidates fitted charges and carried items into exact cargo quantities up to 4294967295 per type. It omits module states, slot gaps, active drone counts, fitting overrides, projected equipment and profile relationships. Pyfa applies default fitting restrictions on restore. For example, an override-enabled Rifter can export three launchers and restore two. Use `import_fit_files` to inspect the backup or Pyfa File Open to save the restored fits to another profile.
+
 To import offline ESI fitting JSON, use `format: esi`:
 
 ```json
@@ -63,7 +67,7 @@ Use the returned workspace and revision IDs to make an edit. The following chang
 
 Use `export_fit` to return text for an effective ordinary Kestrel revision, including supported partial imports, edits and forks. Choose `dna` for plain DNA, `chat_link` for an EVE fitting link with the effective title, `eft` for EFT text, `xml` for a single-fit XML export, `multi_buy` for an unoptimized shopping list, or `esi` for offline ESI JSON. The existing formats support EFT origins. EFT, XML, MultiBuy and ESI also support DNA, XML and EFT Config origins; EFT, XML and ESI support ESI origins.
 
-EFT includes offline markers and materialized empty low, medium, high and rig slots. Its actual cargo stacks are sorted stably by Pyfa category, group and item name; duplicate stacks and zero or one quantities remain separate. Three LF characters separate cargo from the preceding section, and the text has no terminal LF. EFT and XML allow repeated supported non-Damage Control modules within rack capacity and reject duplicate Damage Control I from EFT. An exported EFT may exceed import limits. Reimport requires a nonblank title, allows 32 lines and 4,096 UTF-8 bytes, and aggregates repeated cargo types with a u32 limit. XML writes occupied low, medium and high slots in compact rack order. It aggregates fitted charge capacities, including charges on offline modules, followed by actual supported ammunition cargo into one row per type in first-encounter order, including zero quantities. Aggregation uses exact u64 quantities; an exported total can exceed the single-stack u32 limit accepted by XML import. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. Batch export and XML backup are outside scope. EFT import rejects bracketed numeric mutation references, including non-ASCII numeric characters.
+EFT includes offline markers and materialized empty low, medium, high and rig slots. Its actual cargo stacks are sorted stably by Pyfa category, group and item name; duplicate stacks and zero or one quantities remain separate. Three LF characters separate cargo from the preceding section, and the text has no terminal LF. EFT and XML allow repeated supported non-Damage Control modules within rack capacity and reject duplicate Damage Control I from EFT. An exported EFT may exceed import limits. Reimport requires a nonblank title, allows 32 lines and 4,096 UTF-8 bytes, and aggregates repeated cargo types with a u32 limit. XML writes occupied low, medium and high slots in compact rack order. It aggregates fitted charge capacities, including charges on offline modules, followed by actual supported ammunition cargo into one row per type in first-encounter order, including zero quantities. Aggregation uses exact u64 quantities; an exported total can exceed the single-stack u32 limit accepted by XML import. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. Use `backup_saved_fits` for the supported saved collection. EFT import rejects bracketed numeric mutation references, including non-ASCII numeric characters.
 
 ```json
 {"workspace":1,"revision":2,"format":"chat_link"}
@@ -92,15 +96,29 @@ MultiBuy puts the hull first and then one canonical English item per line, sorte
 
 `loaded_charges` is a boolean that defaults to true for EFT and MultiBuy and is rejected for other formats. `include_cargo` is a boolean that defaults to true for EFT and MultiBuy and is rejected for other formats. Set either to false to omit that contribution.
 
-The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA and chat links omit module states and slot positions. Loaded offline modules still contribute charges to DNA, chat links, XML and MultiBuy when included. Plain DNA also omits the fit name. Light Missile Launcher II (type 2404), typed, saved and live origins, special equipment, mutations, range and spool are outside scope. Actual cargo and DNA, XML or EFT Config origins are supported for EFT, XML, MultiBuy and ESI export; ESI origins are supported for EFT, XML and ESI export.
+The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA and chat links omit module states and slot positions. Loaded offline modules still contribute charges to DNA, chat links, XML and MultiBuy when included. Plain DNA also omits the fit name. The interchange formats cover ordinary Kestrel equipment and imported or created revisions as described above.
 
-Use `estimate_fit_price` for a read-only estimate of an ordinary Kestrel EFT or DNA revision from fixed ISK quotes supplied in the request.
+Use `html_safe` for a self-contained single-fit HTML report containing the escaped title and EFT, including fitted charges and supported cargo. Use `stats` for Pyfa's plain-text fit statistics or `efs` for EFS 0.06 simulation JSON. Both calculated reports require `pilot` set to `all_0` or `all_5` and return text for the caller to save. They cover a bare Kestrel, a Kestrel with one active Light Missile Launcher I in high slot 0, and the Kestrel in `describe_environment.capacitor.example_eft`. Load every launcher with Scourge Light Missile or unload every launcher. The afterburner and shield booster may be active or online. These shapes support created revisions, effective EFT, XML, EFT Config, ESI and DNA imports, and their edits and forks. To report the Microwarpdrive version, register the example with an active 5MN Microwarpdrive I (434) in medium slot 0.
+
+```json
+{"workspace":1,"revision":2,"format":"stats","pilot":"all_5"}
+```
+
+Use `export_saved_html` with an attached Pyfa profile to export its committed collection. Full mode groups up to 32 qualified Kestrel or empty-rack Rifter fits by ship name and includes escaped EFT with supported ammunition or Hobgoblin I stacks. Minimal mode lists the title and plain Ship DNA of each fit. Pyfa v2.70.0’s minimal exporter drops every fit when it calls its DNA exporter without options. Without a path, the response returns the text. Pass an absolute local path to publish a new file with a byte count and SHA-256. Existing destinations are protected.
+
+```json
+{"profile":1,"mode":"full"}
+```
+
+Use `estimate_fit_price` to price a created or imported ordinary Kestrel with your own ISK quotes. It accepts EFT, DNA, EFT Config, XML and offline ESI JSON revisions, including file imports, edits and forks. The estimate uses the effective imported fit. For example, XML can move a fitted magazine into cargo, where its ammunition contributes to the cargo subtotal.
 
 ```json
 {"workspace":1,"revision":1,"quotes":[{"type_id":602,"unit_isk":1000000},{"type_id":499,"unit_isk":null}]}
 ```
 
 The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote. The scope covers caller-supplied prices and excludes market data, price freshness and optimization.
+
+To match a saved Pyfa profile's cargo choice, call `inspect_pyfa_preferences` and pass `price_includes.cargo.value` to `estimate_fit_price` as `include_cargo`. The inspector also reports the saved inclusion switches for drones and fighters, and for implants and boosters.
 
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 
@@ -282,13 +300,21 @@ For ancillary shield repair over time, register `describe_environment.fleet.anci
 {"workspace":1,"remote_repair_time_graph":{"revision":1,"pilot":"all_5","series":"total","distance_m":null,"ignore_lock_range":false,"ancillary_reload":true,"samples_s":[0,48,64],"plot_range_s":[0,120]}}
 ```
 
-## Typed local fit comparisons
+## Local fit comparisons
 
-Use `evaluate_local_fits` to compare up to eight typed fits and pilots. Supply a changed fit or pilot as another candidate. The results are in input order. Each result reports the pilot and either metrics or a typed issue. Review each issue; other candidates can still complete.
+Use `evaluate_local_fits` to compare up to eight typed fits or eligible workspace revisions with explicit pilots. Supply a changed fit or pilot as another candidate. The results are in input order. Each result reports the pilot and either metrics or a typed issue. Referenced outcomes also echo their workspace and revision in `source`. Review each issue; other candidates can still complete.
 
 ```json
 {"candidates":[{"fit":{"ship_type_id":602},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
 ```
+
+For a created or imported revision, supply its returned workspace and revision IDs with the pilot:
+
+```json
+{"candidates":[{"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
+```
+
+Use `evaluate_fits` for captured saved or live revisions and their Pyfa contexts, including forks of those revisions.
 
 The tool uses hisec, fit implants, reload off, spool scale 1, equal incoming damage weights and strict skill levels. The response reports these settings. `describe_environment.local_fitting` reports the limits, settings, six result groups and resource fields. Resource values are `[used, available]`. The groups are resources, resolved modules, missing skills, fitting issues, paper DPS and paper volley. Resources include CPU, powergrid, calibration, cargo, drone and fighter capacity, hardpoints and slot counts.
 
@@ -373,6 +399,24 @@ Call `save_fit` with these fields. Read `persistence`, `desktop_visibility` and 
 
 Call `recover_save_receipt` with these fields to verify the stored revision and reapply its durable open choice to the registered desktop. Recovery does not need a workspace or repeat the write. Omit `apply_to_desktop` for read-only recovery, including while the desktop is busy. If presentation is pending, the response retains the committed receipt and explains what remains.
 
+### Duplicate a saved fit
+
+On the registered offline profile, use `copy_saved_fit` to duplicate the qualified independent Kestrel. Call `prepare_offline_save` for the profile generation and `capture_fit` for the saved fit and pilot revisions. Supply those values with the original `fit_id` and a unique `operation_id`.
+
+```json
+{"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"copy-example-1"}
+```
+
+Each operation creates an independent fit named after the source with ` copy` appended, while allowing duplicate names. It preserves the saved notes, modules, fitted charges, empty slots and local pilot. The copy uses Pyfa's Uniform damage default. The supported fit has 13 module rows and a local pilot with default skill level 3 and Missile Launcher Operation at level 4. The receipt identifies the source, new saved fit and protected preimage. Retry identical inputs with the same operation ID or use `recover_save_receipt` to check a lost reply.
+
+Copy accepts source names up to 128 UTF-8 bytes and preserves the full suffix, so the copied name can reach 133 bytes. To duplicate a longer copy, first use `rename_saved_fit` to shorten its name to 128 bytes or fewer. Rename and delete accept existing names through 133 bytes.
+
+### Delete and restore a saved fit
+
+Use `delete_saved_fit` with the same selection and revision fields as `copy_saved_fit` and a unique operation ID. The qualified fit and its 13 module rows are removed after Rufa verifies a protected backup. The receipt records the deleted fit ID, name and saved revision. Recover the receipt after a lost reply. Its current verification reports whether the deleted graph is still absent.
+
+To restore the original graph, pass the delete operation ID as `original_operation_id` to `recover_deleted_fit`, together with the profile, its generation, a fresh operation ID and `open_after_save`. The request rejects a reused fit or module ID and checks the backed-up pilot and profile settings before writing.
+
 ### Live replacement and deleted-fit recovery
 
 These workflows support the bounded Kestrel scope described here. For live replacement, check `describe_live_desktop.replace_active_fit`, capture the active fit and inspect its `save_base`. An eligible base supplies `saved_fit_revision` and `pilot_revision`. Derive a candidate that changes only the first launcher's charge between types 210 and 211. The supported pilot is clean, with default skill level 3 and Missile Launcher Operation at level 4. The fit must be independent of projected and command relationships.
@@ -390,3 +434,23 @@ For a deleted qualified fit, close the managed desktop and register the profile 
 ```
 
 Retry the same recovery request with the same operation ID. If opening was requested, restart with the managed desktop and call `recover_save_receipt` with the recovery operation ID and `apply_to_desktop: true`. Check the returned persistence and presentation independently.
+
+## EVE account connection on Windows
+
+The opt-in stdio preview can connect one EVE character for read-only skills and saved fittings. Register a Rufa application with CCP and provide a JSON file containing its public client ID and the exact registered loopback callback. Replace both placeholders with the registered values.
+
+```json
+{"client_id":"<Rufa client ID>","redirect_uri":"http://127.0.0.1:<registered-port>/esi/callback"}
+```
+
+The registration file has no client secret. Start the server with `--esi-registration PATH` after any existing deployment flags, using the registration file as `PATH`.
+
+```powershell
+rufa mcp --eve-db PATH --esi-registration PATH
+```
+
+Call `begin_esi_connection` and present its `sign_in_url` to the player. On the computer running Rufa, the player opens that page, chooses Continue and signs in on EVE Online. The player enters EVE account credentials on CCP's site. Use `get_esi_connection` with the returned `attempt` to check progress. The attempt expires after five minutes. Use `cancel_esi_connection` to cancel an unfinished attempt.
+
+After consent, use the returned `connection` with `read_esi_character` and choose `skills` or `fittings`. The requested scopes are `esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`. Skills include trained and active levels. Use trained levels for fit skill requirements. Tokens remain in memory for that Rufa process. `release_esi_connection` removes the local connection and its tokens. The player can revoke consent through EVE Online.
+
+Live qualification remains open: CCP reported an invalid scope after sign-in during authorized testing, and no callback or character data was received. Pyfa's own SSO connection is a separate workflow.

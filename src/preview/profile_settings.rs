@@ -32,8 +32,8 @@ pub(super) struct ProfileSettings {
     pub default_spool_percent: u8,
 }
 
-#[derive(Debug, PartialEq)]
-enum Value {
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Value {
     None,
     Bool(bool),
     Int(i64),
@@ -50,31 +50,8 @@ impl ProfileSettings {
         let mut files = BTreeMap::new();
         let mut maps = BTreeMap::new();
         for name in [FITTING, EOS] {
-            let path = save_dir.join("settings").join(name);
-            let bytes = match File::open(&path) {
-                Ok(file) => {
-                    let mut bytes = Vec::new();
-                    file.take(MAX_FILE_BYTES + 1)
-                        .read_to_end(&mut bytes)
-                        .map_err(|e| io_issue(name, e))?;
-                    if bytes.len() as u64 > MAX_FILE_BYTES {
-                        return Err(unsupported(name, "settings file exceeds the size limit"));
-                    }
-                    Some(bytes)
-                }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                Err(e) => return Err(io_issue(name, e)),
-            };
-            let map = match &bytes {
-                Some(bytes) => decode(bytes).map_err(|why| unsupported(name, why))?,
-                None => BTreeMap::new(),
-            };
-            files.insert(
-                name.to_owned(),
-                bytes
-                    .as_ref()
-                    .map(|bytes| format!("{:x}", Sha256::digest(bytes))),
-            );
+            let (hash, map) = read_primitive_settings(save_dir, name, false)?;
+            files.insert(name.to_owned(), hash);
             maps.insert(name, map);
         }
         let fitting = &maps[FITTING];
@@ -116,6 +93,103 @@ impl ProfileSettings {
             default_spool_percent: 100,
         })
     }
+}
+
+/// Read only the bounded primitive settings shape; never execute pickle code.
+pub(super) fn read_primitive_settings(
+    save_dir: &Path,
+    name: &str,
+    allow_single_pair: bool,
+) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
+    let path = save_dir.join("settings").join(name);
+    if allow_single_pair {
+        match std::fs::canonicalize(save_dir.join("settings")) {
+            Ok(directory) if !directory.starts_with(save_dir) => {
+                return Err(unsupported(
+                    name,
+                    "settings directory leaves the attached profile",
+                ));
+            }
+            Ok(_) => (),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(io_issue(name, e)),
+        }
+    }
+    let bytes = match File::open(&path) {
+        Ok(file) => {
+            if allow_single_pair {
+                verify_containment(&file, &path, save_dir, name)?;
+            }
+            let mut bytes = Vec::new();
+            file.take(MAX_FILE_BYTES + 1)
+                .read_to_end(&mut bytes)
+                .map_err(|e| io_issue(name, e))?;
+            if bytes.len() as u64 > MAX_FILE_BYTES {
+                return Err(unsupported(name, "settings file exceeds the size limit"));
+            }
+            Some(bytes)
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(io_issue(name, e)),
+    };
+    let map = match &bytes {
+        Some(bytes) => decode(bytes, allow_single_pair).map_err(|why| unsupported(name, why))?,
+        None => BTreeMap::new(),
+    };
+    Ok((
+        bytes
+            .as_ref()
+            .map(|value| format!("{:x}", Sha256::digest(value))),
+        map,
+    ))
+}
+
+fn verify_containment(file: &File, path: &Path, save_dir: &Path, name: &str) -> Result<(), Issue> {
+    let resolved = opened_path(file, path).map_err(|e| io_issue(name, e))?;
+    if !resolved.starts_with(save_dir) {
+        return Err(unsupported(
+            name,
+            "settings file leaves the attached profile",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn opened_path(file: &File, _path: &Path) -> io::Result<std::path::PathBuf> {
+    use std::{
+        ffi::OsString,
+        os::windows::{ffi::OsStringExt, io::AsRawHandle},
+    };
+    use windows_sys::Win32::Storage::FileSystem::GetFinalPathNameByHandleW;
+
+    let mut buffer = vec![0u16; 32768];
+    // The kernel resolves the already-open handle, so pathname replacement
+    // cannot redirect the read after this check.
+    let length = unsafe {
+        GetFinalPathNameByHandleW(
+            file.as_raw_handle(),
+            buffer.as_mut_ptr(),
+            buffer.len() as u32,
+            0,
+        )
+    } as usize;
+    if length == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if length >= buffer.len() {
+        return Err(io::Error::other("settings path exceeds the size limit"));
+    }
+    buffer.truncate(length);
+    Ok(std::path::PathBuf::from(OsString::from_wide(&buffer)))
+}
+
+#[cfg(not(windows))]
+fn opened_path(_file: &File, _path: &Path) -> io::Result<std::path::PathBuf> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "preference handle containment is supported on Windows only",
+    ))
 }
 
 fn is_false(value: &bool) -> bool {
@@ -162,7 +236,11 @@ fn io_issue(file: &str, error: io::Error) -> Issue {
 // Only a flat string-keyed dictionary and primitive values are accepted. This
 // is deliberately not a pickle virtual machine: object construction, memo
 // references, nested collections and all other opcodes are rejected.
-fn decode(bytes: &[u8]) -> Result<BTreeMap<String, Value>, &'static str> {
+fn decode(bytes: &[u8], allow_single_pair: bool) -> Result<BTreeMap<String, Value>, &'static str> {
+    // Python emits an unframed protocol-5 encoding for an empty dictionary.
+    if allow_single_pair && (bytes == b"\x80\x05}\x94." || bytes == b"\x80\x05}.") {
+        return Ok(BTreeMap::new());
+    }
     let mut p = Parser { bytes, pos: 0 };
     if p.take(2)? != [0x80, 5] {
         return Err("unsupported pickle protocol");
@@ -182,7 +260,21 @@ fn decode(bytes: &[u8]) -> Result<BTreeMap<String, Value>, &'static str> {
     match p.byte()? {
         b'.' if p.pos == bytes.len() => return Ok(map),
         b'(' => (),
-        _ => return Err("unsupported dictionary encoding"),
+        _ if !allow_single_pair => return Err("unsupported dictionary encoding"),
+        _ => {
+            // Pyfa's pickle writer uses SETITEM (without MARK) for one pair.
+            p.pos -= 1;
+            let key = match p.value()? {
+                Value::String(s) => s,
+                _ => return Err("settings key is not a string"),
+            };
+            let value = p.value()?;
+            if p.byte()? != b's' || p.byte()? != b'.' || p.pos != bytes.len() {
+                return Err("trailing or unsupported pickle data");
+            }
+            map.insert(key, value);
+            return Ok(map);
+        }
     }
     loop {
         if p.peek()? == b'u' {
@@ -309,6 +401,50 @@ mod tests {
             "unsupported_profile_settings"
         );
         fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn preferences_allow_empty_and_single_pair_without_changing_capture_rules() {
+        let single = pickle(b"}\x94\x8c\x07version\x94\x8c\x08retained\x94s.");
+        assert_eq!(
+            decode(&single, true).unwrap().get("version"),
+            Some(&Value::String("retained".to_owned()))
+        );
+        assert!(decode(&single, false).is_err());
+        assert!(decode(b"\x80\x05}\x94.", true).unwrap().is_empty());
+        assert!(decode(b"\x80\x05}\x94.", false).is_err());
+        let framed_empty = pickle(b"}\x94.");
+        assert!(decode(&framed_empty, true).unwrap().is_empty());
+        // Saved-fit capture already accepted a framed empty dictionary as defaults.
+        assert!(decode(&framed_empty, false).unwrap().is_empty());
+        assert!(decode(&pickle(b"}\x94cos\nsystem\nNs."), true).is_err());
+    }
+    #[cfg(windows)]
+    #[test]
+    fn preference_handle_must_resolve_inside_attached_profile() {
+        let attached = profile();
+        let foreign = profile();
+        let contained = attached.join("settings").join("sample");
+        let outside = foreign.join("settings").join("sample");
+        fs::write(&contained, b"inside").unwrap();
+        fs::write(&outside, b"outside").unwrap();
+        let root = fs::canonicalize(&attached).unwrap();
+        assert!(
+            verify_containment(
+                &File::open(&contained).unwrap(),
+                &contained,
+                &root,
+                "sample"
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            verify_containment(&File::open(&outside).unwrap(), &contained, &root, "sample")
+                .unwrap_err()
+                .code,
+            "unsupported_profile_settings"
+        );
+        fs::remove_dir_all(attached).unwrap();
+        fs::remove_dir_all(foreign).unwrap();
     }
     #[test]
     fn rejects_global_character_override() {

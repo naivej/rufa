@@ -148,6 +148,7 @@ pub(super) fn import(
             })?;
             if let Some(issue) = append_imported_module(
                 &mut racks,
+                &super::KESTREL_RACKS,
                 spec,
                 &field,
                 catalog.export_name(item.type_id),

@@ -1,0 +1,756 @@
+//! Local Rufa-owned ESI consent and read-only character access.
+
+mod browser;
+mod http;
+mod provider;
+#[cfg(test)]
+mod tests;
+
+use std::{
+    collections::HashMap,
+    io::Read,
+    net::{Ipv4Addr, SocketAddrV4},
+    os::windows::io::AsRawSocket,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
+};
+
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use rufa::preview::Issue;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+use zeroize::Zeroizing;
+
+use provider::{Character, EsiProvider, EveProvider, Grant};
+pub(super) use provider::{ReadResource, ReadResult};
+
+const ATTEMPT_LIFETIME: Duration = Duration::from_secs(300);
+const REFRESH_MARGIN: Duration = Duration::from_secs(30);
+const MAX_ATTEMPTS: usize = 8;
+const MAX_CONNECTIONS: usize = 8;
+const CALLBACK_PATH: &str = "/esi/callback";
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Registration {
+    client_id: String,
+    redirect_uri: String,
+}
+
+impl Registration {
+    pub(super) fn load(path: &Path) -> Result<Self, Issue> {
+        let invalid = || {
+            issue(
+                "esi_registration",
+                "registration",
+                "Use a Rufa registration with a client ID and an explicit loopback callback.",
+                false,
+            )
+        };
+        let mut content = Vec::new();
+        std::fs::File::open(path)
+            .and_then(|file| file.take(4097).read_to_end(&mut content))
+            .map_err(|_| invalid())?;
+        if content.len() > 4096 {
+            return Err(invalid());
+        }
+        let registration: Self = serde_json::from_slice(&content).map_err(|_| invalid())?;
+        if registration.client_id.is_empty()
+            || registration.client_id.len() > 128
+            || !registration
+                .client_id
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            || registration.port().is_none()
+        {
+            return Err(invalid());
+        }
+        Ok(registration)
+    }
+
+    fn port(&self) -> Option<u16> {
+        let port: u16 = self
+            .redirect_uri
+            .strip_prefix("http://127.0.0.1:")?
+            .strip_suffix(CALLBACK_PATH)?
+            .parse()
+            .ok()?;
+        (port > 0 && self.redirect_uri == format!("http://127.0.0.1:{port}{CALLBACK_PATH}"))
+            .then_some(port)
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct BeginResult {
+    attempt: String,
+    sign_in_url: String,
+    expires_in_seconds: u64,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct AttemptRequest {
+    pub(super) attempt: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ReadRequest {
+    pub(super) connection: String,
+    pub(super) resource: ReadResource,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(super) struct ConnectionRequest {
+    pub(super) connection: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct ReleaseResult {
+    released: bool,
+}
+
+#[derive(Clone, Serialize, JsonSchema)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub(super) enum AttemptStatus {
+    Pending,
+    Authorizing,
+    Connected {
+        connection: String,
+        character: Character,
+        granted_scopes: [&'static str; 2],
+    },
+    Denied,
+    Cancelled,
+    Expired,
+    Released,
+    ReauthorizationRequired,
+    Failed {
+        issue: Issue,
+    },
+}
+
+struct Attempt {
+    start: Uuid,
+    deadline: Instant,
+    stage: Stage,
+}
+
+enum Stage {
+    Pending,
+    Authorizing {
+        state: String,
+        verifier: Zeroizing<String>,
+    },
+    Exchanging,
+    Terminal(AttemptStatus),
+}
+
+enum ConsentCallback<'a> {
+    Code(&'a str),
+    Denied,
+    ProviderError { retryable: bool },
+}
+
+impl Attempt {
+    fn expire(&mut self, now: Instant) {
+        if self.deadline <= now && !matches!(self.stage, Stage::Terminal(_)) {
+            self.stage = Stage::Terminal(AttemptStatus::Expired);
+        }
+    }
+}
+
+struct Connection {
+    id: Uuid,
+    character: Character,
+    tokens: AsyncMutex<Option<Grant>>,
+    reads: RwLock<()>,
+    closed: CancellationToken,
+}
+
+#[derive(Default)]
+struct Store {
+    attempts: HashMap<Uuid, Attempt>,
+    connections: HashMap<Uuid, Arc<Connection>>,
+}
+
+impl Store {
+    fn remove_connection(&mut self, id: Uuid, status: AttemptStatus) -> Option<Arc<Connection>> {
+        let linked = self.connections.remove(&id)?;
+        let id = id.to_string();
+        for attempt in self.attempts.values_mut() {
+            if matches!(&attempt.stage, Stage::Terminal(AttemptStatus::Connected { connection, .. }) if *connection == id)
+            {
+                attempt.stage = Stage::Terminal(status);
+                break;
+            }
+        }
+        Some(linked)
+    }
+}
+
+pub(super) struct Esi {
+    client_id: String,
+    redirect_uri: String,
+    address: SocketAddrV4,
+    store: Mutex<Store>,
+    provider: Arc<dyn EsiProvider>,
+    readers: Semaphore,
+    listener_closed: CancellationToken,
+}
+
+struct RefreshGuard<'a> {
+    esi: &'a Esi,
+    connection: Uuid,
+    tokens: &'a mut Option<Grant>,
+    discard: bool,
+}
+
+struct ExchangeGuard<'a> {
+    esi: &'a Esi,
+    attempt: Uuid,
+}
+
+impl Drop for ExchangeGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut store) = self.esi.store()
+            && let Some(attempt) = store.attempts.get_mut(&self.attempt)
+        {
+            attempt.expire(Instant::now());
+            if matches!(attempt.stage, Stage::Exchanging) {
+                attempt.stage = Stage::Terminal(AttemptStatus::Failed {
+                    issue: issue(
+                        "esi_exchange_interrupted",
+                        "attempt",
+                        "The sign-in exchange was interrupted. Start a new sign-in.",
+                        true,
+                    ),
+                });
+            }
+        }
+    }
+}
+
+impl Drop for RefreshGuard<'_> {
+    fn drop(&mut self) {
+        if self.discard {
+            *self.tokens = None;
+            self.esi.retire_connection(self.connection);
+        }
+    }
+}
+
+impl Esi {
+    pub(super) fn launch(registration: Registration) -> Result<Arc<Self>, Issue> {
+        let port = registration.port().ok_or_else(|| {
+            issue(
+                "esi_registration",
+                "registration",
+                "The callback must use the exact registered loopback URI.",
+                false,
+            )
+        })?;
+        let provider = Arc::new(EveProvider::new(
+            registration.client_id.clone(),
+            registration.redirect_uri.clone(),
+        )?);
+        let listener = listen_loopback(port).map_err(|_| {
+            issue(
+                "esi_callback_unavailable",
+                "registration",
+                "Rufa could not bind the registered callback port.",
+                true,
+            )
+        })?;
+        let esi = Arc::new(Self::new(
+            registration.client_id,
+            registration.redirect_uri,
+            port,
+            provider,
+        ));
+        let router = browser::router(esi.clone());
+        let closed = esi.listener_closed.clone();
+        tokio::spawn(async move {
+            http::serve(listener, router).await;
+            closed.cancel();
+        });
+        Ok(esi)
+    }
+
+    fn new(
+        client_id: String,
+        redirect_uri: String,
+        port: u16,
+        provider: Arc<dyn EsiProvider>,
+    ) -> Self {
+        Self {
+            client_id,
+            redirect_uri,
+            address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
+            store: Mutex::new(Store::default()),
+            provider,
+            readers: Semaphore::new(4),
+            listener_closed: CancellationToken::new(),
+        }
+    }
+
+    fn authority(&self) -> String {
+        if self.address.port() == 80 {
+            self.address.ip().to_string()
+        } else {
+            self.address.to_string()
+        }
+    }
+
+    fn store(&self) -> Result<std::sync::MutexGuard<'_, Store>, Issue> {
+        self.store.lock().map_err(|_| {
+            issue(
+                "esi_unavailable",
+                "connection",
+                "Rufa’s ESI connection state is unavailable.",
+                false,
+            )
+        })
+    }
+
+    pub(super) fn begin(&self) -> Result<BeginResult, Issue> {
+        if self.listener_closed.is_cancelled() {
+            return Err(listener_unavailable());
+        }
+        let mut store = self.store()?;
+        if store.connections.len() >= MAX_CONNECTIONS {
+            return Err(issue(
+                "esi_capacity",
+                "connection",
+                "Release a connection before starting another.",
+                true,
+            ));
+        }
+        let now = Instant::now();
+        for attempt in store.attempts.values_mut() {
+            attempt.expire(now);
+        }
+        if store.attempts.len() >= MAX_ATTEMPTS {
+            let old = store
+                .attempts
+                .iter()
+                .filter(|(_, attempt)| {
+                    matches!(attempt.stage, Stage::Terminal(_))
+                        && !matches!(
+                            attempt.stage,
+                            Stage::Terminal(AttemptStatus::Connected { .. })
+                        )
+                })
+                .min_by_key(|(_, attempt)| attempt.deadline)
+                .map(|(id, _)| *id);
+            if let Some(old) = old {
+                store.attempts.remove(&old);
+            }
+        }
+        if store.attempts.len() >= MAX_ATTEMPTS {
+            return Err(issue(
+                "esi_capacity",
+                "connection",
+                "Cancel an attempt or release a connection before starting another.",
+                true,
+            ));
+        }
+        let attempt = Uuid::new_v4();
+        let start = Uuid::new_v4();
+        store.attempts.insert(
+            attempt,
+            Attempt {
+                start,
+                deadline: now + ATTEMPT_LIFETIME,
+                stage: Stage::Pending,
+            },
+        );
+        Ok(BeginResult {
+            attempt: attempt.to_string(),
+            sign_in_url: format!("http://{}/esi/connect/{start}", self.authority()),
+            expires_in_seconds: ATTEMPT_LIFETIME.as_secs(),
+        })
+    }
+
+    pub(super) fn status(&self, id: &str, cancel: bool) -> Result<AttemptStatus, Issue> {
+        let id = handle(id, "attempt")?;
+        let mut store = self.store()?;
+        let attempt = store
+            .attempts
+            .get_mut(&id)
+            .ok_or_else(|| unknown("attempt"))?;
+        attempt.expire(Instant::now());
+        if cancel && !matches!(attempt.stage, Stage::Terminal(_)) {
+            attempt.stage = Stage::Terminal(AttemptStatus::Cancelled);
+        } else if self.listener_closed.is_cancelled()
+            && !matches!(attempt.stage, Stage::Terminal(_))
+        {
+            attempt.stage = Stage::Terminal(AttemptStatus::Failed {
+                issue: listener_unavailable(),
+            });
+        }
+        Ok(match &attempt.stage {
+            Stage::Pending => AttemptStatus::Pending,
+            Stage::Authorizing { .. } | Stage::Exchanging => AttemptStatus::Authorizing,
+            Stage::Terminal(status) => status.clone(),
+        })
+    }
+
+    pub(super) async fn release(&self, id: &str) -> Result<ReleaseResult, Issue> {
+        let id = handle(id, "connection")?;
+        let connection = self
+            .store()?
+            .remove_connection(id, AttemptStatus::Released)
+            .ok_or_else(|| unknown("connection"))?;
+        connection.closed.cancel();
+        let _idle = connection.reads.write().await;
+        *connection.tokens.lock().await = None;
+        Ok(ReleaseResult { released: true })
+    }
+
+    pub(super) async fn read(&self, request: ReadRequest) -> Result<ReadResult, Issue> {
+        let id = handle(&request.connection, "connection")?;
+        let connection = self
+            .store()?
+            .connections
+            .get(&id)
+            .cloned()
+            .ok_or_else(|| unknown("connection"))?;
+        let _permit = self.readers.try_acquire().map_err(|_| {
+            issue(
+                "esi_busy",
+                "connection",
+                "Wait for an active ESI read to finish and retry.",
+                true,
+            )
+        })?;
+        let _read = connection.reads.read().await;
+        let result = tokio::select! {
+            biased;
+            _ = connection.closed.cancelled() => Err(unknown("connection")),
+            result = self.read_connected(&connection, request.resource) => result,
+        };
+        if result
+            .as_ref()
+            .is_err_and(|issue| issue.code == "esi_reauth_required")
+        {
+            self.retire_connection(id);
+            *connection.tokens.lock().await = None;
+        } else if connection.closed.is_cancelled() {
+            return Err(unknown("connection"));
+        }
+        result
+    }
+
+    fn retire_connection(&self, id: Uuid) {
+        if let Ok(mut store) = self.store()
+            && let Some(connection) =
+                store.remove_connection(id, AttemptStatus::ReauthorizationRequired)
+        {
+            connection.closed.cancel();
+        }
+    }
+
+    async fn read_connected(
+        &self,
+        connection: &Connection,
+        resource: ReadResource,
+    ) -> Result<ReadResult, Issue> {
+        let token = self.access(connection, None).await?;
+        let first = self
+            .provider
+            .read(connection.character.id, token.as_str(), resource)
+            .await;
+        match first {
+            Err(error) if error.code == "esi_access_denied" => {
+                let refreshed = self.access(connection, Some(token.as_str())).await?;
+                let result = self
+                    .provider
+                    .read(connection.character.id, refreshed.as_str(), resource)
+                    .await;
+                if result
+                    .as_ref()
+                    .is_err_and(|issue| issue.code == "esi_access_denied")
+                {
+                    let mut tokens = connection.tokens.lock().await;
+                    let current = tokens.as_ref().ok_or_else(reauthorize)?;
+                    if current.access_token.as_str() == refreshed.as_str() {
+                        *tokens = None;
+                        return Err(reauthorize());
+                    }
+                    return Err(issue(
+                        "esi_retry_read",
+                        "connection",
+                        "The token changed during this read. Retry with the same connection.",
+                        true,
+                    ));
+                }
+                result
+            }
+            result => result,
+        }
+    }
+
+    async fn access(
+        &self,
+        connection: &Connection,
+        refused: Option<&str>,
+    ) -> Result<Zeroizing<String>, Issue> {
+        let mut tokens = connection.tokens.lock().await;
+        let grant = tokens.as_ref().ok_or_else(reauthorize)?;
+        if grant.expires_at > Instant::now() + REFRESH_MARGIN
+            && refused != Some(grant.access_token.as_str())
+        {
+            return Ok(grant.access_token.clone());
+        }
+        // Keep the grant through signing-key lookup. Once the provider starts
+        // sending the refresh, losing the response may leave its token rotated.
+        let mut guard = RefreshGuard {
+            esi: self,
+            connection: connection.id,
+            tokens: &mut tokens,
+            discard: false,
+        };
+        let previous = guard.tokens.as_mut().expect("a grant was checked");
+        let refresh = previous.refresh_token.as_ref().ok_or_else(reauthorize)?;
+        let mut next = match self
+            .provider
+            .refresh(refresh.as_str(), &mut guard.discard)
+            .await
+        {
+            Ok(next) if next.identity.id == connection.character.id => next,
+            Err(error) if !guard.discard => return Err(error),
+            _ => return Err(reauthorize()),
+        };
+        if next.refresh_token.is_none() {
+            next.refresh_token = previous.refresh_token.take();
+        }
+        let token = next.access_token.clone();
+        *guard.tokens = Some(next);
+        guard.discard = false;
+        Ok(token)
+    }
+
+    fn start_page_is_pending(&self, start: Uuid) -> bool {
+        self.store().is_ok_and(|store| {
+            store.attempts.values().any(|attempt| {
+                attempt.start == start
+                    && attempt.deadline > Instant::now()
+                    && matches!(attempt.stage, Stage::Pending)
+            })
+        })
+    }
+
+    fn start_authorization(&self, start: Uuid) -> Result<reqwest::Url, Issue> {
+        let mut store = self.store()?;
+        let attempt = store
+            .attempts
+            .values_mut()
+            .find(|attempt| attempt.start == start)
+            .ok_or_else(|| unknown("attempt"))?;
+        attempt.expire(Instant::now());
+        if !matches!(attempt.stage, Stage::Pending) {
+            return Err(unknown("attempt"));
+        }
+        let state = random_secret()?;
+        let verifier = Zeroizing::new(random_secret()?);
+        let challenge = {
+            use sha2::Digest;
+            URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()))
+        };
+        let mut url = reqwest::Url::parse("https://login.eveonline.com/v2/oauth/authorize")
+            .expect("static EVE endpoint");
+        url.query_pairs_mut().extend_pairs([
+            ("response_type", "code"),
+            ("redirect_uri", &self.redirect_uri),
+            ("client_id", &self.client_id),
+            ("scope", &provider::SCOPES.join(" ")),
+            ("state", &state),
+            ("code_challenge", &challenge),
+            ("code_challenge_method", "S256"),
+        ]);
+        attempt.stage = Stage::Authorizing { state, verifier };
+        Ok(url)
+    }
+
+    async fn callback(&self, state: &str, callback: ConsentCallback<'_>) -> Result<bool, Issue> {
+        let (id, verifier, code) = {
+            let mut store = self.store()?;
+            let (id, attempt) = store.attempts.iter_mut().find(|(_, attempt)|
+                matches!(&attempt.stage, Stage::Authorizing { state: expected, .. } if expected == state)
+            ).ok_or_else(|| unknown("attempt"))?;
+            attempt.expire(Instant::now());
+            let Stage::Authorizing { .. } = attempt.stage else {
+                return Err(unknown("attempt"));
+            };
+            let code = match callback {
+                ConsentCallback::Code(code) => code,
+                ConsentCallback::Denied => {
+                    attempt.stage = Stage::Terminal(AttemptStatus::Denied);
+                    return Ok(false);
+                }
+                ConsentCallback::ProviderError { retryable } => {
+                    attempt.stage = Stage::Terminal(AttemptStatus::Failed {
+                        issue: issue(
+                            "esi_authorization_failed",
+                            "attempt",
+                            "EVE could not complete this authorization.",
+                            retryable,
+                        ),
+                    });
+                    return Ok(false);
+                }
+            };
+            let Stage::Authorizing { verifier, .. } =
+                std::mem::replace(&mut attempt.stage, Stage::Exchanging)
+            else {
+                unreachable!()
+            };
+            (*id, verifier, code)
+        };
+        let _exchange = ExchangeGuard {
+            esi: self,
+            attempt: id,
+        };
+        let grant = self.provider.exchange(code, verifier.as_str()).await;
+        let mut store = self.store()?;
+        let Some(attempt) = store.attempts.get_mut(&id) else {
+            return Ok(false);
+        };
+        attempt.expire(Instant::now());
+        if !matches!(attempt.stage, Stage::Exchanging) {
+            return Ok(false);
+        }
+        let grant = match grant {
+            Ok(grant) if grant.refresh_token.is_some() => grant,
+            Ok(_) => {
+                attempt.stage = Stage::Terminal(AttemptStatus::Failed {
+                    issue: reauthorize(),
+                });
+                return Ok(false);
+            }
+            Err(issue) => {
+                attempt.stage = Stage::Terminal(AttemptStatus::Failed { issue });
+                return Ok(false);
+            }
+        };
+        if store.connections.len() >= MAX_CONNECTIONS {
+            store
+                .attempts
+                .get_mut(&id)
+                .expect("exchange attempt retained")
+                .stage = Stage::Terminal(AttemptStatus::Failed {
+                issue: issue(
+                    "esi_capacity",
+                    "connection",
+                    "Release another ESI connection and try again.",
+                    true,
+                ),
+            });
+            return Ok(false);
+        }
+        let connection = Uuid::new_v4();
+        let character = grant.identity.clone();
+        store.connections.insert(
+            connection,
+            Arc::new(Connection {
+                id: connection,
+                character: character.clone(),
+                tokens: AsyncMutex::new(Some(grant)),
+                reads: RwLock::new(()),
+                closed: CancellationToken::new(),
+            }),
+        );
+        store
+            .attempts
+            .get_mut(&id)
+            .expect("exchange attempt retained")
+            .stage = Stage::Terminal(AttemptStatus::Connected {
+            connection: connection.to_string(),
+            character,
+            granted_scopes: provider::SCOPES,
+        });
+        Ok(true)
+    }
+}
+
+fn issue(code: &'static str, field: &'static str, detail: &'static str, retryable: bool) -> Issue {
+    Issue::new(code, field, detail, retryable)
+}
+
+fn unknown(field: &'static str) -> Issue {
+    issue(
+        "esi_unknown_handle",
+        field,
+        "Use a handle returned by this Rufa MCP process.",
+        false,
+    )
+}
+
+fn handle(raw: &str, field: &'static str) -> Result<Uuid, Issue> {
+    Uuid::parse_str(raw).map_err(|_| unknown(field))
+}
+
+fn reauthorize() -> Issue {
+    issue(
+        "esi_reauth_required",
+        "connection",
+        "Start a new EVE sign-in for the character.",
+        false,
+    )
+}
+
+fn listener_unavailable() -> Issue {
+    issue(
+        "esi_callback_unavailable",
+        "registration",
+        "The registered callback listener stopped. Restart Rufa and try again.",
+        true,
+    )
+}
+
+fn random_secret() -> Result<String, Issue> {
+    let mut bytes = Zeroizing::new([0; 32]);
+    getrandom::fill(&mut *bytes).map_err(|_| {
+        issue(
+            "esi_unavailable",
+            "attempt",
+            "Rufa could not generate a secure sign-in request.",
+            true,
+        )
+    })?;
+    Ok(URL_SAFE_NO_PAD.encode(&bytes[..]))
+}
+
+fn listen_loopback(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    use windows_sys::Win32::Networking::WinSock::{
+        SO_EXCLUSIVEADDRUSE, SOCKET_ERROR, SOL_SOCKET, WSAGetLastError, setsockopt,
+    };
+
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    let enabled: i32 = 1;
+    // SAFETY: `socket` owns its Winsock handle throughout the call. `enabled`
+    // is an initialized Winsock BOOL and the supplied size matches it.
+    let result = unsafe {
+        setsockopt(
+            socket.as_raw_socket() as _,
+            SOL_SOCKET,
+            SO_EXCLUSIVEADDRUSE,
+            std::ptr::from_ref(&enabled).cast(),
+            std::mem::size_of_val(&enabled) as i32,
+        )
+    };
+    if result == SOCKET_ERROR {
+        // SAFETY: Read the last Winsock error on the same thread as setsockopt.
+        return Err(std::io::Error::from_raw_os_error(unsafe {
+            WSAGetLastError()
+        }));
+    }
+    socket.bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into())?;
+    socket.listen(16)
+}

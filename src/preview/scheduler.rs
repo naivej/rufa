@@ -145,6 +145,7 @@ impl MetricKey {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Key {
     Fit([u8; 32], ScenarioKey, MetricKey),
+    Report([u8; 32], PilotPreset, bool),
     Fleet([u8; 32]),
     RemoteGraph([u8; 32]),
     RemoteTimeGraph([u8; 32]),
@@ -154,6 +155,7 @@ enum Key {
 #[derive(Clone)]
 enum Product {
     Fit(Arc<ComparisonMetrics>),
+    Report(Arc<crate::refine_report::FitReport>),
     Fleet(Arc<Vec<FleetMetrics>>),
     RemoteGraph(Arc<RemoteRepairGraphValues>),
     RemoteTimeGraph(Arc<RemoteRepairTimeValues>),
@@ -829,6 +831,32 @@ impl Scheduler {
         {
             Product::Fleet(result) => Ok(result),
             _ => unreachable!("fleet cache key returns fleet metrics"),
+        }
+    }
+
+    pub(super) async fn evaluate_report(
+        &self,
+        engine: Arc<RefineEvaluator>,
+        revision: &super::Revision,
+        pilot: PilotPreset,
+        efs: bool,
+        request: &CancellationToken,
+    ) -> Result<Arc<crate::refine_report::FitReport>, Issue> {
+        let key = Key::Report(revision.content_hash, pilot, efs);
+        let fit = revision.fit.clone();
+        let scenario = pilot
+            .known_scenario(SETTINGS)
+            .expect("validated report pilot");
+        match self
+            .schedule(key, request, move |_| {
+                engine
+                    .evaluate_report(&fit, &scenario, efs)
+                    .map(|report| Product::Report(Arc::from(report)))
+            })
+            .await?
+        {
+            Product::Report(report) => Ok(report),
+            _ => unreachable!("report cache key returns report metrics"),
         }
     }
 

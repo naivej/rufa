@@ -1,18 +1,112 @@
-//! EVE XML for the qualified ordinary Kestrel equipment slice.
+//! EVE XML for qualified fit revisions and fit files.
 
 use std::{borrow::Cow, collections::HashMap, fmt::Write};
 
 use roxmltree::{Document, Node, ParsingOptions};
+use rusqlite::Connection;
 
-use super::{EftCatalog, Issue, append_imported_module, dna};
+use super::{EftCatalog, Issue, append_imported_module, catalog_browse::BrowseIndex, dna, eft};
 use crate::{
-    CargoStack, Fit, Module, Slot, TypeId,
+    CargoStack, DroneStack, Fit, Module, Slot, TypeId,
+    catalog::CatalogError,
     refine_cargo::MAX_CARGO_STACKS,
-    refine_data::{self, KESTREL},
+    refine_data::{self, CARACAL, KESTREL, MJOLNIR_ROCKET, ModuleSupport, ROCKET_LAUNCHER_I},
 };
 
 pub(super) const MAX_BYTES: usize = 4096;
 const MAX_NODES: u32 = MAX_BYTES as u32;
+pub(super) const RIFTER: TypeId = 587;
+pub(super) const HOBGOBLIN_I: TypeId = 2454;
+pub(super) const MAX_DRONE_STACKS: usize = 64;
+pub(super) const FILE_HULLS: [TypeId; 3] = [KESTREL, RIFTER, CARACAL];
+const CHARGE_CATEGORY: u32 = 8;
+const DRONE_CATEGORY: u32 = 18;
+const FIGHTER_CATEGORY: u32 = 87;
+
+#[cfg_attr(test, derive(Default))]
+pub(super) struct FileRules {
+    pub hulls: HashMap<TypeId, FileHull>,
+    hardpoints: HashMap<TypeId, usize>,
+}
+
+pub(super) struct FileHull {
+    pub racks: &'static [(Slot, usize)],
+    hardpoints: [usize; 2],
+}
+
+impl FileRules {
+    pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
+        let mut attribute = db.prepare(
+            "SELECT CAST(a.value AS INTEGER) FROM dgmtypeattribs a JOIN dgmattribs d USING(attributeID)
+             WHERE a.typeID = ?1 AND d.attributeName = ?2",
+        )?;
+        let mut count = |hull, name: &str| {
+            let value: i64 = attribute.query_row((hull, name), |row| row.get(0))?;
+            usize::try_from(value).map_err(|_| {
+                CatalogError::Refine(format!("Invalid {name} count {value} on hull {hull}"))
+            })
+        };
+        let mut hulls = HashMap::with_capacity(FILE_HULLS.len());
+        for hull in FILE_HULLS {
+            let racks = super::fleet::racks(hull);
+            for (&(rack, expected), name) in racks
+                .iter()
+                .zip(["hiSlots", "medSlots", "lowSlots", "rigSlots"])
+            {
+                let actual = count(hull, name)?;
+                if actual != expected {
+                    return Err(CatalogError::Refine(format!(
+                        "Hull {hull} has {actual} {rack:?} slots in the pinned database, expected {expected}"
+                    )));
+                }
+            }
+            let turrets = count(hull, "turretSlotsLeft")?;
+            let launchers = count(hull, "launcherSlotsLeft")?;
+            hulls.insert(
+                hull,
+                FileHull {
+                    racks,
+                    hardpoints: [turrets, launchers],
+                },
+            );
+        }
+        let mut effects = db.prepare(
+            "SELECT e.effectName FROM dgmtypeeffects t JOIN dgmeffects e USING(effectID)
+             WHERE t.typeID = ?1 AND e.effectName IN ('turretFitted', 'launcherFitted')",
+        )?;
+        let mut hardpoints = HashMap::new();
+        for support in refine_data::MODULES {
+            let mut rows = effects.query([support.id])?;
+            if let Some(row) = rows.next()? {
+                let effect: String = row.get(0)?;
+                hardpoints.insert(support.id, usize::from(effect == "launcherFitted"));
+            }
+        }
+        Ok(Self { hulls, hardpoints })
+    }
+}
+
+pub(super) fn supports_drone(hull: TypeId, id: TypeId) -> bool {
+    matches!(hull, RIFTER | CARACAL) && id == HOBGOBLIN_I
+}
+
+pub(super) fn supports_charge(hull: TypeId, module: &ModuleSupport, id: TypeId) -> bool {
+    module.charges.contains(&id)
+        || (hull == CARACAL && module.id == ROCKET_LAUNCHER_I && id == MJOLNIR_ROCKET)
+}
+
+pub(super) fn supports_ammunition(hull: TypeId, id: TypeId) -> bool {
+    refine_data::MODULES
+        .iter()
+        .any(|module| supports_charge(hull, module, id))
+}
+
+pub(super) struct ParsedFitting {
+    pub title: String,
+    pub notes: String,
+    pub fit: Fit,
+    pub issues: Vec<Issue>,
+}
 
 pub(super) fn import(
     catalog: &EftCatalog,
@@ -29,28 +123,106 @@ pub(super) fn import(
         ));
     }
     let invalid = |detail: &str| Issue::new("invalid_xml", &input, detail, false);
-    let xml = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-    // roxmltree expects a literal space after <?xml. XML and Pyfa also accept a tab.
-    let xml = match xml.strip_prefix("<?xml\t") {
-        Some(rest) => Cow::Owned(format!("<?xml {rest}")),
-        None => Cow::Borrowed(xml),
-    };
-    let document = parse_document(&xml, &input)?;
+    let xml = normalize_declaration(raw);
+    if !supported_declaration(&xml) {
+        return Err(invalid(
+            "Use an EVE XML 1.0 declaration with double quotes and optional UTF-8 encoding.",
+        ));
+    }
+    let document = parse_document(&xml, &input, MAX_NODES)?;
     let root = document.root_element();
-    let mut fittings = root.children().filter(Node::is_element);
-    let fitting = fittings.next().filter(|node| node.has_tag_name("fitting"));
-    let Some(fitting) = fitting else {
+    let mut fittings = fitting_nodes(root, &input)?;
+    let Some(fitting) = fittings.next() else {
         return Err(invalid("Supply a fitting under the fittings element."));
     };
-    if fittings.next().is_some()
-        || !root.has_tag_name("fittings")
-        || !has_only_attributes(root, &["count"])
-        || has_nonblank_text(root)
-    {
+    if fittings.next().is_some() {
         return Err(invalid(
             "Supply exactly one fitting under the fittings element.",
         ));
     }
+    let parsed = import_fitting(catalog, fitting, &input, None)?;
+    Ok((parsed.title, parsed.fit, parsed.issues))
+}
+
+pub(super) fn import_file(
+    catalog: &EftCatalog,
+    browse: &BrowseIndex,
+    raw: &str,
+    field: &str,
+    remaining: usize,
+) -> Result<Vec<Result<ParsedFitting, Issue>>, Issue> {
+    let xml = normalize_declaration(raw);
+    if !xml.starts_with("<?xml ") {
+        return Err(Issue::new(
+            "invalid_xml",
+            field,
+            "Start the XML file with its declaration.",
+            false,
+        ));
+    }
+    let document = parse_document(&xml, field, 16_384)?;
+    let nodes: Vec<_> = fitting_nodes(document.root_element(), field)?
+        .take(remaining + 1)
+        .collect();
+    if nodes.len() > remaining {
+        return Err(Issue::new(
+            "resource_limit",
+            field,
+            "The files exceed the total fitting limit. Split them across calls.",
+            false,
+        ));
+    }
+    Ok(nodes
+        .into_iter()
+        .enumerate()
+        .map(|(index, fitting)| {
+            import_fitting(
+                catalog,
+                fitting,
+                &format!("{field}.fittings[{index}]"),
+                Some(browse),
+            )
+        })
+        .collect())
+}
+
+fn normalize_declaration(raw: &str) -> Cow<'_, str> {
+    let xml = raw.strip_prefix('\u{feff}').unwrap_or(raw);
+    // roxmltree expects a literal space after <?xml. XML and Pyfa also accept a tab.
+    match xml.strip_prefix("<?xml\t") {
+        Some(rest) => Cow::Owned(format!("<?xml {rest}")),
+        None => Cow::Borrowed(xml),
+    }
+}
+
+fn fitting_nodes<'a, 'input>(
+    root: Node<'a, 'input>,
+    field: &str,
+) -> Result<impl Iterator<Item = Node<'a, 'input>>, Issue> {
+    let fittings = root.children().filter(Node::is_element);
+    if !root.has_tag_name("fittings")
+        || !has_only_attributes(root, &["count"])
+        || has_nonblank_text(root)
+        || fittings.clone().any(|node| !node.has_tag_name("fitting"))
+    {
+        return Err(Issue::new(
+            "invalid_xml",
+            field,
+            "Supply fitting elements under the fittings element.",
+            false,
+        ));
+    }
+    Ok(fittings)
+}
+
+fn import_fitting(
+    catalog: &EftCatalog,
+    fitting: Node<'_, '_>,
+    input: &str,
+    file_catalog: Option<&BrowseIndex>,
+) -> Result<ParsedFitting, Issue> {
+    let from_file = file_catalog.is_some();
+    let invalid = |detail: &str| Issue::new("invalid_xml", input, detail, false);
     if !has_only_attributes(fitting, &["name"]) || has_nonblank_text(fitting) {
         return Err(invalid(
             "Use the standard EVE XML fitting elements and attributes.",
@@ -70,25 +242,37 @@ pub(super) fn import(
     let ship = one_leaf("shipType")
         .and_then(|node| node.attribute("value"))
         .ok_or_else(|| invalid("Supply one shipType element with a value."))?;
-    if ship != catalog.export_name(KESTREL) {
-        return Err(Issue::new(
-            "unsupported_ship",
-            &input,
-            format!(
-                "Use the canonical Kestrel hull name. '{ship}' is outside this XML import scope."
-            ),
-            false,
-        ));
-    }
+    let type_id = |name| {
+        catalog.type_id(if from_file {
+            eft::port_type_name(name)
+        } else {
+            name
+        })
+    };
+    let hull = match type_id(ship) {
+        Some(hull)
+            if hull == KESTREL || (from_file && catalog.xml_files.hulls.contains_key(&hull)) =>
+        {
+            hull
+        }
+        _ => {
+            return Err(Issue::new(
+                "unsupported_ship",
+                input,
+                format!(
+                    "'{ship}' is outside this XML import scope. Use the canonical supported hull name."
+                ),
+                false,
+            ));
+        }
+    };
     let description =
         one_leaf("description").ok_or_else(|| invalid("Supply one description element."))?;
-    if description
-        .attribute("value")
-        .is_some_and(|notes| !notes.is_empty())
-    {
+    let notes = description.attribute("value").unwrap_or_default();
+    if !from_file && !notes.is_empty() {
         return Err(Issue::new(
             "unsupported_xml",
-            &input,
+            input,
             "Fit notes are outside this XML import scope. Use an empty description.",
             false,
         ));
@@ -104,7 +288,11 @@ pub(super) fn import(
     }
 
     let mut racks: [Vec<Module>; 3] = Default::default();
+    let file_hull = from_file.then(|| &catalog.xml_files.hulls[&hull]);
+    let capacities = file_hull.map_or(&super::KESTREL_RACKS[..], |rules| rules.racks);
+    let mut used_hardpoints = [0; 2];
     let mut cargo = Vec::new();
+    let mut drones = Vec::new();
     let mut issues = Vec::new();
     for (row, hardware) in fitting
         .children()
@@ -117,18 +305,78 @@ pub(super) fn import(
             return Err(issue("unsupported_xml", "Use ordinary hardware with type, slot and quantity attributes. Mutation and other hardware data are outside scope.".into()));
         }
         let name = hardware.attribute("type").unwrap_or_default();
-        let id = catalog.type_id(name).ok_or_else(|| issue("unknown_item", format!("'{name}' is not a canonical name in the pinned catalog. Check the name or replace a legacy alias.")))?;
+        let Some(id) = type_id(name) else {
+            let issue = issue(
+                "unknown_item",
+                format!(
+                    "'{name}' is not a canonical name in the pinned catalog. Check the name or replace a legacy alias."
+                ),
+            );
+            if !from_file {
+                return Err(issue);
+            }
+            issues.push(Issue {
+                detail: format!("{} This hardware row was omitted.", issue.detail),
+                ..issue
+            });
+            continue;
+        };
+        let category = if let Some(browse) = file_catalog {
+            let item = browse
+                .item(id)
+                .expect("name came from the same pinned catalog");
+            if !item.published {
+                issues.push(issue(
+                    "unpublished_item",
+                    format!("Pyfa omits unpublished hardware '{name}' (type {id})."),
+                ));
+                continue;
+            }
+            Some(item.category_id)
+        } else {
+            None
+        };
+        if matches!(category, Some(DRONE_CATEGORY | FIGHTER_CATEGORY)) {
+            // Pyfa dispatches Drone-category hardware before inspecting its slot flag.
+            if !supports_drone(hull, id) {
+                return Err(issue(
+                    "unsupported_item",
+                    format!(
+                        "'{name}' resolves to type {id}, outside the supported XML bay equipment."
+                    ),
+                ));
+            }
+            if drones.len() == MAX_DRONE_STACKS {
+                return Err(issue(
+                    "resource_limit",
+                    format!("Use at most {MAX_DRONE_STACKS} drone stacks."),
+                ));
+            }
+            let quantity = stack_quantity(hardware).ok_or_else(|| {
+                issue(
+                    "invalid_quantity",
+                    "Use a nonnegative ASCII decimal drone quantity within the u32 range.".into(),
+                )
+            })?;
+            drones.push(DroneStack {
+                type_id: id,
+                quantity,
+                active_quantity: 0,
+            });
+            continue;
+        }
         let is_cargo = hardware
             .attribute("slot")
             .is_some_and(|slot| slot.eq_ignore_ascii_case("cargo"));
-        let is_ammunition = refine_data::MODULES
-            .iter()
-            .any(|spec| spec.charges.contains(&id));
+        let is_ammunition =
+            category.map_or_else(|| supports_ammunition(hull, id), |id| id == CHARGE_CATEGORY);
         if is_cargo {
-            if !is_ammunition {
+            if !from_file && !is_ammunition {
                 return Err(issue(
                     "unsupported_item",
-                    format!("'{name}' is outside the supported XML ammunition cargo."),
+                    format!(
+                        "'{name}' resolves to type {id}, outside the supported XML ammunition cargo."
+                    ),
                 ));
             }
             if cargo.len() == MAX_CARGO_STACKS {
@@ -137,17 +385,12 @@ pub(super) fn import(
                     format!("Use at most {MAX_CARGO_STACKS} cargo stacks."),
                 ));
             }
-            let quantity = hardware
-                .attribute("qty")
-                .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|s| s.parse().ok())
-                .ok_or_else(|| {
-                    issue(
-                        "invalid_quantity",
-                        "Use a nonnegative ASCII decimal cargo quantity within the u32 range."
-                            .into(),
-                    )
-                })?;
+            let quantity = stack_quantity(hardware).ok_or_else(|| {
+                issue(
+                    "invalid_quantity",
+                    "Use a nonnegative ASCII decimal cargo quantity within the u32 range.".into(),
+                )
+            })?;
             cargo.push(CargoStack {
                 type_id: id,
                 quantity,
@@ -166,29 +409,87 @@ pub(super) fn import(
         let spec = refine_data::find_module(id, false).ok_or_else(|| {
             issue(
                 "unsupported_item",
-                format!("'{name}' is outside the supported Kestrel XML modules."),
+                format!(
+                    "'{name}' resolves to type {id}, outside the supported ordinary XML modules."
+                ),
             )
         })?;
-        if let Some(issue) = append_imported_module(&mut racks, spec, &field, name, None, false) {
-            issues.push(issue);
+        if let Some(omission) =
+            append_imported_module(&mut racks, capacities, spec, &field, name, None, false)
+        {
+            issues.push(omission);
+            continue;
+        }
+        if let Some(hardpoint) = file_hull.and_then(|rules| {
+            catalog
+                .xml_files
+                .hardpoints
+                .get(&id)
+                .map(|&index| (index, rules.hardpoints[index]))
+        }) {
+            let (index, capacity) = hardpoint;
+            if used_hardpoints[index] == capacity {
+                racks[spec.slot() as usize].pop();
+                issues.push(issue(
+                    "hardpoint_limit",
+                    format!("'{name}' was omitted because no matching hardpoint is free."),
+                ));
+            } else {
+                used_hardpoints[index] += 1;
+            }
         }
     }
-    let mut fit = Fit::from_modules(KESTREL, racks.into_iter().rev().flatten().collect());
+    let mut fit = Fit::from_modules(hull, racks.into_iter().rev().flatten().collect());
     fit.cargo = cargo;
-    Ok((title, fit, issues))
+    fit.drones = drones;
+    Ok(ParsedFitting {
+        title,
+        notes: import_notes(notes),
+        fit,
+        issues,
+    })
 }
 
-fn parse_document<'a>(raw: &'a str, input: &str) -> Result<Document<'a>, Issue> {
-    let invalid = |detail: &str| Issue::new("invalid_xml", input, detail, false);
-    if !supported_declaration(raw) {
-        return Err(invalid(
-            "Use an EVE XML 1.0 declaration with double quotes and optional UTF-8 encoding.",
-        ));
+fn stack_quantity(hardware: Node<'_, '_>) -> Option<u32> {
+    hardware
+        .attribute("qty")
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .and_then(|s| s.parse().ok())
+}
+
+fn import_notes(value: &str) -> String {
+    // Pyfa replaces <br> and <BR>, strips other tags, then unescapes literal lt and gt.
+    let breaks = value.replace("<br>", "\n").replace("<BR>", "\n");
+    let mut notes = String::with_capacity(breaks.len());
+    let mut pending = None;
+    for (offset, c) in breaks.char_indices() {
+        match c {
+            '<' => {
+                if let Some(start) = pending.replace(offset) {
+                    notes.push_str(&breaks[start..offset]);
+                }
+            }
+            '>' if pending.is_some_and(|start| start + 1 < offset) => pending = None,
+            '>' if pending.is_some() => {
+                notes.push_str("<>");
+                pending = None;
+            }
+            _ if pending.is_none() => notes.push(c),
+            _ => {}
+        }
     }
+    if let Some(start) = pending {
+        notes.push_str(&breaks[start..]);
+    }
+    notes.replace("&lt;", "<").replace("&gt;", ">")
+}
+
+fn parse_document<'a>(raw: &'a str, input: &str, nodes_limit: u32) -> Result<Document<'a>, Issue> {
+    let invalid = |detail: &str| Issue::new("invalid_xml", input, detail, false);
     let document = Document::parse_with_options(
         raw,
         ParsingOptions {
-            nodes_limit: MAX_NODES,
+            nodes_limit,
             ..ParsingOptions::default()
         },
     )
@@ -293,20 +594,79 @@ pub(super) fn export(
     cargo: &[CargoStack],
     title: &str,
 ) -> Result<String, Issue> {
-    if title.chars().any(|c| !is_xml_char(c)) {
-        return Err(Issue::new(
-            "unsupported_export_fit",
-            "fit.title",
-            "The fit title contains a character forbidden by XML 1.0.",
-            false,
-        ));
+    let mut xml = start_collection(1);
+    append_collection_fit(
+        &mut xml,
+        catalog,
+        admitted,
+        quantities,
+        ExportFitting {
+            title,
+            notes: "",
+            hull: KESTREL,
+            cargo,
+            drones: &[],
+            backup_catalog: None,
+        },
+    )?;
+    finish_collection(&mut xml, 1);
+    Ok(xml)
+}
+
+pub(super) fn start_collection(count: usize) -> String {
+    let mut xml = format!("<?xml version=\"1.0\" ?>\n<fittings count=\"{count}\"");
+    xml.push_str(if count == 0 { "/>\n" } else { ">\n" });
+    xml
+}
+
+pub(super) fn finish_collection(xml: &mut String, count: usize) {
+    if count != 0 {
+        xml.push_str("</fittings>\n");
+    }
+}
+
+pub(super) struct ExportFitting<'a> {
+    pub title: &'a str,
+    pub notes: &'a str,
+    pub hull: TypeId,
+    pub cargo: &'a [CargoStack],
+    pub drones: &'a [DroneStack],
+    pub backup_catalog: Option<&'a BrowseIndex>,
+}
+
+pub(super) fn append_collection_fit(
+    xml: &mut String,
+    catalog: &EftCatalog,
+    admitted: &[(Slot, &Module)],
+    quantities: &HashMap<(TypeId, TypeId), u32>,
+    entry: ExportFitting<'_>,
+) -> Result<(), Issue> {
+    let ExportFitting {
+        title,
+        notes,
+        hull,
+        cargo,
+        drones,
+        backup_catalog,
+    } = entry;
+    let notes = export_notes(notes);
+    for (field, value) in [("fit.title", title), ("fit.notes", notes.as_str())] {
+        if value.chars().any(|c| !is_xml_char(c)) {
+            return Err(Issue::new(
+                "unsupported_export_fit",
+                field,
+                "The fit text contains a character forbidden by XML 1.0.",
+                false,
+            ));
+        }
     }
 
-    let mut xml =
-        String::from("<?xml version=\"1.0\" ?>\n<fittings count=\"1\">\n\t<fitting name=\"");
-    write_attribute(&mut xml, title);
-    xml.push_str("\">\n\t\t<description value=\"\"/>\n\t\t<shipType value=\"");
-    write_attribute(&mut xml, catalog.export_name(KESTREL));
+    xml.push_str("\t<fitting name=\"");
+    write_attribute(xml, title);
+    xml.push_str("\">\n\t\t<description value=\"");
+    write_attribute(xml, &notes);
+    xml.push_str("\"/>\n\t\t<shipType value=\"");
+    write_attribute(xml, catalog.export_name(hull));
     xml.push_str("\"/>\n");
 
     let mut charges = Vec::new();
@@ -316,32 +676,123 @@ pub(super) fn export(
             Slot::Low => (0, "low"),
             Slot::Med => (1, "med"),
             Slot::High => (2, "hi"),
-            _ => unreachable!("ordinary Kestrel export rack"),
+            _ => {
+                return Err(Issue::new(
+                    "unsupported_export_fit",
+                    "fit.modules",
+                    "The module rack is outside the supported XML output.",
+                    false,
+                ));
+            }
         };
         xml.push_str("\t\t<hardware type=\"");
-        write_attribute(&mut xml, catalog.export_name(module.type_id));
+        write_attribute(xml, catalog.export_name(module.type_id));
         writeln!(xml, "\" slot=\"{label} slot {}\"/>", rack_counts[rack])
             .expect("writing to String cannot fail");
         rack_counts[rack] += 1;
         if let Some(charge) = module.charge_type_id {
-            dna::add_quantity(
-                &mut charges,
-                charge,
-                u64::from(quantities[&(module.type_id, charge)]),
-            );
+            let quantity = quantities.get(&(module.type_id, charge)).ok_or_else(|| {
+                Issue::new(
+                    "unsupported_export_fit",
+                    "fit.modules",
+                    format!(
+                        "No charge capacity is available for type {charge} in module {}.",
+                        module.type_id
+                    ),
+                    false,
+                )
+            })?;
+            dna::add_quantity(&mut charges, charge, u64::from(*quantity));
         }
+    }
+    for stack in drones {
+        write!(
+            xml,
+            "\t\t<hardware qty=\"{}\" slot=\"drone bay\" type=\"",
+            stack.quantity
+        )
+        .expect("writing to String cannot fail");
+        write_attribute(xml, catalog.export_name(stack.type_id));
+        xml.push_str("\"/>\n");
     }
     for stack in cargo {
         dna::add_quantity(&mut charges, stack.type_id, u64::from(stack.quantity));
     }
+    let mut restored_drone_stacks = drones.len();
+    let mut restored_cargo_stacks = 0;
     for (id, count) in charges {
+        let name = if let Some(browse) = backup_catalog {
+            let invalid = |detail| Issue::new("unsupported_backup_fit", "fit.cargo", detail, false);
+            if count > u64::from(u32::MAX) {
+                return Err(invalid(format!(
+                    "Consolidated cargo type {id} has quantity {count}, above the XML file import limit of {}.",
+                    u32::MAX
+                )));
+            }
+            let item = browse.item(id).filter(|item| {
+                item.published && catalog.type_id(eft::port_type_name(&item.name)) == Some(id)
+            }).ok_or_else(|| invalid(format!(
+                "Saved cargo type {id} has no published name that resolves to the same type on XML import."
+            )))?;
+            if matches!(item.category_id, DRONE_CATEGORY | FIGHTER_CATEGORY) {
+                if !supports_drone(hull, id) {
+                    return Err(invalid(format!(
+                        "Saved cargo type {id} restores to unsupported bay equipment."
+                    )));
+                }
+                restored_drone_stacks += 1;
+                if restored_drone_stacks > MAX_DRONE_STACKS {
+                    return Err(invalid(format!(
+                        "Saved cargo type {id} would exceed the limit of {MAX_DRONE_STACKS} restored drone stacks."
+                    )));
+                }
+            } else {
+                restored_cargo_stacks += 1;
+                if restored_cargo_stacks > MAX_CARGO_STACKS {
+                    return Err(invalid(format!(
+                        "Consolidated cargo would exceed the limit of {MAX_CARGO_STACKS} restored cargo stacks."
+                    )));
+                }
+            }
+            &item.name
+        } else {
+            catalog.export_name(id)
+        };
         write!(xml, "\t\t<hardware qty=\"{count}\" slot=\"cargo\" type=\"")
             .expect("writing to String cannot fail");
-        write_attribute(&mut xml, catalog.export_name(id));
+        write_attribute(xml, name);
         xml.push_str("\"/>\n");
     }
-    xml.push_str("\t</fitting>\n</fittings>\n");
-    Ok(xml)
+    xml.push_str("\t</fitting>\n");
+    Ok(())
+}
+
+fn export_notes(value: &str) -> String {
+    let end = if value.chars().nth(400).is_some() {
+        value
+            .char_indices()
+            .nth(397)
+            .map_or(value.len(), |(i, _)| i)
+    } else {
+        value.len()
+    };
+    let mut output = String::new();
+    let mut in_break = false;
+    for c in value[..end].chars() {
+        if matches!(c, '\n' | '\r') {
+            if !in_break {
+                output.push_str("<br>");
+            }
+            in_break = true;
+        } else {
+            in_break = false;
+            output.push(c);
+        }
+    }
+    if end != value.len() {
+        output.push_str("...");
+    }
+    output
 }
 
 fn is_xml_char(c: char) -> bool {

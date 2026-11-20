@@ -6,8 +6,9 @@ use serde::{Deserialize, Serialize};
 use super::combat_profiles::{CombatProfileRequest, ResolvedProfiles, SavedCombatProfiles};
 
 use crate::{
-    Build, CapacitorEvaluation, CapacitorTrace, Evaluation, EvaluationError, Fit, FitImplant,
-    ImplantSource, ModuleState, Pilot, Scenario, Slot, Spool, SpoolKind, SystemSecurity, TypeId,
+    Build, CapacitorEvaluation, CapacitorTrace, CargoStack, Evaluation, EvaluationError, Fit,
+    FitImplant, ImplantSource, ModuleState, Pilot, Scenario, Slot, Spool, SpoolKind,
+    SystemSecurity, TypeId,
 };
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -96,17 +97,23 @@ pub enum DeriveFit {
     Import {
         /// Omit this field to create a workspace for the batch.
         workspace: Option<u64>,
-        /// Import format for the entire batch; defaults to EFT.
+        /// Auto-detect each input by default. Supply eft_cfg for text without a filename.
         #[serde(default)]
         format: ImportFormat,
         /// Raw fit text for each fit, in input order.
         inputs: Vec<String>,
     },
-    /// Store a qualified typed fleet fit as a new immutable revision.
+    /// Store a qualified typed fleet fit or a drone-only Dominix as an immutable revision.
     Register {
         workspace: Option<u64>,
         title: String,
         fit: Box<Fit>,
+    },
+    /// Create an empty ordinary fit for a supported hull.
+    Create {
+        workspace: Option<u64>,
+        title: String,
+        ship_type_id: TypeId,
     },
     Edit {
         workspace: u64,
@@ -128,6 +135,7 @@ pub enum DeriveFit {
 #[serde(rename_all = "snake_case")]
 pub enum ImportFormat {
     #[default]
+    Auto,
     Eft,
     EftCfg,
     Dna,
@@ -144,6 +152,9 @@ pub enum ExportFormat {
     Xml,
     MultiBuy,
     Esi,
+    HtmlSafe,
+    Stats,
+    Efs,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -152,6 +163,9 @@ pub struct ExportFit {
     pub workspace: u64,
     pub revision: u64,
     pub format: ExportFormat,
+    /// Required for Stats and EFS. Select all_0 or all_5.
+    #[serde(default)]
+    pub pilot: Option<PilotPreset>,
     /// Include fitted charges in EFT or MultiBuy output. Defaults to true.
     #[serde(default, deserialize_with = "deserialize_export_toggle")]
     #[schemars(with = "bool")]
@@ -190,6 +204,46 @@ pub enum FitEdit {
         /// Zero-based position within the rack.
         slot_index: u32,
         state: ModuleState,
+    },
+    /// Install ordinary equipment into a specific empty slot.
+    InstallModule {
+        slot: Slot,
+        slot_index: u32,
+        type_id: TypeId,
+    },
+    RemoveModule {
+        slot: Slot,
+        slot_index: u32,
+    },
+    UnloadCharge {
+        slot: Slot,
+        slot_index: u32,
+    },
+    /// Move a module within its rack. Swap occupants when the destination is occupied.
+    MoveModule {
+        slot: Slot,
+        slot_index: u32,
+        to_slot_index: u32,
+    },
+    /// Add units to the first matching carried ammunition stack or create a stack.
+    AddCargo {
+        type_id: TypeId,
+        quantity: u32,
+    },
+    /// Replace the quantity of the first carried stack of this type. Zero removes the stack.
+    SetCargoQuantity {
+        type_id: TypeId,
+        quantity: u32,
+    },
+    /// Split a quantity smaller than the stack and append it. Drone indices start at zero.
+    SplitDroneStack {
+        stack_index: usize,
+        quantity: u32,
+    },
+    /// Move a nonempty source into a different same-type target using the original zero-based indices.
+    MergeDroneStacks {
+        source_index: usize,
+        target_index: usize,
     },
 }
 
@@ -272,11 +326,55 @@ pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct LocalCandidate {
-    pub fit: Fit,
-    pub pilot: Pilot,
+#[derive(Debug, JsonSchema)]
+#[schemars(untagged, deny_unknown_fields)]
+pub enum LocalCandidate {
+    Inline {
+        fit: Box<Fit>,
+        pilot: Pilot,
+    },
+    Revision {
+        workspace: u64,
+        revision: u64,
+        pilot: Pilot,
+    },
+}
+
+impl<'de> Deserialize<'de> for LocalCandidate {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+            deserializer: D,
+        ) -> Result<Option<T>, D::Error> {
+            T::deserialize(deserializer).map(Some)
+        }
+
+        // Deserialize directly so JSON skill/attribute IDs retain their numeric-key semantics.
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Input {
+            #[serde(default, deserialize_with = "present")]
+            fit: Option<Box<Fit>>,
+            #[serde(default, deserialize_with = "present")]
+            workspace: Option<u64>,
+            #[serde(default, deserialize_with = "present")]
+            revision: Option<u64>,
+            pilot: Pilot,
+        }
+
+        let input = Input::deserialize(deserializer)?;
+        let pilot = input.pilot;
+        match (input.fit, input.workspace, input.revision) {
+            (Some(fit), None, None) => Ok(Self::Inline { fit, pilot }),
+            (None, Some(workspace), Some(revision)) => Ok(Self::Revision {
+                workspace,
+                revision,
+                pilot,
+            }),
+            _ => Err(serde::de::Error::custom(
+                "Provide either fit or both workspace and revision, along with a pilot.",
+            )),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -286,17 +384,27 @@ pub struct LocalEvaluationResult {
     pub variants: Vec<LocalVariant>,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub struct LocalRevisionReference {
+    pub workspace: u64,
+    pub revision: u64,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum LocalVariant {
     Complete {
         index: usize,
         pilot: Pilot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<LocalRevisionReference>,
         metrics: Evaluation,
     },
     Failed {
         index: usize,
         pilot: Pilot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<LocalRevisionReference>,
         issue: Issue,
     },
 }
@@ -540,6 +648,10 @@ pub enum DeriveResult {
         workspace: u64,
         revision: RevisionView,
     },
+    Create {
+        workspace: u64,
+        revision: RevisionView,
+    },
     Edit {
         workspace: u64,
         revision: RevisionView,
@@ -574,6 +686,8 @@ pub struct RevisionView {
     pub id: u64,
     pub parent: Option<u64>,
     pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes: Option<String>,
     pub ship_type_id: TypeId,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
@@ -581,6 +695,8 @@ pub struct RevisionView {
     pub implants: Vec<FitImplant>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cargo: Vec<crate::CargoStack>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub drones: Vec<crate::DroneStack>,
     pub source: RevisionOrigin,
 }
 
@@ -593,15 +709,22 @@ pub enum RevisionOrigin {
     EftCfg {
         bytes: usize,
     },
+    EftCfgFile {
+        decoded_bytes: usize,
+    },
     Dna {
         bytes: usize,
     },
     Xml {
         bytes: usize,
     },
+    XmlFile {
+        decoded_bytes: usize,
+    },
     Esi {
         bytes: usize,
     },
+    Created,
     Typed,
     Saved {
         capture: Box<SavedProvenance>,
@@ -702,11 +825,51 @@ pub struct FittedModule {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct Change {
+#[serde(untagged)]
+pub enum Change {
+    Slot {
+        slot: Slot,
+        slot_index: u32,
+        before: Option<FittedModule>,
+        after: Option<FittedModule>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        adjusted_states: Vec<AdjustedState>,
+    },
+    Move {
+        slot: Slot,
+        slot_index: u32,
+        to_slot_index: u32,
+        moved: FittedModule,
+        swapped: Option<FittedModule>,
+    },
+    Cargo {
+        cargo_index: usize,
+        before: Option<CargoStack>,
+        after: Option<CargoStack>,
+    },
+    DroneSplit {
+        stack_index: usize,
+        appended_stack_index: usize,
+        before: crate::DroneStack,
+        remaining: crate::DroneStack,
+        appended: crate::DroneStack,
+    },
+    DroneMerge {
+        source_index: usize,
+        target_index: usize,
+        result_index: usize,
+        source: crate::DroneStack,
+        target: crate::DroneStack,
+        merged: crate::DroneStack,
+    },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AdjustedState {
     pub slot: Slot,
     pub slot_index: u32,
-    pub before: FittedModule,
-    pub after: FittedModule,
+    pub before: ModuleState,
+    pub after: ModuleState,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

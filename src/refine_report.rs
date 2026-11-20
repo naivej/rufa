@@ -1,0 +1,299 @@
+//! Refine measurements for the bounded Pyfa fit reports.
+use refine_core::{
+    Fit, ItemCommon, Lender, ModRack, ModuleState,
+    stats::{StatCapBlcSrcKinds, StatCritOptions},
+};
+use serde_json::{Value, json};
+
+use crate::{
+    CapacitorOutcome, EvaluationError, Scenario, TankEvaluation,
+    refine_tank::{self, Resonance},
+};
+
+pub(crate) struct FitReport {
+    pub tank: TankEvaluation,
+    pub dps: f64,
+    pub volley: f64,
+    pub speed: f64,
+    pub signature: f64,
+    pub targeting_range: f64,
+    pub scan_resolution: f64,
+    pub sensor_strength: f64,
+    pub capacity: f64,
+    pub capacitor: Option<CapacitorOutcome>,
+    pub shield_repair: f64,
+    pub sustained_shield_repair: f64,
+    pub efs: Option<Value>,
+}
+
+pub(crate) fn measure(
+    fit: &mut Fit<'_>,
+    scenario: &Scenario,
+    efs: bool,
+) -> Result<FitReport, EvaluationError> {
+    let tank = refine_tank::measure(fit, scenario.damage_pattern)?;
+    let mut stats = fit.stats();
+    let damage = stats.get_stat_dmg(
+        Default::default(),
+        Default::default(),
+        StatCritOptions::Exclude,
+    );
+    let dps = damage.dps.em.into_f64()
+        + damage.dps.thermal.into_f64()
+        + damage.dps.kinetic.into_f64()
+        + damage.dps.explosive.into_f64();
+    let volley = damage.volley.em.into_f64()
+        + damage.volley.thermal.into_f64()
+        + damage.volley.kinetic.into_f64()
+        + damage.volley.explosive.into_f64();
+    let speed = stats.get_stat_speed().map_err(error)?.into_f64();
+    let mut ship = fit.get_ship().ok_or_else(|| error("Missing ship"))?;
+    let signature = attr(&mut ship, 552)?;
+    let targeting_range = attr(&mut ship, 76)?;
+    let scan_resolution = attr(&mut ship, 564)?;
+    let sensor_strength = attr(&mut ship, 211)?;
+    let capacity = attr(&mut ship, 482)?;
+    let recharge = attr(&mut ship, 55)?;
+    let cap_recharge = 2500.0 * capacity / recharge;
+    let cap_used = -fit
+        .stats()
+        .get_stat_cap_balance(
+            StatCapBlcSrcKinds::new(false).with_consumers(true),
+            Default::default(),
+        )
+        .map_err(error)?
+        .into_f64();
+
+    let mut repairs = Vec::new();
+    let mut mwd = false;
+    let mut shield_repair = 0.0;
+    let mut repair_cap_use = 0.0;
+    let shield_resonance = &tank.resonance.shield;
+    let shield_resonance = (shield_resonance.em
+        + shield_resonance.thermal
+        + shield_resonance.kinetic
+        + shield_resonance.explosive)
+        / 4.0;
+    let mut mid = fit.iter_modules(ModRack::Mid);
+    while let Some(mut module) = mid.next() {
+        if module.get_type_id() == crate::refine_data::item_id(crate::refine_data::REPORT_MWD) {
+            mwd = true;
+        }
+        if module.get_type_id() != crate::refine_data::item_id(399) {
+            continue;
+        }
+        let duration = attr(&mut module, 73)?;
+        let cap = attr(&mut module, 6)?;
+        let amount = attr(&mut module, 68)?;
+        if module.get_state() == ModuleState::Active {
+            shield_repair = amount * 1000.0 / duration / shield_resonance;
+            repair_cap_use = cap * 1000.0 / duration;
+        }
+        if efs {
+            repairs.push(json!({
+                "duration": rounded(duration), "capacitorNeed": rounded(cap),
+                "type": "Shield Booster", "shieldBonus": rounded(amount),
+            }));
+        }
+    }
+
+    let capacitor = if efs {
+        None
+    } else {
+        Some(crate::refine_scenario::measure(fit, false, None)?.outcome)
+    };
+    let sustained_shield_repair = match capacitor {
+        Some(CapacitorOutcome::Depletes { .. }) if repair_cap_use > 0.0 => {
+            let available = cap_recharge - (cap_used - repair_cap_use);
+            shield_repair * (available / repair_cap_use).clamp(0.0, 1.0)
+        }
+        _ => shield_repair,
+    };
+    let efs = if efs {
+        let (unproped_speed, unproped_signature) = if mwd {
+            {
+                // This Refine fit is private to the report. Pyfa temporarily
+                // disables the bloom-producing prop module for these fields.
+                let mut mid = fit.iter_modules(ModRack::Mid);
+                let mut first = mid
+                    .next()
+                    .ok_or_else(|| error("Missing propulsion module"))?;
+                first.set_state(ModuleState::Online);
+            }
+            let speed = fit.stats().get_stat_speed().map_err(error)?.into_f64();
+            let signature = attr(
+                &mut fit.get_ship().ok_or_else(|| error("Missing ship"))?,
+                552,
+            )?;
+            {
+                let mut mid = fit.iter_modules(ModRack::Mid);
+                let mut first = mid
+                    .next()
+                    .ok_or_else(|| error("Missing propulsion module"))?;
+                first.set_state(ModuleState::Active);
+            }
+            (speed, signature)
+        } else {
+            (speed, signature)
+        };
+        let all5 = scenario.pilot.default_skill_level == 5;
+        let mut ship = fit.get_ship().ok_or_else(|| error("Missing ship"))?;
+        let mass = attr(&mut ship, 4)?;
+        let inertia = attr(&mut ship, 70)?;
+        let hull_radius = attr(&mut ship, 162)?;
+        let launcher_slots = attr(&mut ship, 101)?;
+        let mut efs = json!({
+            "ehp": {
+                "shield": tank.ehp.shield.map(rounded),
+                "armor": tank.ehp.armor.map(rounded),
+                "hull": tank.ehp.hull.map(rounded),
+            },
+            "hp": {
+                "shield": rounded(tank.hp.shield),
+                "armor": rounded(tank.hp.armor),
+                "hull": rounded(tank.hp.hull),
+            },
+            "droneDPS": 0, "droneVolley": 0,
+            "maxTargets": attr(&mut ship, 192)?.min(if all5 { 12.0 } else { 2.0 }),
+            "maxSpeed": rounded(speed), "weaponVolley": rounded(volley), "totalVolley": rounded(volley),
+            "maxTargetRange": rounded(targeting_range), "scanStrength": rounded(sensor_strength),
+            "weaponDPS": rounded(dps),
+            "alignTime": rounded(-0.25_f64.ln() * inertia * mass / 1e6),
+            "signatureRadius": rounded(signature), "scanRes": rounded(scan_resolution),
+        });
+        let resources = json!({
+            "capUsed": rounded(cap_used), "capRecharge": rounded(cap_recharge),
+            "capacitorCapacity": rounded(capacity), "rechargeRate": rounded(recharge),
+            "rigSlots": rounded(attr(&mut ship, 1137)?), "lowSlots": rounded(attr(&mut ship, 12)?),
+            "midSlots": rounded(attr(&mut ship, 13)?), "highSlots": rounded(attr(&mut ship, 14)?),
+            "turretSlots": rounded(attr(&mut ship, 102)?), "launcherSlots": rounded(launcher_slots),
+            "powerOutput": rounded(attr(&mut ship, 11)?), "cpuOutput": rounded(attr(&mut ship, 48)?),
+            "rigSize": rounded(attr(&mut ship, 1547)?), "effectiveTurrets": 0,
+            // EFS applies the best hull trait from its separate launcher test set.
+            "effectiveLaunchers": rounded(launcher_slots * (1.0 + attr(&mut ship, 588)? / 100.0)),
+            "effectiveDroneBandwidth": 0,
+        });
+        let handling = json!({
+            "resonance": {
+                "shield": resonance(&tank.resonance.shield),
+                "armor": resonance(&tank.resonance.armor),
+                "hull": resonance(&tank.resonance.hull),
+            },
+            "typeID": 602, "groupID": 25, "shipSize": "Frigate",
+            // With no range-modifying equipment, Pyfa starts at 20 km and adds
+            // 5 km and 3 km per level of Drone Avionics and Advanced Drone Avionics.
+            "droneControlRange": 20_000 + 8_000 * u32::from(scenario.pilot.default_skill_level),
+            "mass": rounded(mass), "shieldrechargetime": rounded(attr(&mut ship, 479)?),
+            "shipinertia": rounded(inertia), "energyWarfareResistance": rounded(attr(&mut ship, 2045)?),
+            "unpropedSpeed": rounded(unproped_speed), "unpropedSig": rounded(unproped_signature),
+            "usingMWD": u8::from(mwd), "mwdPropSpeed": rounded(speed), "projections": [], "repairs": repairs,
+            "weapons": missiles(fit, hull_radius, &damage)?,
+        });
+        let output = efs.as_object_mut().expect("EFS metrics object");
+        for metrics in [&resources, &handling] {
+            output.extend(metrics.as_object().expect("EFS metrics object").clone());
+        }
+        Some(efs)
+    } else {
+        None
+    };
+    Ok(FitReport {
+        tank,
+        dps,
+        volley,
+        speed,
+        signature,
+        targeting_range,
+        scan_resolution,
+        sensor_strength,
+        capacity,
+        capacitor,
+        shield_repair,
+        sustained_shield_repair,
+        efs,
+    })
+}
+
+fn missiles(
+    fit: &mut Fit<'_>,
+    hull_radius: f64,
+    damage: &refine_core::stats::StatDmg,
+) -> Result<Vec<Value>, EvaluationError> {
+    let mut launchers = fit.iter_modules(ModRack::High);
+    let Some(mut launcher) = launchers.next() else {
+        return Ok(Vec::new());
+    };
+    if launcher.get_charge().is_none() {
+        return Ok(Vec::new());
+    }
+    let magazine = launcher
+        .get_pyfa_missile_magazine()
+        .ok_or_else(|| error("Missing missile magazine"))?;
+    let max_bonus = attr(&mut launcher, 2734)?;
+    let cycle_bonus = attr(&mut launcher, 2733)?;
+    let falloff = attr(&mut launcher, 158)?;
+    let charges = launcher
+        .get_charge_count()
+        .ok_or_else(|| error("Missing charge capacity"))?;
+    let mut charge = launcher
+        .get_charge()
+        .ok_or_else(|| error("Missing missile charge"))?;
+    let velocity = attr(&mut charge, 37)?;
+    // Refine adds the launch radius to effective flight time as a native
+    // modifier. Port reports the original duration and uses that extra time
+    // only for its centre-to-surface range across integral ticks.
+    let effective_delay = attr(&mut charge, 281)?;
+    let delay = effective_delay - 1000.0 * hull_radius / velocity;
+    // The admitted Scourge flight times are 5–8 s. Pyfa's floatUnerr
+    // keeps seven significant digits before weighting the two ticks.
+    let flight = rounded(effective_delay / 1000.0);
+    let acceleration = attr(&mut charge, 4)? * attr(&mut charge, 70)? / 1e6;
+    let range_at =
+        |tick: f64| (velocity * (tick - tick.min(acceleration) / 2.0) - hull_radius).max(0.0);
+    let high_weight = flight.fract();
+    let optimal =
+        range_at(flight.floor()) * (1.0 - high_weight) + range_at(flight.ceil()) * high_weight;
+    let spread = &damage.dps;
+    let dps = spread.em.into_f64()
+        + spread.thermal.into_f64()
+        + spread.kinetic.into_f64()
+        + spread.explosive.into_f64();
+    let volley = &damage.volley;
+    let volley = volley.em.into_f64()
+        + volley.thermal.into_f64()
+        + volley.kinetic.into_f64()
+        + volley.explosive.into_f64();
+    Ok(vec![json!({
+        "dps": rounded(dps), "capUse": 0, "falloff": rounded(falloff), "type": "Missile",
+        "name": "Light Missile Launcher I, Scourge Light Missile", "optimal": rounded(optimal),
+        "numCharges": charges.into_u32(), "numShots": magazine.cycles,
+        "reloadTime": rounded(magazine.reload_s * 1000.0), "cycleTime": rounded(magazine.cycle_s * 1000.0),
+        "volley": rounded(volley), "tracking": 0,
+        "maxVelocity": rounded(velocity), "explosionDelay": rounded(delay),
+        "damageReductionFactor": rounded(attr(&mut charge, 1353)?),
+        "explosionRadius": rounded(attr(&mut charge, 654)?), "explosionVelocity": rounded(attr(&mut charge, 653)?),
+        "aoeFieldRange": 0, "damageMultiplierBonusMax": rounded(max_bonus), "damageMultiplierBonusPerCycle": rounded(cycle_bonus),
+        "dps_spread": { "em": rounded(spread.em.into_f64()), "therm": rounded(spread.thermal.into_f64()),
+            "kin": rounded(spread.kinetic.into_f64()), "exp": rounded(spread.explosive.into_f64()), "pure": 0 },
+        "optimalSigRadius": 0,
+    })])
+}
+
+fn attr(item: &mut impl ItemCommon, id: i32) -> Result<f64, EvaluationError> {
+    item.get_attr(&crate::refine_data::aid(id))
+        .map(|values| values.modified.into_f64())
+        .map_err(error)
+}
+
+fn resonance(layer: &Resonance) -> Value {
+    json!({"exp": rounded(layer.explosive), "kin": rounded(layer.kinetic),
+        "therm": rounded(layer.thermal), "em": rounded(layer.em)})
+}
+
+fn rounded(value: f64) -> f64 {
+    (value * 1e6).round_ties_even() / 1e6
+}
+
+fn error(error: impl ToString) -> EvaluationError {
+    EvaluationError::new("refine_engine_error", "fit", error.to_string())
+}

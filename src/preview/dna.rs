@@ -199,7 +199,7 @@ pub(super) fn validate<'a>(
                 ));
             }
         };
-        let rank = 2 - rack;
+        let rank = super::ordinary_rack_order(spec.slot());
         let capacity = super::KESTREL_RACKS[rack].1;
         let position = (rank, index);
         if index as usize >= capacity || previous.is_some_and(|last| last >= position) {
@@ -240,27 +240,38 @@ pub(super) fn validate<'a>(
 }
 
 pub(super) fn export(
-    admitted: &[(Slot, &Module)],
+    fit: &Fit,
     quantities: &HashMap<(TypeId, TypeId), u32>,
-) -> String {
+) -> Result<String, Issue> {
     let mut modules = Vec::new();
     let mut charges = Vec::new();
-    for (_, module) in admitted {
+    for module in &fit.modules {
         add_quantity(&mut modules, module.type_id, 1);
         if let Some(charge) = module.charge_type_id {
-            add_quantity(
-                &mut charges,
-                charge,
-                u64::from(quantities[&(module.type_id, charge)]),
-            );
+            let count = quantities.get(&(module.type_id, charge)).ok_or_else(|| {
+                unsupported(
+                    "fit.modules.charge_type_id",
+                    "Unqualified magazine capacity.",
+                )
+            })?;
+            add_quantity(&mut charges, charge, u64::from(*count));
         }
     }
-    let mut text = refine_data::KESTREL.to_string();
-    for (id, count) in modules.into_iter().chain(charges) {
+    // Both callers admit ammunition only as cargo. Pyfa merges it with loaded
+    // charges but emits one entry per local drone stack, including duplicates.
+    for stack in &fit.cargo {
+        add_quantity(&mut charges, stack.type_id, u64::from(stack.quantity));
+    }
+    let drones = fit
+        .drones
+        .iter()
+        .map(|stack| (stack.type_id, u64::from(stack.quantity)));
+    let mut text = fit.ship_type_id.to_string();
+    for (id, count) in modules.into_iter().chain(drones).chain(charges) {
         write!(&mut text, ":{id};{count}").expect("writing to String cannot fail");
     }
     text.push_str("::");
-    text
+    Ok(text)
 }
 
 fn unsupported(field: impl Into<String>, detail: impl Into<String>) -> Issue {

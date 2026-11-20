@@ -3,9 +3,9 @@ use super::{
     Issue, Preview, RevisionSource,
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
-        CoordinatedOfflineProfile, OfflineSaveCommand, OfflineSaveReceipt, SelectiveRestoreCommand,
-        read_offline_receipt, validate_effective_revision, validate_operation_id,
-        verify_offline_save,
+        CoordinatedOfflineProfile, OfflineRename, OfflineSaveCommand, OfflineSaveReceipt,
+        OfflineSavedFit, RenameWrite, SavedFitWrite, SelectiveRestoreCommand, read_offline_receipt,
+        validate_effective_revision, validate_operation_id, verify_offline_save,
     },
 };
 use schemars::JsonSchema;
@@ -27,6 +27,36 @@ pub struct PreparedOfflineSave {
     pub profile_generation: String,
     pub backup_status: &'static str,
 }
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameSavedFit {
+    pub profile: u64,
+    #[serde(flatten)]
+    pub command: OfflineRename,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CopySavedFit {
+    pub profile: u64,
+    #[serde(flatten)]
+    pub command: OfflineSavedFit,
+}
+
+pub type DeleteSavedFit = CopySavedFit;
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum RenameSavedFitResult {
+    Unchanged {
+        saved_fit_id: u64,
+        saved_revision: String,
+    },
+    Renamed {
+        save: Box<SaveResult>,
+    },
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SaveFit {
@@ -194,6 +224,102 @@ pub(super) struct OfflineRegistration {
     coordinator: Arc<CoordinatedOfflineProfile>,
 }
 impl Preview {
+    pub async fn copy_saved_fit(
+        &self,
+        request: CopySavedFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult, Issue> {
+        self.write_standalone_fit(request, SavedFitWrite::Copy, cancellation)
+            .await
+    }
+
+    pub async fn delete_saved_fit(
+        &self,
+        request: DeleteSavedFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult, Issue> {
+        self.write_standalone_fit(request, SavedFitWrite::Delete, cancellation)
+            .await
+    }
+
+    async fn write_standalone_fit(
+        &self,
+        request: CopySavedFit,
+        action: SavedFitWrite,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        let coordinator = self
+            .offline_registration_for(&attachment)?
+            .coordinator
+            .clone();
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let directory = attachment.directory_checked()?;
+            let receipt =
+                coordinator.write_standalone_fit(&request.command, action, &cancellation)?;
+            let verification =
+                verify_offline_save(directory, &receipt.operation_id).and_then(|observed| {
+                    if observed != receipt {
+                        return Err(Issue::new(
+                            "outcome_unknown",
+                            "operation_id",
+                            "The fresh reader found a different receipt.",
+                            true,
+                        ));
+                    }
+                    attachment.directory_checked().map(|_| ())
+                });
+            Ok(SaveResult::from_disk(receipt, verification))
+        })
+        .await
+        .map_err(join_error)?
+    }
+
+    pub async fn rename_saved_fit(
+        &self,
+        request: RenameSavedFit,
+        cancellation: &CancellationToken,
+    ) -> Result<RenameSavedFitResult, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        let coordinator = self
+            .offline_registration_for(&attachment)?
+            .coordinator
+            .clone();
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let directory = attachment.directory_checked()?;
+            match coordinator.rename(&request.command, &cancellation)? {
+                RenameWrite::Unchanged { saved_revision } => {
+                    attachment.directory_checked()?;
+                    Ok(RenameSavedFitResult::Unchanged {
+                        saved_fit_id: request.command.fit_id,
+                        saved_revision,
+                    })
+                }
+                RenameWrite::Committed(receipt) => {
+                    let verification = verify_offline_save(directory, &receipt.operation_id)
+                        .and_then(|observed| {
+                            if observed != *receipt {
+                                return Err(Issue::new(
+                                    "outcome_unknown",
+                                    "operation_id",
+                                    "The fresh reader found a different receipt.",
+                                    true,
+                                ));
+                            }
+                            attachment.directory_checked().map(|_| ())
+                        });
+                    Ok(RenameSavedFitResult::Renamed {
+                        save: Box::new(SaveResult::from_disk(*receipt, verification)),
+                    })
+                }
+            }
+        })
+        .await
+        .map_err(join_error)?
+    }
+
     pub async fn recover_deleted_fit(
         &self,
         request: RecoverDeletedFit,
@@ -447,10 +573,15 @@ impl Preview {
         let mut result = Self::recover_attached_receipt(attachment, request, cancellation).await?;
         if apply {
             result.outcome = SaveOutcome::Partial;
+            let detail = if result.receipt.deleted.is_some() {
+                "Use browse_saved_fits to inspect the profile after deletion."
+            } else {
+                "The receipt was recovered. Start with the registered desktop to present it."
+            };
             result.issues.push(Issue::new(
                 "desktop_unavailable",
                 "apply_to_desktop",
-                "The receipt was recovered. Start with the registered desktop to present it.",
+                detail,
                 true,
             ));
         }

@@ -13,7 +13,7 @@ use super::{
     Revision, RevisionSource, SaveFit, SaveResult, content_hash,
     live_client::LiveClient,
     model::{LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings},
-    offline_mcp::{DesktopVisibility, OpenAction, SavedRevisionStatus, join_error},
+    offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
     profiles::Attachment,
 };
 use crate::{Fit, Module, ModuleState, Pilot, TypeId};
@@ -307,6 +307,16 @@ impl LiveDesktop {
         let apply = request.apply_to_desktop;
         let mut stored =
             Preview::recover_attached_receipt(attachment, request, cancellation).await?;
+        if apply && stored.receipt.deleted.is_some() {
+            stored.outcome = SaveOutcome::Partial;
+            stored.issues.push(Issue::new(
+                "desktop_presentation_unsupported",
+                "apply_to_desktop",
+                "Use browse_saved_fits to inspect the profile after deletion.",
+                false,
+            ));
+            return Ok(stored);
+        }
         if !apply || !matches!(stored.saved_revision_status, SavedRevisionStatus::Verified) {
             return Ok(stored);
         }

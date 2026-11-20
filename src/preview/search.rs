@@ -160,6 +160,7 @@ impl Preview {
                     slot_index: 0,
                     charge_type_id,
                 },
+                false,
             )?;
             let revision = Revision::new(
                 None,

@@ -131,12 +131,19 @@ impl Preview {
             .revision(request.workspace, request.revision, "revision")?;
         if !matches!(
             &revision.source,
-            RevisionSource::Eft(_) | RevisionSource::Dna(_)
+            RevisionSource::Created
+                | RevisionSource::Eft(_)
+                | RevisionSource::Dna(_)
+                | RevisionSource::Esi(_)
+                | RevisionSource::Xml(_)
+                | RevisionSource::XmlFile { .. }
+                | RevisionSource::EftCfg(_)
+                | RevisionSource::EftCfgFile { .. }
         ) {
             return Err(issue(
                 "unsupported_price_origin",
                 "revision",
-                "Price estimates support ordinary Kestrel EFT or DNA imports and their edits and forks.",
+                "Use a created or imported ordinary Kestrel revision, or one of its edits or forks.",
             ));
         }
         let admitted =

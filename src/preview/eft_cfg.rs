@@ -1,5 +1,7 @@
 //! Bounded import of the contents of an EFT Config file named Kestrel.cfg.
 
+use std::collections::HashMap;
+
 use super::{EftCatalog, Issue, append_imported_module, eft};
 use crate::{CargoStack, Fit, Module, refine_data};
 
@@ -12,9 +14,93 @@ pub(super) fn import<'a>(
     raw: &'a str,
     index: usize,
 ) -> Result<(&'a str, Fit, Vec<Issue>), Issue> {
-    let mut lines = eft::lines(raw).enumerate();
+    let parsed = import_section(catalog, eft::lines(raw), &format!("inputs[{index}]"), false)?;
+    Ok((parsed.title, parsed.fit, parsed.issues))
+}
+
+pub(super) struct ParsedConfig<'a> {
+    pub title: &'a str,
+    pub fit: Fit,
+    pub notes: Option<String>,
+    pub issues: Vec<Issue>,
+}
+
+pub(super) fn import_file<'a>(
+    catalog: &EftCatalog,
+    raw: &'a str,
+    field: &str,
+    remaining: usize,
+) -> Result<Vec<Result<ParsedConfig<'a>, Issue>>, Issue> {
+    let lines: Vec<_> = eft::lines(raw).collect();
+    let mut first_occurrence = HashMap::new();
+    let mut starts = Vec::new();
+    for (index, &line) in lines.iter().enumerate() {
+        if line.starts_with('[') && line.ends_with(']') {
+            // Pyfa's lines.index(header) returns the location of the first identical header.
+            starts.push(*first_occurrence.entry(line).or_insert(index));
+            if starts.len() > remaining {
+                return Err(Issue::new(
+                    "resource_limit",
+                    field,
+                    "The files exceed the total fitting limit. Split them across calls.",
+                    false,
+                ));
+            }
+        }
+    }
+    if starts.is_empty() {
+        return Err(Issue::new(
+            "invalid_eft_cfg",
+            field,
+            "Supply at least one exact [Fit name] line.",
+            false,
+        ));
+    }
+    starts.push(lines.len());
+    Ok(starts
+        .windows(2)
+        .enumerate()
+        .map(|(input, bounds)| {
+            let field = format!("{field}.fittings[{input}]");
+            let section = lines
+                .get(bounds[0]..bounds[1])
+                .filter(|slice| !slice.is_empty())
+                .ok_or_else(|| {
+                    Issue::new(
+                        "empty_eft_cfg_section",
+                        &field,
+                        "A repeated header left this section empty in Pyfa's Config slicing.",
+                        false,
+                    )
+                })?;
+            if section.len() > super::MAX_EFT_LINES
+                || section.iter().map(|row| row.len() + 1).sum::<usize>() > super::MAX_EFT_BYTES
+            {
+                return Err(Issue::new(
+                    "resource_limit",
+                    &field,
+                    format!(
+                        "Use at most {} UTF-8 bytes and {} lines per EFT Config section.",
+                        super::MAX_EFT_BYTES,
+                        super::MAX_EFT_LINES
+                    ),
+                    false,
+                ));
+            }
+            import_section(catalog, section.iter().copied(), &field, true)
+        })
+        .collect())
+}
+
+fn import_section<'a>(
+    catalog: &EftCatalog,
+    lines: impl Iterator<Item = &'a str>,
+    field: &str,
+    from_file: bool,
+) -> Result<ParsedConfig<'a>, Issue> {
+    let mut lines = lines.enumerate();
     let issue = |line, code, detail: String| {
-        Issue::new(code, format!("inputs[{index}].line[{line}]"), detail, false)
+        Issue::new(code, format!("{field}.line[{line}]"), detail, false)
     };
     let title = lines
         .next()
@@ -26,7 +112,7 @@ pub(super) fn import<'a>(
                 "Start the contents of Kestrel.cfg with a [Fit name] line.".into(),
             )
         })?;
-    if has_xml_declaration(title) {
+    if !from_file && has_xml_declaration(title) {
         return Err(issue(
             1,
             "invalid_eft_cfg",
@@ -37,17 +123,36 @@ pub(super) fn import<'a>(
     let mut racks: [Vec<Module>; 3] = Default::default();
     let mut cargo = Vec::new();
     let mut issues = Vec::new();
+    let mut notes = None;
+    let type_id = |name| {
+        catalog.type_id(if from_file {
+            eft::port_type_name(name)
+        } else {
+            name
+        })
+    };
     for (offset, row) in lines {
         let line = offset + 1;
         if row.is_empty() {
             continue;
         }
         if row.starts_with('[') && row.ends_with(']') {
+            if from_file {
+                return Err(issue(line, "nested_eft_cfg_header", "A repeated header placed another header inside this section. Pyfa skips the fitting.".into()));
+            }
             return Err(issue(
                 line,
                 "unsupported_eft_cfg",
                 "Each EFT Config input can contain one fitting. Put each fitting in a separate input.".into(),
             ));
+        }
+        if from_file
+            && let Some(description) = row
+                .strip_prefix("Description=")
+                .filter(|text| !text.is_empty())
+        {
+            notes = Some(description.replace('|', "\n"));
+            continue;
         }
         if let Some(rest) = row.strip_prefix("Cargohold=") {
             let (name, quantity) = match rest.split_once(',') {
@@ -67,8 +172,7 @@ pub(super) fn import<'a>(
                 }
                 None => (rest, 1),
             };
-            let type_id = catalog
-                .type_id(name)
+            let type_id = type_id(name)
                 .filter(|id| refine_data::MODULES.iter().any(|m| m.charges.contains(id)))
                 .ok_or_else(|| {
                     issue(
@@ -100,8 +204,7 @@ pub(super) fn import<'a>(
             }
             None => (row, None),
         };
-        let spec = catalog
-            .type_id(name)
+        let spec = type_id(name)
             .and_then(|id| refine_data::find_module(id, false))
             .ok_or_else(|| {
                 issue(
@@ -111,7 +214,7 @@ pub(super) fn import<'a>(
                 )
             })?;
         let charge_type_id = match charge {
-            Some(charge_name) => match catalog.type_id(charge_name) {
+            Some(charge_name) => match type_id(charge_name) {
                 Some(id) if spec.charges.contains(&id) => Some(id),
                 Some(_) => {
                     return Err(issue(
@@ -140,11 +243,17 @@ pub(super) fn import<'a>(
             },
             None => None,
         };
-        let field = format!("inputs[{index}].line[{line}]");
+        let field = format!("{field}.line[{line}]");
         // Pyfa's already-owned CFG modules can reach the fitting restriction in a full rack.
-        if let Some(omission) =
-            append_imported_module(&mut racks, spec, &field, name, charge_type_id, true)
-        {
+        if let Some(omission) = append_imported_module(
+            &mut racks,
+            &super::KESTREL_RACKS,
+            spec,
+            &field,
+            name,
+            charge_type_id,
+            true,
+        ) {
             if omission.code == "rack_full" {
                 return Err(Issue {
                     detail: format!(
@@ -162,10 +271,15 @@ pub(super) fn import<'a>(
         racks.into_iter().rev().flatten().collect(),
     );
     fit.cargo = cargo;
-    Ok((title, fit, issues))
+    Ok(ParsedConfig {
+        title,
+        fit,
+        notes,
+        issues,
+    })
 }
 
-fn has_xml_declaration(title: &str) -> bool {
+pub(super) fn has_xml_declaration(title: &str) -> bool {
     // Port.importAuto searches the entire header for RE_XML_START before checking for CFG.
     title.split("<?xml").skip(1).any(|tail| {
         let version = tail.trim_start_matches(eft::is_pyfa_whitespace);

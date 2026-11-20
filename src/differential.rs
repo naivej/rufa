@@ -400,8 +400,19 @@ fn read_manifest(path: &Path, build: Build) -> Result<Manifest, String> {
             path.display(),
         ));
     }
-    let mut declared = serde_json::to_value(build).map_err(|error| error.to_string())?;
-    declared["oracle_source_sha256"] = json!(ORACLE_SOURCE_SHA256);
+    // Schema 2 manifests predate the About metadata. Keep the required pins
+    // explicit so adding an environment field cannot invalidate old fixtures.
+    let mut declared = json!({
+        "pyfa_release": build.pyfa_release,
+        "pyfa_commit": build.pyfa_commit,
+        "eve_client_build": build.eve_client_build,
+        "eve_db_schema": build.eve_db_schema,
+        "eve_db_sha256": build.eve_db_sha256,
+        "oracle_source_sha256": ORACLE_SOURCE_SHA256,
+    });
+    if manifest.provenance.get("eve_dump_unix_s").is_some() {
+        declared["eve_dump_unix_s"] = json!(build.eve_dump_unix_s);
+    }
     for (key, value) in declared.as_object().unwrap() {
         if manifest.provenance.get(key) != Some(value) {
             return Err(format!(

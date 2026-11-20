@@ -1,12 +1,17 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
+#[path = "preview/catalog.rs"]
+mod catalog_browse;
 mod combat_profiles;
 mod dna;
+mod drone_stacks;
 mod eft;
 mod eft_cfg;
 mod esi;
 mod esi_import;
 mod ewar;
+mod fit_file_backup;
+mod fit_files;
 mod fleet;
 #[cfg(windows)]
 pub mod live_client;
@@ -16,12 +21,17 @@ mod model;
 mod multi_buy;
 #[cfg(windows)]
 mod offline_mcp;
+mod preferences;
 mod price;
 mod profile_settings;
 mod profile_storage;
 mod profiles;
+mod report;
+mod report_html;
+mod saved_browser;
 mod scheduler;
 mod search;
+mod skill_text;
 mod xml;
 
 use std::{
@@ -38,7 +48,10 @@ use crate::{
     CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, RefineEvaluator, Slot,
     VERSION, catalog, refine_data,
 };
+pub use catalog_browse::{BrowseCatalog, CatalogItem, CatalogPage, InspectCatalogItem};
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
+pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};
+pub use fit_files::{FitFilesImport, ImportFitFiles};
 pub use fleet::{
     EvaluateFleet, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, FleetEvaluation,
     RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
@@ -49,22 +62,26 @@ pub use live_mcp::LiveDesktop;
 pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
+use model::{
+    AdjustedState, CapacitorEnvironment, Change, ExportFormat, FitEdit, FittedModule,
+    GraphEnvironment, Implementation, Imported, LOCAL_SETTINGS, Limits, LocalCandidate,
+    LocalFittingEnvironment, LocalRevisionReference, LocalVariant, PilotPreset, RevisionOrigin,
+    RevisionView, SETTINGS, SupportedModule, Variant,
+};
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
     ExportFit, ExportResult, ImportFormat, Issue, LocalEvaluationResult, ReleaseResult,
     ReleaseWorkspace, RetainFit, RetentionResult,
 };
-use model::{
-    CapacitorEnvironment, Change, ExportFormat, FitEdit, FittedModule, GraphEnvironment,
-    Implementation, Imported, LOCAL_SETTINGS, Limits, LocalFittingEnvironment, LocalVariant,
-    PilotPreset, RevisionOrigin, RevisionView, SETTINGS, SupportedModule, Variant,
-};
 #[cfg(windows)]
 pub use offline_mcp::{
-    PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit, RecoverSaveReceipt, SaveFit,
-    SaveResult,
+    CopySavedFit, DeleteSavedFit, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
+    RecoverSaveReceipt, SaveFit, SaveResult,
 };
+#[cfg(windows)]
+pub use offline_mcp::{RenameSavedFit, RenameSavedFitResult};
+pub use preferences::{InspectPyfaPreferences, PyfaPreferences};
 pub use price::{EstimateFitPrice, PriceEstimate};
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
@@ -73,8 +90,11 @@ pub use profile_storage::managed_save::{
     verify_live_install, verify_offline_save,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
+pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
+pub use saved_browser::{BrowseSavedFits, SavedFitPage};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
+pub use skill_text::{ImportSkillText, ImportedSkillText};
 
 const MAX_WORKSPACES: usize = 8;
 const MAX_REVISIONS: usize = 32;
@@ -83,6 +103,7 @@ const MAX_EFT_BYTES: usize = 4096;
 const MAX_EFT_LINES: usize = 32;
 // The only admitted equipment whose group has a one-module fitting restriction.
 const DAMAGE_CONTROL_I: crate::TypeId = 2046;
+const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
@@ -101,9 +122,47 @@ const KESTREL_RACKS: [(Slot, usize); 4] = [
     (Slot::Rig, 3),
 ];
 
+impl ImportFormat {
+    fn for_text(self, raw: &str, index: usize) -> Result<Self, Issue> {
+        if !matches!(self, Self::Auto) {
+            return Ok(self);
+        }
+        if raw.len() > esi_import::MAX_BYTES {
+            return Err(Issue::new(
+                "resource_limit",
+                format!("inputs[{index}]"),
+                format!(
+                    "A fitting text input can use at most {} UTF-8 bytes.",
+                    esi_import::MAX_BYTES
+                ),
+                false,
+            ));
+        }
+        let first = eft::first_content_line(raw).unwrap_or_default();
+        let format = if eft_cfg::has_xml_declaration(first) {
+            Self::Xml
+        } else if first.starts_with('{') {
+            Self::Esi
+        } else if first.starts_with('[')
+            && first
+                .rsplit_once(']')
+                .is_some_and(|(heading, _)| heading.contains(','))
+        {
+            Self::Eft
+        } else if fit_files::looks_like_dna(first) {
+            Self::Dna
+        } else {
+            Self::Eft
+        };
+        Ok(format)
+    }
+}
+
 /// One client's in-memory workspaces, verified game data, and bounded evaluator.
 pub struct Preview {
     catalog: EftCatalog,
+    browse_index: catalog_browse::BrowseIndex,
+    skill_text: skill_text::SkillTextIndex,
     profiles: Mutex<Profiles>,
     workspaces: Mutex<Workspaces>,
     engine: Arc<RefineEvaluator>,
@@ -118,8 +177,11 @@ impl Preview {
     pub fn open(eve_db: &Path) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db)?;
         let engine = Arc::new(RefineEvaluator::from_verified(&db)?);
+        let browse_index = catalog_browse::BrowseIndex::load(&db)?;
         Ok(Self {
-            catalog: EftCatalog::from_verified(&db)?,
+            catalog: EftCatalog::from_verified(&db, browse_index.names())?,
+            browse_index,
+            skill_text: skill_text::SkillTextIndex::load(&db)?,
             profiles: Mutex::new(Profiles::default()),
             workspaces: Mutex::new(Workspaces::default()),
             scheduler: Scheduler::new(engine.clone(), eve_db.to_path_buf()),
@@ -129,6 +191,18 @@ impl Preview {
             #[cfg(windows)]
             offline_registration: None,
         })
+    }
+
+    pub fn browse_catalog(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
+        self.browse_index.browse(request)
+    }
+
+    pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {
+        self.skill_text.import(&self.catalog, request)
+    }
+
+    pub fn inspect_catalog_item(&self, request: InspectCatalogItem) -> Result<CatalogItem, Issue> {
+        self.browse_index.inspect(request)
     }
 
     pub fn describe(&self) -> Environment {
@@ -253,6 +327,20 @@ impl Preview {
         })
     }
 
+    pub fn browse_saved_fits(&self, request: BrowseSavedFits) -> Result<SavedFitPage, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        attachment.browse_saved_fits(request, &self.browse_index)
+    }
+
+    pub fn inspect_pyfa_preferences(
+        &self,
+        request: InspectPyfaPreferences,
+    ) -> Result<PyfaPreferences, Issue> {
+        self.profiles()?
+            .get(request.profile)?
+            .inspect_pyfa_preferences(request.profile)
+    }
+
     pub fn capture_fit(&self, request: CaptureFit) -> Result<CaptureResult, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
         let loaded = if request.combat_profiles {
@@ -286,12 +374,17 @@ impl Preview {
         })
     }
 
-    pub fn export_fit(&self, request: ExportFit) -> Result<ExportResult, Issue> {
+    pub async fn export_fit(
+        &self,
+        request: ExportFit,
+        cancellation: &CancellationToken,
+    ) -> Result<ExportResult, Issue> {
         let cargo_format = match request.format {
             ExportFormat::Eft => Some("EFT"),
             ExportFormat::MultiBuy => Some("MultiBuy"),
             ExportFormat::Esi => Some("ESI"),
             ExportFormat::Xml => Some("XML"),
+            ExportFormat::HtmlSafe => Some("HTML"),
             _ => None,
         };
         let supports_toggles = matches!(request.format, ExportFormat::Eft | ExportFormat::MultiBuy);
@@ -314,9 +407,32 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if matches!(request.format, ExportFormat::Stats | ExportFormat::Efs) {
+            let pilot = report::validate(&revision, request.pilot)?;
+            let efs = matches!(request.format, ExportFormat::Efs);
+            let metrics = self
+                .scheduler
+                .evaluate_report(self.engine.clone(), &revision, pilot, efs, cancellation)
+                .await?;
+            let text = report::render(&self.catalog, &revision, pilot, &metrics)?;
+            return Ok(ExportResult {
+                workspace: request.workspace,
+                revision: request.revision,
+                format: request.format,
+                text,
+            });
+        }
+        if request.pilot.is_some() {
+            return Err(Issue::new(
+                "unsupported_export_option",
+                "pilot",
+                "The pilot option applies to Stats and EFS export.",
+                false,
+            ));
+        }
         let supports_esi_origin = matches!(
             request.format,
-            ExportFormat::Eft | ExportFormat::Esi | ExportFormat::Xml
+            ExportFormat::Eft | ExportFormat::Esi | ExportFormat::Xml | ExportFormat::HtmlSafe
         );
         let supported_origin = match &revision.source {
             RevisionSource::Eft(_) => true,
@@ -324,6 +440,9 @@ impl Preview {
                 cargo_format.is_some()
             }
             RevisionSource::Esi(_) => supports_esi_origin,
+            RevisionSource::Created => {
+                matches!(request.format, ExportFormat::Eft | ExportFormat::HtmlSafe)
+            }
             _ => false,
         };
         if !supported_origin {
@@ -331,7 +450,7 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT, XML and ESI export support Kestrel EFT, EFT Config, DNA, XML and ESI imports and their edits and forks."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI imports and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
@@ -367,10 +486,10 @@ impl Preview {
             &[]
         };
         let text = match request.format {
-            ExportFormat::Dna => dna::export(&admitted, quantities),
+            ExportFormat::Dna => dna::export(&revision.fit, quantities)?,
             ExportFormat::ChatLink => format!(
                 "<url=fitting:{}>{}</url>",
-                dna::export(&admitted, quantities),
+                dna::export(&revision.fit, quantities)?,
                 revision.title
             ),
             ExportFormat::Eft => self.catalog.export(
@@ -394,6 +513,13 @@ impl Preview {
                 optional_cargo,
             ),
             ExportFormat::Esi => esi::export(&admitted, &revision.fit.cargo, &revision.title)?,
+            ExportFormat::HtmlSafe => report_html::render(
+                &revision.title,
+                &self
+                    .catalog
+                    .export(&admitted, &revision.title, true, &revision.fit.cargo),
+            )?,
+            ExportFormat::Stats | ExportFormat::Efs => unreachable!("calculated report"),
         };
         Ok(ExportResult {
             workspace: request.workspace,
@@ -415,20 +541,18 @@ impl Preview {
                 title,
                 fit,
             } => {
-                if title.trim().is_empty() || title.len() > 128 {
-                    return Err(Issue::new(
-                        "invalid_title",
-                        "title",
-                        "Use a fit title of 1 to 128 bytes.",
-                        false,
-                    ));
-                }
+                validate_fit_title(&title)?;
                 let is_missile_web = fit.modules.len() > 2
                     && fit
                         .modules
                         .iter()
                         .any(|module| module.type_id == refine_data::WEBIFIER_II);
-                let fit = if is_missile_web {
+                let fit = if report::has_mwd(&fit) {
+                    report::normalize_mwd(*fit)?
+                } else if drone_stacks::applies(&fit) {
+                    drone_stacks::validate(&fit)?;
+                    *fit
+                } else if is_missile_web {
                     fleet::normalize_missile_web(*fit)?
                 } else if fit.modules.iter().any(|m| m.type_id == 1969)
                     && fit.modules.iter().any(|m| m.type_id != 1969)
@@ -461,6 +585,41 @@ impl Preview {
                     revision,
                 })
             }
+            DeriveFit::Create {
+                workspace,
+                title,
+                ship_type_id,
+            } => {
+                validate_fit_title(&title)?;
+                if title.trim_matches(eft::is_pyfa_whitespace).is_empty()
+                    || title.contains(eft::is_line_boundary)
+                {
+                    return Err(Issue::new(
+                        "invalid_title",
+                        "title",
+                        "Use a nonblank single-line title.",
+                        false,
+                    ));
+                }
+                if !matches!(ship_type_id, refine_data::KESTREL | refine_data::CARACAL) {
+                    return Err(Issue::new(
+                        "unsupported_ship",
+                        "ship_type_id",
+                        "Create supports Kestrel (602) and Caracal (621).",
+                        false,
+                    ));
+                }
+                let fit = Fit::from_modules(ship_type_id, Vec::new());
+                let revision =
+                    Revision::new(None, title.into(), RevisionSource::Created, Arc::new(fit))?;
+                let mut workspaces = self.lock()?;
+                let workspace = workspaces.select(workspace)?;
+                let revision = workspaces.insert(workspace, revision)?;
+                Ok(DeriveResult::Create {
+                    workspace,
+                    revision,
+                })
+            }
             DeriveFit::Edit {
                 workspace,
                 base,
@@ -487,6 +646,7 @@ impl Preview {
             .into_iter()
             .enumerate()
             .map(|(index, raw)| {
+                let format = format.for_text(&raw, index)?;
                 if matches!(format, ImportFormat::Esi) {
                     let (title, fit, issues) = esi_import::import(&self.catalog, &raw, index)?;
                     return Ok((Revision::new(None, title.into(), RevisionSource::Esi(raw.into()), Arc::new(fit))?, issues));
@@ -557,10 +717,12 @@ impl Preview {
         check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
         let mut fit = (*original.fit).clone();
+        let can_edit_heat =
+            !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
         let changes = edits
             .into_iter()
             .enumerate()
-            .map(|(index, edit)| apply_edit(&mut fit, index, edit))
+            .map(|(index, edit)| apply_edit(&mut fit, index, edit, can_edit_heat))
             .collect::<Result<_, _>>()?;
         let updated = Revision::new(
             Some(base),
@@ -811,8 +973,38 @@ impl Preview {
                 true,
             )
         })?;
-        let mut variants = Vec::with_capacity(request.candidates.len());
-        for (index, candidate) in request.candidates.into_iter().enumerate() {
+        // Resolve membership for the whole batch before awaiting any evaluation.
+        let candidates = {
+            let workspaces = self.lock()?;
+            request
+                .candidates
+                .into_iter()
+                .map(|candidate| match candidate {
+                    LocalCandidate::Inline { fit, pilot } => {
+                        (pilot, None, Ok((Arc::<Fit>::from(fit), None)))
+                    }
+                    LocalCandidate::Revision {
+                        workspace,
+                        revision,
+                        pilot,
+                    } => (
+                        pilot,
+                        Some(LocalRevisionReference {
+                            workspace,
+                            revision,
+                        }),
+                        workspaces
+                            .revision(workspace, revision, "revision")
+                            .and_then(|revision| {
+                                revision.check_local_source()?;
+                                Ok((revision.fit.clone(), Some(revision.content_hash)))
+                            }),
+                    ),
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut variants = Vec::with_capacity(candidates.len());
+        for (index, (pilot, source, input)) in candidates.into_iter().enumerate() {
             if cancellation.is_cancelled() {
                 return Err(Issue::new(
                     "cancelled",
@@ -821,10 +1013,23 @@ impl Preview {
                     true,
                 ));
             }
-            if candidate.fit.modules.iter().any(|m| m.type_id == 2404) {
+            let (fit, known_hash) = match input {
+                Ok(input) => input,
+                Err(issue) => {
+                    variants.push(LocalVariant::Failed {
+                        index,
+                        pilot,
+                        source,
+                        issue,
+                    });
+                    continue;
+                }
+            };
+            if fit.modules.iter().any(|m| m.type_id == 2404) {
                 variants.push(LocalVariant::Failed {
                     index,
-                    pilot: candidate.pilot,
+                    pilot,
+                    source,
                     issue: Issue::new(
                         "unsupported_graph_fit",
                         "fit.modules",
@@ -834,14 +1039,16 @@ impl Preview {
                 });
                 continue;
             }
-            let fit_hash = content_hash(&candidate.fit, "fit")?.into();
-            let pilot = candidate.pilot;
+            let fit_hash = match known_hash {
+                Some(hash) => hash,
+                None => content_hash(fit.as_ref(), "fit")?.into(),
+            };
             let scenario = LOCAL_SETTINGS.scenario(pilot.clone());
             let scenario_hash = content_hash(&scenario, "scenario")?.into();
             let outcome = self
                 .scheduler
                 .evaluate(
-                    Arc::new(candidate.fit),
+                    fit,
                     fit_hash,
                     ScheduledPilot::Local {
                         scenario: Arc::new(scenario),
@@ -867,12 +1074,14 @@ impl Preview {
                     LocalVariant::Complete {
                         index,
                         pilot,
+                        source,
                         metrics: metrics.clone(),
                     }
                 }
                 Err(issue) => LocalVariant::Failed {
                     index,
                     pilot,
+                    source,
                     issue,
                 },
             });
@@ -1024,9 +1233,18 @@ struct Revision {
 enum RevisionSource {
     Eft(Arc<str>),
     EftCfg(Arc<str>),
+    EftCfgFile {
+        raw: Arc<str>,
+        notes: Option<Arc<str>>,
+    },
     Dna(Arc<str>),
     Xml(Arc<str>),
+    XmlFile {
+        raw: Arc<str>,
+        notes: Arc<str>,
+    },
     Esi(Arc<str>),
+    Created,
     Typed,
     Saved(Arc<SavedSource>),
     #[cfg(windows)]
@@ -1034,6 +1252,27 @@ enum RevisionSource {
 }
 
 impl Revision {
+    fn has_captured_context(&self) -> bool {
+        match self.source {
+            RevisionSource::Saved(_) => true,
+            #[cfg(windows)]
+            RevisionSource::Live(_) => true,
+            _ => false,
+        }
+    }
+
+    fn check_local_source(&self) -> Result<(), Issue> {
+        if !self.has_captured_context() {
+            return Ok(());
+        }
+        Err(Issue::new(
+            "unsupported_local_revision",
+            "revision",
+            "Use evaluate_fits for a captured revision and its Pyfa settings.",
+            false,
+        ))
+    }
+
     fn saved_missile_context(&self) -> bool {
         matches!(&self.source, RevisionSource::Saved(source)
             if source.provenance.settings.security == "hisec" && source.provenance.settings.implant_source == "fit")
@@ -1201,16 +1440,29 @@ impl Revision {
             id,
             parent: self.parent,
             title: self.title.to_string(),
+            notes: match &self.source {
+                RevisionSource::XmlFile { notes, .. } => Some(notes.to_string()),
+                RevisionSource::EftCfgFile { notes, .. } => notes.as_deref().map(str::to_owned),
+                _ => None,
+            },
             ship_type_id: self.fit.ship_type_id,
             racks,
             implants: self.fit.implants.clone(),
             cargo: self.fit.cargo.clone(),
+            drones: self.fit.drones.clone(),
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
                 RevisionSource::EftCfg(text) => RevisionOrigin::EftCfg { bytes: text.len() },
+                RevisionSource::EftCfgFile { raw, .. } => RevisionOrigin::EftCfgFile {
+                    decoded_bytes: raw.len(),
+                },
                 RevisionSource::Dna(text) => RevisionOrigin::Dna { bytes: text.len() },
                 RevisionSource::Xml(text) => RevisionOrigin::Xml { bytes: text.len() },
+                RevisionSource::XmlFile { raw, .. } => RevisionOrigin::XmlFile {
+                    decoded_bytes: raw.len(),
+                },
                 RevisionSource::Esi(text) => RevisionOrigin::Esi { bytes: text.len() },
+                RevisionSource::Created => RevisionOrigin::Created,
                 RevisionSource::Typed => RevisionOrigin::Typed,
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),
@@ -1282,35 +1534,81 @@ pub(super) fn content_hash(
     Ok(Sha256::digest(input))
 }
 
-fn apply_edit(fit: &mut Fit, index: usize, edit: FitEdit) -> Result<Change, Issue> {
+fn validate_fit_title(title: &str) -> Result<(), Issue> {
+    if title.trim().is_empty() || title.len() > 128 {
+        return Err(Issue::new(
+            "invalid_title",
+            "title",
+            "Use a fit title of 1 to 128 bytes.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn apply_edit(
+    fit: &mut Fit,
+    index: usize,
+    edit: FitEdit,
+    can_edit_heat: bool,
+) -> Result<Change, Issue> {
+    let field = |name: &str| format!("edits[{index}].{name}");
     let (slot, slot_index) = match edit {
         FitEdit::SetCharge {
             slot, slot_index, ..
         }
         | FitEdit::SetState {
             slot, slot_index, ..
+        }
+        | FitEdit::InstallModule {
+            slot, slot_index, ..
+        }
+        | FitEdit::RemoveModule { slot, slot_index }
+        | FitEdit::UnloadCharge { slot, slot_index }
+        | FitEdit::MoveModule {
+            slot, slot_index, ..
         } => (slot, slot_index),
+        FitEdit::AddCargo { type_id, quantity } => {
+            return edit_cargo(fit, type_id, quantity, true, field);
+        }
+        FitEdit::SetCargoQuantity { type_id, quantity } => {
+            return edit_cargo(fit, type_id, quantity, false, field);
+        }
+        FitEdit::SplitDroneStack {
+            stack_index,
+            quantity,
+        } => {
+            return drone_stacks::split(fit, stack_index, quantity, field);
+        }
+        FitEdit::MergeDroneStacks {
+            source_index,
+            target_index,
+        } => {
+            return drone_stacks::merge(fit, source_index, target_index, field);
+        }
     };
-    let field = |name: &str| format!("edits[{index}].{name}");
-    let module = fit
-        .modules
-        .iter_mut()
-        .find(|module| {
-            module.slot_index == Some(slot_index) && supported_module(module).slot() == slot
-        })
-        .ok_or_else(|| {
-            Issue::new(
-                "empty_slot",
-                field("slot_index"),
-                format!("There is no module in {slot:?} slot {slot_index}."),
-                false,
-            )
-        })?;
+    let position = module_position(fit, slot, slot_index);
+    if let FitEdit::InstallModule { type_id, .. } = edit {
+        return install_ordinary_module(fit, slot, slot_index, position, type_id, field);
+    }
+    let position = position.ok_or_else(|| {
+        Issue::new(
+            "empty_slot",
+            field("slot_index"),
+            format!("There is no module in {slot:?} slot {slot_index}."),
+            false,
+        )
+    })?;
+    if let FitEdit::MoveModule { to_slot_index, .. } = edit {
+        return move_module(fit, position, slot, slot_index, to_slot_index, field);
+    }
+    let module = &mut fit.modules[position];
     let supported = supported_module(module);
     let before = module_view(module, supported);
+    let mut adjust_afterburners = false;
     match edit {
         FitEdit::SetCharge { charge_type_id, .. } => {
-            if !supported.charges.contains(&charge_type_id) {
+            if !editing_charges(fit.ship_type_id, supported).contains(&charge_type_id) {
                 return Err(Issue::new(
                     "unsupported_charge",
                     field("charge_type_id"),
@@ -1321,25 +1619,333 @@ fn apply_edit(fit: &mut Fit, index: usize, edit: FitEdit) -> Result<Change, Issu
             module.charge_type_id = Some(charge_type_id);
         }
         FitEdit::SetState { state, .. } => {
-            if state == ModuleState::Overheated
+            if (state == ModuleState::Overheated && !(can_edit_heat && module.type_id == 499))
                 || (state == ModuleState::Active && !supported.has_active_state)
             {
                 return Err(Issue::new(
                     "unsupported_module_state",
                     field("state"),
-                    "Select a supported unheated state for this module.",
+                    "Select a qualified state. Heat edits cover Light Missile Launcher I on an in-memory Kestrel.",
                     false,
                 ));
             }
             module.state = Some(state);
+            adjust_afterburners = module.type_id == AFTERBURNER_I && state == ModuleState::Active;
+        }
+        FitEdit::UnloadCharge { .. } => module.charge_type_id = None,
+        FitEdit::RemoveModule { .. } => {
+            fit.modules.remove(position);
+            return Ok(Change::Slot {
+                slot,
+                slot_index,
+                before: Some(before),
+                after: None,
+                adjusted_states: Vec::new(),
+            });
+        }
+        FitEdit::InstallModule { .. }
+        | FitEdit::MoveModule { .. }
+        | FitEdit::AddCargo { .. }
+        | FitEdit::SplitDroneStack { .. }
+        | FitEdit::MergeDroneStacks { .. }
+        | FitEdit::SetCargoQuantity { .. } => {
+            unreachable!("edits handled before existing-slot edits")
         }
     }
-    Ok(Change {
+    let after = module_view(module, supported);
+    let adjusted_states = if adjust_afterburners {
+        enforce_afterburner_limit(fit, slot_index)
+    } else {
+        Vec::new()
+    };
+    Ok(Change::Slot {
         slot,
         slot_index,
-        before,
-        after: module_view(module, supported),
+        before: Some(before),
+        after: Some(after),
+        adjusted_states,
     })
+}
+
+fn enforce_afterburner_limit(fit: &mut Fit, selected: u32) -> Vec<AdjustedState> {
+    // Pyfa retains the newly fitted or activated afterburner when the group reaches its active limit.
+    let mut changes = Vec::new();
+    for module in &mut fit.modules {
+        if module.type_id != AFTERBURNER_I {
+            continue;
+        }
+        let slot_index = module.slot_index.expect("qualified afterburner slot");
+        let before = module.state.unwrap_or(ModuleState::Active);
+        if slot_index != selected && matches!(before, ModuleState::Active | ModuleState::Overheated)
+        {
+            module.state = Some(ModuleState::Online);
+            changes.push(AdjustedState {
+                slot: Slot::Med,
+                slot_index,
+                before,
+                after: ModuleState::Online,
+            });
+        }
+    }
+    changes
+}
+
+fn module_position(fit: &Fit, slot: Slot, slot_index: u32) -> Option<usize> {
+    fit.modules.iter().position(|module| {
+        module.slot_index == Some(slot_index) && supported_module(module).slot() == slot
+    })
+}
+
+fn ordinary_rack_order(slot: Slot) -> u8 {
+    match slot {
+        Slot::Low => 0,
+        Slot::Med => 1,
+        Slot::High => 2,
+        Slot::Rig => 3,
+        Slot::Subsystem => 4,
+    }
+}
+
+fn ordinary_module_order(module: &Module) -> (u8, Option<u32>) {
+    (
+        ordinary_rack_order(supported_module(module).slot()),
+        module.slot_index,
+    )
+}
+
+fn move_module(
+    fit: &mut Fit,
+    position: usize,
+    slot: Slot,
+    slot_index: u32,
+    to_slot_index: u32,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    if slot_index == to_slot_index
+        || !fleet::racks(fit.ship_type_id)
+            .iter()
+            .any(|&(rack, capacity)| rack == slot && (to_slot_index as usize) < capacity)
+    {
+        return Err(Issue::new(
+            "invalid_slot",
+            field("to_slot_index"),
+            "Select a different position within the same rack.",
+            false,
+        ));
+    }
+    let swapped = module_position(fit, slot, to_slot_index).map(|other| {
+        let target = &mut fit.modules[other];
+        target.slot_index = Some(slot_index);
+        module_view(target, supported_module(target))
+    });
+    let source = &mut fit.modules[position];
+    source.slot_index = Some(to_slot_index);
+    let moved = module_view(source, supported_module(source));
+    if fit.ship_type_id == refine_data::KESTREL {
+        fit.modules.sort_by_key(ordinary_module_order);
+    } else {
+        fit.modules
+            .sort_by_key(|m| (supported_module(m).slot(), m.slot_index));
+    }
+    Ok(Change::Move {
+        slot,
+        slot_index,
+        to_slot_index,
+        moved,
+        swapped,
+    })
+}
+
+fn edit_cargo(
+    fit: &mut Fit,
+    type_id: crate::TypeId,
+    quantity: u32,
+    add: bool,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    use crate::fit::CargoStack;
+
+    let hull = fit.ship_type_id;
+    if !ordinary_modules(hull).any(|spec| editing_charges(hull, spec).contains(&type_id))
+        || fit
+            .modules
+            .iter()
+            .any(|module| !ordinary_modules(hull).any(|spec| spec.id == module.type_id))
+    {
+        return Err(Issue::new(
+            "unsupported_cargo",
+            field("type_id"),
+            "Select ammunition from the hull's qualified fitting scope.",
+            false,
+        ));
+    }
+    if let Some(cargo_index) = fit.cargo.iter().position(|stack| stack.type_id == type_id) {
+        if !add && quantity == 0 {
+            return Ok(Change::Cargo {
+                cargo_index,
+                before: Some(fit.cargo.remove(cargo_index)),
+                after: None,
+            });
+        }
+        let stack = &mut fit.cargo[cargo_index];
+        let before = stack.clone();
+        stack.quantity = if add {
+            stack.quantity.checked_add(quantity).ok_or_else(|| {
+                Issue::new(
+                    "invalid_quantity",
+                    field("quantity"),
+                    "The resulting stack exceeds the quantity limit.",
+                    false,
+                )
+            })?
+        } else {
+            quantity
+        };
+        return Ok(Change::Cargo {
+            cargo_index,
+            before: Some(before),
+            after: Some(stack.clone()),
+        });
+    }
+    if !add {
+        return Err(Issue::new(
+            "cargo_not_found",
+            field("type_id"),
+            "The fit does not carry this ammunition.",
+            false,
+        ));
+    }
+    if fit.cargo.len() >= crate::refine_cargo::MAX_CARGO_STACKS {
+        return Err(Issue::new(
+            "resource_limit",
+            field("type_id"),
+            format!(
+                "The fit already has {} cargo stacks.",
+                crate::refine_cargo::MAX_CARGO_STACKS
+            ),
+            false,
+        ));
+    }
+    let cargo_index = fit.cargo.len();
+    let after = CargoStack { type_id, quantity };
+    fit.cargo.push(after.clone());
+    Ok(Change::Cargo {
+        cargo_index,
+        before: None,
+        after: Some(after),
+    })
+}
+
+fn install_ordinary_module(
+    fit: &mut Fit,
+    slot: Slot,
+    slot_index: u32,
+    occupied: Option<usize>,
+    type_id: crate::TypeId,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    let hull = fit.ship_type_id;
+    if !matches!(hull, refine_data::KESTREL | refine_data::CARACAL) {
+        return Err(Issue::new(
+            "unsupported_ship",
+            field("type_id"),
+            "Installation supports qualified Kestrel and Caracal equipment.",
+            false,
+        ));
+    }
+    let spec = ordinary_modules(hull)
+        .find(|spec| spec.id == type_id)
+        .ok_or_else(|| {
+            Issue::new(
+                "unsupported_module",
+                field("type_id"),
+                "Select equipment from the hull's qualified fitting scope.",
+                false,
+            )
+        })?;
+    if spec.slot() != slot {
+        return Err(Issue::new(
+            "invalid_slot",
+            field("slot"),
+            "Use this module's fitting rack.",
+            false,
+        ));
+    }
+    if !fleet::racks(hull)
+        .iter()
+        .any(|&(rack, capacity)| rack == slot && (slot_index as usize) < capacity)
+    {
+        return Err(Issue::new(
+            "invalid_slot",
+            field("slot_index"),
+            "Select a position within the rack.",
+            false,
+        ));
+    }
+    if occupied.is_some() {
+        return Err(Issue::new(
+            "occupied_slot",
+            field("slot_index"),
+            "Remove the existing module before installing another.",
+            false,
+        ));
+    }
+    if type_id == DAMAGE_CONTROL_I
+        && fit
+            .modules
+            .iter()
+            .any(|module| module.type_id == DAMAGE_CONTROL_I)
+    {
+        return Err(Issue::new(
+            "fitting_restriction",
+            field("type_id"),
+            "A Kestrel can fit only one Damage Control I.",
+            false,
+        ));
+    }
+    let module = Module {
+        type_id,
+        slot_index: Some(slot_index),
+        state: Some(spec.default_state()),
+        charge_type_id: None,
+        range_m: None,
+        spool: None,
+        mutation: None,
+    };
+    let after = module_view(&module, spec);
+    // Preserve the deterministic rack order shared by imports and exporters.
+    fit.modules.push(module);
+    fit.modules.sort_by_key(ordinary_module_order);
+    let adjusted_states = if type_id == AFTERBURNER_I {
+        enforce_afterburner_limit(fit, slot_index)
+    } else {
+        Vec::new()
+    };
+    Ok(Change::Slot {
+        slot,
+        slot_index,
+        before: None,
+        after: Some(after),
+        adjusted_states,
+    })
+}
+
+fn ordinary_modules(
+    hull: crate::TypeId,
+) -> impl Iterator<Item = &'static refine_data::ModuleSupport> {
+    refine_data::MODULES.iter().filter(move |spec| match hull {
+        refine_data::KESTREL => true,
+        refine_data::CARACAL => spec.id == refine_data::ROCKET_LAUNCHER_I,
+        _ => false,
+    })
+}
+
+fn editing_charges(hull: crate::TypeId, spec: &refine_data::ModuleSupport) -> &[crate::TypeId] {
+    if hull == refine_data::CARACAL && spec.id == refine_data::ROCKET_LAUNCHER_I {
+        &[refine_data::MJOLNIR_ROCKET]
+    } else {
+        spec.charges
+    }
 }
 
 fn module_view(module: &Module, support: &refine_data::ModuleSupport) -> FittedModule {
@@ -1352,7 +1958,11 @@ fn module_view(module: &Module, support: &refine_data::ModuleSupport) -> FittedM
 }
 
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
-    fleet::module_support(module.type_id).expect("workspace contains validated module types")
+    fleet::module_support(module.type_id)
+        .or_else(|| {
+            (module.type_id == refine_data::REPORT_MWD).then_some(&refine_data::REPORT_MWD_SUPPORT)
+        })
+        .expect("workspace contains validated module types")
 }
 
 fn in_input(index: usize, issue: ImportIssue) -> Issue {
@@ -1366,6 +1976,7 @@ fn in_input(index: usize, issue: ImportIssue) -> Issue {
 
 fn append_imported_module(
     racks: &mut [Vec<Module>; 3],
+    capacities: &[(Slot, usize)],
     spec: &refine_data::ModuleSupport,
     field: &str,
     name: &str,
@@ -1376,12 +1987,12 @@ fn append_imported_module(
         Slot::High => 0,
         Slot::Med => 1,
         Slot::Low => 2,
-        _ => unreachable!("ordinary Kestrel import rack"),
+        _ => unreachable!("ordinary import rack"),
     };
     let modules = &mut racks[rack];
     let restricted =
         spec.id == DAMAGE_CONTROL_I && modules.iter().any(|module| module.type_id == spec.id);
-    if modules.len() == KESTREL_RACKS[rack].1 && !(restrict_before_capacity && restricted) {
+    if modules.len() == capacities[rack].1 && !(restrict_before_capacity && restricted) {
         return Some(Issue::new(
             "rack_full",
             field,
@@ -1534,6 +2145,51 @@ mod tests {
             .find(|line| line.starts_with("refine-core = {"))
             .expect("Refine dependency");
         assert!(dependency.contains(&format!("rev = \"{REFINE_REVISION}\"")));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn cancelled_report_never_returns_a_cached_export() {
+        let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
+        let preview = Preview::open(Path::new(&database)).unwrap();
+        let DeriveResult::Create {
+            workspace,
+            revision,
+        } = preview
+            .derive(DeriveFit::Create {
+                workspace: None,
+                title: "Bare report".to_owned(),
+                ship_type_id: refine_data::KESTREL,
+            })
+            .unwrap()
+        else {
+            panic!("expected created fit");
+        };
+        let request = || ExportFit {
+            workspace,
+            revision: revision.id,
+            format: ExportFormat::Stats,
+            pilot: Some(PilotPreset::All5),
+            loaded_charges: None,
+            include_cargo: None,
+        };
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let active = CancellationToken::new();
+            let first = preview.export_fit(request(), &active).await.unwrap().text;
+            let cancelled = CancellationToken::new();
+            cancelled.cancel();
+            let rejected = preview.export_fit(request(), &cancelled).await;
+            assert!(matches!(rejected, Err(issue) if issue.code == "cancelled"));
+            assert_eq!(
+                preview.export_fit(request(), &active).await.unwrap().text,
+                first
+            );
+        });
     }
 
     #[test]

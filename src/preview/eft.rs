@@ -5,7 +5,7 @@
 use std::{
     collections::{HashMap, VecDeque},
     fmt::Write,
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use rusqlite::{Connection, OptionalExtension};
@@ -13,11 +13,23 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::{
     CargoStack, Fit, Module, ModuleState, TypeId,
     catalog::CatalogError,
-    refine_data::{APPLICATION_T2_MODULES, KESTREL, MODULES},
+    refine_data::{APPLICATION_T2_MODULES, KESTREL, MJOLNIR_ROCKET, MODULES},
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
+
+// Combined Pyfa v2.70.0 service.conversions.all, verified by the file matrix pilot.
+static PORT_ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
+    include_str!("pyfa_port_aliases.tsv")
+        .lines()
+        .map(|line| line.split_once('\t').expect("verified Pyfa alias"))
+        .collect()
+});
+
+pub(super) fn port_type_name(name: &str) -> &str {
+    PORT_ALIASES.get(name).copied().unwrap_or(name)
+}
 
 /// Match the line boundaries of Pyfa's `str.splitlines()` before parsing EFT.
 pub(super) fn lines(raw: &str) -> impl Iterator<Item = &str> {
@@ -32,7 +44,7 @@ pub(super) fn lines(raw: &str) -> impl Iterator<Item = &str> {
         })
 }
 
-fn is_line_boundary(c: char) -> bool {
+pub(super) fn is_line_boundary(c: char) -> bool {
     matches!(
         c,
         '\n' | '\r' | '\u{000b}' | '\u{000c}' | '\u{001c}'
@@ -44,11 +56,18 @@ pub(super) fn is_pyfa_whitespace(c: char) -> bool {
     c.is_whitespace() || matches!(c, '\u{001c}'..='\u{001f}')
 }
 
+pub(super) fn first_content_line(raw: &str) -> Option<&str> {
+    lines(raw)
+        .map(|line| line.trim_matches(is_pyfa_whitespace))
+        .find(|line| !line.is_empty())
+}
+
 pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
-    names: HashMap<String, TypeId>,
+    names: HashMap<Arc<str>, TypeId>,
     export_items: HashMap<TypeId, ExportItem>,
+    pub(super) xml_files: super::xml::FileRules,
     cache: Mutex<VecDeque<(Arc<str>, CachedImport)>>,
 }
 
@@ -79,12 +98,10 @@ fn issue(code: &'static str, line: usize, detail: impl Into<String>) -> ImportIs
 }
 
 impl EftCatalog {
-    pub(super) fn from_verified(db: &Connection) -> Result<Self, CatalogError> {
-        let mut stmt =
-            db.prepare("SELECT typeName, typeID FROM invtypes WHERE typeName IS NOT NULL")?;
-        let names = stmt
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<Result<HashMap<String, TypeId>, _>>()?;
+    pub(super) fn from_verified(
+        db: &Connection,
+        names: impl Iterator<Item = (Arc<str>, TypeId)>,
+    ) -> Result<Self, CatalogError> {
         // Detect a wrong or incomplete database before accepting any input.
         let mut find = db.prepare(
             "SELECT c.name, g.name, t.typeName FROM invtypes t
@@ -92,11 +109,15 @@ impl EftCatalog {
             WHERE t.typeID = ?1",
         )?;
         let mut export_items = Vec::new();
-        for id in std::iter::once(KESTREL).chain(
-            MODULES
-                .iter()
-                .flat_map(|m| std::iter::once(m.id).chain(m.charges.iter().copied())),
-        ) {
+        for id in super::xml::FILE_HULLS
+            .into_iter()
+            .chain([super::xml::HOBGOBLIN_I, MJOLNIR_ROCKET])
+            .chain(
+                MODULES
+                    .iter()
+                    .flat_map(|m| std::iter::once(m.id).chain(m.charges.iter().copied())),
+            )
+        {
             let names: Option<(String, String, String)> = find
                 .query_row([id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
                 .optional()?;
@@ -117,9 +138,16 @@ impl EftCatalog {
                 )
             })
             .collect();
+        let mut by_name = HashMap::with_capacity(names.size_hint().0);
+        // Browse names arrive in type-ID order. Pyfa's pinned name query
+        // returns the first catalog row when multiple types share a name.
+        for (name, id) in names {
+            by_name.entry(name).or_insert(id);
+        }
         Ok(Self {
-            names,
+            names: by_name,
             export_items,
+            xml_files: super::xml::FileRules::load(db)?,
             cache: Mutex::new(VecDeque::new()),
         })
     }
@@ -143,14 +171,96 @@ impl EftCatalog {
         loaded_charges: bool,
         cargo: &[CargoStack],
     ) -> String {
+        let mut text = self.export_fitted_modules(
+            KESTREL,
+            admitted,
+            title,
+            loaded_charges,
+            &super::KESTREL_RACKS,
+        );
+        self.append_cargo(&mut text, cargo, true);
+        text
+    }
+
+    pub(super) fn export_saved_collection_fit(
+        &self,
+        fit: &Fit,
+        title: &str,
+        rack_rows: [usize; 4],
+    ) -> String {
+        let racks = super::KESTREL_RACKS.map(|(slot, _)| (slot, rack_rows[slot as usize]));
+        let has_module_rows = rack_rows != [0; 4];
+        if fit.ship_type_id == KESTREL {
+            let mut modules: Vec<_> = fit
+                .modules
+                .iter()
+                .map(|m| (super::supported_module(m).slot(), m))
+                .collect();
+            // Saved slot indices are rack-local. Pyfa EFT groups racks even when
+            // the persisted positions interleave them.
+            modules.sort_by_key(|(slot, module)| (std::cmp::Reverse(*slot), module.slot_index));
+            let mut text = self.export_fitted_modules(KESTREL, &modules, title, true, &racks);
+            self.append_cargo(&mut text, &fit.cargo, has_module_rows);
+            return text;
+        }
+        let mut text = self.export_fitted_modules(fit.ship_type_id, &[], title, true, &racks);
+        if !fit.drones.is_empty() {
+            if has_module_rows {
+                text.push_str("\n\n\n");
+            }
+            for (i, stack) in fit.drones.iter().enumerate() {
+                if i != 0 {
+                    text.push('\n');
+                }
+                write!(
+                    text,
+                    "{} x{}",
+                    self.export_name(stack.type_id),
+                    stack.quantity
+                )
+                .unwrap();
+            }
+        }
+        text
+    }
+
+    fn append_cargo(&self, text: &mut String, cargo: &[CargoStack], has_module_rows: bool) {
+        if cargo.is_empty() {
+            return;
+        }
+        let mut stacks: Vec<_> = cargo.iter().collect();
+        stacks.sort_by_key(|stack| self.multi_buy_order(stack.type_id));
+        if has_module_rows {
+            text.push_str("\n\n\n");
+        }
+        for (i, stack) in stacks.into_iter().enumerate() {
+            if i != 0 {
+                text.push('\n');
+            }
+            write!(
+                text,
+                "{} x{}",
+                self.export_name(stack.type_id),
+                stack.quantity
+            )
+            .unwrap();
+        }
+    }
+
+    fn export_fitted_modules(
+        &self,
+        hull: TypeId,
+        admitted: &[(crate::Slot, &Module)],
+        title: &str,
+        loaded_charges: bool,
+        racks: &[(crate::Slot, usize)],
+    ) -> String {
         let mut sections = Vec::new();
         let mut modules = admitted.iter().peekable();
-        for &(slot, capacity) in super::KESTREL_RACKS
-            .iter()
-            .take(3)
-            .rev()
-            .chain(super::KESTREL_RACKS.iter().skip(3))
-        {
+        for &(slot, capacity) in racks.iter().take(3).rev().chain(racks.iter().skip(3)) {
+            if capacity == 0 {
+                continue;
+            }
             let label = match slot {
                 crate::Slot::Low => "Low",
                 crate::Slot::Med => "Med",
@@ -181,27 +291,12 @@ impl EftCatalog {
             }
             sections.push(rows.join("\n"));
         }
-        let mut text = format!(
+        format!(
             "[{}, {}]\n\n{}",
-            self.export_name(KESTREL),
+            self.export_name(hull),
             title,
             sections.join("\n\n")
-        );
-        if !cargo.is_empty() {
-            let mut stacks: Vec<_> = cargo.iter().collect();
-            stacks.sort_by_key(|stack| self.multi_buy_order(stack.type_id));
-            text.push_str("\n\n");
-            for stack in stacks {
-                write!(
-                    text,
-                    "\n{} x{}",
-                    self.export_name(stack.type_id),
-                    stack.quantity
-                )
-                .expect("writing to String cannot fail");
-            }
-        }
-        text
+        )
     }
 
     pub(super) fn import_cached(&self, raw: Arc<str>) -> Result<Arc<ImportedFit>, ImportIssue> {
@@ -518,6 +613,7 @@ mod tests {
     fn catalog() -> EftCatalog {
         EftCatalog {
             export_items: HashMap::new(),
+            xml_files: Default::default(),
             names: [
                 ("Kestrel", KESTREL),
                 ("Light Missile Launcher I", 499),
@@ -533,7 +629,7 @@ mod tests {
                 ("Small Shield Extender I", 377),
             ]
             .into_iter()
-            .map(|(name, id)| (name.to_owned(), id))
+            .map(|(name, id)| (Arc::from(name), id))
             .collect(),
             cache: Mutex::new(VecDeque::new()),
         }

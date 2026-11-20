@@ -58,10 +58,17 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     for name in [
         "describe_environment",
         "attach_profile",
+        "backup_saved_fits",
+        "browse_catalog",
+        "inspect_catalog_item",
+        "browse_saved_fits",
         "capture_fit",
         "derive_fit",
         "evaluate_fits",
         "evaluate_local_fits",
+        "import_fit_files",
+        "import_skill_text",
+        "inspect_pyfa_preferences",
         "release_workspace",
     ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
@@ -308,6 +315,9 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             tools.sort_unstable();
             let mut expected = vec![
                 "attach_profile",
+                "backup_saved_fits",
+                "browse_catalog",
+                "browse_saved_fits",
                 "cancel_job",
                 "capture_fit",
                 "derive_fit",
@@ -316,7 +326,12 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "evaluate_fits",
                 "evaluate_local_fits",
                 "export_fit",
+                "export_saved_html",
                 "get_job",
+                "import_fit_files",
+                "import_skill_text",
+                "inspect_catalog_item",
+                "inspect_pyfa_preferences",
                 "release_job",
                 "release_workspace",
                 "retain_fit",
@@ -325,10 +340,13 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             if cfg!(windows) {
                 expected.extend([
                     "capture_live_fit",
+                    "copy_saved_fit",
+                    "delete_saved_fit",
                     "describe_live_desktop",
                     "prepare_offline_save",
                     "recover_deleted_fit",
                     "recover_save_receipt",
+                    "rename_saved_fit",
                     "save_fit",
                 ]);
             }
@@ -422,7 +440,8 @@ fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
         let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3,"reason":"test cancellation"}});
         let barrier = json!({"jsonrpc":"2.0","id":4,"method":"ping"});
         // One write keeps the request, cancellation and barrier adjacent on the pipe.
-        write!(input, "{request}\n{cancel}\n{barrier}\n").unwrap();
+        let messages = format!("{request}\n{cancel}\n{barrier}\n");
+        input.write_all(messages.as_bytes()).unwrap();
         input.flush().unwrap();
         let response = read_message(&mut output);
         assert_eq!(

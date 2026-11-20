@@ -1,0 +1,615 @@
+use std::{
+    future::Future,
+    pin::Pin,
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+
+use reqwest::{StatusCode, redirect::Policy};
+use serde_json::{Value, json};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
+    sync::Notify,
+};
+
+use super::*;
+use crate::mcp::Server;
+use rmcp::{RoleServer, ServiceExt, transport::async_rw::AsyncRwTransport};
+use rufa::preview::Preview;
+
+type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
+
+#[derive(Default)]
+struct FakeEve {
+    exchanges: AtomicUsize,
+    refreshes: AtomicUsize,
+    pause_exchange: AtomicBool,
+    pause_read: AtomicBool,
+    pause_refresh_discovery: AtomicBool,
+    pause_refresh: AtomicBool,
+    revoke: AtomicBool,
+    exchange_started: Notify,
+    finish_exchange: Notify,
+    read_started: Notify,
+    refresh_discovery_started: Notify,
+    refresh_started: Notify,
+    expected_challenge: Mutex<Option<String>>,
+    stale_read: Option<StaleRead>,
+}
+
+#[derive(Default)]
+struct StaleRead {
+    first_retry_held: AtomicBool,
+    retry_started: Notify,
+    finish_retry: Notify,
+}
+
+fn grant(access: &str, refresh: &str, lifetime: u64) -> Grant {
+    Grant {
+        identity: Character {
+            id: 123,
+            name: "Fixture Pilot".into(),
+        },
+        access_token: Zeroizing::new(access.into()),
+        refresh_token: Some(Zeroizing::new(refresh.into())),
+        expires_at: Instant::now() + Duration::from_secs(lifetime),
+    }
+}
+
+impl EsiProvider for FakeEve {
+    fn exchange<'a>(&'a self, code: &'a str, verifier: &'a str) -> Reply<'a, Grant> {
+        Box::pin(async move {
+            assert_eq!(code, "test-authorization-code");
+            assert_eq!(URL_SAFE_NO_PAD.decode(verifier).unwrap().len(), 32);
+            if let Some(challenge) = self.expected_challenge.lock().unwrap().as_ref() {
+                use sha2::Digest;
+                assert_eq!(
+                    &URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier)),
+                    challenge
+                );
+            }
+            self.exchanges.fetch_add(1, Ordering::SeqCst);
+            if self.pause_exchange.load(Ordering::SeqCst) {
+                self.exchange_started.notify_one();
+                self.finish_exchange.notified().await;
+            }
+            Ok(grant("fixture-access-token", "fixture-original-refresh", 2))
+        })
+    }
+
+    fn refresh<'a>(&'a self, refresh: &'a str, dispatched: &'a mut bool) -> Reply<'a, Grant> {
+        Box::pin(async move {
+            if self.pause_refresh_discovery.load(Ordering::SeqCst) {
+                self.refresh_discovery_started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            *dispatched = true;
+            let prior = self.refreshes.fetch_add(1, Ordering::SeqCst);
+            assert_eq!(
+                refresh,
+                if prior == 0 {
+                    "fixture-original-refresh"
+                } else {
+                    "fixture-rotated-refresh"
+                }
+            );
+            if self.pause_refresh.load(Ordering::SeqCst) {
+                self.refresh_started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            tokio::task::yield_now().await;
+            if self.revoke.load(Ordering::SeqCst) {
+                return Err(reauthorize());
+            }
+            let access = if self.stale_read.is_some() {
+                match prior {
+                    0 => "fixture-active-token",
+                    1 => "fixture-stale-token",
+                    _ => "fixture-current-token",
+                }
+            } else {
+                "fixture-active-token"
+            };
+            Ok(grant(access, "fixture-rotated-refresh", 600))
+        })
+    }
+
+    fn read<'a>(
+        &'a self,
+        id: u64,
+        access: &'a str,
+        resource: ReadResource,
+    ) -> Reply<'a, ReadResult> {
+        Box::pin(async move {
+            assert_eq!(id, 123);
+            if let Some(stale) = &self.stale_read {
+                match access {
+                    "fixture-active-token" => return Err(denied_read()),
+                    "fixture-stale-token" => {
+                        if !stale.first_retry_held.swap(true, Ordering::SeqCst) {
+                            stale.retry_started.notify_one();
+                            stale.finish_retry.notified().await;
+                        }
+                        return Err(denied_read());
+                    }
+                    "fixture-current-token" => {}
+                    _ => panic!("unexpected access token"),
+                }
+            } else {
+                assert_eq!(access, "fixture-active-token");
+            }
+            if self.pause_read.load(Ordering::SeqCst) {
+                self.read_started.notify_one();
+                std::future::pending::<()>().await;
+            }
+            Ok(match resource {
+                ReadResource::Skills => ReadResult::Skills(serde_json::from_value(json!({
+                    "skills":[{"skill_id":3319,"active_skill_level":3,"trained_skill_level":4,"skillpoints_in_skill":48000}],
+                    "total_sp":48000,"unallocated_sp":1,
+                })).unwrap()),
+                ReadResource::Fittings => ReadResult::Fittings(serde_json::from_value(json!([{
+                    "fitting_id":17,"name":"Fixture Kestrel","description":"","ship_type_id":602,
+                    "items":[{"type_id":499,"flag":"HiSlot0","quantity":1}],
+                }])).unwrap()),
+            })
+        })
+    }
+}
+
+fn denied_read() -> Issue {
+    issue(
+        "esi_access_denied",
+        "connection",
+        "Synthetic access denial.",
+        true,
+    )
+}
+
+#[test]
+fn capacity_rejection_preserves_unread_connection_handles() {
+    test_runtime().block_on(async {
+        let esi = setup(12345, Arc::new(FakeEve::default()));
+        let mut unfinished = Vec::new();
+        for _ in 0..MAX_CONNECTIONS {
+            let begin = esi.begin().unwrap();
+            let state = browser_start(&esi, &begin);
+            assert!(
+                esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                    .await
+                    .unwrap()
+            );
+            unfinished.push(begin.attempt);
+        }
+        assert_eq!(esi.begin().err().unwrap().code, "esi_capacity");
+        for attempt in unfinished {
+            let AttemptStatus::Connected { connection, .. } = esi.status(&attempt, false).unwrap()
+            else {
+                panic!("connection receipt lost");
+            };
+            esi.release(&connection).await.unwrap();
+        }
+        assert!(esi.begin().is_ok());
+    });
+}
+
+#[test]
+fn a_stopped_listener_reports_failure_for_existing_and_new_attempts() {
+    let esi = setup(12345, Arc::new(FakeEve::default()));
+    let existing = esi.begin().unwrap();
+    esi.listener_closed.cancel();
+    let AttemptStatus::Failed { issue } = esi.status(&existing.attempt, false).unwrap() else {
+        panic!("lost listener left an existing sign-in pending");
+    };
+    assert_eq!(issue.code, "esi_callback_unavailable");
+    assert_eq!(esi.begin().err().unwrap().code, "esi_callback_unavailable");
+}
+
+#[test]
+fn release_cancels_an_admitted_read_and_clears_credentials_before_returning() {
+    test_runtime().block_on(async {
+        let provider = Arc::new(FakeEve::default());
+        let esi = setup(12345, provider.clone());
+        let begin = esi.begin().unwrap();
+        let state = browser_start(&esi, &begin);
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .unwrap()
+        );
+        let AttemptStatus::Connected { connection, .. } =
+            esi.status(&begin.attempt, false).unwrap()
+        else {
+            panic!("missing connection");
+        };
+        let linked =
+            esi.store().unwrap().connections[&Uuid::parse_str(&connection).unwrap()].clone();
+        provider.pause_read.store(true, Ordering::SeqCst);
+        let reading = tokio::spawn({
+            let esi = esi.clone();
+            let connection = connection.clone();
+            async move {
+                esi.read(ReadRequest {
+                    connection,
+                    resource: ReadResource::Skills,
+                })
+                .await
+            }
+        });
+        provider.read_started.notified().await;
+        tokio::time::timeout(Duration::from_secs(3), esi.release(&connection))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            reading.await.unwrap().unwrap_err().code,
+            "esi_unknown_handle"
+        );
+        assert!(linked.tokens.lock().await.is_none());
+        assert!(matches!(
+            esi.status(&begin.attempt, false).unwrap(),
+            AttemptStatus::Released
+        ));
+    });
+}
+
+#[test]
+fn cancelled_refresh_preserves_the_grant_only_before_dispatch() {
+    test_runtime().block_on(async {
+        let provider = Arc::new(FakeEve::default());
+        let esi = setup(12345, provider.clone());
+        let begin = esi.begin().unwrap();
+        let state = browser_start(&esi, &begin);
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .unwrap()
+        );
+        let AttemptStatus::Connected { connection, .. } =
+            esi.status(&begin.attempt, false).unwrap()
+        else {
+            panic!("missing connection");
+        };
+        let read_skills = || {
+            let esi = esi.clone();
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                esi.read(ReadRequest {
+                    connection,
+                    resource: ReadResource::Skills,
+                })
+                .await
+            })
+        };
+        provider
+            .pause_refresh_discovery
+            .store(true, Ordering::SeqCst);
+        let reading = read_skills();
+        provider.refresh_discovery_started.notified().await;
+        reading.abort();
+        assert!(reading.await.unwrap_err().is_cancelled());
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 0);
+        assert!(matches!(
+            esi.status(&begin.attempt, false).unwrap(),
+            AttemptStatus::Connected { .. }
+        ));
+        provider
+            .pause_refresh_discovery
+            .store(false, Ordering::SeqCst);
+        provider.pause_refresh.store(true, Ordering::SeqCst);
+        let reading = read_skills();
+        provider.refresh_started.notified().await;
+        reading.abort();
+        assert!(reading.await.unwrap_err().is_cancelled());
+        assert!(matches!(
+            esi.status(&begin.attempt, false).unwrap(),
+            AttemptStatus::ReauthorizationRequired
+        ));
+        let result = esi
+            .read(ReadRequest {
+                connection,
+                resource: ReadResource::Skills,
+            })
+            .await;
+        assert_eq!(result.unwrap_err().code, "esi_unknown_handle");
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+fn a_delayed_rejection_preserves_the_newer_bearer() {
+    test_runtime().block_on(async {
+        let provider = Arc::new(FakeEve {
+            stale_read: Some(StaleRead::default()),
+            ..Default::default()
+        });
+        let esi = setup(12345, provider.clone());
+        let begin = esi.begin().unwrap();
+        let state = browser_start(&esi, &begin);
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .unwrap()
+        );
+        let AttemptStatus::Connected { connection, .. } =
+            esi.status(&begin.attempt, false).unwrap()
+        else {
+            panic!("missing connection");
+        };
+        let older = tokio::spawn({
+            let esi = esi.clone();
+            let connection = connection.clone();
+            async move {
+                esi.read(ReadRequest {
+                    connection,
+                    resource: ReadResource::Skills,
+                })
+                .await
+            }
+        });
+        let stale = provider.stale_read.as_ref().unwrap();
+        tokio::time::timeout(Duration::from_secs(3), stale.retry_started.notified())
+            .await
+            .unwrap();
+        let read = || {
+            esi.read(ReadRequest {
+                connection: connection.clone(),
+                resource: ReadResource::Skills,
+            })
+        };
+        assert!(read().await.is_ok());
+        stale.finish_retry.notify_one();
+        assert_eq!(older.await.unwrap().unwrap_err().code, "esi_retry_read");
+        assert!(read().await.is_ok());
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 3);
+    });
+}
+
+fn test_runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn setup(port: u16, provider: Arc<FakeEve>) -> Arc<Esi> {
+    Arc::new(Esi::new(
+        "fixture-client".into(),
+        format!("http://127.0.0.1:{port}{CALLBACK_PATH}"),
+        port,
+        provider,
+    ))
+}
+
+fn browser_start(esi: &Esi, begin: &BeginResult) -> String {
+    let start = Uuid::parse_str(begin.sign_in_url.rsplit('/').next().unwrap()).unwrap();
+    assert!(esi.start_page_is_pending(start));
+    let url = esi.start_authorization(start).unwrap();
+    assert!(!esi.start_page_is_pending(start));
+    url.query_pairs()
+        .find(|(key, _)| key == "state")
+        .unwrap()
+        .1
+        .into_owned()
+}
+
+#[test]
+fn expiry_denial_and_cancellation_during_exchange_cannot_publish_connections() {
+    test_runtime().block_on(async {
+        let provider = Arc::new(FakeEve::default());
+        let esi = setup(12345, provider.clone());
+        let expired = esi.begin().unwrap();
+        let state = browser_start(&esi, &expired);
+        esi.store()
+            .unwrap()
+            .attempts
+            .get_mut(&Uuid::parse_str(&expired.attempt).unwrap())
+            .unwrap()
+            .deadline = Instant::now();
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .is_err()
+        );
+        assert!(matches!(
+            esi.status(&expired.attempt, false).unwrap(),
+            AttemptStatus::Expired
+        ));
+
+        let denied = esi.begin().unwrap();
+        let state = browser_start(&esi, &denied);
+        assert!(!esi.callback(&state, ConsentCallback::Denied).await.unwrap());
+        assert!(matches!(
+            esi.status(&denied.attempt, false).unwrap(),
+            AttemptStatus::Denied
+        ));
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .is_err()
+        );
+        assert_eq!(provider.exchanges.load(Ordering::SeqCst), 0);
+
+        let cancelled = esi.begin().unwrap();
+        let state = browser_start(&esi, &cancelled);
+        provider.pause_exchange.store(true, Ordering::SeqCst);
+        let exchange = tokio::spawn({
+            let esi = esi.clone();
+            async move {
+                esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                    .await
+            }
+        });
+        provider.exchange_started.notified().await;
+        assert!(matches!(
+            esi.status(&cancelled.attempt, true).unwrap(),
+            AttemptStatus::Cancelled
+        ));
+        provider.finish_exchange.notify_one();
+        assert!(!exchange.await.unwrap().unwrap());
+        assert!(esi.store().unwrap().connections.is_empty());
+
+        let interrupted = esi.begin().unwrap();
+        let state = browser_start(&esi, &interrupted);
+        let exchange = tokio::spawn({
+            let esi = esi.clone();
+            async move {
+                esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                    .await
+            }
+        });
+        provider.exchange_started.notified().await;
+        exchange.abort();
+        assert!(exchange.await.unwrap_err().is_cancelled());
+        let AttemptStatus::Failed { issue } = esi.status(&interrupted.attempt, false).unwrap()
+        else {
+            panic!("interrupted exchange failed to publish terminal status");
+        };
+        assert_eq!(issue.code, "esi_exchange_interrupted");
+    });
+}
+
+#[test]
+fn concurrent_initial_reads_refresh_once_and_revoked_connections_drop_tokens() {
+    test_runtime().block_on(async {
+        let provider = Arc::new(FakeEve::default());
+        let esi = setup(12345, provider.clone());
+        let begin = esi.begin().unwrap();
+        let state = browser_start(&esi, &begin);
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .unwrap()
+        );
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .is_err()
+        );
+        let AttemptStatus::Connected { connection, .. } =
+            esi.status(&begin.attempt, false).unwrap()
+        else {
+            panic!("missing connection");
+        };
+        let read = || {
+            esi.read(ReadRequest {
+                connection: connection.clone(),
+                resource: ReadResource::Skills,
+            })
+        };
+        let (first, second) = tokio::join!(read(), read());
+        assert!(first.is_ok() && second.is_ok());
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+        let id = Uuid::parse_str(&connection).unwrap();
+        let linked = esi.store().unwrap().connections[&id].clone();
+        linked.tokens.lock().await.as_mut().unwrap().expires_at = Instant::now();
+        provider.revoke.store(true, Ordering::SeqCst);
+        assert_eq!(read().await.unwrap_err().code, "esi_reauth_required");
+        assert!(linked.tokens.lock().await.is_none());
+        assert_eq!(read().await.unwrap_err().code, "esi_unknown_handle");
+        assert!(matches!(
+            esi.status(&begin.attempt, false).unwrap(),
+            AttemptStatus::ReauthorizationRequired
+        ));
+        assert!(esi.store().unwrap().connections.is_empty());
+        assert!(esi.begin().is_ok());
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 2);
+    });
+}
+
+async fn send<W: AsyncWrite + Unpin>(writer: &mut W, value: Value) {
+    let mut bytes = serde_json::to_vec(&value).unwrap();
+    bytes.push(b'\n');
+    writer.write_all(&bytes).await.unwrap();
+}
+
+async fn receive<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Value {
+    let mut line = String::new();
+    let size = tokio::time::timeout(Duration::from_secs(5), reader.read_line(&mut line))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_ne!(size, 0);
+    for secret in [
+        "test-authorization-code",
+        "fixture-access-token",
+        "fixture-active-token",
+        "fixture-original-refresh",
+        "fixture-rotated-refresh",
+    ] {
+        assert!(!line.contains(secret));
+    }
+    serde_json::from_str(&line).unwrap()
+}
+
+async fn call_tool<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    reader: &mut BufReader<R>,
+    writer: &mut W,
+    id: u32,
+    name: &str,
+    arguments: Value,
+) -> Value {
+    send(writer, json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await;
+    let response = receive(reader).await;
+    assert_eq!(response["id"], id);
+    response["result"].clone()
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings() {
+    test_runtime().block_on(async {
+        let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned game database");
+        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let provider = Arc::new(FakeEve::default());
+        let esi = setup(port, provider.clone());
+        tokio::spawn(http::serve(listener, browser::router(esi.clone())));
+        let server = Server { preview: Arc::new(Preview::open(Path::new(&db)).unwrap()), tool_router: Server::tool_router(), esi: Some(Ok(esi)), live: None };
+        let (client, server_stream) = tokio::io::duplex(256 * 1024);
+        let task = tokio::spawn(async move {
+            let (read, write) = tokio::io::split(server_stream);
+            server.serve(AsyncRwTransport::<RoleServer, _, _>::new(read, write)).await.unwrap().waiting().await.unwrap();
+        });
+        let (read, mut write) = tokio::io::split(client);
+        let mut read = BufReader::new(read);
+        send(&mut write, json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"esi-fixture","version":"1"}}})).await;
+        assert_eq!(receive(&mut read).await["id"], 1);
+        send(&mut write, json!({"jsonrpc":"2.0","method":"notifications/initialized"})).await;
+
+        let begin = call_tool(&mut read, &mut write, 2, "begin_esi_connection", json!({})).await;
+        let begin = &begin["structuredContent"];
+        let attempt = begin["attempt"].as_str().unwrap();
+        let start = begin["sign_in_url"].as_str().unwrap();
+        let http = reqwest::Client::builder().no_proxy().redirect(Policy::none()).timeout(Duration::from_secs(3)).build().unwrap();
+        assert_eq!(http.get(start).send().await.unwrap().status(), StatusCode::OK);
+        assert_eq!(provider.exchanges.load(Ordering::SeqCst), 0);
+        let consent = http.post(start).header("origin", format!("http://127.0.0.1:{port}")).send().await.unwrap();
+        assert_eq!(consent.status(), StatusCode::SEE_OTHER);
+        let location = reqwest::Url::parse(consent.headers()["location"].to_str().unwrap()).unwrap();
+        assert_eq!(location.host_str(), Some("login.eveonline.com"));
+        *provider.expected_challenge.lock().unwrap() = Some(location.query_pairs()
+            .find(|(name, _)| name == "code_challenge").unwrap().1.into_owned());
+        let state = location.query_pairs().find(|(name, _)| name == "state").unwrap().1;
+        let callback = format!("http://127.0.0.1:{port}{CALLBACK_PATH}?state={state}&code=test-authorization-code");
+        assert_eq!(http.head(&callback).send().await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+        assert_eq!(provider.exchanges.load(Ordering::SeqCst), 0);
+        let returned = http.get(&callback).send().await.unwrap();
+        assert_eq!(returned.headers()["location"], "/esi/result/connected");
+        assert_eq!(provider.exchanges.load(Ordering::SeqCst), 1);
+        let status = call_tool(&mut read, &mut write, 3, "get_esi_connection", json!({"attempt":attempt})).await;
+        let status = &status["structuredContent"];
+        assert_eq!(status["character"]["id"], 123);
+        assert_eq!(status["granted_scopes"], json!(provider::SCOPES));
+        let connection = status["connection"].as_str().unwrap();
+        let skills = call_tool(&mut read, &mut write, 4, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
+        assert_eq!(skills["structuredContent"]["data"]["skills"][0]["trained_skill_level"], 4);
+        let fits = call_tool(&mut read, &mut write, 5, "read_esi_character", json!({"connection":connection,"resource":"fittings"})).await;
+        assert_eq!(fits["structuredContent"]["data"][0]["fitting_id"], 17);
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+        let released = call_tool(&mut read, &mut write, 6, "release_esi_connection", json!({"connection":connection})).await;
+        assert_eq!(released["structuredContent"]["released"], true);
+        let after = call_tool(&mut read, &mut write, 7, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
+        assert_eq!(after["structuredContent"]["code"], "esi_unknown_handle");
+        write.shutdown().await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+    });
+}

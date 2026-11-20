@@ -27,6 +27,10 @@ enum CalculationRequest<'a> {
     Fitting,
     Tank,
     #[cfg(feature = "mcp-preview")]
+    Report {
+        efs: bool,
+    },
+    #[cfg(feature = "mcp-preview")]
     Profiles(refine_core::stats::StatResistsLayer),
     Capacitor(Option<crate::CapacitorTrace>),
     Graph {
@@ -67,6 +71,8 @@ enum CalculationRequest<'a> {
 
 enum CalculatedResults {
     Fitting(Evaluation, Option<Box<crate::TankEvaluation>>),
+    #[cfg(feature = "mcp-preview")]
+    Report(Box<crate::refine_report::FitReport>),
     #[cfg(feature = "mcp-preview")]
     Profiles(Box<crate::ProfileEvaluation>),
     Capacitor(crate::CapacitorEvaluation),
@@ -115,6 +121,19 @@ pub struct RefineEvaluator {
 }
 
 impl RefineEvaluator {
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_report(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        efs: bool,
+    ) -> Result<Box<crate::refine_report::FitReport>, EvaluationError> {
+        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Report { efs })? {
+            CalculatedResults::Report(report) => Ok(report),
+            _ => unreachable!("requested report"),
+        }
+    }
+
     pub const RESOURCE_FIELDS: &[&str] = &[
         Resource::CpuTf.issue(),
         Resource::PowergridMw.issue(),
@@ -724,6 +743,8 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let ewar_request = matches!(request, CalculationRequest::EwarGraph { .. });
         #[cfg(feature = "mcp-preview")]
+        let report_request = matches!(request, CalculationRequest::Report { .. });
+        #[cfg(feature = "mcp-preview")]
         let ecm_damps = matches!(request, CalculationRequest::EcmBurstGraph { .. })
             && fit.modules.iter().any(|m| m.type_id == 1969);
         #[cfg(not(feature = "mcp-preview"))]
@@ -809,20 +830,32 @@ impl RefineEvaluator {
                 ),
             ));
         }
-        let rocket_count = fit
+        let (rocket_count, positioned_rockets) = fit
             .modules
             .iter()
-            .filter(|module| module.type_id == 10629)
-            .count();
+            .filter(|module| module.type_id == refine_data::ROCKET_LAUNCHER_I)
+            .fold((0, 0), |(count, positioned), module| {
+                (
+                    count + 1,
+                    positioned + usize::from(module.slot_index.is_some()),
+                )
+            });
         let caracal_family = self.local
             && fit.ship_type_id == refine_data::CARACAL
             && (1..=6).contains(&rocket_count)
+            // An appended module follows the last occupied position. The explicit
+            // workflow admits only fully positioned rockets in the physical rack.
+            && (positioned_rockets == 0
+                || (positioned_rockets == fit.modules.len()
+                    && positioned_rockets <= refine_data::CARACAL_HIGH_SLOTS as usize))
             && fit
                 .modules
                 .iter()
-                .filter(|module| module.type_id == 10629)
+                .filter(|module| module.type_id == refine_data::ROCKET_LAUNCHER_I)
                 .all(|module| {
-                    module.slot_index.is_none()
+                    module
+                        .slot_index
+                        .is_none_or(|index| index < refine_data::CARACAL_HIGH_SLOTS)
                         && module.charge_type_id == Some(refine_data::MJOLNIR_ROCKET)
                         && module.state != Some(ModuleState::Overheated)
                 });
@@ -831,7 +864,7 @@ impl RefineEvaluator {
             && !self.catalog_profile
             && fit.modules.iter().any(|module| {
                 !(refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
-                    || caracal_family && module.type_id == 10629)
+                    || caracal_family && module.type_id == refine_data::ROCKET_LAUNCHER_I)
             })
         {
             return Err(EvaluationError::new(
@@ -913,6 +946,12 @@ impl RefineEvaluator {
             || matches!(request, CalculationRequest::SimulatedTimeline { .. });
         if need_capacitor_skills {
             extra_skills.extend(refine_data::CAPACITOR_SKILLS);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::Report { .. }) {
+            extra_skills.extend(refine_data::REPORT_SKILLS);
+            extra_skills.extend(refine_data::CAPACITOR_SKILLS);
+            extra_skills.extend(refine_data::TANK_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::LockGraph { .. }) {
@@ -1065,7 +1104,16 @@ impl RefineEvaluator {
         let mut module_ids = Vec::with_capacity(fit.modules.len());
         let mut fitted_per_rack = [0.0; Slot::Subsystem as usize + 1];
         for (index, module) in fit.modules.iter().enumerate() {
-            let catalog = if ewar_request {
+            #[cfg(feature = "mcp-preview")]
+            let report_module = report_request && module.type_id == refine_data::REPORT_MWD;
+            #[cfg(not(feature = "mcp-preview"))]
+            let report_module = false;
+            let catalog = if report_module {
+                Some(refine_data::CatalogModule {
+                    rack: 13,
+                    active: true,
+                })
+            } else if ewar_request {
                 let rack = match module.type_id {
                     527 | 1969 => 13,
                     12267 => 12,
@@ -1166,6 +1214,12 @@ impl RefineEvaluator {
                 "fit.modules",
                 "the fit exceeds a slot or group limit outside the qualified workflow",
             ));
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::Report { efs } = request {
+            return crate::refine_report::measure(&mut calculation, scenario, efs)
+                .map(Box::new)
+                .map(CalculatedResults::Report);
         }
         if let CalculationRequest::Capacitor(trace) = request {
             let capacitor =
@@ -1812,7 +1866,9 @@ pub(crate) fn add_module(
             || (local
                 && module.type_id == 499
                 && refine_data::LOCAL_LIGHT_CHARGES.contains(&charge))
-            || (caracal_family && module.type_id == 10629 && charge == refine_data::MJOLNIR_ROCKET))
+            || (caracal_family
+                && module.type_id == refine_data::ROCKET_LAUNCHER_I
+                && charge == refine_data::MJOLNIR_ROCKET))
     {
         let incompatible = local
             && (charge == 222

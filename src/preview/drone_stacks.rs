@@ -1,0 +1,159 @@
+//! Ordered Dominix drone stack edits scoped to the pinned Pyfa command fixture.
+
+use crate::{DroneStack, Fit, TypeId};
+
+use super::{Change, Issue};
+
+pub(super) const DOMINIX: TypeId = 645;
+const DRONES: [TypeId; 2] = [2454, 2488];
+const MAX_STACKS: usize = 64;
+const MAX_DRONES: u64 = 256;
+
+pub(super) fn applies(fit: &Fit) -> bool {
+    fit.ship_type_id == DOMINIX && !fit.drones.is_empty()
+}
+
+pub(super) fn validate(fit: &Fit) -> Result<(), Issue> {
+    if fit.ship_type_id != DOMINIX {
+        return Err(unsupported(
+            "fit.ship_type_id",
+            "Drone stack edits require a Dominix.",
+        ));
+    }
+    super::check_length("fit.drones", fit.drones.len(), MAX_STACKS)?;
+    for (empty, field) in [
+        (fit.modules.is_empty(), "fit.modules"),
+        (fit.cargo.is_empty(), "fit.cargo"),
+        (fit.fighters.is_empty(), "fit.fighters"),
+        (fit.implants.is_empty(), "fit.implants"),
+        (fit.boosters.is_empty(), "fit.boosters"),
+        (fit.mode_type_id.is_none(), "fit.mode_type_id"),
+    ] {
+        if !empty {
+            return Err(unsupported(
+                field,
+                "Drone stack edits require a fit carrying only drones.",
+            ));
+        }
+    }
+    let mut total = 0;
+    for (index, stack) in fit.drones.iter().enumerate() {
+        if !DRONES.contains(&stack.type_id) {
+            return Err(unsupported(
+                format!("fit.drones.{index}.type_id"),
+                "Use Hobgoblin I (2454) or Warrior II (2488).",
+            ));
+        }
+        if stack.active_quantity > stack.quantity {
+            return Err(unsupported(
+                format!("fit.drones.{index}.active_quantity"),
+                "The active count must fit inside the stack quantity.",
+            ));
+        }
+        total += u64::from(stack.quantity);
+    }
+    if total > MAX_DRONES {
+        return Err(unsupported(
+            "fit.drones",
+            "Supply at most 256 drones in total.",
+        ));
+    }
+    Ok(())
+}
+
+fn unsupported(field: impl Into<String>, detail: &str) -> Issue {
+    Issue::new("unsupported_drone_stack_fit", field, detail, false)
+}
+
+pub(super) fn split(
+    fit: &mut Fit,
+    stack_index: usize,
+    quantity: u32,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    validate(fit)?;
+    let stack = get(&fit.drones, stack_index, field("stack_index"))?;
+    if quantity >= stack.quantity {
+        return Err(Issue::new(
+            "invalid_split_quantity",
+            field("quantity"),
+            "Split a quantity smaller than the selected stack.",
+            false,
+        ));
+    }
+    super::check_length("fit.drones", fit.drones.len() + 1, MAX_STACKS)?;
+    let split = DroneStack {
+        type_id: stack.type_id,
+        quantity,
+        active_quantity: stack.active_quantity.min(quantity),
+    };
+    let before = stack.clone();
+    let appended_stack_index = fit.drones.len();
+    let source = &mut fit.drones[stack_index];
+    source.quantity -= quantity;
+    source.active_quantity = source.active_quantity.min(source.quantity);
+    let remaining = source.clone();
+    fit.drones.push(split.clone());
+    Ok(Change::DroneSplit {
+        stack_index,
+        appended_stack_index,
+        before,
+        remaining,
+        appended: split,
+    })
+}
+
+pub(super) fn merge(
+    fit: &mut Fit,
+    source_index: usize,
+    target_index: usize,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    validate(fit)?;
+    let source = get(&fit.drones, source_index, field("source_index"))?;
+    let target = get(&fit.drones, target_index, field("target_index"))?;
+    if source_index == target_index || source.type_id != target.type_id {
+        return Err(Issue::new(
+            "invalid_drone_merge",
+            field("target_index"),
+            "Choose a different target stack of the same drone type.",
+            false,
+        ));
+    }
+    if source.quantity == 0 {
+        return Err(Issue::new(
+            "empty_drone_merge_source",
+            field("source_index"),
+            "Choose a source stack with at least one drone.",
+            false,
+        ));
+    }
+    let source = source.clone();
+    let target = target.clone();
+    let mut merged = target.clone();
+    merged.quantity += source.quantity;
+    if merged.active_quantity > 0 {
+        merged.active_quantity += source.quantity;
+    }
+    fit.drones[target_index] = merged.clone();
+    fit.drones.remove(source_index);
+    Ok(Change::DroneMerge {
+        source_index,
+        target_index,
+        result_index: target_index - usize::from(source_index < target_index),
+        source,
+        target,
+        merged,
+    })
+}
+
+fn get(stacks: &[DroneStack], index: usize, field: String) -> Result<&DroneStack, Issue> {
+    stacks.get(index).ok_or_else(|| {
+        Issue::new(
+            "unknown_drone_stack",
+            field,
+            "Choose an existing drone stack index.",
+            false,
+        )
+    })
+}

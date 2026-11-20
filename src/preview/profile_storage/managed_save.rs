@@ -21,8 +21,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::{
-    Connection, Fit, Issue, OpenFlags, OptionalExtension, Path, PathBuf, ProfileStorage,
-    check_schema, connect,
+    Connection, Fit, Issue, OpenFlags, OptionalExtension, Path, PathBuf, PersistedFit,
+    ProfileStorage, check_schema, connect,
     managed_backup::{HeldBackup, ManagedBackup},
     params, problem, read_fit_with_revisions,
 };
@@ -31,7 +31,17 @@ use crate::{
     refine_evaluation::{check_captured_fit, supported_captured_pilot},
 };
 
+#[path = "managed_rename.rs"]
+mod rename;
+pub(in crate::preview) use rename::{OfflineRename, RenameWrite};
+#[path = "managed_saved_fit.rs"]
+mod saved_fit;
+pub(in crate::preview) use saved_fit::{OfflineSavedFit, SavedFitWrite};
+
 const LEASE_NAME: &str = "rufa-profile.lease";
+const MAX_NEW_TITLE_BYTES: usize = 128;
+const PYFA_COPY_SUFFIX: &str = " copy";
+const MAX_MANAGED_TITLE_BYTES: usize = MAX_NEW_TITLE_BYTES + PYFA_COPY_SUFFIX.len();
 const BACKUP_LIMIT_BYTES: i64 = 128 * 1024 * 1024;
 const BACKUP_LIMIT_FILES: usize = 8;
 const BACKUP_SCAN_LIMIT: usize = 256;
@@ -368,12 +378,31 @@ pub struct OfflineSaveReceipt {
     pub open_after_save: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<ReplacedCharge>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed: Option<RenamedFit>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copied_from: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<DeletedFit>,
     /// Original before and after graph fingerprints for the live wx command.
     /// Kept with the receipt so a lost native reply can finish its enrollment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_revisions: Option<[String; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovered_from: Option<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct RenamedFit {
+    pub previous_name: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct DeletedFit {
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
@@ -471,6 +500,13 @@ impl CoordinatedOfflineProfile {
                 "The original receipt belongs to another generation.",
             ));
         }
+        if original.renamed.is_some() || original.copied_from.is_some() {
+            return Err(problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                "Selective restoration requires a qualified delete, create or replacement receipt.",
+            ));
+        }
         let attestation = original.backup_attestation.as_ref().ok_or_else(|| {
             problem(
                 "unsupported_recovery",
@@ -478,6 +514,16 @@ impl CoordinatedOfflineProfile {
                 "This older receipt has no backup attestation.",
             )
         })?;
+        if original.deleted.is_some()
+            && (original.saved_fit_id != attestation.source_fit_id
+                || original.saved_revision != attestation.source_revision)
+        {
+            return Err(problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                "The deletion receipt does not attest the deleted preimage.",
+            ));
+        }
         let fit_id = i64::try_from(attestation.source_fit_id).map_err(storage_error)?;
         let exists: bool = tx
             .query_row(
@@ -509,24 +555,7 @@ impl CoordinatedOfflineProfile {
         }
         let source = open_immutable_backup(held.path())?;
         check_schema(&source)?;
-        reject_replacement_links(&source, fit_id)?;
-        let owned: bool = source
-            .query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM fits f LEFT JOIN characters c ON c.ID=f.characterID
-                    WHERE f.ID=?1 AND (f.ownerID IS NOT NULL OR c.ownerID IS NOT NULL)
-                 )",
-                [fit_id],
-                |row| row.get(0),
-            )
-            .map_err(backup_error)?;
-        if owned {
-            return Err(problem(
-                "dependency_conflict",
-                "fit.dependencies",
-                "Recovery requires a local fit and pilot without an account owner.",
-            ));
-        }
+        rename::check_independent_local_fit(&source, fit_id)?;
         let check: String = source
             .query_row("PRAGMA quick_check", [], |r| r.get(0))
             .map_err(backup_error)?;
@@ -561,6 +590,20 @@ impl CoordinatedOfflineProfile {
         }
         check_captured_fit(&loaded.fit).map_err(Issue::from)?;
         let pilot_id = i64::try_from(loaded.pilot_id).map_err(storage_error)?;
+        let linked_account: bool = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=?1)",
+                [pilot_id],
+                |row| row.get(0),
+            )
+            .map_err(storage_error)?;
+        if linked_account {
+            return Err(problem(
+                "dependency_conflict",
+                "fit.pilot",
+                "Restore requires the current pilot to have no account association.",
+            ));
+        }
         if pilot_raw_revision(&tx, pilot_id)? != loaded.raw_pilot_revision {
             return Err(problem(
                 "pilot_conflict",
@@ -570,6 +613,7 @@ impl CoordinatedOfflineProfile {
         }
         let fit_rows = bounded_rows(&source, &tx, "fits", fit_id, 1)?;
         let module_rows = bounded_rows(&source, &tx, "modules", fit_id, 13)?;
+        saved_fit::reject_standalone_triggers(&tx, "unsupported_recovery")?;
         // Preserve primary keys and reject conflicting reuse rather than overwrite a human row.
         for row in &module_rows {
             let id = match row.first() {
@@ -604,6 +648,7 @@ impl CoordinatedOfflineProfile {
             cancellation,
         )?;
         check_cancel(cancellation)?;
+        let before_write = tx.total_changes();
         insert_rows(&tx, "fits", &fit_rows)?;
         insert_rows(&tx, "modules", &module_rows)?;
         let written = read_fit_with_revisions(&tx, fit_id)?;
@@ -626,23 +671,20 @@ impl CoordinatedOfflineProfile {
             backup_attestation: None,
             open_after_save: command.open_after_save,
             replacement: None,
+            renamed: None,
+            copied_from: None,
+            deleted: None,
             undo_revisions: None,
             recovered_from: Some(command.original_operation_id.clone()),
         };
-        tx.execute(
-            "INSERT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
-            params![key, serde_json::to_string(&receipt).map_err(storage_error)?],
-        )
-        .map_err(storage_error)?;
-        self.check_identity()?;
-        if ProfileSettings::read(self.storage.directory())? != settings {
+        self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
+        if tx.total_changes().checked_sub(before_write) != Some(15) {
             return Err(problem(
-                "source_conflict",
-                "profile.settings",
-                "Settings changed during recovery.",
+                "unexpected_fit_changes",
+                "backup",
+                "Recovery changed rows outside the restored fit, its modules and receipt. It was rolled back.",
             ));
         }
-        check_cancel(cancellation)?;
         tx.commit().map_err(unknown_outcome)?;
         let mut fresh = connect(self.storage.directory()).map_err(unknown_outcome_issue)?;
         let snapshot = fresh.transaction().map_err(unknown_outcome)?;
@@ -754,17 +796,7 @@ impl CoordinatedOfflineProfile {
                 "The command refers to a different profile generation.",
             ));
         }
-        let mut db = Connection::open_with_flags(
-            profile.join("saveddata.db"),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(storage_error)?;
-        db.busy_timeout(Duration::from_millis(100))
-            .map_err(storage_error)?;
-        db.pragma_update(None, "foreign_keys", true)
-            .map_err(storage_error)?;
-        db.pragma_update(None, "synchronous", "FULL")
-            .map_err(storage_error)?;
+        let mut db = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -944,29 +976,14 @@ impl CoordinatedOfflineProfile {
             backup_attestation,
             open_after_save: command.open_after_save,
             replacement: charge,
+            renamed: None,
+            copied_from: None,
+            deleted: None,
             undo_revisions: undo_history,
             recovered_from: None,
         };
-        tx.execute(
-            "INSERT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
-            params![key, serde_json::to_string(&receipt).map_err(storage_error)?],
-        )
-        .map_err(storage_error)?;
-        self.check_identity()?;
-        if ProfileSettings::read(profile)? != settings {
-            return Err(problem(
-                "source_conflict",
-                "profile.settings",
-                "The profile settings changed during save.",
-            ));
-        }
-        check_cancel(cancellation)?;
-        if let Err(error) = tx.commit() {
-            if is_busy(&error) && (db.is_autocommit() || db.execute_batch("ROLLBACK").is_ok()) {
-                return Err(begin_error(error));
-            }
-            return Err(unknown_outcome(error));
-        }
+        self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
+        check_commit(tx.commit(), &db)?;
         // Model a lost acknowledgement after the durable transaction, only in the focused test.
         #[cfg(test)]
         if command.operation_id == "test-injected-postcommit-unknown" {
@@ -995,6 +1012,41 @@ impl CoordinatedOfflineProfile {
             receipt,
             newly_committed: true,
         })
+    }
+
+    fn stage_fit_receipt(
+        &self,
+        tx: &Connection,
+        key: &str,
+        receipt: &OfflineSaveReceipt,
+        settings: &ProfileSettings,
+        cancellation: &CancellationToken,
+    ) -> Result<(), Issue> {
+        let record = serde_json::to_string(receipt).map_err(storage_error)?;
+        if receipt.renamed.is_some() {
+            // A custom REPLACE policy could otherwise displace unrelated data;
+            // SQLite excludes such implicit deletions from total_changes().
+            tx.execute(
+                "INSERT OR ABORT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
+                params![key, record],
+            )
+            .map_err(|error| rename::write_error(error, "operation_id"))?;
+        } else {
+            tx.execute(
+                "INSERT OR ABORT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
+                params![key, record],
+            )
+            .map_err(storage_error)?;
+        }
+        self.check_identity()?;
+        if &ProfileSettings::read(self.storage.directory())? != settings {
+            return Err(problem(
+                "source_conflict",
+                "profile.settings",
+                "The profile settings changed during save.",
+            ));
+        }
+        check_cancel(cancellation)
     }
 
     pub(in crate::preview) fn check_identity(&self) -> Result<(), Issue> {
@@ -1319,7 +1371,7 @@ fn insert_rows(
         .map(|i| format!("?{i}"))
         .collect::<Vec<_>>()
         .join(",");
-    let sql = format!("INSERT INTO {table} VALUES ({placeholders})");
+    let sql = format!("INSERT OR ABORT INTO {table} VALUES ({placeholders})");
     for row in rows {
         db.execute(&sql, rusqlite::params_from_iter(row.iter()))
             .map_err(storage_error)?;
@@ -1579,7 +1631,6 @@ pub fn verify_offline_save(
     let storage = ProfileStorage::open(profile)?;
     let profile = storage.directory();
     let generation = database_generation(profile)?;
-    let settings = ProfileSettings::read(profile)?;
     let mut reader = connect(profile)?;
     let snapshot = reader.transaction().map_err(storage_error)?;
     check_schema(&snapshot)?;
@@ -1599,6 +1650,23 @@ pub fn verify_offline_save(
         ));
     }
     let id = i64::try_from(receipt.saved_fit_id).map_err(storage_error)?;
+    if receipt.deleted.is_some() {
+        if saved_fit::fit_graph_exists(&snapshot, id)?
+            || database_generation(profile)? != generation
+        {
+            return Err(problem(
+                "saved_revision_changed",
+                "saved_revision",
+                "The deleted fit ID now has saved rows or belongs to a different profile generation.",
+            ));
+        }
+        reject_replacement_links(&snapshot, id)?;
+        return Ok(receipt);
+    }
+    let settings = ProfileSettings::read(profile)?;
+    if receipt.renamed.is_some() || receipt.copied_from.is_some() {
+        rename::check_independent_local_fit(&snapshot, id)?;
+    }
     let loaded = read_fit_with_revisions(&snapshot, id)?;
     let (revision, _) = saved_revisions(receipt.saved_fit_id, &loaded, &settings)?;
     if revision != receipt.saved_revision
@@ -1632,7 +1700,10 @@ pub(in crate::preview) fn validate_operation_id(id: &str) -> Result<(), Issue> {
 
 fn validate_command(command: &OfflineSaveCommand) -> Result<i64, Issue> {
     validate_operation_id(&command.operation_id)?;
-    if command.name.trim().is_empty() || command.name.len() > 128 || command.name.contains('\0') {
+    if command.name.trim().is_empty()
+        || command.name.len() > MAX_NEW_TITLE_BYTES
+        || command.name.contains('\0')
+    {
         return Err(problem(
             "invalid_title",
             "name",
@@ -1752,17 +1823,24 @@ fn replacement_charge(
     })
 }
 
-fn replace_charge(tx: &Connection, fit_id: i64, change: &ReplacedCharge) -> Result<(), Issue> {
-    // Pinned Pyfa updates the module and owning fit's local, microsecond
-    // modification timestamps. Leave creation time, row IDs and all other
-    // fields intact so existing browser and ORM handles keep their identity.
+fn pyfa_modified_now(tx: &Connection) -> Result<String, Issue> {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(storage_error)?;
-    let timestamp: String = tx.query_row(
+    tx.query_row(
         "SELECT strftime('%Y-%m-%d %H:%M:%S', ?1, 'unixepoch', 'localtime') || printf('.%06d', ?2)",
-        params![i64::try_from(now.as_secs()).map_err(storage_error)?, now.subsec_micros()], |row| row.get(0),
-    ).map_err(storage_error)?;
+        params![
+            i64::try_from(now.as_secs()).map_err(storage_error)?,
+            now.subsec_micros()
+        ],
+        |row| row.get(0),
+    )
+    .map_err(storage_error)
+}
+
+fn replace_charge(tx: &Connection, fit_id: i64, change: &ReplacedCharge) -> Result<(), Issue> {
+    // Both the module and its owning fit receive Pyfa's local modification time.
+    let timestamp = pyfa_modified_now(tx)?;
     let changed = tx
         .execute(
             "UPDATE modules SET chargeID=?1, modified=?2
@@ -1790,6 +1868,31 @@ fn replace_charge(tx: &Connection, fit_id: i64, change: &ReplacedCharge) -> Resu
             "source_fit_id",
             "The expected launcher or its owning fit changed.",
         ));
+    }
+    Ok(())
+}
+
+fn write_connection(profile: &Path) -> Result<Connection, Issue> {
+    let db = Connection::open_with_flags(
+        profile.join("saveddata.db"),
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(storage_error)?;
+    db.busy_timeout(Duration::from_millis(100))
+        .map_err(storage_error)?;
+    db.pragma_update(None, "foreign_keys", true)
+        .map_err(storage_error)?;
+    db.pragma_update(None, "synchronous", "FULL")
+        .map_err(storage_error)?;
+    Ok(db)
+}
+
+fn check_commit(result: rusqlite::Result<()>, db: &Connection) -> Result<(), Issue> {
+    if let Err(error) = result {
+        if is_busy(&error) && (db.is_autocommit() || db.execute_batch("ROLLBACK").is_ok()) {
+            return Err(begin_error(error));
+        }
+        return Err(unknown_outcome(error));
     }
     Ok(())
 }

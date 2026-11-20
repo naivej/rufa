@@ -18,6 +18,8 @@ pub struct Build {
     pub pyfa_release: &'static str,
     pub pyfa_commit: &'static str,
     pub eve_client_build: u32,
+    /// Game database dump time shown in Pyfa's About dialog, in Unix seconds.
+    pub eve_dump_unix_s: u32,
     pub eve_db_schema: u32,
     pub eve_db_sha256: &'static str,
 }
@@ -26,6 +28,7 @@ pub const PYFA_BUILD: Build = Build {
     pyfa_release: "v2.70.0",
     pyfa_commit: "e5483f8666ed2eda99c98985c59a29b07e3bb844",
     eve_client_build: 3682781,
+    eve_dump_unix_s: 1_794_321_139,
     eve_db_schema: 4,
     eve_db_sha256: "995cf52041ace2dadac2d21f14fe2e474ac607678def95ab4e6e38cb55fd5245",
 };
@@ -182,6 +185,7 @@ pub(crate) fn open_verified(path: &Path) -> Result<Connection, CatalogError> {
     db.deserialize_read_exact("main", bytes.as_slice(), bytes.len(), true)?;
     drop(bytes);
     check_metadata(&db, "client_build", PYFA_BUILD.eve_client_build)?;
+    check_metadata(&db, "dump_time", PYFA_BUILD.eve_dump_unix_s)?;
     check_metadata(&db, "schema_version", PYFA_BUILD.eve_db_schema)?;
     Ok(db)
 }

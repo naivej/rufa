@@ -21,7 +21,7 @@ use crate::{
     Slot, TypeId,
     refine_data::{
         ANCILLARY_REMOTE_SHIELD_BOOSTER, APPLICATION_T2_MODULES, BASILISK, EWAR_MODULES,
-        FLEET_MODULES, KESTREL, MODULES, ModuleSupport, NAVY_CAP_BOOSTER_200,
+        FLEET_MODULES, KESTREL, MODULES, ModuleSupport, NAVY_CAP_BOOSTER_200, NEUTRALIZER_II,
         REMOTE_CAPACITOR_TRANSMITTER, REMOTE_SHIELD_BOOSTER, SHIELD_COMMAND_BURST, SHIELD_MINDLINK,
         VULTURE, WEBIFIER_II, item_id,
     },
@@ -194,6 +194,13 @@ pub enum FleetLink {
         range_m: f64,
         active: bool,
     },
+    /// Apply one Medium Energy Neutralizer II from a Kestrel to the fitted Kestrel.
+    EnergyNeutralizer {
+        source: String,
+        recipient: String,
+        range_m: f64,
+        active: bool,
+    },
     CommandBoost {
         source: String,
         recipient: String,
@@ -211,6 +218,9 @@ impl FleetLink {
                 source, recipient, ..
             }
             | Self::CapacitorTransfer {
+                source, recipient, ..
+            }
+            | Self::EnergyNeutralizer {
                 source, recipient, ..
             }
             | Self::CommandBoost {
@@ -267,6 +277,9 @@ pub struct FleetMetrics {
     pub remote_incoming_per_s: LayerValues<f64>,
     /// Incoming capacitor transfer in GJ/s.
     pub remote_incoming_capacitor_gj_per_s: f64,
+    /// Capacitor removed by incoming neutralizers, expressed as a nonnegative rate.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_capacitor_drain_gj_per_s: Option<f64>,
     pub remote_outgoing_per_s: RemoteOutgoing,
 }
 
@@ -281,6 +294,7 @@ pub struct RemoteOutgoing {
 pub struct FleetEnvironment {
     pub coverage: &'static str,
     pub stasis_web_coverage: &'static str,
+    pub energy_neutralizer_coverage: &'static str,
     pub settings: Settings,
     pub max_ships: usize,
     pub max_links: usize,
@@ -304,6 +318,7 @@ pub(super) fn environment() -> FleetEnvironment {
         coverage: "Basilisks can repair and transfer capacitor to Kestrels and other Basilisks. Each repair or transfer link applies one effect. To match a Pyfa fit projection with both Basilisk modules active, supply both links with the same active state and range. Vultures can boost qualified recipients and themselves. Use All 0 or All 5.",
         settings: LOCAL_SETTINGS,
         stasis_web_coverage: "Register a typed Kestrel (602) with only one active or online Stasis Webifier II (527). Use a typed or EFT revision of the fitted Kestrel from fleet.example_fits as recipient. Use All 0 or All 5. A stasis_web link specifies source, recipient, active and range_m from 0 through 300000. Named ships in each qualified Kestrel variant report max_speed_m_per_s. Separate sources may web the same recipient.",
+        energy_neutralizer_coverage: "Register a typed Kestrel (602) with only one active or online Medium Energy Neutralizer II (12267). Use the fitted Kestrel from fleet.example_fits as recipient. An energy_neutralizer link specifies source, recipient, active and range_m from 0 through 300000. Separate sources can target the same ship. Capacitor drain is reported independently of incoming capacitor transfer.",
         max_ships: MAX_SHIPS,
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
@@ -611,6 +626,11 @@ enum Link {
         recipient: usize,
         range_m: f64,
     },
+    Neutralizer {
+        source: usize,
+        recipient: usize,
+        range_m: f64,
+    },
     Boost {
         source: usize,
         recipient: usize,
@@ -692,6 +712,7 @@ fn resolve_links(
     let mut boost_pairs = BTreeSet::new();
     let mut transfer_pairs = BTreeSet::new();
     let mut web_pairs = BTreeSet::new();
+    let mut neutralizer_pairs = BTreeSet::new();
     let mut resolved = Vec::new();
     for (index, (link, &(source, recipient))) in links.iter().zip(endpoints).enumerate() {
         let (from, to) = (fits[source].ship_type_id, fits[recipient].ship_type_id);
@@ -699,8 +720,7 @@ fn resolve_links(
             FleetLink::StasisWeb {
                 range_m, active, ..
             } => {
-                if !is_web_source(&fits[source]) || to != KESTREL || is_web_source(&fits[recipient])
-                {
+                if !is_web_source(&fits[source]) || !is_fitted_kestrel(&fits[recipient]) {
                     return Err(link_issue(
                         index,
                         "Choose a one-web Kestrel as source and the fitted Kestrel as recipient.",
@@ -725,6 +745,7 @@ fn resolve_links(
             } => {
                 if from != BASILISK
                     || !matches!(to, KESTREL | BASILISK)
+                    || is_neutralizer_source(&fits[recipient])
                     || !repair_pairs.insert((source, recipient))
                 {
                     return Err(link_issue(
@@ -748,6 +769,7 @@ fn resolve_links(
             } => {
                 if from != BASILISK
                     || !matches!(to, KESTREL | BASILISK)
+                    || is_neutralizer_source(&fits[recipient])
                     || !transfer_pairs.insert((source, recipient))
                 {
                     return Err(link_issue(
@@ -766,8 +788,37 @@ fn resolve_links(
                     });
                 }
             }
+            FleetLink::EnergyNeutralizer {
+                range_m, active, ..
+            } => {
+                if !is_neutralizer_source(&fits[source]) || !is_fitted_kestrel(&fits[recipient]) {
+                    return Err(link_issue(
+                        index,
+                        "Choose a one-neutralizer Kestrel as source and the fitted Kestrel as recipient.",
+                    ));
+                }
+                if !neutralizer_pairs.insert((source, recipient)) {
+                    return Err(link_issue(
+                        index,
+                        "Use one neutralizer link per ordered ship pair.",
+                    ));
+                }
+                if !range_m.is_finite() || !(0.0..=MAX_RANGE_M).contains(&range_m) {
+                    return Err(link_issue(index, "Use a range from 0 to 300000 metres."));
+                }
+                if active {
+                    resolved.push(Link::Neutralizer {
+                        source,
+                        recipient,
+                        range_m,
+                    });
+                }
+            }
             FleetLink::CommandBoost { active, .. } => {
-                if from != VULTURE || !boost_pairs.insert((source, recipient)) {
+                if from != VULTURE
+                    || is_neutralizer_source(&fits[recipient])
+                    || !boost_pairs.insert((source, recipient))
+                {
                     return Err(link_issue(
                         index,
                         "Use one command link per Vulture and recipient pair.",
@@ -792,13 +843,23 @@ fn is_web_source(fit: &Fit) -> bool {
         && matches!(fit.modules.as_slice(), [module] if module.type_id == WEBIFIER_II)
 }
 
-fn normalize_web_source(mut fit: Fit) -> Result<Fit, Issue> {
+fn is_neutralizer_source(fit: &Fit) -> bool {
+    fit.ship_type_id == KESTREL
+        && matches!(fit.modules.as_slice(), [module] if module.type_id == NEUTRALIZER_II)
+}
+
+fn is_fitted_kestrel(fit: &Fit) -> bool {
+    fit.ship_type_id == KESTREL && fit.modules.len() == equipment(KESTREL).len()
+}
+
+fn normalize_projection_source(
+    mut fit: Fit,
+    equipment_issue: &str,
+    module_issue: &str,
+) -> Result<Fit, Issue> {
     let invalid = |field, detail| Issue::new("unsupported_fleet_fit", field, detail, false);
     if let Some(field) = fit.unsupported_equipment(false) {
-        return Err(invalid(
-            format!("fit.{field}"),
-            "Use only one Stasis Webifier II on the source Kestrel.",
-        ));
+        return Err(invalid(format!("fit.{field}"), equipment_issue));
     }
     let module = &mut fit.modules[0];
     let state = module.state.unwrap_or(ModuleState::Active);
@@ -817,10 +878,7 @@ fn normalize_web_source(mut fit: Fit) -> Result<Fit, Issue> {
         ("mutation", module.mutation.is_some()),
     ];
     if let Some((field, _)) = unsupported.into_iter().find(|(_, present)| *present) {
-        return Err(invalid(
-            format!("fit.modules[0].{field}"),
-            "Use the first medium slot with an active or online web. Set the range on the link.",
-        ));
+        return Err(invalid(format!("fit.modules[0].{field}"), module_issue));
     }
     module.slot_index = Some(0);
     module.state = Some(state);
@@ -828,9 +886,19 @@ fn normalize_web_source(mut fit: Fit) -> Result<Fit, Issue> {
 }
 
 impl FleetFit {
-    fn resolve(fit: &Fit, allow_web_source: bool) -> Result<Self, Issue> {
-        let fit = if allow_web_source && is_web_source(fit) {
-            normalize_web_source(fit.clone())?
+    fn resolve(fit: &Fit, allow_projection_source: bool) -> Result<Self, Issue> {
+        let fit = if allow_projection_source && is_web_source(fit) {
+            normalize_projection_source(
+                fit.clone(),
+                "Use only one Stasis Webifier II on the source Kestrel.",
+                "Use the first medium slot with an active or online web. Set the range on the link.",
+            )?
+        } else if allow_projection_source && is_neutralizer_source(fit) {
+            normalize_projection_source(
+                fit.clone(),
+                "Use only one Medium Energy Neutralizer II on the source Kestrel.",
+                "Use the first high slot with an active or online neutralizer. Set the range on the link.",
+            )?
         } else {
             normalize_fit(fit.clone())?
         };
@@ -892,6 +960,10 @@ impl Preview {
             .links
             .iter()
             .any(|link| matches!(link, FleetLink::StasisWeb { .. }));
+        let measure_capacitor_drain = fleet
+            .links
+            .iter()
+            .any(|link| matches!(link, FleetLink::EnergyNeutralizer { .. }));
         let web_comparison = web_link_requested
             || revisions
                 .values()
@@ -953,12 +1025,12 @@ impl Preview {
                     fits.push(Arc::clone(&fit.fit));
                 }
                 let links = resolve_links(&fleet.links, &endpoints, &fits)?;
-                let key = content_hash(&(&keys, &levels, &links, measure_web_speed), "fleet")?.into();
+                let key = content_hash(&(&keys, &levels, &links, measure_web_speed, measure_capacitor_drain), "fleet")?.into();
                 let engine = Arc::clone(&self.engine);
                 self.scheduler
                     .evaluate_fleet(
                         key,
-                        move |cancel| calculate(&engine, &fits, &levels, &links, measure_web_speed, cancel),
+                        move |cancel| calculate(&engine, &fits, &levels, &links, measure_web_speed, measure_capacitor_drain, cancel),
                         cancellation,
                     )
                     .await
@@ -989,7 +1061,12 @@ impl Preview {
         }
         Ok(FleetEvaluation {
             workspace: request.workspace,
-            implementation: if reports_web_speed {
+            implementation: if measure_capacitor_drain {
+                Implementation {
+                    coverage: "Directed Kestrel energy neutralization and qualified fleet projections",
+                    ..implementation()
+                }
+            } else if reports_web_speed {
                 Implementation {
                     coverage: "Directed Kestrel Stasis Webifier II maximum speeds",
                     ..implementation()
@@ -1214,6 +1291,7 @@ struct InstalledFleetShip {
     repair: Option<ItemId>,
     transfer: Option<ItemId>,
     web: Option<ItemId>,
+    neutralizer: Option<ItemId>,
 }
 
 fn install_fleet(
@@ -1257,6 +1335,7 @@ fn install_fleet(
         let mut repair = None;
         let mut transfer = None;
         let mut web = None;
+        let mut neutralizer = None;
         for module in &fit.modules {
             let support = module_support(module.type_id).expect("qualified fleet module");
             let state = if module.state == Some(ModuleState::Active) {
@@ -1287,6 +1366,9 @@ fn install_fleet(
             if module.type_id == WEBIFIER_II {
                 web = Some(fitted.get_item_id());
             }
+            if module.type_id == NEUTRALIZER_II {
+                neutralizer = Some(fitted.get_item_id());
+            }
         }
         ships.push(InstalledFleetShip {
             fit: calc.get_fit_id(),
@@ -1294,6 +1376,7 @@ fn install_fleet(
             repair,
             transfer,
             web,
+            neutralizer,
         });
     }
     Ok((sol, ships))
@@ -1305,6 +1388,7 @@ fn calculate(
     levels: &[u8],
     links: &[Link],
     measure_web_speed: bool,
+    measure_capacitor_drain: bool,
     cancellation: &CancellationToken,
 ) -> Result<Vec<FleetMetrics>, EvaluationError> {
     let error =
@@ -1339,6 +1423,11 @@ fn calculate(
                 recipient,
                 range_m,
             } => (ships[source].web, recipient, range_m),
+            Link::Neutralizer {
+                source,
+                recipient,
+                range_m,
+            } => (ships[source].neutralizer, recipient, range_m),
             Link::Boost { source, recipient } => {
                 boost_sources[source].insert(source);
                 boost_sources[recipient].insert(source);
@@ -1432,6 +1521,19 @@ fn calculate(
                     )
                     .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
                     .into_f64(),
+                remote_capacitor_drain_gj_per_s: if measure_capacitor_drain {
+                    let debit = stats
+                        .get_stat_cap_balance(
+                            StatCapBlcSrcKinds::new(false).with_incoming_neuts(true),
+                            Default::default(),
+                        )
+                        .map_err(|failure| {
+                            error(format!("fleet.ships[{index}]"), failure.to_string())
+                        })?;
+                    Some((-debit.into_f64()).max(0.0))
+                } else {
+                    None
+                },
                 remote_incoming_per_s: LayerValues {
                     shield: incoming.shield.remote_penalized.into_f64(),
                     armor: incoming.armor.remote_penalized.into_f64(),
@@ -1673,6 +1775,24 @@ fn calculate_remote_time_graph(
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
     match hull {
+        crate::refine_data::CARACAL => &[
+            (Slot::High, crate::refine_data::CARACAL_HIGH_SLOTS as usize),
+            (Slot::Med, 5),
+            (Slot::Low, 4),
+            (Slot::Rig, 3),
+        ],
+        super::xml::RIFTER => &[
+            (Slot::High, 3),
+            (Slot::Med, 3),
+            (Slot::Low, 4),
+            (Slot::Rig, 3),
+        ],
+        super::drone_stacks::DOMINIX => &[
+            (Slot::High, 6),
+            (Slot::Med, 5),
+            (Slot::Low, 7),
+            (Slot::Rig, 3),
+        ],
         crate::refine_scenario::MERLIN => &[
             (Slot::High, 3),
             (Slot::Med, 4),

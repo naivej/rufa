@@ -287,9 +287,11 @@ impl ed::EveDataHandlerCore for Handler {
                     // native self-skill modifier (effect 1730) applies it.
                     146 => vec![modifier("ItemModifier", "itemID", 280, 292, 0, None)],
                     // Phobos build 3682781 modifierInfo, checked against Pyfa's handlers.
+                    58 => vec![modifier("ItemModifier", "shipID", 147, 482, 4, None)],
                     59 => vec![modifier("ItemModifier", "shipID", 149, 38, 4, None)],
                     60 | 3047 => vec![modifier("ItemModifier", "shipID", 150, 9, 4, None)],
                     657 => vec![modifier("ItemModifier", "shipID", 169, 70, 6, None)],
+                    2029 => vec![modifier("ItemModifier", "shipID", 983, 552, 2, None)],
                     // Pyfa effect 804 applies a charge's cap-use percentage
                     // to the module which holds it.
                     804 if !e.local || e.catalog.is_none() => {
@@ -598,20 +600,34 @@ impl ed::EveDataHandlerCore for Handler {
         let local_fitting_skills = e
             .local
             .then_some([
-                (3_000_395, 3327, 151, vec![bonus(151, 70)]),
-                (3_000_396, 3453, 151, vec![bonus(151, 70)]),
                 // Pyfa Effect 494 applies the Warp Drive Operation level to warp capacitor need.
                 (3_000_494, 3455, 319, vec![bonus(319, 153)]),
                 (6698, 26254, 1139, vec![group(1139, 1138, 782)]),
                 (6705, 26261, 1139, vec![group(1139, 1138, 774)]),
                 (6704, 26260, 1139, vec![group(1139, 1138, 779)]),
-                (244, 3454, 317, vec![scope(317, 6, 3454)]),
                 (1410, 3435, 317, vec![scope(317, 6, 3435)]),
                 // Effect 7097 already scales the same skill attribute.
                 (587, 3315, 0, vec![group(292, 64, 53)]),
             ])
             .into_iter()
             .flatten();
+        let report_skills = (e.local || cfg!(feature = "mcp-preview"))
+            .then_some([
+                (3_000_395, 3327, 151, vec![bonus(151, 70)]),
+                (3_000_396, 3453, 151, vec![bonus(151, 70)]),
+                (244, 3454, 317, vec![scope(317, 6, 3454)]),
+            ])
+            .into_iter()
+            .flatten()
+            .chain(
+                (!e.local && cfg!(feature = "mcp-preview"))
+                    .then_some([
+                        (486, 3416, 338, vec![bonus(338, 479)]),
+                        (5180, 33000, 1851, vec![bonus(1851, 211)]),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            );
         // Pyfa Effect6570 and Effect918: fighter hangar skill and the
         // Guardian-Vexor drone limit. Refine holds the latter on the character.
         let bare_effects = e
@@ -716,6 +732,7 @@ impl ed::EveDataHandlerCore for Handler {
             .chain(rocket_damage)
             .chain(drone_limit)
             .chain(local_fitting_skills)
+            .chain(report_skills)
             .chain(bare_effects)
             .chain(drone_effects)
             .chain(fleet_effects)
@@ -1035,7 +1052,9 @@ const EFFECTS: &[EffectTiming] = &[
         .tracking(160),
     EffectTiming::new(40, PASSIVE),
     EffectTiming::new(42, PASSIVE),
+    EffectTiming::new(58, ONLINE),
     EffectTiming::new(101, ACTIVE).duration(51),
+    EffectTiming::new(2029, ONLINE),
     EffectTiming::new(2663, PASSIVE),
     EffectTiming::new(5230, ACTIVE).capacitor(6).duration(73),
     EffectTiming::new(5934, TARGET)
@@ -1059,7 +1078,13 @@ const EFFECTS: &[EffectTiming] = &[
 const DEFAULT_EFFECTS: &[i32] = &[
     4, 9, 34, 39, 101, 2255, 2670, 2757, 2857, 5230, 5934, 6187, 6426, 6730, 6731, 6995,
 ];
+const ENERGY_NEUTRALIZER_EFFECT: EffectTiming = EffectTiming::new(6187, TARGET)
+    .capacitor(6)
+    .duration(73)
+    .optimal(54)
+    .falloff(2044);
 const FLEET_EFFECTS: &[EffectTiming] = &[
+    ENERGY_NEUTRALIZER_EFFECT,
     EffectTiming::new(6652, TARGET)
         .capacitor(6)
         .duration(73)
@@ -1097,11 +1122,7 @@ const EWAR_DAMP_EFFECTS: &[EffectTiming] = &[
         .falloff(2044),
 ];
 const LOCAL_EFFECTS: &[EffectTiming] = &[
-    EffectTiming::new(6187, TARGET)
-        .capacitor(6)
-        .duration(73)
-        .optimal(54)
-        .falloff(2044),
+    ENERGY_NEUTRALIZER_EFFECT,
     EffectTiming::new(10, TARGET)
         .duration(51)
         .optimal(54)
@@ -1131,11 +1152,14 @@ pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
 pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
 pub(crate) const REMOTE_CAPACITOR_TRANSMITTER: TypeId = 12102;
 pub(crate) const WEBIFIER_II: TypeId = 527;
+pub(crate) const NEUTRALIZER_II: TypeId = 12267;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const SHIELD_COMMAND_BURST: TypeId = 43555;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const SHIELD_MINDLINK: TypeId = 21888;
 pub(crate) const CARACAL: TypeId = 621;
+pub(crate) const CARACAL_HIGH_SLOTS: u32 = 5;
+pub(crate) const ROCKET_LAUNCHER_I: TypeId = 10629;
 pub(crate) const MJOLNIR_ROCKET: TypeId = 2512;
 pub(crate) const DRONE_DAMAGE_AMPLIFIER_II: TypeId = 4405;
 pub(crate) const LOCAL_LIGHT_CHARGES: &[TypeId] =
@@ -1156,7 +1180,7 @@ pub(crate) const PASSIVE_HULL_MODULES: &[ModuleSupport] = &[
 
 pub(crate) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(499, ModRack::High, true, &[210, 211]),
-    ModuleSupport::new(10629, ModRack::High, true, &[266]),
+    ModuleSupport::new(ROCKET_LAUNCHER_I, ModRack::High, true, &[266]),
     ModuleSupport::new(399, ModRack::Mid, true, &[]),
     ModuleSupport::new(439, ModRack::Mid, true, &[]),
     ModuleSupport::new(377, ModRack::Mid, false, &[]),
@@ -1195,7 +1219,7 @@ pub(crate) const CAPACITOR_SCHEDULE_MODULES: &[ModuleSupport] = &[
 pub(crate) const EWAR_MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(527, ModRack::Mid, true, &[]),
     ModuleSupport::new(1969, ModRack::Mid, true, &[29013, 29015]),
-    ModuleSupport::new(12267, ModRack::High, true, &[]),
+    ModuleSupport::new(NEUTRALIZER_II, ModRack::High, true, &[]),
 ];
 
 #[cfg(feature = "mcp-preview")]
@@ -1328,6 +1352,15 @@ const EFFECT_SKILLS: &[TypeId] = &[
 pub(crate) const TANK_SKILLS: &[TypeId] = &[3392, 3394, 3419];
 pub(crate) const WARP_GRAPH_SKILLS: &[TypeId] = &[3449, 3455];
 pub(crate) const CAPACITOR_SKILLS: &[TypeId] = &[3417, 3418, 3451, 21059];
+#[cfg(feature = "mcp-preview")]
+pub(crate) const REPORT_SKILLS: &[TypeId] = &[
+    3327, 3416, 3428, 3431, 3449, 3452, 3453, 3454, 12441, 12442, 20312, 20314, 33000,
+];
+#[cfg(feature = "mcp-preview")]
+pub(crate) const REPORT_MWD: TypeId = 434;
+#[cfg(feature = "mcp-preview")]
+pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =
+    ModuleSupport::new(REPORT_MWD, ModRack::Mid, true, &[]);
 
 pub(crate) fn prepare(db: &Connection) -> Result<PreparedLocal, CatalogError> {
     prepare_slice_inner(db, false, false, false, false, false)
@@ -1535,6 +1568,7 @@ fn prepare_slice_inner(
     )?;
     let mut fleet_skills = BTreeSet::new();
     if fleet {
+        ids.insert(MJOLNIR_ROCKET);
         let fleet_ids: Vec<_> = [
             BASILISK,
             REMOTE_SHIELD_BOOSTER,
@@ -1542,6 +1576,7 @@ fn prepare_slice_inner(
             NAVY_CAP_BOOSTER_200,
             REMOTE_CAPACITOR_TRANSMITTER,
             WEBIFIER_II,
+            NEUTRALIZER_II,
         ]
         .into_iter()
         .chain(fleet_bursts::ITEMS.iter().copied())
@@ -1577,6 +1612,12 @@ fn prepare_slice_inner(
     ids.extend(skills.iter().copied());
     // Prepare these types without adding them to the ordinary pilot skill set.
     ids.extend(TANK_SKILLS.iter().copied());
+    #[cfg(feature = "mcp-preview")]
+    if !local {
+        ids.extend(REPORT_SKILLS);
+        ids.extend(CAPACITOR_SKILLS);
+        ids.insert(REPORT_MWD);
+    }
     if local {
         ids.extend(CAPACITOR_SKILLS.iter().copied());
         ids.extend(WARP_GRAPH_SKILLS.iter().copied());
@@ -1674,7 +1715,9 @@ fn prepare_slice_inner(
         if fleet {
             for &(_, attr, value) in &item_attrs {
                 if (attr == 38 && MODULES.iter().any(|m| m.id == id && !m.charges.is_empty()))
-                    || (attr == 161 && MODULES.iter().any(|m| m.charges.contains(&id)))
+                    || (attr == 161
+                        && (id == MJOLNIR_ROCKET
+                            || MODULES.iter().any(|m| m.charges.contains(&id))))
                 {
                     dna_attrs.insert((id, attr), value);
                 }
@@ -1776,24 +1819,28 @@ fn prepare_slice_inner(
     let mut dna_charges = HashMap::new();
     #[cfg(feature = "mcp-preview")]
     if fleet {
-        for module in MODULES {
-            for &charge in module.charges {
-                let ratio = dna_attrs
-                    .get(&(module.id, 38))
-                    .zip(dna_attrs.get(&(charge, 161)))
-                    .filter(|(capacity, volume)| {
-                        capacity.is_finite()
-                            && **capacity > 0.0
-                            && volume.is_finite()
-                            && **volume > 0.0
-                    })
-                    .map(|(capacity, volume)| capacity / volume)
-                    .filter(|ratio| ratio.is_finite() && *ratio > 0.0);
-                let count = ratio
-                    .map(crate::evaluation::pyfa_charge_count)
-                    .unwrap_or(0.0) as u32;
-                dna_charges.insert((module.id, charge), count.max(1));
-            }
+        let pairs = MODULES
+            .iter()
+            .flat_map(|module| {
+                module
+                    .charges
+                    .iter()
+                    .map(move |&charge| (module.id, charge))
+            })
+            .chain([(ROCKET_LAUNCHER_I, MJOLNIR_ROCKET)]);
+        for (module, charge) in pairs {
+            let ratio = dna_attrs
+                .get(&(module, 38))
+                .zip(dna_attrs.get(&(charge, 161)))
+                .filter(|(capacity, volume)| {
+                    capacity.is_finite() && **capacity > 0.0 && volume.is_finite() && **volume > 0.0
+                })
+                .map(|(capacity, volume)| capacity / volume)
+                .filter(|ratio| ratio.is_finite() && *ratio > 0.0);
+            let count = ratio
+                .map(crate::evaluation::pyfa_charge_count)
+                .unwrap_or(0.0) as u32;
+            dna_charges.insert((module, charge), count.max(1));
         }
     }
     let source = make_source(Arc::new(export), MissileEffects::Pyfa)?;

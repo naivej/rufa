@@ -902,6 +902,20 @@ fn differential_verifies_both_artifact_pins_and_the_oracle_source() {
     write_json(&manifest.0, &manifest_data);
     assert_failure(compare(), &["provenance.oracle_source_sha256 mismatch"]);
     manifest_data["provenance"] = provenance;
+    manifest_data["provenance"]["eve_dump_unix_s"] = json!(0);
+    write_json(&manifest.0, &manifest_data);
+    assert_failure(compare(), &["provenance.eve_dump_unix_s mismatch"]);
+    manifest_data["provenance"]
+        .as_object_mut()
+        .unwrap()
+        .remove("eve_dump_unix_s");
+    write_json(&manifest.0, &manifest_data);
+    let legacy = compare();
+    assert!(
+        legacy.status.success(),
+        "{}",
+        String::from_utf8_lossy(&legacy.stderr)
+    );
 
     manifest_data["input_files"]
         .as_object_mut()
@@ -941,23 +955,13 @@ fn catalog_rejects_same_size_database_with_changed_bytes() {
 
 #[cfg(feature = "refine-engine")]
 #[test]
-#[ignore = "requires pinned Pyfa eve.db and backend rounding parity for all 424 hulls"]
-fn refine_single_passive_module_matches_all_nonmode_hulls() {
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn refine_passive_modules_preserve_powergrid_rounding_and_tank() {
     let fixtures = Fixtures::load();
     let input = fixtures.inputs("passive-hulls.jsonl");
     let expected = fixtures.expected("passive-hulls/passive-hulls.jsonl");
     let manifest = fixtures.expected("passive-hulls/manifest.json");
-    assert_eq!(fixture_ids(&input).len(), 1696);
-    let output = fixtures
-        .comparison(&manifest, &input, &expected, &[])
-        .args(["--engine", "refine-local", "--all"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    compare_local_family(&fixtures, "passive-hulls");
     let cases = [
         "passive-602-1317-offline",
         "passive-602-1317-online",
@@ -1022,23 +1026,7 @@ fn refine_caracal_rockets_match_observed_fit_and_state_combinations() {
         "{}",
         String::from_utf8_lossy(&observed.stderr)
     );
-    let input = fixtures.inputs("caracal-rockets.jsonl");
-    assert_eq!(fixture_ids(&input).len(), 1095);
-    let output = fixtures
-        .comparison(
-            &fixtures.expected("caracal-rockets/manifest.json"),
-            &input,
-            &fixtures.expected("caracal-rockets/caracal-rockets.jsonl"),
-            &[],
-        )
-        .args(["--engine", "refine-local", "--all"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    compare_local_family(&fixtures, "caracal-rockets");
 
     let case = row(&fixtures.inputs("observed-fits.jsonl"), "everef-26232596");
     let fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
@@ -1104,7 +1092,7 @@ fn compare_local_family(fixtures: &Fixtures, family: &str) {
 #[cfg(feature = "refine-engine")]
 #[test]
 #[ignore = "requires pinned Pyfa game data and development fixtures"]
-fn refine_ordinary_light_drones_match_all_qualified_hulls() {
+fn refine_ordinary_light_drones_match_industrial_damage_and_stack_limits() {
     let fixtures = Fixtures::load();
     compare_local_family(&fixtures, "ordinary-drone-family");
     let case = row(

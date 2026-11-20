@@ -20,6 +20,8 @@ mod refine_graph;
 mod refine_missile_graph;
 #[cfg(feature = "mcp-preview")]
 mod refine_profiles;
+#[cfg(feature = "mcp-preview")]
+mod refine_report;
 #[cfg(feature = "refine-engine")]
 mod refine_resources;
 #[cfg(feature = "refine-engine")]

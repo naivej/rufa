@@ -479,7 +479,7 @@ def native_call(library, function, *args):
 
 
 def shutdown_when_quiescent(wx, app, profile, result, done):
-    """Scratch experiment: wait for Pyfa gauge animations, without stopping them."""
+    """Schedule an automatic close once the desktop has no pending work."""
     import eos.db
     deadline = time.monotonic() + 10
     def poll():
@@ -510,6 +510,21 @@ def shutdown_when_quiescent(wx, app, profile, result, done):
                     and not other_editors_open(frame, wx)):
                 frame.Close()
     poll()
+
+
+def stop_gauge_animations_on_close(wx, frame):
+    """Stop the pinned Pyfa gauge timers before its frame tears down the panes."""
+    from gui.pyfa_gauge import PyGauge
+
+    def stop_gauge_animations(event):
+        for widget in descendants(frame):
+            if isinstance(widget, PyGauge):
+                timer = widget._timer
+                if timer is not None and timer.IsRunning():
+                    timer.Stop()
+        event.Skip()
+
+    frame.Bind(wx.EVT_CLOSE, stop_gauge_animations)
 
 
 def replacement_call(library, name, value):
@@ -1143,6 +1158,10 @@ def main():
     original_loop = wx.App.MainLoop
 
     def main_loop(app):
+        frame = app.GetTopWindow()
+        if frame is not None:
+            stop_gauge_animations_on_close(wx, frame)
+
         def run_lane():
             shutdown_requested = False
             try:

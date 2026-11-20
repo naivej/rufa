@@ -60,7 +60,7 @@ fn problem(code: &'static str, field: &str, detail: impl Into<String>) -> Issue 
     Issue::new(code, field, detail, false)
 }
 
-fn db_error(error: rusqlite::Error) -> Issue {
+pub(super) fn db_error(error: rusqlite::Error) -> Issue {
     let retryable = matches!(&error, rusqlite::Error::SqliteFailure(e, _) if matches!(e.code, rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked));
     Issue::new(
         "profile_database_error",
@@ -70,7 +70,7 @@ fn db_error(error: rusqlite::Error) -> Issue {
     )
 }
 
-fn connect(directory: &Path) -> Result<Connection, Issue> {
+pub(super) fn connect(directory: &Path) -> Result<Connection, Issue> {
     Connection::open_with_flags(
         directory.join("saveddata.db"),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -78,7 +78,7 @@ fn connect(directory: &Path) -> Result<Connection, Issue> {
     .map_err(db_error)
 }
 
-fn check_schema(db: &Connection) -> Result<(), Issue> {
+pub(super) fn check_schema(db: &Connection) -> Result<(), Issue> {
     let version: i64 = db
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(db_error)?;
@@ -321,9 +321,10 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
         ));
     }
     if (!include_profiles
-        && [damage, builtin_damage, target, builtin_target]
-            .iter()
-            .any(Option::is_some))
+        && (damage.is_some()
+            || !matches!(builtin_damage, None | Some(-1))
+            || target.is_some()
+            || builtin_target.is_some()))
         || mode.is_some()
         || booster != 0
         || !(hisec_fit_implants || (implants == 1 && matches!(security, None | Some(2))))
@@ -577,11 +578,35 @@ fn level(value: Option<i64>, field: &str) -> Result<u8, Issue> {
     Ok(value as u8)
 }
 
-fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
-    let mut query = db.prepare("SELECT itemID, baseItemID, mutaplasmidID, dummySlot, chargeID, state, projected, position, spoolType, spoolAmount, projectionRange FROM modules WHERE fitID=?1 ORDER BY position, ID LIMIT 101").map_err(db_error)?;
-    let mut rows = query.query([fit_id]).map_err(db_error)?;
+pub(super) fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
+    read_module_rows(
+        db,
+        fit_id,
+        &super::KESTREL_RACKS,
+        true,
+        false,
+        |module, charge| module.charges.contains(&charge),
+    )
+    .map(|saved| saved.modules)
+}
+
+pub(super) struct SavedModuleRows {
+    pub modules: Vec<Module>,
+    pub rack_rows: [usize; 4],
+}
+
+pub(super) fn read_module_rows(
+    db: &Connection,
+    fit_id: i64,
+    racks: &[(Slot, usize)],
+    allow_fitted: bool,
+    local_only: bool,
+    supports_charge: impl Fn(&crate::refine_data::ModuleSupport, TypeId) -> bool,
+) -> Result<SavedModuleRows, Issue> {
+    let mut query = db.prepare("SELECT itemID, baseItemID, mutaplasmidID, dummySlot, chargeID, state, projected, position, spoolType, spoolAmount, projectionRange FROM modules WHERE fitID=?1 AND (NOT ?2 OR coalesce(projected, 0) = 0) ORDER BY position, ID LIMIT 101").map_err(db_error)?;
+    let mut rows = query.query((fit_id, local_only)).map_err(db_error)?;
     let mut modules = Vec::new();
-    let mut counts = [0u32; 4];
+    let mut counts = [0usize; 4];
     let mut expected_position = 0i64;
     while let Some(row) = rows.next().map_err(db_error)? {
         let item: Option<i64> = row.get(0).map_err(db_error)?;
@@ -629,6 +654,13 @@ fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
                 None,
             ),
             (Some(id), None) => {
+                if !allow_fitted {
+                    return Err(problem(
+                        "unsupported_item",
+                        "fit.modules",
+                        "The hull only supports empty rack rows in this workflow.",
+                    ));
+                }
                 let id = TypeId::try_from(id).map_err(|_| {
                     problem(
                         "unsupported_item",
@@ -656,11 +688,11 @@ fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
         let rack = slot as usize;
         let index = counts[rack];
         counts[rack] += 1;
-        if counts[rack] > super::KESTREL_RACKS[rack].1 as u32 {
+        if counts[rack] > racks[rack].1 {
             return Err(problem(
                 "unsupported_slot",
                 "fit.modules",
-                "A rack exceeds the Kestrel slot count.",
+                "A rack exceeds the supported hull's slot count.",
             ));
         }
         if let Some(support) = supported {
@@ -675,7 +707,7 @@ fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
                     })
                 })
                 .transpose()?;
-            if charge.is_some_and(|id| !support.charges.contains(&id)) {
+            if charge.is_some_and(|id| !supports_charge(support, id)) {
                 return Err(problem(
                     "unsupported_charge",
                     "fit.modules",
@@ -697,7 +729,7 @@ fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
             modules.push(Module {
                 type_id: support.id,
                 charge_type_id: charge,
-                slot_index: Some(index),
+                slot_index: Some(index as u32),
                 state: Some(state),
                 range_m: None,
                 spool: None,
@@ -711,7 +743,64 @@ fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
             ));
         }
     }
-    Ok(modules)
+    Ok(SavedModuleRows {
+        modules,
+        rack_rows: counts,
+    })
+}
+
+impl ProfileStorage {
+    /// Read a bounded page of headers in one SQLite snapshot, including rows capture cannot load.
+    pub(super) fn scan_saved_fit_headers(
+        &self,
+        after_id: Option<i64>,
+        mut visit: impl FnMut(super::saved_browser::SavedFit) -> bool,
+    ) -> Result<(), Issue> {
+        let mut db = connect(&self.directory)?;
+        let tx = db.transaction().map_err(db_error)?;
+        check_schema(&tx)?;
+        {
+            let predicate = if after_id.is_some() {
+                "ID > ?1"
+            } else {
+                "ID >= ?1"
+            };
+            let mut query = tx.prepare(&format!(
+                "SELECT ID,
+                        CASE WHEN octet_length(name) <= 4096 THEN name END, octet_length(name) > 4096,
+                        shipID,
+                        CASE WHEN octet_length(notes) <= 4096 THEN notes END, octet_length(notes) > 4096,
+                        booster,
+                        CASE WHEN octet_length(created) <= 128 THEN created END,
+                        CASE WHEN octet_length(modified) <= 128 THEN modified END,
+                        timestamp
+                 FROM fits WHERE {predicate} ORDER BY ID LIMIT 1001"
+            )).map_err(db_error)?;
+            let rows = query
+                .query_map([after_id.unwrap_or(i64::MIN)], |row| {
+                    Ok(super::saved_browser::SavedFit {
+                        fit_id: row.get(0)?,
+                        name: row.get(1)?,
+                        name_oversize: row.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                        ship_type_id: row.get(3)?,
+                        ship_name: None,
+                        notes: row.get(4)?,
+                        notes_oversize: row.get::<_, Option<bool>>(5)?.unwrap_or(false),
+                        booster: row.get(6)?,
+                        created: row.get(7)?,
+                        modified: row.get(8)?,
+                        timestamp: row.get(9)?,
+                    })
+                })
+                .map_err(db_error)?;
+            for row in rows {
+                if !visit(row.map_err(db_error)?) {
+                    break;
+                }
+            }
+        }
+        tx.commit().map_err(db_error)
+    }
 }
 
 #[cfg(test)]

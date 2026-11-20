@@ -777,7 +777,7 @@ pub struct GraphRequest {
     /// One to 201 strictly increasing charge percentages in [0, 100].
     #[serde(default)]
     pub samples_pct: Vec<f64>,
-    /// Time positions in seconds, for the passive time axis.
+    /// Time markers in seconds. A simulated capacitor plot may omit them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub samples_s: Vec<f64>,
     /// Starting charge percentage, required for the passive time axis.
@@ -828,8 +828,18 @@ impl GraphRequest {
                     "For time graphs supply starting_pct from 0 through 100 and omit samples_pct",
                 ));
             }
-            if self.samples_s.is_empty()
-                || self.samples_s.len() > Self::MAX_SAMPLES
+            if self.samples_s.is_empty() && self.plot_range_s.is_none() {
+                return Err(EvaluationError::new(
+                    "invalid_graph_samples",
+                    "graph.samples_s",
+                    if self.simulated {
+                        "Supply time markers, a plot range, or both"
+                    } else {
+                        "Supply at least one time marker for a passive graph"
+                    },
+                ));
+            }
+            if self.samples_s.len() > Self::MAX_SAMPLES
                 || self.samples_s.iter().any(|x| !(0.0..=3600.0).contains(x))
                 || self.samples_s.windows(2).any(|pair| pair[0] >= pair[1])
             {
