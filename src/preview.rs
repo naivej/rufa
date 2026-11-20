@@ -45,8 +45,8 @@ use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, RefineEvaluator, Slot,
-    VERSION, catalog, refine_data,
+    CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, Pilot,
+    RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones,
 };
 pub use catalog_browse::{BrowseCatalog, CatalogItem, CatalogPage, InspectCatalogItem};
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
@@ -71,8 +71,8 @@ use model::{
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
-    ExportFit, ExportResult, ImportFormat, Issue, LocalEvaluationResult, ReleaseResult,
-    ReleaseWorkspace, RetainFit, RetentionResult,
+    ExportFit, ExportResult, FittingLimit, ImportFormat, Issue, LocalEvaluationResult,
+    ReleaseResult, ReleaseWorkspace, RetainFit, RetentionResult,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -265,7 +265,7 @@ impl Preview {
             },
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
-                coverage: "Guarded bare hull, selected local modules, cargo, mode and ordinary light-drone families. Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation.",
+                coverage: "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation.",
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
                 resource_fields: &[
@@ -529,13 +529,22 @@ impl Preview {
         })
     }
 
-    pub fn derive(&self, request: DeriveFit) -> Result<DeriveResult, Issue> {
+    pub async fn derive(
+        &self,
+        request: DeriveFit,
+        cancellation: &CancellationToken,
+    ) -> Result<DeriveResult, Issue> {
+        check_derive_cancellation(cancellation, "operation")?;
         match request {
             DeriveFit::Import {
                 workspace,
                 format,
+                ship_type_id,
                 inputs,
-            } => self.import(workspace, format, inputs),
+            } => {
+                self.import(workspace, format, ship_type_id, inputs, cancellation)
+                    .await
+            }
             DeriveFit::Register {
                 workspace,
                 title,
@@ -547,7 +556,14 @@ impl Preview {
                         .modules
                         .iter()
                         .any(|module| module.type_id == refine_data::WEBIFIER_II);
-                let fit = if report::has_mwd(&fit) {
+                let fit = if fit.ship_type_id == refine_drones::HELIOS {
+                    refine_drones::check_helios(&fit)?;
+                    let mut fit = *fit;
+                    if let Some(module) = fit.modules.first_mut() {
+                        module.slot_index.get_or_insert(0);
+                    }
+                    fit
+                } else if report::has_mwd(&fit) {
                     report::normalize_mwd(*fit)?
                 } else if drone_stacks::applies(&fit) {
                     drone_stacks::validate(&fit)?;
@@ -625,8 +641,12 @@ impl Preview {
             DeriveFit::Edit {
                 workspace,
                 base,
+                enforce_rufa_limits,
                 edits,
-            } => self.edit(workspace, base, edits),
+            } => {
+                self.edit(workspace, base, enforce_rufa_limits, edits, cancellation)
+                    .await
+            }
             DeriveFit::Fork { workspace, base } => {
                 let (workspace, revision) = self.lock()?.fork(workspace, base)?;
                 Ok(DeriveResult::Fork {
@@ -637,13 +657,24 @@ impl Preview {
         }
     }
 
-    fn import(
+    async fn import(
         &self,
         workspace: Option<u64>,
         format: ImportFormat,
+        ship_type_id: Option<TypeId>,
         inputs: Vec<String>,
+        cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         check_length("inputs", inputs.len(), MAX_IMPORTS)?;
+        if ship_type_id.is_some() && !matches!(format, ImportFormat::EftCfg) {
+            return Err(Issue::new(
+                "invalid_import_hull",
+                "ship_type_id",
+                "Specify the hull only for EFT Config text, using format eft_cfg.",
+                false,
+            ));
+        }
+        let config_hull = ship_type_id.unwrap_or(refine_data::KESTREL);
         let parsed: Vec<_> = inputs
             .into_iter()
             .enumerate()
@@ -667,7 +698,7 @@ impl Preview {
                 }
                 let raw: Arc<str> = raw.into();
                 if matches!(format, ImportFormat::EftCfg) {
-                    let (title, fit, issues) = eft_cfg::import(&self.catalog, &raw, index)?;
+                    let (title, fit, issues) = eft_cfg::import(&self.catalog, &self.browse_index, &raw, index, config_hull)?;
                     return Ok((Revision::new(None, title.into(), RevisionSource::EftCfg(raw), Arc::new(fit))?, issues));
                 }
                 if matches!(format, ImportFormat::Dna) {
@@ -689,62 +720,163 @@ impl Preview {
                 ))
             })
             .collect();
+        let mut completed = Vec::with_capacity(parsed.len());
+        for (input, candidate) in parsed.into_iter().enumerate() {
+            check_derive_cancellation(cancellation, "inputs")?;
+            completed.push(
+                self.complete_import(candidate, &format!("inputs[{input}]"), cancellation)
+                    .await,
+            );
+        }
         let mut workspaces = self.lock()?;
+        check_derive_cancellation(cancellation, "inputs")?;
         let workspace = workspaces.select(workspace)?;
-        let inputs = parsed
+        let inputs = completed
             .into_iter()
             .enumerate()
-            .map(|(input, parsed)| {
-                match parsed.and_then(|(revision, issues)| {
-                    workspaces
-                        .insert(workspace, revision)
-                        .map(|revision| (revision, issues))
-                }) {
-                    Ok((revision, issues)) if issues.is_empty() => {
-                        Imported::Accepted { input, revision }
-                    }
-                    Ok((revision, issues)) => Imported::Partial {
-                        input,
-                        revision,
-                        issues,
-                    },
-                    Err(issue) => Imported::Rejected { input, issue },
-                }
-            })
+            .map(|(input, parsed)| workspaces.publish_import(Some(workspace), input, parsed))
             .collect();
         Ok(DeriveResult::Import { workspace, inputs })
     }
 
-    fn edit(&self, workspace: u64, base: u64, edits: Vec<FitEdit>) -> Result<DeriveResult, Issue> {
+    async fn complete_import(
+        &self,
+        parsed: Result<(Revision, Vec<Issue>), Issue>,
+        field: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<CompletedImport, Issue> {
+        let (revision, issues) = parsed?;
+        let mut diagnostics = Vec::new();
+        if drone_stacks::observed_stack(&revision.fit).is_some() {
+            let evaluation = self
+                .all_five_fitting(&revision.fit, revision.content_hash, cancellation)
+                .await;
+            check_derive_cancellation(cancellation, field)?;
+            match evaluation {
+                Ok(metrics) => diagnostics.extend(drone_stacks::bandwidth_issue(
+                    &revision.fit,
+                    fitting_metrics(&metrics),
+                    || format!("{field}.fit.drones[0].active_quantity"),
+                )),
+                Err(mut issue) => {
+                    issue.field = format!("{field}.{}", issue.field);
+                    diagnostics.push(issue);
+                }
+            }
+        }
+        Ok(CompletedImport {
+            revision,
+            issues,
+            diagnostics,
+        })
+    }
+
+    async fn all_five_fitting(
+        &self,
+        fit: &Arc<Fit>,
+        fit_hash: [u8; 32],
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        self.local_fitting(
+            fit.clone(),
+            fit_hash,
+            Pilot {
+                default_skill_level: 5,
+                skill_levels: BTreeMap::new(),
+            },
+            cancellation,
+        )
+        .await
+    }
+
+    async fn local_fitting(
+        &self,
+        fit: Arc<Fit>,
+        fit_hash: [u8; 32],
+        pilot: Pilot,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        let scenario = LOCAL_SETTINGS.scenario(pilot);
+        let scenario_hash = content_hash(&scenario, "scenario")?.into();
+        self.scheduler
+            .evaluate(
+                fit,
+                fit_hash,
+                ScheduledPilot::Local {
+                    scenario: Arc::new(scenario),
+                    scenario_hash,
+                },
+                ComparisonRequest::Fitting,
+                cancellation,
+            )
+            .await
+    }
+
+    async fn edit(
+        &self,
+        workspace: u64,
+        base: u64,
+        enforce_rufa_limits: bool,
+        edits: Vec<FitEdit>,
+        cancellation: &CancellationToken,
+    ) -> Result<DeriveResult, Issue> {
         check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
-        let mut fit = (*original.fit).clone();
+        let mut fit = original.fit.clone();
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
-        let changes = edits
-            .into_iter()
-            .enumerate()
-            .map(|(index, edit)| {
-                apply_edit(
-                    &mut fit,
-                    index,
-                    edit,
-                    can_edit_heat,
-                    &self.catalog.xml_files,
-                )
-            })
-            .collect::<Result<_, _>>()?;
-        let updated = Revision::new(
-            Some(base),
-            original.title.clone(),
-            original.source.clone(),
-            Arc::new(fit),
-        )?;
-        let revision = self.lock()?.insert(workspace, updated)?;
+        let mut changes = Vec::with_capacity(edits.len());
+        let mut warnings = Vec::new();
+        let mut checked_hash = None;
+        for (index, edit) in edits.into_iter().enumerate() {
+            check_derive_cancellation(cancellation, "edits")?;
+            let change = apply_edit(
+                Arc::make_mut(&mut fit),
+                index,
+                edit,
+                can_edit_heat,
+                &self.catalog.xml_files,
+            )?;
+            checked_hash = None;
+            if let Change::DroneActiveQuantity { before, after, .. } = &change
+                && after.active_quantity > before.active_quantity
+            {
+                let fit_hash = content_hash(fit.as_ref(), "fit")?.into();
+                let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
+                check_derive_cancellation(cancellation, "edits")?;
+                if let Some(issue) =
+                    drone_stacks::bandwidth_issue(&fit, fitting_metrics(&metrics), || {
+                        format!("edits[{index}].active_quantity")
+                    })
+                {
+                    if enforce_rufa_limits {
+                        return Err(issue);
+                    }
+                    warnings.push(issue);
+                }
+                checked_hash = Some(fit_hash);
+            }
+            changes.push(change);
+        }
+        let fit_hash = match checked_hash {
+            Some(hash) => hash,
+            None => content_hash(fit.as_ref(), "fit")?.into(),
+        };
+        let updated = Revision {
+            parent: Some(base),
+            title: original.title.clone(),
+            source: original.source.clone(),
+            fit,
+            content_hash: fit_hash,
+        };
+        let mut workspaces = self.lock()?;
+        check_derive_cancellation(cancellation, "edits")?;
+        let revision = workspaces.insert(workspace, updated)?;
         Ok(DeriveResult::Edit {
             workspace,
             revision,
             changes,
+            warnings,
         })
     }
 
@@ -1053,20 +1185,8 @@ impl Preview {
                 Some(hash) => hash,
                 None => content_hash(fit.as_ref(), "fit")?.into(),
             };
-            let scenario = LOCAL_SETTINGS.scenario(pilot.clone());
-            let scenario_hash = content_hash(&scenario, "scenario")?.into();
             let outcome = self
-                .scheduler
-                .evaluate(
-                    fit,
-                    fit_hash,
-                    ScheduledPilot::Local {
-                        scenario: Arc::new(scenario),
-                        scenario_hash,
-                    },
-                    ComparisonRequest::Fitting,
-                    cancellation,
-                )
+                .local_fitting(fit.clone(), fit_hash, pilot.clone(), cancellation)
                 .await;
             if cancellation.is_cancelled() {
                 return Err(Issue::new(
@@ -1078,14 +1198,18 @@ impl Preview {
             }
             variants.push(match outcome {
                 Ok(result) => {
-                    let ComparisonMetrics::Fitting(metrics) = result.as_ref() else {
-                        unreachable!("The local request selects fitting metrics.");
-                    };
+                    let metrics = fitting_metrics(&result);
+                    let fitting_diagnostics = drone_stacks::bandwidth_issue(&fit, metrics, || {
+                        "fit.drones[0].active_quantity".into()
+                    })
+                    .into_iter()
+                    .collect();
                     LocalVariant::Complete {
                         index,
                         pilot,
                         source,
                         metrics: metrics.clone(),
+                        fitting_diagnostics,
                     }
                 }
                 Err(issue) => LocalVariant::Failed {
@@ -1164,7 +1288,43 @@ struct Workspaces {
     entries: HashMap<u64, HashMap<u64, Arc<Revision>>>,
 }
 
+struct CompletedImport {
+    revision: Revision,
+    issues: Vec<Issue>,
+    diagnostics: Vec<Issue>,
+}
+
 impl Workspaces {
+    fn publish_import(
+        &mut self,
+        workspace: Option<u64>,
+        input: usize,
+        parsed: Result<CompletedImport, Issue>,
+    ) -> Imported {
+        match parsed.and_then(|parsed| {
+            self.insert(
+                workspace.expect("a successful parse has a workspace"),
+                parsed.revision,
+            )
+            .map(|revision| (revision, parsed.issues, parsed.diagnostics))
+        }) {
+            Ok((revision, issues, fitting_diagnostics)) if issues.is_empty() => {
+                Imported::Accepted {
+                    input,
+                    revision,
+                    fitting_diagnostics,
+                }
+            }
+            Ok((revision, issues, fitting_diagnostics)) => Imported::Partial {
+                input,
+                revision,
+                issues,
+                fitting_diagnostics,
+            },
+            Err(issue) => Imported::Rejected { input, issue },
+        }
+    }
+
     fn fork(&mut self, workspace: u64, base: u64) -> Result<(u64, RevisionView), Issue> {
         let original = self.revision(workspace, base, "base")?;
         let revision = Revision {
@@ -1556,6 +1716,25 @@ fn validate_fit_title(title: &str) -> Result<(), Issue> {
     Ok(())
 }
 
+fn check_derive_cancellation(cancellation: &CancellationToken, field: &str) -> Result<(), Issue> {
+    if cancellation.is_cancelled() {
+        return Err(Issue::new(
+            "cancelled",
+            field,
+            "Derivation cancelled before publication.",
+            true,
+        ));
+    }
+    Ok(())
+}
+
+fn fitting_metrics(result: &ComparisonMetrics) -> &crate::Evaluation {
+    let ComparisonMetrics::Fitting(metrics) = result else {
+        unreachable!("Local comparisons request fitting metrics")
+    };
+    metrics
+}
+
 fn apply_edit(
     fit: &mut Fit,
     index: usize,
@@ -1597,6 +1776,12 @@ fn apply_edit(
         } => {
             return drone_stacks::merge(fit, source_index, target_index, field);
         }
+        FitEdit::SetDroneActiveQuantity {
+            stack_index,
+            active_quantity,
+        } => {
+            return drone_stacks::set_active_quantity(fit, stack_index, active_quantity, field);
+        }
     };
     let position = module_position(fit, slot, slot_index);
     if let FitEdit::InstallModule { type_id, .. } = edit {
@@ -1632,6 +1817,16 @@ fn apply_edit(
             module.charge_type_id = Some(charge_type_id);
         }
         FitEdit::SetState { state, .. } => {
+            if fit.ship_type_id == refine_drones::HELIOS
+                && !matches!(state, ModuleState::Offline | ModuleState::Online)
+            {
+                return Err(Issue::new(
+                    "unsupported_module_state",
+                    field("state"),
+                    "Select offline or online for the Helios stabilizer.",
+                    false,
+                ));
+            }
             if (state == ModuleState::Overheated && !(can_edit_heat && module.type_id == 499))
                 || (state == ModuleState::Active && !supported.has_active_state)
             {
@@ -1661,6 +1856,7 @@ fn apply_edit(
         | FitEdit::AddCargo { .. }
         | FitEdit::SplitDroneStack { .. }
         | FitEdit::MergeDroneStacks { .. }
+        | FitEdit::SetDroneActiveQuantity { .. }
         | FitEdit::SetCargoQuantity { .. } => {
             unreachable!("edits handled before existing-slot edits")
         }
@@ -2173,18 +2369,151 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
+    fn cancelling_scheduled_helios_derivations_publishes_no_revisions() {
+        let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
+        let mut preview = Preview::open(Path::new(&database)).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let DeriveResult::Register { workspace, revision } = preview.derive(
+                serde_json::from_value(serde_json::json!({
+                    "operation": "register", "title": "Stowed",
+                    "fit": {"ship_type_id": 11172, "modules": [{"type_id": 10998, "state": "online"}],
+                        "drones": [{"type_id": 2454, "quantity": 1, "active_quantity": 0}]}
+                })).unwrap(),
+                &CancellationToken::new(),
+            ).await.unwrap() else { panic!("expected typed revision"); };
+            let base = revision.id;
+            for request in [
+                DeriveFit::Edit {
+                    workspace, base, enforce_rufa_limits: false,
+                    edits: vec![FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity: 1 }],
+                },
+                DeriveFit::Import {
+                    workspace: Some(workspace), format: ImportFormat::EftCfg,
+                    ship_type_id: Some(refine_drones::HELIOS),
+                    inputs: vec!["[Stowed sibling]\nDrones_Inactive=Hobgoblin I,1\n".into(),
+                        "[Observed]\nWarp Core Stabilizer I\nDrones_Active=Hobgoblin I,1\n".into()],
+                },
+            ] {
+                let started = Arc::new(tokio::sync::Notify::new());
+                let worker_started = started.clone();
+                let (release, wait) = std::sync::mpsc::channel();
+                let wait = Mutex::new(wait);
+                preview.scheduler = Scheduler::with_work(move |_, _, _, _| {
+                    worker_started.notify_one();
+                    let _ = wait.lock().unwrap().recv_timeout(std::time::Duration::from_secs(5));
+                    Err(crate::EvaluationError::new("test_stop", "fit", "Worker released"))
+                });
+                let cancellation = CancellationToken::new();
+                let pending = preview.derive(request, &cancellation);
+                tokio::pin!(pending);
+                tokio::select! {
+                    result = &mut pending => panic!("derivation ended before cancellation: {result:?}"),
+                    result = tokio::time::timeout(std::time::Duration::from_secs(5), started.notified()) => {
+                        result.expect("candidate reaches the evaluation worker");
+                    }
+                }
+                cancellation.cancel();
+                let outcome = pending.await;
+                release.send(()).unwrap();
+                assert!(matches!(outcome, Err(issue) if issue.code == "cancelled"));
+                let workspaces = preview.lock().unwrap();
+                assert_eq!(workspaces.get(workspace).unwrap().len(), 1);
+                assert_eq!(workspaces.next_revision, base);
+                assert_eq!(workspaces.revision(workspace, base, "base").unwrap().fit.drones[0].active_quantity, 0);
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn failed_helios_diagnostics_preserve_observed_fits_and_allow_repair() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
+        let mut preview = Preview::open(Path::new(&database)).unwrap();
+        let evaluations = Arc::new(AtomicUsize::new(0));
+        let worker_evaluations = evaluations.clone();
+        preview.scheduler = Scheduler::with_work(move |_, _, _, _| {
+            worker_evaluations.fetch_add(1, Ordering::Relaxed);
+            Err(crate::EvaluationError::new(
+                "local_engine_unavailable",
+                "evaluation",
+                "Test evaluator unavailable",
+            ))
+        });
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let cancellation = CancellationToken::new();
+            let observed = "Warp Core Stabilizer I\nDrones_Active=Hobgoblin I,1\n";
+            let DeriveResult::Import { workspace, inputs } = preview.derive(
+                DeriveFit::Import {
+                    workspace: None,
+                    format: ImportFormat::EftCfg,
+                    ship_type_id: Some(refine_drones::HELIOS),
+                    inputs: vec![
+                        format!("\n \n[Observed]\n{observed}"),
+                        format!("\n \n[Partial]\n{observed}Drones_Inactive=Warp Core Stabilizer I,1\n"),
+                        "\n[Rejected]\nUnknown Module\n".into(),
+                    ],
+                },
+                &cancellation,
+            ).await.unwrap() else { panic!("expected ordered import outcomes"); };
+            let [
+                Imported::Accepted { input: 0, revision, fitting_diagnostics },
+                Imported::Partial { input: 1, revision: partial, issues, fitting_diagnostics: partial_diagnostics },
+                Imported::Rejected { input: 2, issue },
+            ] = inputs.as_slice() else { panic!("unexpected outcomes: {inputs:?}"); };
+            assert_eq!(issue.code, "unknown_module");
+            assert_eq!(issue.field, "inputs[2].line[3]");
+            assert_eq!(issues[0].code, "omitted_drone");
+            assert_eq!(issues[0].field, "inputs[1].line[6]");
+            for (index, (source, diagnostics)) in [(revision, fitting_diagnostics), (partial, partial_diagnostics)].into_iter().enumerate() {
+                assert_eq!(source.drones[0].active_quantity, 1);
+                let [issue] = diagnostics.as_slice() else { panic!("expected a diagnostic: {diagnostics:?}"); };
+                assert_eq!(issue.field, format!("inputs[{index}].evaluation"));
+                assert_eq!(issue.code, "local_engine_unavailable");
+                assert_eq!(issue.detail, "Test evaluator unavailable");
+                assert!(issue.retryable && issue.fitting_limit.is_none());
+            }
+            assert_eq!(evaluations.load(Ordering::Relaxed), 2);
+            for active_quantity in [1, 0] {
+                let DeriveResult::Edit { revision: child, warnings, .. } = preview.derive(
+                    DeriveFit::Edit {
+                        workspace, base: revision.id, enforce_rufa_limits: true,
+                        edits: vec![FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity }],
+                    },
+                    &cancellation,
+                ).await.unwrap() else { panic!("expected the permitted child"); };
+                assert_eq!(child.parent, Some(revision.id));
+                assert_eq!(child.drones[0].active_quantity, active_quantity);
+                assert!(warnings.is_empty());
+                let workspaces = preview.lock().unwrap();
+                let stored = workspaces.revision(workspace, child.id, "revision").unwrap();
+                assert_eq!(stored.content_hash.as_slice(), content_hash(stored.fit.as_ref(), "fit").unwrap().as_slice());
+            }
+            assert_eq!(evaluations.load(Ordering::Relaxed), 2);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
     fn cancelled_report_never_returns_a_cached_export() {
         let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
         let preview = Preview::open(Path::new(&database)).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
         let DeriveResult::Create {
             workspace,
             revision,
-        } = preview
-            .derive(DeriveFit::Create {
-                workspace: None,
-                title: "Bare report".to_owned(),
-                ship_type_id: refine_data::KESTREL,
-            })
+        } = runtime
+            .block_on(preview.derive(
+                DeriveFit::Create {
+                    workspace: None,
+                    title: "Bare report".to_owned(),
+                    ship_type_id: refine_data::KESTREL,
+                },
+                &CancellationToken::new(),
+            ))
             .unwrap()
         else {
             panic!("expected created fit");
@@ -2197,11 +2526,6 @@ mod tests {
             loaded_charges: None,
             include_cargo: None,
         };
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .unwrap();
         runtime.block_on(async {
             let active = CancellationToken::new();
             let first = preview.export_fit(request(), &active).await.unwrap().text;
@@ -2221,12 +2545,17 @@ mod tests {
     fn full_workspaces_report_limits_and_release_makes_room() {
         let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
         let preview = Preview::open(Path::new(&database)).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
         let import = |workspace| {
-            preview.derive(DeriveFit::Import {
-                workspace,
-                format: ImportFormat::Eft,
-                inputs: vec!["[Kestrel, Limit check]".into()],
-            })
+            runtime.block_on(preview.derive(
+                DeriveFit::Import {
+                    workspace,
+                    format: ImportFormat::Eft,
+                    ship_type_id: None,
+                    inputs: vec!["[Kestrel, Limit check]".into()],
+                },
+                &CancellationToken::new(),
+            ))
         };
         let DeriveResult::Import { workspace, .. } = import(None).unwrap() else {
             panic!("expected import result");

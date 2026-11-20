@@ -7,6 +7,10 @@ use refine_core::{
 
 use crate::{EvaluationError, Resource};
 
+pub(crate) fn is_over_capacity([used, available]: [f64; 2]) -> bool {
+    used > available + 1e-8
+}
+
 /// Add the extra resource fields used by the native Kestrel comparison.
 pub(crate) fn add_local_resources(
     fit: &mut Fit<'_>,

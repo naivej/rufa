@@ -1,11 +1,11 @@
-//! Ordered Dominix drone stack edits scoped to the pinned Pyfa command fixture.
+//! Drone stack edits scoped to the pinned Pyfa command fixtures.
 
-use crate::{DroneStack, Fit, TypeId};
+use crate::{DroneStack, Evaluation, Fit, Resource, TypeId, refine_drones};
 
-use super::{Change, Issue};
+use super::{Change, Issue, model::FittingLimit};
 
 pub(super) const DOMINIX: TypeId = 645;
-const DRONES: [TypeId; 2] = [2454, 2488];
+const DRONES: [TypeId; 2] = [refine_drones::HOBGOBLIN_I, 2488];
 const MAX_STACKS: usize = 64;
 const MAX_DRONES: u64 = 256;
 
@@ -156,4 +156,75 @@ fn get(stacks: &[DroneStack], index: usize, field: String) -> Result<&DroneStack
             false,
         )
     })
+}
+
+pub(super) fn set_active_quantity(
+    fit: &mut Fit,
+    stack_index: usize,
+    active_quantity: u32,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    refine_drones::check_helios(fit)?;
+    let before = get(&fit.drones, stack_index, field("stack_index"))?.clone();
+    if active_quantity > before.quantity {
+        return Err(Issue::new(
+            "invalid_drone_active_quantity",
+            field("active_quantity"),
+            "Use an active quantity that fits inside the stack.",
+            false,
+        ));
+    }
+    let stack = &mut fit.drones[stack_index];
+    stack.active_quantity = active_quantity;
+    Ok(Change::DroneActiveQuantity {
+        stack_index,
+        before,
+        after: stack.clone(),
+    })
+}
+
+pub(super) fn observed_stack(fit: &Fit) -> Option<&DroneStack> {
+    match (fit.ship_type_id, fit.drones.as_slice()) {
+        (
+            refine_drones::HELIOS,
+            [
+                stack @ DroneStack {
+                    type_id: refine_drones::HOBGOBLIN_I,
+                    quantity: 1,
+                    active_quantity: 1,
+                },
+            ],
+        ) => Some(stack),
+        _ => None,
+    }
+}
+
+pub(super) fn bandwidth_issue(
+    fit: &Fit,
+    metrics: &Evaluation,
+    field: impl FnOnce() -> String,
+) -> Option<Issue> {
+    let stack = observed_stack(fit)?;
+    let resource = Resource::DroneBandwidthMbitPerS;
+    let values @ [required, available] = metrics.resources[&resource];
+    if !crate::refine_resources::is_over_capacity(values) {
+        return None;
+    }
+    let unit = "Mbit/s";
+    let mut issue = Issue::new(
+        "drone_bandwidth_exceeded",
+        field(),
+        format!(
+            "Active drones require {required} {unit} of bandwidth. The fit has {available} {unit} available."
+        ),
+        false,
+    );
+    issue.fitting_limit = Some(Box::new(FittingLimit::DroneBandwidthMbitPerS {
+        required,
+        available,
+        unit,
+        stack_index: 0,
+        type_id: stack.type_id,
+    }));
+    Some(issue)
 }

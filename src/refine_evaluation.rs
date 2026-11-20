@@ -752,6 +752,16 @@ impl RefineEvaluator {
         #[cfg(not(feature = "mcp-preview"))]
         let ewar_request = false;
         let default_level = check_scenario(scenario, captured, self.local)?;
+        if self.local
+            && !self.catalog_profile
+            && fit.ship_type_id == refine_drones::HELIOS
+            && fit
+                .modules
+                .iter()
+                .any(|module| module.type_id == crate::refine_scenario::WARP_CORE_STABILIZER)
+        {
+            refine_drones::check_helios(fit)?;
+        }
         let hull_modes = match fit.ship_type_id {
             34317 => &[34319, 34321, 34323][..],
             34562 => &[34564, 34566, 34570],
@@ -1372,7 +1382,7 @@ impl RefineEvaluator {
             }
             fitting_issues = resources
                 .iter()
-                .filter(|(_, [used, available])| *used > *available + 1e-8)
+                .filter(|(_, values)| crate::refine_resources::is_over_capacity(**values))
                 .map(|(resource, _)| resource.issue().to_owned())
                 .collect();
             let mut fit_ids = HashSet::new();

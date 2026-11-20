@@ -87,7 +87,13 @@ impl Preview {
                 return Err(too_many_fittings(&format!("paths[{index}]")));
             }
             remaining -= revisions.len();
-            parsed.push((format, revisions));
+            let mut completed = Vec::with_capacity(revisions.len());
+            for (fitting, revision) in revisions.into_iter().enumerate() {
+                check_cancelled(cancellation)?;
+                let field = format!("paths[{index}].fittings[{fitting}]");
+                completed.push(self.complete_import(revision, &field, cancellation).await);
+            }
+            parsed.push((format, completed));
             progress(index + 1, count).await;
         }
 
@@ -120,26 +126,7 @@ impl Preview {
                 let fittings = revisions
                     .into_iter()
                     .enumerate()
-                    .map(|(input, parsed)| {
-                        match parsed.and_then(|(revision, issues)| {
-                            workspaces
-                                .insert(
-                                    workspace.expect("a successful parse has a workspace"),
-                                    revision,
-                                )
-                                .map(|revision| (revision, issues))
-                        }) {
-                            Ok((revision, issues)) if issues.is_empty() => {
-                                Imported::Accepted { input, revision }
-                            }
-                            Ok((revision, issues)) => Imported::Partial {
-                                input,
-                                revision,
-                                issues,
-                            },
-                            Err(issue) => Imported::Rejected { input, issue },
-                        }
-                    })
+                    .map(|(input, parsed)| workspaces.publish_import(workspace, input, parsed))
                     .collect();
                 FitFileImport {
                     input,
@@ -237,28 +224,39 @@ impl Preview {
             .and_then(|name| name.to_str())
             .unwrap_or_default();
         // Pyfa uses everything before the first dot, independently of the extension.
-        let hull = filename.split('.').next().unwrap_or_default();
-        if eft::port_type_name(hull) != self.catalog.export_name(crate::refine_data::KESTREL) {
+        let hull_name = filename.split('.').next().unwrap_or_default();
+        let hull = self
+            .catalog
+            .type_id(eft::port_type_name(hull_name))
+            .filter(|&hull| eft_cfg::supports_hull(hull));
+        let Some(hull) = hull else {
             return Ok(vec![Err(Issue::new(
                 "unsupported_ship",
                 format!("{field}.fittings[0]"),
                 format!(
-                    "Pyfa uses '{hull}' from the filename as the hull for an EFT Config file. Use a supported Kestrel filename."
+                    "Pyfa uses '{hull_name}' from the filename as the hull. Use a Kestrel or Helios filename."
                 ),
                 false,
             ))]);
-        }
-        Ok(eft_cfg::import_file(&self.catalog, raw, field, remaining)?
-            .into_iter()
-            .map(|parsed| {
-                let parsed = parsed?;
-                let source = RevisionSource::EftCfgFile {
-                    raw: raw.clone(),
-                    notes: parsed.notes.map(Arc::from),
-                };
-                new_revision(parsed.title, parsed.fit, source, parsed.issues)
-            })
-            .collect())
+        };
+        Ok(eft_cfg::import_file(
+            &self.catalog,
+            &self.browse_index,
+            raw,
+            field,
+            remaining,
+            hull,
+        )?
+        .into_iter()
+        .map(|parsed| {
+            let parsed = parsed?;
+            let source = RevisionSource::EftCfgFile {
+                raw: raw.clone(),
+                notes: parsed.notes.map(Arc::from),
+            };
+            new_revision(parsed.title, parsed.fit, source, parsed.issues)
+        })
+        .collect())
     }
 }
 

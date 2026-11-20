@@ -466,11 +466,16 @@ mod tests {
             let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
             let preview = Arc::new(Preview::open(std::path::Path::new(&db)).unwrap());
             let DeriveResult::Import { workspace, inputs } = preview
-                .derive(DeriveFit::Import {
-                    workspace: None,
-                    format: Default::default(),
-                    inputs: vec![CAPACITOR_EXAMPLE_EFT.into()],
-                })
+                .derive(
+                    DeriveFit::Import {
+                        workspace: None,
+                        format: Default::default(),
+                        ship_type_id: None,
+                        inputs: vec![CAPACITOR_EXAMPLE_EFT.into()],
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
                 .unwrap()
             else {
                 panic!("expected import")
@@ -591,11 +596,16 @@ mod tests {
             });
             let preview = Arc::new(preview);
             let DeriveResult::Import { workspace, inputs } = preview
-                .derive(DeriveFit::Import {
-                    workspace: None,
-                    format: Default::default(),
-                    inputs: vec![CAPACITOR_EXAMPLE_EFT.into()],
-                })
+                .derive(
+                    DeriveFit::Import {
+                        workspace: None,
+                        format: Default::default(),
+                        ship_type_id: None,
+                        inputs: vec![CAPACITOR_EXAMPLE_EFT.into()],
+                    },
+                    &CancellationToken::new(),
+                )
+                .await
                 .unwrap()
             else {
                 panic!("expected import")

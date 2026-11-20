@@ -17,9 +17,23 @@ pub struct Issue {
     pub field: String,
     pub detail: String,
     pub retryable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fitting_limit: Option<Box<FittingLimit>>,
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict: Option<Box<ReplacementConflict>>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(tag = "resource", rename_all = "snake_case")]
+pub enum FittingLimit {
+    DroneBandwidthMbitPerS {
+        required: f64,
+        available: f64,
+        unit: &'static str,
+        stack_index: usize,
+        type_id: TypeId,
+    },
 }
 
 #[cfg(windows)]
@@ -50,6 +64,7 @@ impl Issue {
             field: field.into(),
             detail: detail.into(),
             retryable,
+            fitting_limit: None,
             #[cfg(windows)]
             conflict: None,
         }
@@ -100,10 +115,12 @@ pub enum DeriveFit {
         /// Auto-detect each input by default. Supply eft_cfg for text without a filename.
         #[serde(default)]
         format: ImportFormat,
+        /// EFT Config hull. Defaults to Kestrel. Use 11172 for Helios.
+        ship_type_id: Option<TypeId>,
         /// Raw fit text for each fit, in input order.
         inputs: Vec<String>,
     },
-    /// Store a qualified typed fleet fit or a drone-only Dominix as an immutable revision.
+    /// Store a qualified typed fit as an immutable revision.
     Register {
         workspace: Option<u64>,
         title: String,
@@ -119,6 +136,9 @@ pub enum DeriveFit {
         workspace: u64,
         /// Revision to branch from.
         base: u64,
+        /// Set false to observe an audited Rufa limit as a warning. Pyfa restrictions still apply.
+        #[serde(default = "default_enforce_rufa_limits")]
+        enforce_rufa_limits: bool,
         /// Apply these edits in order to one new revision.
         edits: Vec<FitEdit>,
     },
@@ -129,6 +149,10 @@ pub enum DeriveFit {
         /// Source revision; the new revision records this ID as its parent.
         base: u64,
     },
+}
+
+fn default_enforce_rufa_limits() -> bool {
+    true
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, JsonSchema)]
@@ -244,6 +268,11 @@ pub enum FitEdit {
     MergeDroneStacks {
         source_index: usize,
         target_index: usize,
+    },
+    /// Set how many drones are active in this Helios stack, using a zero-based index.
+    SetDroneActiveQuantity {
+        stack_index: usize,
+        active_quantity: u32,
     },
 }
 
@@ -399,6 +428,8 @@ pub enum LocalVariant {
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
         metrics: Evaluation,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        fitting_diagnostics: Vec<Issue>,
     },
     Failed {
         index: usize,
@@ -656,6 +687,8 @@ pub enum DeriveResult {
         workspace: u64,
         revision: RevisionView,
         changes: Vec<Change>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<Issue>,
     },
     Fork {
         workspace: u64,
@@ -669,11 +702,15 @@ pub enum Imported {
     Accepted {
         input: usize,
         revision: RevisionView,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        fitting_diagnostics: Vec<Issue>,
     },
     Partial {
         input: usize,
         revision: RevisionView,
         issues: Vec<Issue>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        fitting_diagnostics: Vec<Issue>,
     },
     Rejected {
         input: usize,
@@ -861,6 +898,11 @@ pub enum Change {
         source: crate::DroneStack,
         target: crate::DroneStack,
         merged: crate::DroneStack,
+    },
+    DroneActiveQuantity {
+        stack_index: usize,
+        before: crate::DroneStack,
+        after: crate::DroneStack,
     },
 }
 

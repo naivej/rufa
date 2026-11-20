@@ -161,7 +161,10 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
         ),
         31125 => matches!(hull, 651 | 1944 | 12753 | 652 | 12733),
         31161 => hull == 12735,
-        10998 => matches!(hull, 655 | 656 | 3766 | 19744 | 92283 | 92284 | 47271),
+        10998 => matches!(
+            hull,
+            655 | 656 | 3766 | crate::refine_drones::HELIOS | 19744 | 92283 | 92284 | 47271
+        ),
         11640 => matches!(
             hull,
             653 | 655 | 3766 | 19744 | 92283 | 92284 | 12735 | 34590
