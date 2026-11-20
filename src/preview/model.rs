@@ -274,6 +274,11 @@ pub enum FitEdit {
         stack_index: usize,
         active_quantity: u32,
     },
+    /// Add a launched squadron of six Firbolg I with both attacks enabled to a registered Thanatos with an empty fighter bay.
+    AddFighter {
+        /// Firbolg I (23059).
+        type_id: TypeId,
+    },
     /// Launch or stow a Thanatos fighter squadron using its zero-based index.
     SetFighterActive {
         stack_index: usize,
@@ -931,7 +936,8 @@ pub enum Change {
     },
     Fighter {
         stack_index: usize,
-        before: crate::FighterStack,
+        /// Null when the squadron was added.
+        before: Option<crate::FighterStack>,
         /// Null when the squadron was removed.
         after: Option<crate::FighterStack>,
     },

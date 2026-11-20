@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or one Firbolg I (23059) squadron of 1 to 6 fighters. Either allows one optional online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. For registered revisions, use set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. Paper damage uses reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or one Firbolg I (23059) squadron of 1 to 6 fighters. Either allows one optional online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. In derive_fit, use add_fighter on an empty registered Thanatos for six launched Firbolg I with both attacks. Use set_fighter_active, set_fighter_ability and set_fighter_quantity to change the squadron. Paper damage uses reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -838,7 +838,8 @@ impl Preview {
     ) -> Result<DeriveResult, Issue> {
         check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
-        let bounded_fighter_fit = original.is_typed_thanatos() || !original.fit.fighters.is_empty();
+        let typed_thanatos = original.is_typed_thanatos();
+        let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
@@ -847,10 +848,19 @@ impl Preview {
         let mut checked_hash = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if matches!(edit, FitEdit::AddFighter { .. }) && !typed_thanatos {
+                return Err(Issue::new(
+                    "unsupported_fighter_edit",
+                    format!("edits[{index}].edit"),
+                    "This revision is outside the registered Thanatos comparison. Register a typed Thanatos (23911) with an empty fighter bay before using add_fighter.",
+                    false,
+                ));
+            }
             if bounded_fighter_fit
                 && !matches!(
                     edit,
-                    FitEdit::SetFighterActive { .. }
+                    FitEdit::AddFighter { .. }
+                        | FitEdit::SetFighterActive { .. }
                         | FitEdit::SetFighterAbility { .. }
                         | FitEdit::SetFighterQuantity { .. }
                 )
@@ -1849,6 +1859,36 @@ fn apply_edit(
         } => {
             return drone_stacks::set_active_quantity(fit, stack_index, active_quantity, field);
         }
+        FitEdit::AddFighter { type_id } => {
+            if type_id != refine_fighters::FIRBOLG_I {
+                return Err(Issue::new(
+                    "unsupported_fighter_edit",
+                    field("type_id"),
+                    "Use Firbolg I (23059) for this Thanatos comparison.",
+                    false,
+                ));
+            }
+            if !fit.fighters.is_empty() {
+                return Err(Issue::new(
+                    "unsupported_fighter_edit",
+                    field("edit"),
+                    "Pyfa can add multiple squadrons. This Rufa comparison covers one Firbolg I squadron. Use set_fighter_quantity to resize the existing squadron, or set quantity to zero before adding again.",
+                    false,
+                ));
+            }
+            let stack = crate::FighterStack {
+                type_id,
+                quantity: refine_fighters::FIRBOLG_MAX_QUANTITY,
+                active: true,
+                active_effect_ids: None,
+            };
+            fit.fighters.push(stack.clone());
+            return Ok(Change::Fighter {
+                stack_index: 0,
+                before: None,
+                after: Some(stack),
+            });
+        }
         FitEdit::SetFighterActive { stack_index, .. }
         | FitEdit::SetFighterAbility { stack_index, .. }
         | FitEdit::SetFighterQuantity { stack_index, .. } => {
@@ -1884,7 +1924,7 @@ fn apply_edit(
             };
             return Ok(Change::Fighter {
                 stack_index,
-                before,
+                before: Some(before),
                 after,
             });
         }
@@ -1963,6 +2003,7 @@ fn apply_edit(
         | FitEdit::SplitDroneStack { .. }
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }
+        | FitEdit::AddFighter { .. }
         | FitEdit::SetFighterActive { .. }
         | FitEdit::SetFighterAbility { .. }
         | FitEdit::SetFighterQuantity { .. }
@@ -2516,6 +2557,94 @@ mod tests {
             .find(|line| line.starts_with("refine-core = {"))
             .expect("Refine dependency");
         assert!(dependency.contains(&format!("rev = \"{REFINE_REVISION}\"")));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn adding_and_removing_fighters_preserves_prior_revisions_and_comparison_hashes() {
+        let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
+        let preview = Preview::open(Path::new(&database)).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let cancel = CancellationToken::new();
+            let DeriveResult::Register {
+                workspace,
+                revision,
+            } = preview
+                .derive(
+                    DeriveFit::Register {
+                        workspace: None,
+                        title: "Empty fighter bay".into(),
+                        fit: Box::new(Fit::from_modules(refine_fighters::THANATOS, vec![])),
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected a typed Thanatos revision");
+            };
+            let base = revision.id;
+            let add = || FitEdit::AddFighter {
+                type_id: refine_fighters::FIRBOLG_I,
+            };
+            let issue = preview
+                .edit(workspace, base, false, vec![add(), add()], &cancel)
+                .await
+                .unwrap_err();
+            assert_eq!(issue.code, "unsupported_fighter_edit");
+            assert_eq!(issue.field, "edits[1].edit");
+            let mut lineage = [base; 4];
+            for (index, (edit, adding)) in [
+                (add(), true),
+                (
+                    FitEdit::SetFighterQuantity {
+                        stack_index: 0,
+                        quantity: 0,
+                    },
+                    false,
+                ),
+                (add(), true),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let parent = lineage[index];
+                let DeriveResult::Edit {
+                    revision, changes, ..
+                } = preview
+                    .edit(workspace, parent, true, vec![edit], &cancel)
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected a fighter edit");
+                };
+                let [
+                    Change::Fighter {
+                        stack_index: 0,
+                        before,
+                        after,
+                    },
+                ] = changes.as_slice()
+                else {
+                    panic!("expected a change to the first squadron");
+                };
+                assert_eq!(before.is_none(), adding);
+                assert_eq!(after.is_some(), adding);
+                assert_eq!(revision.parent, Some(parent));
+                lineage[index + 1] = revision.id;
+            }
+            let storage = preview.lock().unwrap();
+            let revisions = &storage.entries[&workspace];
+            assert_eq!(revisions.len(), 4);
+            let [original, full, removed, added_again] = lineage.map(|id| &revisions[&id]);
+            assert!(original.fit.fighters.is_empty());
+            assert_eq!(full.fit.fighters[0].quantity, 6);
+            assert!(full.fit.fighters[0].active);
+            assert!(full.fit.fighters[0].active_effect_ids.is_none());
+            assert_eq!(original.content_hash, removed.content_hash);
+            assert_eq!(full.content_hash, added_again.content_hash);
+        });
     }
 
     #[test]
