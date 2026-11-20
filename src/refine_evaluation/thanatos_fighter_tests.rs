@@ -1,174 +1,268 @@
-use std::{collections::BTreeSet, env, fs, path::PathBuf};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    env, fs,
+    path::Path,
+};
 
-use refine_core::{CountNz, ItemCommon, MinionState, SecZone, SecZoneCorruption, SkillLevel};
-use serde_json::Value;
+use refine_core::{
+    DogmaEffectId, EffectId, EffectMode, ItemCommon, MinionState, SecZone, SecZoneCorruption,
+    SkillLevel, SolOwned, stats::StatCritOptions,
+};
+use serde_json::{Value, json};
 
-use super::{RefineEvaluator, SolOwned, StatCritOptions, add_module, item_id, paper_damage};
-use crate::{EvaluationEngine, Fit, Resource, Scenario, refine_data};
+use super::{RefineEvaluator, add_module, item_id, paper_damage};
+use crate::{EvaluationEngine, Fit, Resource, Scenario, refine_data, refine_fighters};
 
-fn read_fixture_rows(path: PathBuf) -> Vec<Value> {
+fn read_fixtures(path: &Path) -> BTreeMap<String, Value> {
     fs::read_to_string(path)
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .map(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            (row["id"].as_str().unwrap().to_owned(), row)
+        })
         .collect()
 }
 
-fn fixture_row<'a>(rows: &'a [Value], id: &str) -> &'a Value {
-    rows.iter()
-        .find(|row| row["id"] == id)
-        .unwrap_or_else(|| panic!("missing fixture {id}"))
+fn check_number(actual: f64, expected: &Value, context: &str) {
+    let expected = expected.as_f64().unwrap();
+    let tolerance = 1e-8_f64.max(1e-9 * actual.abs().max(expected.abs()));
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{context}: expected {expected}, got {actual}"
+    );
 }
 
-fn resource_pair(expected: &Value, kind: Resource) -> [f64; 2] {
-    serde_json::from_value(expected["resources"][kind.issue()].clone()).unwrap()
-}
-
-fn check_volume(actual: [f64; 2], expected: [f64; 2], context: &str) {
-    for (actual, expected) in actual.into_iter().zip(expected) {
-        let tolerance = 1e-8_f64.max(1e-9 * actual.abs().max(expected.abs()));
-        assert!(
-            (actual - expected).abs() <= tolerance,
-            "{context}: expected {expected} m³, got {actual} m³"
-        );
-    }
-}
-
-// Launching and recovering one squadron changes tube use, while all six
-// fighters still count towards the bay volume. Replay the same native fit.
+// A squadron counts towards bay volume while launched, takes one light slot
+// and tube, and fires both attacks with its pilot, carrier and amplifier bonuses.
 #[test]
 #[ignore = "requires pinned Pyfa eve.db and replayed Thanatos fixtures"]
 fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
     let fixtures = env::var_os("RUFA_FIXTURES").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"),
-        PathBuf::from,
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures"),
+        Into::into,
     );
-    let inputs = read_fixture_rows(fixtures.join("inputs/scenarios.jsonl"));
-    let expected = read_fixture_rows(fixtures.join("expected/pyfa-v2.70.0/scenarios.jsonl"));
-    let stowed = fixture_row(&inputs, "thanatos-fighter-in-bay");
-    let launched = fixture_row(&inputs, "thanatos-fighter-active");
-    let scenario: Scenario = serde_json::from_value(stowed["scenario"].clone()).unwrap();
-    let fit: Fit = serde_json::from_value(stowed["fit"].clone()).unwrap();
-    assert_eq!(fit.fighters.len(), 1);
-    assert_eq!(fit.fighters[0].quantity, 6);
-    assert!(!fit.fighters[0].active);
-    let mut stowed_input = stowed["fit"].clone();
-    stowed_input["fighters"][0]["active"] = true.into();
-    assert_eq!(stowed_input, launched["fit"]);
-    assert_eq!(stowed["scenario"], launched["scenario"]);
+    let inputs = read_fixtures(&fixtures.join("inputs/scenarios.jsonl"));
+    let expected_dir = fixtures.join("expected/pyfa-v2.70.0");
+    let expectations = read_fixtures(&expected_dir.join("scenarios.jsonl"));
+    let abilities = read_fixtures(&expected_dir.join("equipment-mechanics.jsonl"));
+    let stowed = "thanatos-fighter-in-bay";
+    let launched = "thanatos-fighter-active";
+    let unamplified = "thanatos-fighter-application-small";
+    let scenario: Scenario = serde_json::from_value(inputs[stowed]["scenario"].clone()).unwrap();
+    let input: Fit = serde_json::from_value(inputs[stowed]["fit"].clone()).unwrap();
+    let mut launched_input = inputs[stowed]["fit"].clone();
+    launched_input["fighters"][0]["active"] = true.into();
+    assert_eq!(launched_input, inputs[launched]["fit"]);
+    assert_eq!(inputs[stowed]["scenario"], inputs[launched]["scenario"]);
+    let mut application_scenario = inputs[unamplified]["scenario"].clone();
+    application_scenario
+        .as_object_mut()
+        .unwrap()
+        .remove("application");
+    assert_eq!(inputs[stowed]["scenario"], application_scenario);
 
     let database = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to pinned Pyfa eve.db");
-    let evaluator = RefineEvaluator::open_catalog(database).unwrap();
-    let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
-    sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
-    let mut native = sol.add_fit();
-    native.set_ship(item_id(fit.ship_type_id), None, None);
-    native.set_character(item_id(refine_data::LOCAL_CHARACTER));
-    for &id in &evaluator.skills {
-        let level = scenario
-            .pilot
-            .skill_levels
-            .get(&id)
-            .copied()
-            .unwrap_or(scenario.pilot.default_skill_level);
-        native
-            .add_skill(
-                item_id(id),
-                SkillLevel::from_i32_checked(i32::from(level)).unwrap(),
+    let catalog = RefineEvaluator::open_catalog(&database).unwrap();
+    let local = RefineEvaluator::open_local(&database).unwrap();
+    for (label, evaluator) in [("catalog", &catalog), ("local", &local)] {
+        for id in [stowed, launched, stowed, unamplified] {
+            let fit = serde_json::from_value(inputs[id]["fit"].clone()).unwrap();
+            let actual = evaluator.evaluate(&fit, &scenario).unwrap();
+            let expected = &expectations[id]["expected"];
+            let context = format!("{label} {id}");
+            assert_eq!(expected["status"], "calculated", "{context}");
+            let resources: BTreeMap<Resource, [Value; 2]> =
+                serde_json::from_value(expected["resources"].clone()).unwrap();
+            assert_eq!(actual.resources.len(), resources.len(), "{context}");
+            for (resource, pair) in resources {
+                for (actual, expected) in actual.resources[&resource].into_iter().zip(&pair) {
+                    check_number(actual, expected, &format!("{context} {resource:?}"));
+                }
+            }
+            for (field, damage) in [
+                ("paper_dps", actual.paper_dps),
+                ("paper_volley_hp", actual.paper_volley_hp),
+            ] {
+                let damage = serde_json::to_value(damage).unwrap();
+                for (kind, actual) in damage.as_object().unwrap() {
+                    check_number(
+                        actual.as_f64().unwrap(),
+                        &expected[field][kind],
+                        &format!("{context} {field}.{kind}"),
+                    );
+                }
+            }
+            assert_eq!(
+                json!(actual.fitting_issues),
+                expected["fitting_issues"],
+                "{context}"
+            );
+            assert_eq!(
+                json!(actual.missing_skills),
+                expected["missing_skills"],
+                "{context}"
+            );
+            let modules = expected["modules"].as_array().unwrap();
+            assert_eq!(actual.modules.len(), modules.len(), "{context}");
+            for (position, (actual, expected)) in actual.modules.iter().zip(modules).enumerate() {
+                let actual = json!(actual);
+                for field in ["type_id", "charge_type_id", "slot", "state"] {
+                    assert_eq!(actual[field], expected[field], "{context} module {field}");
+                }
+                assert_eq!(actual["slot_index"], position, "{context}");
+            }
+        }
+
+        let mut outside_scope: Fit =
+            serde_json::from_value(inputs[launched]["fit"].clone()).unwrap();
+        outside_scope.fighters[0].quantity = 7;
+        let error = evaluator.evaluate(&outside_scope, &scenario).unwrap_err();
+        assert_eq!(error.code, "unsupported_fighter", "{label}");
+        assert_eq!(error.field, "fit.fighters", "{label}");
+    }
+
+    for (id, amplified) in [
+        ("thanatos-fighter-abilities", false),
+        ("thanatos-fighter-abilities-full", false),
+        ("thanatos-fighter-abilities-full-amplifier", true),
+    ] {
+        let expected = &abilities[id]["expected"];
+        let mut sol = SolOwned::new_with_pyfa_compatibility(&catalog.source);
+        sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+        let mut fit = sol.add_fit();
+        fit.set_ship(item_id(input.ship_type_id), None, None);
+        fit.set_character(item_id(refine_data::LOCAL_CHARACTER));
+        for &skill in &catalog.skills {
+            fit.add_skill(item_id(skill), SkillLevel::from_i32_checked(5).unwrap())
+                .unwrap();
+        }
+        if amplified {
+            let module = &input.modules[0];
+            add_module(
+                &mut fit,
+                0,
+                module,
+                &mut BTreeSet::new(),
+                true,
+                false,
+                catalog.catalog_modules.get(&module.type_id).copied(),
             )
             .unwrap();
-    }
-    let mut occupied = BTreeSet::new();
-    for (index, module) in fit.modules.iter().enumerate() {
-        add_module(
-            &mut native,
-            index,
-            module,
-            &mut occupied,
-            true,
-            false,
-            evaluator.catalog_modules.get(&module.type_id).copied(),
-        )
-        .unwrap();
-    }
-    let native_fit = native.get_fit_id();
-    let squadron = &fit.fighters[0];
-    let mut fighter = native.add_fighter(item_id(squadron.type_id), MinionState::InBay, None, None);
-    fighter.set_count_override(Some(CountNz::from_u32_checked(squadron.quantity).unwrap()));
-    assert_eq!(fighter.get_count().unwrap().current.into_u32(), 6);
-    let native_fighter = fighter.get_item_id();
-
-    for (input, state) in [
-        (stowed, MinionState::InBay),
-        (launched, MinionState::Engaging),
-        (stowed, MinionState::InBay),
-    ] {
-        let id = input["id"].as_str().unwrap();
-        let expected = &fixture_row(&expected, id)["expected"];
-        assert_eq!(expected["status"], "calculated", "{id}");
-        sol.get_fighter(&native_fighter).unwrap().set_state(state);
-        let mut native = sol.get_fit(&native_fit).unwrap();
-        let mut stats = native.stats();
-        let bay = stats.get_stat_fighter_bay_volume();
-        let tubes = stats.get_stat_launched_fighters();
-        let light = stats.get_stat_launched_light_fighters();
-        let bay_pair = [bay.used.into_f64(), bay.output.unwrap().into_f64()];
-        let expected_bay = resource_pair(expected, Resource::FighterBayM3);
-        check_volume(bay_pair, expected_bay, &format!("{id} native bay"));
-        let occupied_slots = [
-            (Resource::FighterTubes, tubes),
-            (Resource::FLightSlots, light),
-        ];
-        for (kind, actual) in occupied_slots {
-            let pair =
-                [actual.used, actual.total.unwrap()].map(|count| f64::from(count.into_u32()));
-            assert_eq!(pair, resource_pair(expected, kind), "{id} native {kind:?}");
         }
-        let result = evaluator.evaluate(
-            &serde_json::from_value(input["fit"].clone()).unwrap(),
-            &scenario,
-        );
-        eprintln!(
-            "{id}: native bay {}/{} m³, tubes {}/{}, light slots {}/{}",
-            bay_pair[0],
-            bay_pair[1],
-            tubes.used,
-            tubes.total.unwrap(),
-            light.used,
-            light.total.unwrap()
-        );
-        if state == MinionState::Engaging {
-            // Retain the catalog guard while launched fighter damage lacks parity.
-            let error = result.unwrap_err();
-            assert_eq!(error.code, "unsupported_fighter", "{id}");
-            assert_eq!(error.field, "fit.fighters", "{id}");
+        let fit_id = fit.get_fit_id();
+        let mut squadron = input.fighters[0].clone();
+        squadron.quantity = expected["squadron_size"]
+            .as_u64()
+            .unwrap()
+            .try_into()
+            .unwrap();
+        let fighter_id = refine_fighters::add(&mut fit, &squadron);
+        let missiles = EffectId::Dogma(DogmaEffectId::from_i32(refine_fighters::MISSILES));
+        let mut enabled_volley = 0.0;
+        for (state, change, snapshot) in [
+            (MinionState::InBay, None, None),
+            (MinionState::Engaging, None, Some("missiles_enabled")),
+            (
+                MinionState::Engaging,
+                Some(EffectMode::ForceStop),
+                Some("missiles_disabled"),
+            ),
+            (MinionState::InBay, None, None),
+            (MinionState::Engaging, None, Some("missiles_disabled")),
+            (
+                MinionState::Engaging,
+                Some(EffectMode::StateCompliance),
+                Some("missiles_enabled"),
+            ),
+        ] {
+            let mut squadron = sol.get_fighter(&fighter_id).unwrap();
+            squadron.set_state(state);
+            if let Some(mode) = change {
+                squadron.set_effect_mode(&missiles, mode);
+            }
+            let count = squadron.get_count().unwrap();
+            assert_eq!(
+                json!(count.current.into_u32()),
+                expected["squadron_size"],
+                "{id}"
+            );
+            assert_eq!(json!(count.max.into_u32()), expected["max_size"], "{id}");
+            check_number(
+                squadron
+                    .get_attr(&refine_data::aid(2182))
+                    .unwrap()
+                    .modified
+                    .into_f64(),
+                &expected["missile_cycle_ms"],
+                id,
+            );
+            let mut running = squadron
+                .iter_effects()
+                .unwrap()
+                .filter_map(|(effect, info)| match effect {
+                    EffectId::Dogma(effect) if info.running => Some(effect.into_i32()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>();
+            running.sort_unstable();
+            let mut fit = sol.get_fit(&fit_id).unwrap();
+            let mut stats = fit.stats();
+            if amplified {
+                let reference = if state == MinionState::InBay {
+                    stowed
+                } else {
+                    launched
+                };
+                let resources = &expectations[reference]["expected"]["resources"];
+                let bay = stats.get_stat_fighter_bay_volume();
+                let tubes = stats.get_stat_launched_fighters();
+                let light = stats.get_stat_launched_light_fighters();
+                for (kind, [used, total]) in [
+                    (
+                        Resource::FighterBayM3,
+                        [bay.used.into_f64(), bay.output.unwrap().into_f64()],
+                    ),
+                    (
+                        Resource::FighterTubes,
+                        [tubes.used, tubes.total.unwrap()].map(|count| f64::from(count.into_u32())),
+                    ),
+                    (
+                        Resource::FLightSlots,
+                        [light.used, light.total.unwrap()].map(|count| f64::from(count.into_u32())),
+                    ),
+                ] {
+                    check_number(used, &resources[kind.issue()][0], reference);
+                    check_number(total, &resources[kind.issue()][1], reference);
+                }
+            }
             let damage = stats.get_stat_dmg(
                 Default::default(),
                 Default::default(),
                 StatCritOptions::Exclude,
             );
-            eprintln!(
-                "{id}: native {} DPS, {} HP volley; Pyfa {} DPS, {} HP volley",
-                paper_damage(damage.dps, "paper_dps").unwrap().total,
-                paper_damage(damage.volley, "paper_volley_hp")
-                    .unwrap()
-                    .total,
-                expected["paper_dps"]["total"],
-                expected["paper_volley_hp"]["total"],
-            );
-        } else {
-            let actual = result.unwrap();
-            check_volume(
-                actual.resources[&Resource::FighterBayM3],
-                expected_bay,
-                &format!("{id} catalog bay"),
-            );
-            for (kind, _) in occupied_slots {
-                assert_eq!(
-                    actual.resources[&kind],
-                    resource_pair(expected, kind),
-                    "{id} catalog {kind:?}"
-                );
+            let dps = paper_damage(damage.dps, "paper_dps").unwrap().total;
+            let volley = paper_damage(damage.volley, "paper_volley_hp")
+                .unwrap()
+                .total;
+            if let Some(key) = snapshot {
+                let state = &expected[key];
+                assert_eq!(json!(running), state["active_effect_ids"], "{id} {key}");
+                check_number(dps, &state["burst_dps"], id);
+                check_number(volley, &state["squadron_volley_hp"], id);
+                if key == "missiles_disabled" {
+                    check_number(
+                        enabled_volley - volley,
+                        &expected["missiles_enabled"]["missile_volley_hp"],
+                        id,
+                    );
+                } else {
+                    enabled_volley = volley;
+                }
+            } else {
+                assert!(running.is_empty(), "{id} {state:?}");
+                assert_eq!(dps, 0.0, "{id} {state:?}");
+                assert_eq!(volley, 0.0, "{id} {state:?}");
             }
         }
     }

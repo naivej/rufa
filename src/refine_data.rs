@@ -2,8 +2,8 @@
 #[cfg(feature = "mcp-preview")]
 use crate::ModuleState;
 use crate::catalog::CatalogError;
-use crate::refine_drones;
 use crate::{Fit, Pilot, Slot, TypeId};
+use crate::{refine_drones, refine_fighters};
 use refine_core::{
     AttrId, EveAttrId, ItemTypeId, ModRack, Src,
     ed::{self, err::EveDataHandlerError},
@@ -146,6 +146,26 @@ fn modifier(func: &str, domain: &str, from: i32, to: i32, op: i32, skill: Option
     }
 }
 
+fn owner_skill(source: i32, target: i32, operation: i32, skill: i32) -> Mod {
+    modifier(
+        "OwnerRequiredSkillModifier",
+        "charID",
+        source,
+        target,
+        operation,
+        Some(skill),
+    )
+}
+
+// Fighter missile, turret and primary attack multipliers in Pyfa's damage effects.
+const FIGHTER_DAMAGE_MULTIPLIERS: [i32; 3] = [2130, 2178, 2226];
+
+fn fighter_damage(source: i32, operation: i32) -> impl Iterator<Item = Mod> {
+    FIGHTER_DAMAGE_MULTIPLIERS
+        .into_iter()
+        .map(move |target| owner_skill(source, target, operation, 23069))
+}
+
 impl ed::EveDataHandlerCore for Handler {
     fn get_data_version(&self) -> Result<String, EveDataHandlerError> {
         Ok("Pyfa v2.70.0 build 3682781 parity fixtures".into())
@@ -219,7 +239,8 @@ impl ed::EveDataHandlerCore for Handler {
                                         | "shieldThermalDamageResonance"
                                         | "shieldKineticDamageResonance"
                                         | "shieldExplosiveDamageResonance"
-                                )))
+                                ))
+                                || (e.local && FIGHTER_DAMAGE_MULTIPLIERS.contains(&attr.id)))
                         }),
                 min_attr_id: attr.min.map(attr_id),
                 max_attr_id: attr.max.map(attr_id),
@@ -313,14 +334,9 @@ impl ed::EveDataHandlerCore for Handler {
                         modifier("ItemModifier", "itemID", 1206, 73, 6, None),
                         modifier("ItemModifier", "itemID", 1231, 68, 6, None),
                     ],
-                    6556 => vec![modifier(
-                        "OwnerRequiredSkillModifier",
-                        "charID",
-                        1255,
-                        64,
-                        6,
-                        Some(3436),
-                    )],
+                    6556 => std::iter::once(owner_skill(1255, 64, 6, 3436))
+                        .chain(fighter_damage(1255, 6))
+                        .collect(),
                     _ if e.local => common::modifiers(effect.id)
                         .into_iter()
                         .chain(haul::modifiers(effect.id))
@@ -640,18 +656,16 @@ impl ed::EveDataHandlerCore for Handler {
             .then(|| {
                 // Drones are owned by the pilot. The ship-location skill
                 // selector used by fitted modules does not match them.
-                let drone_damage = |source| {
-                    modifier(
-                        "OwnerRequiredSkillModifier",
-                        "charID",
-                        source,
-                        64,
-                        8,
-                        Some(3436),
-                    )
-                };
+                let drone_damage = |source| owner_skill(source, 64, 8, 3436);
                 [
-                    (6663, 3442, 292, vec![drone_damage(292)]),
+                    (
+                        6663,
+                        3442,
+                        292,
+                        std::iter::once(drone_damage(292))
+                            .chain(fighter_damage(292, 8))
+                            .collect(),
+                    ),
                     (2187, 645, 0, vec![drone_damage(561)]),
                     (2188, 626, 0, vec![drone_damage(658)]),
                     (
@@ -670,6 +684,14 @@ impl ed::EveDataHandlerCore for Handler {
             })
             .into_iter()
             .flatten();
+        let fighter_effects = e.local.then(|| {
+            // Pyfa applies the Fighters and Gallente Carrier percentages without
+            // stacking penalties. The Gallente Carrier level scales a ship attribute.
+            [
+                (6560, 23069, 292, fighter_damage(292, 8).collect()),
+                (6601, 23911, 0, fighter_damage(2367, 8).collect()),
+            ]
+        });
         // Pyfa effects 1048 and 6370 apply the Caldari Cruiser-scaled hull
         // bonus to shield modules and effect 1184 applies the capacitor range bonus.
         let fleet_effects = (!e.local && e.items.iter().any(|&(id, _)| id == BASILISK as i32))
@@ -735,6 +757,15 @@ impl ed::EveDataHandlerCore for Handler {
             .chain(report_skills)
             .chain(bare_effects)
             .chain(drone_effects)
+            .chain(fighter_effects.into_iter().flatten())
+            .chain((e.local && e.catalog.is_none()).then(|| {
+                (
+                    6585,
+                    24313,
+                    0,
+                    vec![modifier("ItemModifier", "shipID", 280, 2367, 0, None)],
+                )
+            }))
             .chain(fleet_effects)
             .chain(e.local.then(weapon::skill_effects).into_iter().flatten())
             .chain(e.local.then(weapon::hull_effects).into_iter().flatten())
@@ -1143,6 +1174,16 @@ const LOCAL_EFFECTS: &[EffectTiming] = &[
     // Pyfa's Drone Damage Amplifier effect runs while the module is online.
     EffectTiming::new(6556, ONLINE),
 ];
+// Pyfa v2.70.0 Effects 6431 and 6465 use different cycle and range attributes.
+const FIRBOLG_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(refine_fighters::MISSILES, TARGET)
+        .duration(2182)
+        .optimal(2149),
+    EffectTiming::new(refine_fighters::PRIMARY_ATTACK, TARGET)
+        .duration(2233)
+        .optimal(2236)
+        .falloff(2237),
+];
 pub(crate) const KESTREL: TypeId = 602;
 pub(crate) const BASILISK: TypeId = 11985;
 #[cfg(feature = "mcp-preview")]
@@ -1396,6 +1437,7 @@ pub(crate) struct PreparedLocal {
     pub dna_charges: HashMap<(TypeId, TypeId), u32>,
     pub bare_skills: HashMap<TypeId, Vec<TypeId>>,
     pub drone_skills: HashMap<TypeId, Vec<TypeId>>,
+    pub fighter_skills: Vec<TypeId>,
     pub ordinary_drone_hulls: HashSet<TypeId>,
     pub mixed_skills: Vec<TypeId>,
     pub catalog_modules: HashMap<TypeId, CatalogModule>,
@@ -1483,6 +1525,7 @@ fn prepare_slice_inner(
     let mut mixed_skills = BTreeSet::new();
     let mut drones = HashMap::new();
     let mut bare = HashMap::new();
+    let mut fighter_skills = BTreeSet::new();
     let mut bare_cargo = Vec::new();
     let mut bare_drone = Vec::new();
     let mut industrial_drone = Vec::new();
@@ -1532,6 +1575,16 @@ fn prepare_slice_inner(
         let mut eff = db.prepare("SELECT effectID FROM dgmtypeeffects WHERE typeID=?1")?;
         let mut has_attr =
             db.prepare("SELECT 1 FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=496")?;
+        ids.insert(refine_fighters::FIRBOLG_I);
+        if !catalog_profile {
+            collect_required_skills(
+                &mut req,
+                &mut requirements,
+                vec![refine_fighters::FIRBOLG_I],
+                &mut fighter_skills,
+            )?;
+            ids.extend(&fighter_skills);
+        }
         for (hull, published) in hulls {
             let mut relevant: BTreeSet<TypeId> = [3413, 3426, 3436, 24613].into_iter().collect();
             collect_required_skills(&mut req, &mut requirements, vec![hull], &mut relevant)?;
@@ -1700,6 +1753,7 @@ fn prepare_slice_inner(
                     .iter()
                     .filter(|_| local && !catalog_profile),
             )
+            .chain(FIRBOLG_EFFECTS.iter().filter(|_| local && !catalog_profile))
             .chain(
                 LOCAL_EFFECTS
                     .iter()
@@ -1745,6 +1799,10 @@ fn prepare_slice_inner(
                 && !scout::uses_intrinsic_turret_damage(id))
                 || (matches!(effect, 146 | 1730) && !refine_drones::DAMAGE_SKILLS.contains(&id))
                 || (matches!(effect, 394 | 395 | 446 | 485) && !is_local_rig(id))
+                || (matches!(
+                    effect,
+                    refine_fighters::MISSILES | refine_fighters::PRIMARY_ATTACK
+                ) && id != refine_fighters::FIRBOLG_I)
             {
                 continue;
             }
@@ -1759,6 +1817,7 @@ fn prepare_slice_inner(
                     item_row.0,
                     effect,
                     effect == 10
+                        || effect == refine_fighters::PRIMARY_ATTACK
                         || (local && !catalog_profile && effect == 6422)
                         || DEFAULT_EFFECTS.contains(&effect)
                         || (local
@@ -1865,6 +1924,7 @@ fn prepare_slice_inner(
         dna_charges,
         bare_skills: bare,
         drone_skills: drones,
+        fighter_skills: fighter_skills.into_iter().collect(),
         mixed_skills: mixed_skills.into_iter().collect(),
         catalog_modules,
     })

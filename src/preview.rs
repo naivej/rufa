@@ -265,7 +265,11 @@ impl Preview {
             },
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
-                coverage: "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation.",
+                coverage: concat!(
+                    "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
+                    "For an inline Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405). Set active to false to stow or true to launch. Paper damage uses the default missile and turret attacks with reload off. ",
+                    "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
+                ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
                 resource_fields: &[

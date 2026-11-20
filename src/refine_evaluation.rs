@@ -19,7 +19,7 @@ use crate::{
     TypeId, catalog,
     refine_cargo::CargoVolumes,
     refine_data::{self, item_id},
-    refine_drones,
+    refine_drones, refine_fighters,
 };
 
 #[derive(Clone, Copy)]
@@ -114,6 +114,7 @@ pub struct RefineEvaluator {
     catalog_profile: bool,
     bare_skills: HashMap<TypeId, Vec<TypeId>>,
     drone_skills: HashMap<TypeId, Vec<TypeId>>,
+    fighter_skills: Vec<TypeId>,
     ordinary_drone_hulls: HashSet<TypeId>,
     mixed_skills: Vec<TypeId>,
     cargo_volumes: Option<CargoVolumes>,
@@ -171,6 +172,7 @@ impl RefineEvaluator {
             catalog_profile: false,
             bare_skills: HashMap::new(),
             drone_skills: HashMap::new(),
+            fighter_skills: Vec::new(),
             ordinary_drone_hulls: HashSet::new(),
             mixed_skills: Vec::new(),
             cargo_volumes: None,
@@ -216,6 +218,7 @@ impl RefineEvaluator {
                 dna_charges: _,
             bare_skills,
             drone_skills,
+            fighter_skills,
             ordinary_drone_hulls,
             mixed_skills,
             catalog_modules,
@@ -236,6 +239,7 @@ impl RefineEvaluator {
             catalog_profile,
             bare_skills,
             drone_skills,
+            fighter_skills,
             ordinary_drone_hulls,
             mixed_skills,
             cargo_volumes: Some(cargo_volumes),
@@ -752,6 +756,9 @@ impl RefineEvaluator {
         #[cfg(not(feature = "mcp-preview"))]
         let ewar_request = false;
         let default_level = check_scenario(scenario, captured, self.local)?;
+        let qualified_fighter = self.local
+            && matches!(request, CalculationRequest::Fitting)
+            && refine_fighters::supports_fitting(fit, scenario);
         if self.local
             && !self.catalog_profile
             && fit.ship_type_id == refine_drones::HELIOS
@@ -796,7 +803,22 @@ impl RefineEvaluator {
                 "The local comparison supports up to 64 modules",
             ));
         }
-        if let Some(field) = if self.catalog_profile {
+        if self.local
+            && !qualified_fighter
+            && !fit.fighters.is_empty()
+            && (!self.catalog_profile
+                || fit
+                    .fighters
+                    .iter()
+                    .any(|stack| stack.active || stack.quantity > 64))
+        {
+            return Err(EvaluationError::new(
+                "unsupported_fighter",
+                "fit.fighters",
+                "Use one Firbolg I squadron of one to six on a Thanatos with an All 5 pilot, default local settings and at most one online Drone Damage Amplifier II",
+            ));
+        }
+        if let Some(field) = if self.catalog_profile || qualified_fighter {
             fit.unsupported_catalog_equipment(self.local)
         } else {
             fit.unsupported_equipment(self.local)
@@ -919,6 +941,9 @@ impl RefineEvaluator {
         if mixed {
             extra_skills.extend(&self.mixed_skills);
         }
+        if qualified_fighter {
+            extra_skills.extend(&self.fighter_skills);
+        }
         let need_capacitor_skills = matches!(
             request,
             CalculationRequest::Capacitor(_) | CalculationRequest::Graph { .. }
@@ -1036,12 +1061,9 @@ impl RefineEvaluator {
                     .set_state(implant.active.unwrap_or(true));
             }
             for stack in &fit.fighters {
-                if stack.active || stack.quantity > 64 {
-                    return Err(EvaluationError::new(
-                        "unsupported_fighter",
-                        "fit.fighters",
-                        "This comparison supports bounded fighter storage",
-                    ));
+                if qualified_fighter {
+                    refine_fighters::add(&mut calculation, stack);
+                    continue;
                 }
                 for _ in 0..stack.quantity {
                     calculation.add_fighter(
@@ -1366,7 +1388,8 @@ impl RefineEvaluator {
                 &mut resources,
                 cargo_used,
             )?;
-            if let Some(volumes) = &self.cargo_volumes
+            if !qualified_fighter
+                && let Some(volumes) = &self.cargo_volumes
                 && !fit.fighters.is_empty()
             {
                 let fighter_stacks = fit

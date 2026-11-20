@@ -15,6 +15,8 @@ mod refine_drones;
 #[cfg(feature = "refine-engine")]
 mod refine_evaluation;
 #[cfg(feature = "refine-engine")]
+mod refine_fighters;
+#[cfg(feature = "refine-engine")]
 mod refine_graph;
 #[cfg(feature = "mcp-preview")]
 mod refine_missile_graph;
