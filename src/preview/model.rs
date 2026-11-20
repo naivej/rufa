@@ -734,6 +734,9 @@ pub struct RevisionView {
     pub cargo: Vec<crate::CargoStack>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub drones: Vec<crate::DroneStack>,
+    /// Effective fighter squadrons in fit order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fighters: Vec<crate::FighterStack>,
     pub source: RevisionOrigin,
 }
 

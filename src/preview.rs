@@ -46,7 +46,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, Pilot,
-    RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones,
+    RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones, refine_fighters,
 };
 pub use catalog_browse::{BrowseCatalog, CatalogItem, CatalogPage, InspectCatalogItem};
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405). Set active to false to stow or true to launch. Paper damage uses the default missile and turret attacks with reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply one Firbolg I (23059) squadron of 1 to 6 fighters and optionally one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Paper damage uses the default missile and turret attacks with reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -555,12 +555,17 @@ impl Preview {
                 fit,
             } => {
                 validate_fit_title(&title)?;
-                let is_missile_web = fit.modules.len() > 2
-                    && fit
-                        .modules
-                        .iter()
-                        .any(|module| module.type_id == refine_data::WEBIFIER_II);
-                let fit = if fit.ship_type_id == refine_drones::HELIOS {
+                let fit = if fit.ship_type_id == refine_fighters::THANATOS {
+                    if let Some((field, detail)) = refine_fighters::fit_shape_issue(&fit) {
+                        return Err(Issue::new("unsupported_fighter", field, detail, false));
+                    }
+                    let mut fit = *fit;
+                    if let Some(module) = fit.modules.first_mut() {
+                        module.slot_index.get_or_insert(0);
+                        module.state.get_or_insert(ModuleState::Online);
+                    }
+                    fit
+                } else if fit.ship_type_id == refine_drones::HELIOS {
                     refine_drones::check_helios(&fit)?;
                     let mut fit = *fit;
                     if let Some(module) = fit.modules.first_mut() {
@@ -572,7 +577,12 @@ impl Preview {
                 } else if drone_stacks::applies(&fit) {
                     drone_stacks::validate(&fit)?;
                     *fit
-                } else if is_missile_web {
+                } else if fit.modules.len() > 2
+                    && fit
+                        .modules
+                        .iter()
+                        .any(|module| module.type_id == refine_data::WEBIFIER_II)
+                {
                     fleet::normalize_missile_web(*fit)?
                 } else if fit.modules.iter().any(|m| m.type_id == 1969)
                     && fit.modules.iter().any(|m| m.type_id != 1969)
@@ -826,6 +836,14 @@ impl Preview {
     ) -> Result<DeriveResult, Issue> {
         check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
+        if !original.fit.fighters.is_empty() {
+            return Err(Issue::new(
+                "unsupported_fighter_edit",
+                "base",
+                "Register a separate typed fighter fit to compare another fitting or squadron state.",
+                false,
+            ));
+        }
         let mut fit = original.fit.clone();
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
@@ -965,6 +983,16 @@ impl Preview {
                     ));
                 }
                 let (outcome, saved_pilot_revision, profiles) = match &input {
+                    Some(input) if !input.fit.fighters.is_empty() => (
+                        Err(Issue::new(
+                            "unsupported_fighter_comparison",
+                            "revision",
+                            "Use evaluate_local_fits with this revision and an explicit All 5 pilot.",
+                            false,
+                        )),
+                        None,
+                        None,
+                    ),
                     Some(input) => match input.pilot(pilot, &request.metrics) {
                         Ok((scheduled, saved_revision)) => {
                             match input.resolve_profiles(request.metrics.clone()) {
@@ -1624,6 +1652,7 @@ impl Revision {
             implants: self.fit.implants.clone(),
             cargo: self.fit.cargo.clone(),
             drones: self.fit.drones.clone(),
+            fighters: self.fit.fighters.clone(),
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
                 RevisionSource::EftCfg(text) => RevisionOrigin::EftCfg { bytes: text.len() },
@@ -2183,8 +2212,12 @@ fn module_view(module: &Module, support: &refine_data::ModuleSupport) -> FittedM
 
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
     fleet::module_support(module.type_id)
-        .or_else(|| {
-            (module.type_id == refine_data::REPORT_MWD).then_some(&refine_data::REPORT_MWD_SUPPORT)
+        .or_else(|| match module.type_id {
+            refine_data::REPORT_MWD => Some(&refine_data::REPORT_MWD_SUPPORT),
+            refine_data::DRONE_DAMAGE_AMPLIFIER_II => {
+                refine_data::find_module(module.type_id, true)
+            }
+            _ => None,
         })
         .expect("workspace contains validated module types")
 }
@@ -2369,6 +2402,151 @@ mod tests {
             .find(|line| line.starts_with("refine-core = {"))
             .expect("Refine dependency");
         assert!(dependency.contains(&format!("rev = \"{REFINE_REVISION}\"")));
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn registered_fighter_fit_cannot_enter_edits_combat_graphs_fleet_or_save() {
+        use serde_json::{from_value, json};
+
+        let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
+        let preview = Preview::open(Path::new(&database)).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        runtime.block_on(async {
+            let cancel = CancellationToken::new();
+            let DeriveResult::Register { workspace, revision } = preview
+                .derive(
+                    from_value(json!({
+                        "operation": "register", "title": "Launched Firbolg",
+                        "fit": {
+                            "ship_type_id": 23911,
+                            "modules": [{"type_id": 4405, "slot_index": 5}],
+                            "fighters": [{"type_id": 23059, "quantity": 6, "active": true}]
+                        }
+                    }))
+                    .unwrap(),
+                    &cancel,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected a typed fighter revision");
+            };
+            let fighter = revision.id;
+            let change = preview
+                .derive(
+                    DeriveFit::Edit {
+                        workspace,
+                        base: fighter,
+                        enforce_rufa_limits: false,
+                        edits: vec![FitEdit::RemoveModule {
+                            slot: Slot::Low,
+                            slot_index: 5,
+                        }],
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(change.code, "unsupported_fighter_edit");
+            assert_eq!(preview.lock().unwrap().get(workspace).unwrap().len(), 1);
+
+            let DeriveResult::Create { revision, .. } = preview
+                .derive(
+                    DeriveFit::Create {
+                        workspace: Some(workspace),
+                        title: "Kestrel control".into(),
+                        ship_type_id: refine_data::KESTREL,
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap()
+            else {
+                panic!("expected a created Kestrel revision");
+            };
+            let kestrel = revision.id;
+            let comparison = preview
+                .evaluate(
+                    EvaluateFits {
+                        workspace,
+                        revisions: vec![fighter, kestrel],
+                        pilots: vec![PilotPreset::All5],
+                        metrics: ComparisonRequest::Fitting,
+                    },
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            let [Variant::Failed { revision, issue, .. }, Variant::Complete { revision: control, .. }] =
+                comparison.variants.as_slice()
+            else {
+                panic!("expected a fighter refusal and a Kestrel result");
+            };
+            assert_eq!((*revision, *control), (fighter, kestrel));
+            assert_eq!(issue.code, "unsupported_fighter_comparison");
+
+            let fleet = preview
+                .evaluate_fleet(
+                    from_value(json!({
+                        "workspace": workspace,
+                        "fleet": {"ships": [{"id": "Thanatos", "revision": fighter, "pilot": "all_5"}]}
+                    }))
+                    .unwrap(),
+                    &cancel,
+                )
+                .await
+                .unwrap();
+            let [fleet::FleetVariant::Failed { issue, .. }] = fleet.variants.as_slice() else {
+                panic!("expected a fighter fleet refusal");
+            };
+            assert_eq!(issue.code, "unsupported_fleet_fit");
+
+            let remote = preview
+                .evaluate_remote_repair_graph(
+                    from_value(json!({
+                        "workspace": workspace,
+                        "remote_repair_graph": {"revision": fighter, "pilot": "all_5",
+                            "ranges_m": [10000], "ignore_lock_range": true}
+                    }))
+                    .unwrap(),
+                    &cancel,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(remote.code, "unsupported_fleet_fit");
+
+            let timeline = preview
+                .evaluate_remote_repair_time_graph(
+                    from_value(json!({
+                        "workspace": workspace,
+                        "remote_repair_time_graph": {"revision": fighter, "pilot": "all_5",
+                            "series": "rps", "samples_s": [0], "ignore_lock_range": true}
+                    }))
+                    .unwrap(),
+                    &cancel,
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(timeline.code, "unsupported_fleet_fit");
+
+            #[cfg(windows)]
+            for mode in ["create", "replace"] {
+                let issue = preview
+                    .resolve_save(
+                        from_value(json!({
+                            "workspace": workspace, "revision": fighter, "mode": mode,
+                            "profile": 1, "profile_generation": "generation", "source_fit_id": 1,
+                            "expected_source_revision": "source", "expected_pilot_revision": "pilot",
+                            "operation_id": "typed-fighter", "name": "Test"
+                        }))
+                        .unwrap(),
+                    )
+                    .err()
+                    .expect("typed fighter revision must fail provenance checks");
+                assert_eq!(issue.code, "unsupported_save");
+            }
+        });
     }
 
     #[test]

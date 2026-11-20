@@ -1799,6 +1799,15 @@ pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
             (Slot::Low, crate::refine_drones::HELIOS_LOW_SLOTS),
             (Slot::Rig, 2),
         ],
+        crate::refine_fighters::THANATOS => &[
+            (Slot::High, 5),
+            (Slot::Med, 5),
+            (
+                Slot::Low,
+                crate::refine_fighters::THANATOS_LOW_SLOTS as usize,
+            ),
+            (Slot::Rig, 3),
+        ],
         crate::refine_scenario::MERLIN => &[
             (Slot::High, 3),
             (Slot::Med, 4),
