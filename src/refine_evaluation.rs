@@ -2030,6 +2030,9 @@ pub(crate) fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage,
 mod helios_bandwidth_tests;
 
 #[cfg(test)]
+mod thanatos_fighter_tests;
+
+#[cfg(test)]
 mod passive_hull_mobility_tests {
     use super::*;
 
