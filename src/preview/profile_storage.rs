@@ -61,8 +61,8 @@ pub(super) struct PersistedFit {
     pub(super) combat_profiles: Option<CapturedCombatProfiles>,
 }
 
-const MAX_NAME_BYTES: i64 = 4096;
-const MAX_NOTE_BYTES: i64 = 64 * 1024;
+pub(super) const MAX_NAME_BYTES: i64 = 4096;
+pub(super) const MAX_NOTE_BYTES: i64 = 64 * 1024;
 
 fn problem(code: &'static str, field: &str, detail: impl Into<String>) -> Issue {
     Issue::new(code, field, detail, false)
@@ -511,7 +511,7 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
     })
 }
 
-fn read_notes(
+pub(super) fn read_notes(
     value: ValueRef<'_>,
     stored_bytes: Option<i64>,
     utf8_storage: bool,

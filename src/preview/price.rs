@@ -227,7 +227,7 @@ pub(super) fn supported(id: TypeId) -> bool {
             .any(|m| m.id == id || m.charges.contains(&id))
 }
 
-fn saved_passive_slot(id: TypeId) -> Option<Slot> {
+pub(super) fn saved_passive_slot(id: TypeId) -> Option<Slot> {
     if id == SMALL_CALDARI_SYNCHRONIZER {
         Some(Slot::Rig)
     } else {
@@ -241,7 +241,7 @@ fn ammunition(id: TypeId) -> bool {
     refine_data::MODULES.iter().any(|m| m.charges.contains(&id))
 }
 
-fn saved_price_cargo(id: TypeId) -> bool {
+pub(super) fn saved_price_cargo(id: TypeId) -> bool {
     ammunition(id) || FACTION_BALLISTIC_CONTROLS.contains(&id)
 }
 
@@ -277,53 +277,70 @@ impl Preview {
         &self,
         request: WorkspacePrice,
     ) -> Result<WorkspaceEstimate, Issue> {
-        let quotes = checked_quotes(&request.quotes, supported)?;
         let revision = self
             .lock()?
-            .revision(request.workspace, request.revision, "revision")?;
-        if !matches!(
-            &revision.source,
-            RevisionSource::Created
-                | RevisionSource::Eft(_)
-                | RevisionSource::Dna(_)
-                | RevisionSource::Esi(_)
-                | RevisionSource::Xml(_)
-                | RevisionSource::XmlFile { .. }
-                | RevisionSource::EftCfg(_)
-                | RevisionSource::EftCfgFile { .. }
-        ) {
+            .revision(request.workspace, request.revision, "revision");
+        let purchase = revision
+            .as_ref()
+            .is_ok_and(|revision| matches!(revision.source, RevisionSource::Purchase(_)));
+        let quotes = checked_quotes(&request.quotes, |id| {
+            supported(id) || purchase && super::purchase_plan::supports_quote(id)
+        })?;
+        let revision = revision?;
+        if !purchase
+            && !matches!(
+                &revision.source,
+                RevisionSource::Created
+                    | RevisionSource::Eft(_)
+                    | RevisionSource::Dna(_)
+                    | RevisionSource::Esi(_)
+                    | RevisionSource::Xml(_)
+                    | RevisionSource::XmlFile { .. }
+                    | RevisionSource::EftCfg(_)
+                    | RevisionSource::EftCfgFile { .. }
+            )
+        {
             return Err(issue(
                 "unsupported_price_origin",
                 "revision",
                 "Use a created or imported ordinary Kestrel revision, or its edit or fork. To price a committed saved fit supply profile and fit_id.",
             ));
         }
-        let admitted = dna::validate_export(
-            &revision.fit,
-            self.engine.dna_charges(),
-            super::ExportFormat::MultiBuy,
-            None,
-        )
-        .map_err(|mut err| {
-            err.code = "unsupported_price_fit";
-            err
-        })?;
-        let mut seen = HashSet::new();
-        for (slot, module) in &admitted {
-            if *slot != Slot::High && !seen.insert(module.type_id) {
-                return Err(issue(
-                    "unsupported_price_fit",
-                    "fit.modules",
-                    format!(
-                        "Multiple non-launcher modules of type {} are outside the price scope.",
-                        module.type_id
-                    ),
-                ));
+        if !purchase {
+            let admitted = dna::validate_export(
+                &revision.fit,
+                self.engine.dna_charges(),
+                super::ExportFormat::MultiBuy,
+                None,
+            )
+            .map_err(|mut err| {
+                err.code = "unsupported_price_fit";
+                err
+            })?;
+            let mut seen = HashSet::new();
+            for (slot, module) in admitted {
+                if slot != Slot::High && !seen.insert(module.type_id) {
+                    return Err(issue(
+                        "unsupported_price_fit",
+                        "fit.modules",
+                        format!(
+                            "Multiple non-launcher modules of type {} are outside the price scope.",
+                            module.type_id
+                        ),
+                    ));
+                }
             }
         }
-        validate_price_cargo(&revision.fit.cargo, ammunition)?;
+        validate_price_cargo(
+            &revision.fit.cargo,
+            if purchase {
+                saved_price_cargo
+            } else {
+                ammunition
+            },
+        )?;
         let breakdown = price_breakdown(
-            admitted.into_iter().map(|(_, module)| module.type_id),
+            revision.fit.modules.iter().map(|module| module.type_id),
             &revision.fit.cargo,
             &quotes,
             request.include_cargo,
