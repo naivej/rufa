@@ -138,7 +138,7 @@ Use `estimate_fit_price` to price a created or imported ordinary Kestrel with yo
 
 The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known caller price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote.
 
-For a committed saved Kestrel with ordinary fittings and ammunition cargo, use `profile` from `attach_profile` and `fit_id` from `browse_saved_fits`.
+For a committed saved Kestrel, use `profile` from `attach_profile` and `fit_id` from `browse_saved_fits`. Saved estimates also price fitted and carried faction Ballistic Control Systems and fitted Small Caldari Navy Synchronizers. Loaded magazines are accounted for in MultiBuy when requested. The Price estimate counts ammunition in cargo.
 
 ```json
 {"profile":1,"fit_id":3,"quotes":[{"type_id":602,"unit_isk":1000000}]}

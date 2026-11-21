@@ -8,8 +8,11 @@ use serde::{Deserialize, Serialize};
 use super::{
     Issue, KESTREL_RACKS, Preview, RevisionSource, content_hash, dna,
     preferences::{Preference, PriceIncludes},
-    profile_storage::{check_schema, connect, db_error, read_cargo_rows, read_module_rows},
+    profile_storage::{
+        SavedModuleAdmission, check_schema, connect, db_error, read_cargo_rows, read_module_rows,
+    },
     profiles::Attachment,
+    purchase_plan::{FACTION_BALLISTIC_CONTROLS, SMALL_CALDARI_SYNCHRONIZER},
 };
 use crate::{CargoStack, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
@@ -222,6 +225,24 @@ pub(super) fn supported(id: TypeId) -> bool {
             .any(|m| m.id == id || m.charges.contains(&id))
 }
 
+fn saved_passive_slot(id: TypeId) -> Option<Slot> {
+    if id == SMALL_CALDARI_SYNCHRONIZER {
+        Some(Slot::Rig)
+    } else {
+        FACTION_BALLISTIC_CONTROLS
+            .contains(&id)
+            .then_some(Slot::Low)
+    }
+}
+
+fn ammunition(id: TypeId) -> bool {
+    refine_data::MODULES.iter().any(|m| m.charges.contains(&id))
+}
+
+fn saved_price_cargo(id: TypeId) -> bool {
+    ammunition(id) || FACTION_BALLISTIC_CONTROLS.contains(&id)
+}
+
 impl Preview {
     pub fn estimate_fit_price(&self, request: EstimateFitPrice) -> Result<PriceEstimate, Issue> {
         match request {
@@ -229,7 +250,9 @@ impl Preview {
                 .estimate_workspace_price(request)
                 .map(PriceEstimate::Workspace),
             EstimateFitPrice::Saved(request) => {
-                let quotes = checked_quotes(&request.quotes, supported)?;
+                let quotes = checked_quotes(&request.quotes, |id| {
+                    supported(id) || saved_passive_slot(id).is_some()
+                })?;
                 self.estimate_saved_price(request.selection, SavedQuoteSource::Fixed(quotes))
                     .map(PriceEstimate::Saved)
             }
@@ -291,7 +314,7 @@ impl Preview {
                 ));
             }
         }
-        validate_price_cargo(&revision.fit.cargo)?;
+        validate_price_cargo(&revision.fit.cargo, ammunition)?;
         let breakdown = price_breakdown(
             admitted.into_iter().map(|(_, module)| module.type_id),
             &revision.fit.cargo,
@@ -355,7 +378,7 @@ impl Preview {
         }
         let (quotes, snapshot_hash, price_cache) = match quote_source {
             SavedQuoteSource::Fixed(quotes) => {
-                validate_price_cargo(&components.cargo)?;
+                validate_price_cargo(&components.cargo, saved_price_cargo)?;
                 (
                     quotes,
                     content_hash(&(&components, &price_includes), "fit_id")?,
@@ -440,14 +463,14 @@ impl Attachment {
             return Err(issue(
                 "unsupported_price_fit",
                 "fit.ship_type_id",
-                "Use an ordinary saved Kestrel.",
+                "Use a saved Kestrel with supported equipment.",
             ));
         }
         let modules: Vec<_> = read_module_rows(
             &snapshot,
             fit_id,
             &KESTREL_RACKS,
-            true,
+            SavedModuleAdmission::WithPassiveItems(saved_passive_slot),
             true,
             |_, _, _| {},
             |module, charge| module.charges.contains(&charge),
@@ -458,7 +481,7 @@ impl Attachment {
         .collect();
         let cargo = read_cargo_rows(&snapshot, fit_id)?;
         let cache = if let Some((settings_hash, providers)) = cache_settings {
-            validate_price_cargo(&cargo)?;
+            validate_price_cargo(&cargo, saved_price_cargo)?;
             let ids = std::iter::once(hull)
                 .chain(modules.iter().copied())
                 .chain(cargo.iter().map(|stack| stack.type_id))
@@ -551,7 +574,10 @@ pub(super) fn checked_quotes(
     Ok(checked)
 }
 
-fn validate_price_cargo(stacks: &[CargoStack]) -> Result<(), Issue> {
+fn validate_price_cargo(
+    stacks: &[CargoStack],
+    supports: impl Fn(TypeId) -> bool,
+) -> Result<(), Issue> {
     if stacks.len() > MAX_CARGO_STACKS {
         return Err(issue(
             "resource_limit",
@@ -560,10 +586,7 @@ fn validate_price_cargo(stacks: &[CargoStack]) -> Result<(), Issue> {
         ));
     }
     for stack in stacks {
-        if !refine_data::MODULES
-            .iter()
-            .any(|m| m.charges.contains(&stack.type_id))
-        {
+        if !supports(stack.type_id) {
             return Err(issue(
                 "unsupported_price_fit",
                 "fit.cargo",
