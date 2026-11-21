@@ -450,7 +450,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting metrics alone or add effective local shield repair for qualified Kestrels.
+    /// Request fitting metrics alone, effective local shield repair, or propulsion speed and activation cycles for the qualified Kestrel fits.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -464,6 +464,7 @@ pub enum LocalFitMetrics {
     #[default]
     Fitting,
     ShieldRepair,
+    Propulsion,
 }
 
 #[derive(Debug, JsonSchema)]

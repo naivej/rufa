@@ -358,6 +358,7 @@ impl Preview {
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
                     "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. On inline fits, use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. Keep reload off. ",
+                    "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
@@ -829,6 +830,13 @@ impl Preview {
                     let mut fit = *fit;
                     if let Some(module) = fit.modules.first_mut() {
                         module.slot_index.get_or_insert(0);
+                    }
+                    fit
+                } else if crate::refine_propulsion::supports(&fit) {
+                    let mut fit = *fit;
+                    for module in &mut fit.modules {
+                        module.slot_index = Some(0);
+                        module.state.get_or_insert(ModuleState::Active);
                     }
                     fit
                 } else if report::has_mwd(&fit) {
@@ -1700,6 +1708,26 @@ impl Preview {
                         "unsupported_graph_fit",
                         "fit.modules",
                         "Light Missile Launcher II is supported only by an EFT-imported Application Profile fit.",
+                        false,
+                    ),
+                });
+                continue;
+            }
+            if matches!(request.metrics, LocalFitMetrics::Propulsion)
+                && let Some(id) = pilot
+                    .skill_levels
+                    .keys()
+                    .find(|&&id| !self.skill_text.contains(id))
+                    .copied()
+            {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue: Issue::new(
+                        "unsupported_skill",
+                        format!("scenario.pilot.skill_levels.{id}"),
+                        format!("Skill {id} is outside the pinned Pyfa catalog"),
                         false,
                     ),
                 });
@@ -3012,7 +3040,7 @@ fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
                 Some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT)
             }
             refine_data::REPORT_MWD => Some(&refine_data::REPORT_MWD_SUPPORT),
-            refine_data::DRONE_DAMAGE_AMPLIFIER_II => {
+            refine_data::DRONE_DAMAGE_AMPLIFIER_II | crate::refine_propulsion::IMPROVED_CLOAK => {
                 refine_data::find_module(module.type_id, true)
             }
             _ => None,

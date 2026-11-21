@@ -27,6 +27,8 @@ mod refine_missile_graph;
 #[cfg(feature = "mcp-preview")]
 mod refine_profiles;
 #[cfg(feature = "mcp-preview")]
+mod refine_propulsion;
+#[cfg(feature = "mcp-preview")]
 mod refine_report;
 #[cfg(feature = "refine-engine")]
 mod refine_resources;
@@ -44,7 +46,7 @@ mod time_graph;
 pub use catalog::{Build, Catalog, CatalogError, PYFA_BUILD};
 pub use evaluation::{
     Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator, FighterSquadron,
-    ResolvedModule, Resource,
+    PropulsionMetrics, PropulsionModule, ResolvedModule, Resource,
 };
 pub use fit::{
     CapacitorTrace, CargoStack, DroneStack, FighterStack, Fit, FitBooster, FitImplant,

@@ -354,6 +354,8 @@ For ancillary shield repair over time, register `describe_environment.fleet.anci
 
 Use `evaluate_local_fits` to compare up to eight typed fits or eligible workspace revisions with explicit pilots. Supply a changed fit or pilot as another candidate. The results are in input order. Each result reports the pilot and either metrics or a typed issue. Referenced outcomes also echo their workspace and revision in `source`. Review each issue; other candidates can still complete.
 
+To compare effective Alpha and Omega clone skills, use `metrics: "propulsion"` with a Kestrel (602), an active 1MN Afterburner I (439) in medium slot 0, and an online Improved Cloaking Device II (11577) in high slot 0. Supply the fit inline or register it once with `derive_fit`, then use that revision with each complete `pilot` from `inspect_pyfa_character`. The result adds `metrics.propulsion` with `max_speed_m_per_s` and the fitted afterburner's `cycle_ms`, alongside missing skills and fitting diagnostics.
+
 ```json
 {"candidates":[{"fit":{"ship_type_id":602},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
 ```
