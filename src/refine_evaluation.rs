@@ -1059,8 +1059,10 @@ impl RefineEvaluator {
         }
         let rocket_family = self.local && supports_local_rocket_fit(fit);
         let kestrel = fit.ship_type_id == refine_data::KESTREL;
+        let tengu_assembly = self.local && crate::refine_tengu::supports_assembly(fit);
         if !kestrel
             && !self.catalog_profile
+            && !tengu_assembly
             && fit.modules.iter().any(|module| {
                 !(refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
                     || rocket_family && module.type_id == refine_data::ROCKET_LAUNCHER_I)
@@ -1364,6 +1366,11 @@ impl RefineEvaluator {
                 Some(refine_data::CatalogModule {
                     rack: 13,
                     active: true,
+                })
+            } else if tengu_assembly {
+                Some(refine_data::CatalogModule {
+                    rack: 3772,
+                    active: false,
                 })
             } else {
                 self.catalog_modules.get(&module.type_id).copied()
@@ -1841,6 +1848,9 @@ fn accepts_local_fit_pilot(local: bool, fit: &Fit, pilot: &crate::Pilot) -> bool
             .all(|module| archived_modules.contains(&module.type_id));
     common_all_zero
         || archived_all_zero
+        || pilot.default_skill_level == 0
+            && pilot.skill_levels.is_empty()
+            && crate::refine_tengu::supports_assembly(fit)
         || accepts_local_skill_overrides(fit, pilot)
         || refine_data::supports_loss_family_pilot(fit, pilot)
 }
@@ -2123,13 +2133,37 @@ pub(crate) fn add_module(
                 "This subsystem cannot load a charge",
             ));
         }
-        if module.slot_index.is_some() {
-            return Err(EvaluationError::new(
-                "unsupported_subsystem_position",
-                field("slot_index"),
-                "Subsystems use their order in the fit",
-            ));
-        }
+        let slot_index = if let Some(position) = module.slot_index {
+            if crate::refine_tengu::subsystem_kind(module.type_id).is_none()
+                || fit.get_ship().map(|ship| ship.get_type_id())
+                    != Some(item_id(crate::refine_tengu::TENGU))
+            {
+                return Err(EvaluationError::new(
+                    "unsupported_subsystem_position",
+                    field("slot_index"),
+                    "Subsystems use their order in the fit",
+                ));
+            }
+            if position >= crate::refine_tengu::MAX_SUBSYSTEM_POSITIONS {
+                return Err(EvaluationError::new(
+                    "invalid_slot_index",
+                    field("slot_index"),
+                    "Select a position in the qualified Tengu subsystem rack.",
+                ));
+            }
+            if occupied.contains(&(Slot::Subsystem, position)) {
+                return Err(EvaluationError::new(
+                    "duplicate_slot",
+                    field("slot_index"),
+                    format!("Subsystem slot {position} already has a subsystem"),
+                ));
+            }
+            position
+        } else {
+            (0..=index as u32)
+                .find(|&position| !occupied.contains(&(Slot::Subsystem, position)))
+                .expect("at most index subsystem positions are occupied")
+        };
         let state = module.state.unwrap_or(ModuleState::Online);
         if matches!(state, ModuleState::Active | ModuleState::Overheated) {
             return Err(EvaluationError::new(
@@ -2138,10 +2172,6 @@ pub(crate) fn add_module(
                 "This subsystem supports offline and online states",
             ));
         }
-        let slot_index = occupied
-            .range((Slot::Subsystem, 0)..=(Slot::Subsystem, u32::MAX))
-            .next_back()
-            .map_or(0, |&(_, previous)| previous + 1);
         let mut subsystem = fit.add_subsystem(item_id(module.type_id));
         subsystem.set_state(state == ModuleState::Online);
         occupied.insert((Slot::Subsystem, slot_index));

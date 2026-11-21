@@ -41,6 +41,7 @@ mod scheduler;
 mod search;
 mod ship_groups;
 mod skill_text;
+mod tengu;
 mod xml;
 
 use std::{
@@ -341,7 +342,8 @@ impl Preview {
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
-                    "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5."
+                    "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
+                    "Archived Tengu EFT (29984) supports Amplification Node, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay and Fuel Catalyst in their physical subsystem positions. Use All 0 or All 5. Core subsystems and other fitted equipment are outside this scope."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
@@ -576,6 +578,21 @@ impl Preview {
         request: &ExportFit,
         revision: &Revision,
     ) -> Result<String, Issue> {
+        if let (ExportFormat::Eft, Some(racks)) = (request.format, revision.tengu_racks) {
+            let modules: Vec<_> = revision
+                .fit
+                .modules
+                .iter()
+                .map(|module| (Slot::Subsystem, module))
+                .collect();
+            return Ok(self.catalog.export_fitted_modules(
+                revision.fit.ship_type_id,
+                &modules,
+                &revision.title,
+                request.loaded_charges.unwrap_or(true),
+                &racks.capacities(),
+            ));
+        }
         let quantities = self.engine.dna_charges();
         let native_xml = match (request.format, &revision.source) {
             (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => {
@@ -938,6 +955,7 @@ impl Preview {
                     )?,
                     issues: imported.issues.iter().cloned().map(|issue| in_input(index, issue)).collect(),
                     eft_rack_observations: imported.rack_observations.clone(),
+                    tengu_subsystem_width: imported.tengu_subsystem_width,
                 })
             })
             .collect();
@@ -967,10 +985,22 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<CompletedImport, Issue> {
         let ParsedImport {
-            revision,
+            mut revision,
             issues,
             eft_rack_observations,
+            tengu_subsystem_width,
         } = parsed?;
+        if let Some(width) = tengu_subsystem_width {
+            let metrics = self
+                .all_five_fitting(&revision.fit, revision.content_hash, cancellation)
+                .await
+                .map_err(|mut issue| {
+                    issue.field = format!("{field}.{}", issue.field);
+                    issue
+                })?;
+            check_derive_cancellation(cancellation, field)?;
+            revision.tengu_racks = Some(tengu::Racks::new(fitting_metrics(&metrics), width));
+        }
         let mut diagnostics = Vec::new();
         let has_observed_drones = drone_stacks::observed_stack(&revision.fit).is_some();
         let overgrid_extender = rifter_powergrid::has_online_large_extender(&revision.fit);
@@ -1188,6 +1218,16 @@ impl Preview {
             Some(hash) => hash,
             None => content_hash(fit.as_ref(), "fit")?.into(),
         };
+        let tengu_racks = if let Some(racks) = original.tengu_racks {
+            let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
+            check_derive_cancellation(cancellation, "edits")?;
+            Some(tengu::Racks::new(
+                fitting_metrics(&metrics),
+                racks.subsystem_width,
+            ))
+        } else {
+            None
+        };
         let updated = Revision {
             parent: Some(base),
             title: original.title.clone(),
@@ -1195,6 +1235,7 @@ impl Preview {
             fit,
             content_hash: fit_hash,
             authored_rifter_small_extender,
+            tengu_racks,
         };
         let mut workspaces = self.lock()?;
         check_derive_cancellation(cancellation, "edits")?;
@@ -1730,6 +1771,7 @@ struct ParsedImport {
     revision: Revision,
     issues: Vec<Issue>,
     eft_rack_observations: Option<Arc<EftRackObservations>>,
+    tengu_subsystem_width: Option<usize>,
 }
 
 impl ParsedImport {
@@ -1738,6 +1780,7 @@ impl ParsedImport {
             revision,
             issues,
             eft_rack_observations: None,
+            tengu_subsystem_width: None,
         }
     }
 }
@@ -1792,6 +1835,7 @@ impl Workspaces {
             fit: original.fit.clone(),
             content_hash: original.content_hash,
             authored_rifter_small_extender: original.authored_rifter_small_extender,
+            tengu_racks: original.tengu_racks,
         };
         let destination = self.select(None)?;
         // A newly allocated workspace has room for its first revision.
@@ -1858,6 +1902,7 @@ struct Revision {
     content_hash: [u8; 32],
     // An imported small extender keeps its earlier editing scope until it is replaced.
     authored_rifter_small_extender: bool,
+    tengu_racks: Option<tengu::Racks>,
 }
 
 #[derive(Clone)]
@@ -2067,14 +2112,20 @@ impl Revision {
             fit,
             content_hash,
             authored_rifter_small_extender: false,
+            tengu_racks: None,
         })
     }
 
     fn view(&self, id: u64) -> RevisionView {
-        let mut racks: BTreeMap<_, _> = fleet::racks(self.fit.ship_type_id)
-            .iter()
-            .map(|&(rack, capacity)| (rack, vec![None; capacity]))
-            .collect();
+        let mut racks = self.tengu_racks.map_or_else(
+            || {
+                fleet::racks(self.fit.ship_type_id)
+                    .iter()
+                    .map(|&(rack, capacity)| (rack, vec![None; capacity]))
+                    .collect()
+            },
+            tengu::Racks::view,
+        );
         for module in &self.fit.modules {
             let rack = racks.get_mut(&module_slot(module)).expect("supported rack");
             rack[module.slot_index.expect("imported rack position") as usize] =
@@ -2253,6 +2304,9 @@ fn apply_edit(
     catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let field = |name: &str| format!("edits[{index}].{name}");
+    if fit.ship_type_id == crate::refine_tengu::TENGU {
+        return tengu::edit(fit, edit, field);
+    }
     let (slot, slot_index) = match edit {
         FitEdit::SetCharge {
             slot, slot_index, ..
@@ -2859,7 +2913,9 @@ fn module_view(module: &Module) -> FittedModule {
         type_id: module.type_id,
         charge_type_id: module.charge_type_id,
         state: module.state.unwrap_or_else(|| {
-            if refine_data::is_local_rig(module.type_id) {
+            if refine_data::is_local_rig(module.type_id)
+                || crate::refine_tengu::subsystem_kind(module.type_id).is_some()
+            {
                 ModuleState::Online
             } else {
                 supported_module(module).default_state()
@@ -2872,6 +2928,8 @@ fn module_view(module: &Module) -> FittedModule {
 fn module_slot(module: &Module) -> Slot {
     if refine_data::is_local_rig(module.type_id) {
         Slot::Rig
+    } else if crate::refine_tengu::subsystem_kind(module.type_id).is_some() {
+        Slot::Subsystem
     } else {
         supported_module(module).slot()
     }

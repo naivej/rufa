@@ -36,6 +36,8 @@ mod refine_scenario;
 mod refine_spool_graph;
 #[cfg(feature = "refine-engine")]
 mod refine_tank;
+#[cfg(feature = "refine-engine")]
+mod refine_tengu;
 #[cfg(feature = "mcp-preview")]
 mod time_graph;
 
