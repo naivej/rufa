@@ -5,7 +5,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    catalog_browse::BrowseIndex, model::Issue, profiles::Attachment, saved_browser::SavedFit,
+    catalog_browse::BrowseIndex,
+    model::Issue,
+    profiles::Attachment,
+    saved_browser::{SavedFit, SavedFitTimeSource},
 };
 
 #[derive(Deserialize, JsonSchema)]
@@ -36,14 +39,6 @@ pub struct SavedFitMatch {
     pub pyfa_published: bool,
     /// Selects the timestamp field that Pyfa uses for its effective modified time.
     pub modified_source: Option<SavedFitTimeSource>,
-}
-
-#[derive(Serialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum SavedFitTimeSource {
-    Modified,
-    Created,
-    Timestamp,
 }
 
 impl Attachment {
@@ -87,15 +82,7 @@ impl Attachment {
                 continue;
             };
             fit.ship_name = Some(name.to_string());
-            let modified_source = if fit.modified.is_some() {
-                Some(SavedFitTimeSource::Modified)
-            } else if fit.created.is_some() {
-                Some(SavedFitTimeSource::Created)
-            } else {
-                fit.timestamp
-                    .filter(|value| value.is_finite())
-                    .map(|_| SavedFitTimeSource::Timestamp)
-            };
+            let modified_source = fit.modified_source();
             items.push(SavedFitMatch {
                 fit,
                 ship_group,

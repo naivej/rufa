@@ -120,8 +120,11 @@ use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSourc
 pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};
 pub use replacements::MarketReplacements;
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
-pub use saved_browser::{BrowseSavedFits, SavedFit, SavedFitPage};
-pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SavedFitTimeSource, SearchSavedFits};
+pub use saved_browser::{
+    BrowseSavedFits, RecentSavedFit, RecentSavedFitList, RecentSavedFits, SavedFit, SavedFitPage,
+    SavedFitTimeSource,
+};
+pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
 pub use ship_groups::{BrowseShipGroups, ShipGroupHull, ShipGroupPage, ShipGroupSummary};
