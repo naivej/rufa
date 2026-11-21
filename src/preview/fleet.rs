@@ -1635,10 +1635,8 @@ fn calculate_remote_time_graph(
     request: &RemoteRepairTimeRequest,
     cancellation: &CancellationToken,
 ) -> Result<RemoteRepairTimeValues, EvaluationError> {
-    use refine_core::pyfa_graph::{
-        RemoteRepairCycle, RemoteRepairSchedule, RemoteRepairTimeError,
-        RemoteRepairTimeSeries as NativeSeries, remote_repair_schedule_graph,
-    };
+    use crate::time_graph::{TimeGraphError, remote_repair_schedule_graph};
+    use refine_core::pyfa_graph::{RemoteRepairCycle, RemoteRepairSchedule};
     let ancillary = has_ancillary_repair(&fit);
     let ancillary_reload = ancillary.then_some(request.ancillary_reload.unwrap_or(true));
     let active = fit.modules.iter().any(|m| {
@@ -1732,37 +1730,31 @@ fn calculate_remote_time_graph(
     } else {
         1.0
     };
-    let series = match request.series {
-        RemoteRepairTimeSeries::Rps => NativeSeries::Rps,
-        RemoteRepairTimeSeries::Total => NativeSeries::Total,
-    };
     let result = remote_repair_schedule_graph(
         schedule,
         application,
-        series,
+        request.series,
         &request.samples_s,
         request.plot_range_s,
         &|| cancellation.is_cancelled(),
     )
     .map_err(|failure| match failure {
-        RemoteRepairTimeError::Cancelled => EvaluationError::new(
+        TimeGraphError::Cancelled => EvaluationError::new(
             "cancelled",
             "remote_repair_time_graph",
             "Graph evaluation cancelled.",
         ),
-        RemoteRepairTimeError::PointLimit => EvaluationError::new(
+        TimeGraphError::PointLimit => EvaluationError::new(
             "resource_limit",
             "remote_repair_time_graph",
             "The repair cycle produces too many events.",
         ),
-        RemoteRepairTimeError::InvalidInput => {
-            error("Invalid native repair-time graph inputs".into())
-        }
+        TimeGraphError::InvalidInput => error("Invalid native repair-time graph inputs".into()),
     })?;
     Ok(RemoteRepairTimeValues {
         source_lock_range_m: lock,
         x_unit: "s",
-        y_unit: if matches!(series, NativeSeries::Rps) {
+        y_unit: if matches!(request.series, RemoteRepairTimeSeries::Rps) {
             "HP/s"
         } else {
             "HP"

@@ -1,8 +1,11 @@
 //! Samples of Pyfa's shield and capacitor graphs.
-use crate::EvaluationError;
+use crate::{
+    EvaluationError,
+    capacitor_plot::{SimulatedCapacitorGraph, SimulatedCapacitorPlotError},
+};
 use refine_core::{
     Fit, ItemCommon, OptionExt, UnitInterval,
-    pyfa_graph::{PassiveChargeSample, SimulatedCapacitorGraph, SimulatedCapacitorPlotError},
+    pyfa_graph::PassiveChargeSample,
     stats::StatCapSimTraceRequest,
     stats::{StatCapBlcRegen, StatCapBlcSrcKinds},
 };
@@ -274,22 +277,67 @@ pub(crate) fn measure_ewar(
     request: &EwarGraphRequest,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<EwarGraphEvaluation, EvaluationError> {
-    use refine_core::pyfa_graph::{PyfaEwarKind, PyfaEwarPrepared};
-    let kind = match request.series {
-        EwarGraphSeries::Web => PyfaEwarKind::Web,
-        EwarGraphSeries::Neutralizer => PyfaEwarKind::Neutralizer,
-        EwarGraphSeries::LockRangeDamp => PyfaEwarKind::LockRangeDamp,
+    use crate::refine_data::{aid, item_id};
+    use refine_core::pyfa_graph::{
+        PyfaEwarSource, pyfa_ewar_neut_gj_per_s, pyfa_ewar_web_percentage,
     };
-    let prepared = PyfaEwarPrepared::from_fit(fit, kind)
-        .ok_or_else(|| graph_error("Could not resolve native EWAR source attributes"))?;
+    use refine_core::{Lender, ModRack, ModuleState};
+
+    let invalid_source = || graph_error("Could not resolve native EWAR source attributes");
+    let lock_range_m = fit
+        .stats()
+        .get_stat_lock_range()
+        .map_err(|_| invalid_source())?
+        .into_f64();
+    let (rack, module_type, strength_attr) = match request.series {
+        EwarGraphSeries::Web => (ModRack::Mid, 527, 20),
+        EwarGraphSeries::LockRangeDamp => (ModRack::Mid, 1969, 309),
+        EwarGraphSeries::Neutralizer => (ModRack::High, 12267, 97),
+    };
+    let blank = PyfaEwarSource {
+        optimal_m: 0.0,
+        falloff_m: 0.0,
+        strength: 0.0,
+        cycle_s: 1.0,
+    };
+    let mut sources = [blank; 2];
+    let mut count = 0;
+    let mut modules = fit.iter_modules(rack);
+    while let Some(mut module) = modules.next() {
+        if module.get_type_id() != item_id(module_type) {
+            return Err(invalid_source());
+        }
+        if module.get_state() != ModuleState::Active {
+            continue;
+        }
+        let slot = sources.get_mut(count).ok_or_else(invalid_source)?;
+        let mut attr = |id| {
+            module
+                .get_attr(&aid(id))
+                .map(|v| v.modified.into_f64())
+                .map_err(|_| invalid_source())
+        };
+        *slot = PyfaEwarSource {
+            optimal_m: attr(54)?,
+            falloff_m: attr(2044)?,
+            strength: attr(strength_attr)?,
+            cycle_s: attr(73)? / 1000.0,
+        };
+        count += 1;
+    }
+    let sample = match request.series {
+        EwarGraphSeries::Web | EwarGraphSeries::LockRangeDamp => pyfa_ewar_web_percentage,
+        EwarGraphSeries::Neutralizer => pyfa_ewar_neut_gj_per_s,
+    };
     let points = sample_points(&request.ranges_m, is_cancelled, |distance| {
-        prepared
-            .sample(
-                distance,
-                request.ignore_lock_range,
-                request.target_resistance,
-            )
-            .ok_or_else(|| graph_error("Invalid EWAR graph source or result"))
+        sample(
+            &sources[..count],
+            distance,
+            lock_range_m,
+            request.ignore_lock_range,
+            request.target_resistance,
+        )
+        .ok_or_else(|| graph_error("Invalid EWAR graph source or result"))
     })?;
     Ok(EwarGraphEvaluation {
         series: request.series,
@@ -298,7 +346,7 @@ pub(crate) fn measure_ewar(
             EwarGraphSeries::Web | EwarGraphSeries::LockRangeDamp => "%",
             EwarGraphSeries::Neutralizer => "GJ/s",
         },
-        source_lock_range_m: prepared.lock_range_m,
+        source_lock_range_m: lock_range_m,
         points,
     })
 }

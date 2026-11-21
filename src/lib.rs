@@ -1,5 +1,7 @@
 //! Native fitting evaluation for agents working with Pyfa.
 
+#[cfg(feature = "refine-engine")]
+mod capacitor_plot;
 mod catalog;
 mod evaluation;
 mod fit;
@@ -32,6 +34,8 @@ mod refine_scenario;
 mod refine_spool_graph;
 #[cfg(feature = "refine-engine")]
 mod refine_tank;
+#[cfg(feature = "mcp-preview")]
+mod time_graph;
 
 pub use catalog::{Build, Catalog, CatalogError, PYFA_BUILD};
 pub use evaluation::{

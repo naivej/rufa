@@ -301,6 +301,12 @@ pub(crate) fn sample_crossover(
         cancelled,
     )
     .map_err(crossover_error)?;
+    if !matches!(result.transitions.as_slice(), [first, second]
+        if first.ammo == "Mjolnir Fury Light Missile"
+            && second.ammo == "Dread Guristas Mjolnir Light Missile")
+    {
+        return Err(crossover_error("outside qualified T2 crossover configuration"));
+    }
     let transitions: Vec<CrossoverTransition> = result
         .transitions
         .into_iter()

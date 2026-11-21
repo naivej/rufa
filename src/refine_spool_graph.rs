@@ -2,7 +2,6 @@
 use crate::{CatalogError, EvaluationError, Fit, refine_data, refine_scenario::CapacitorSchedule};
 use refine_core::{
     AddMode, ModRack, ModuleState, SecZone, SecZoneCorruption, SkillLevel, SolOwned,
-    pyfa_graph::{SpoolTimeError, VedmakSpoolTimePrepared},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -204,4 +203,197 @@ pub fn sample(
         applies_projected_effects: false,
         reload_in_window: false,
     })
+}
+
+/// Prepared Vedmak-only time series for a stationary 400 m signature target at 10 km.
+pub struct VedmakSpoolTimePrepared {
+    cycle_s: f64,
+    application: f64,
+    volleys: Vec<f64>,
+}
+impl VedmakSpoolTimePrepared {
+    pub fn from_fit(
+        fit: &mut refine_core::Fit<'_>,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Self, SpoolTimeError> {
+        use refine_core::Lender;
+
+        use refine_core::{
+            AttrId, Count, EveAttrId, ItemCommon, ItemTypeId, ModRack, ModuleState, Spool,
+            stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
+        };
+        if is_cancelled() {
+            return Err(SpoolTimeError::Cancelled);
+        }
+        let id = |x| ItemTypeId::from_i32(x);
+        if fit
+            .get_ship()
+            .is_none_or(|ship| ship.get_type_id() != id(47270))
+        {
+            return Err(SpoolTimeError::InvalidInput);
+        }
+        for rack in [ModRack::Mid, ModRack::Low] {
+            if fit.iter_modules(rack).next().is_some() {
+                return Err(SpoolTimeError::InvalidInput);
+            }
+        }
+        let (cycle_s, cap) = {
+            let mut modules = fit.iter_modules(ModRack::High);
+            let (cycle_s, cap) = {
+                let mut module = modules.next().ok_or(SpoolTimeError::InvalidInput)?;
+                if module.get_type_id() != id(47273)
+                    || module.get_state() != ModuleState::Active
+                    || module
+                        .get_charge()
+                        .is_none_or(|charge| charge.get_type_id() != id(47886))
+                {
+                    return Err(SpoolTimeError::InvalidInput);
+                }
+                let attr = |n| AttrId::Eve(EveAttrId::from_i32(n));
+                let optimal = module
+                    .get_attr(&attr(54))
+                    .map_err(|_| SpoolTimeError::InvalidInput)?
+                    .modified
+                    .into_f64();
+                let cycle_s = module
+                    .get_attr(&attr(51))
+                    .map_err(|_| SpoolTimeError::InvalidInput)?
+                    .modified
+                    .into_f64()
+                    / 1000.0;
+                let cap = module
+                    .get_spool_cycle_count()
+                    .ok_or(SpoolTimeError::InvalidInput)?
+                    .max
+                    .into_u32();
+                if !optimal.is_finite()
+                    || optimal < 10000.0
+                    || !cycle_s.is_finite()
+                    || cycle_s < 1.0
+                    || cap > 64
+                {
+                    return Err(SpoolTimeError::InvalidInput);
+                }
+                (cycle_s, cap)
+            };
+            if modules.next().is_some() {
+                return Err(SpoolTimeError::InvalidInput);
+            }
+            (cycle_s, cap)
+        };
+        let mut volleys = Vec::with_capacity(cap as usize + 1);
+        for index in 0..=cap {
+            if is_cancelled() {
+                return Err(SpoolTimeError::Cancelled);
+            }
+            let stats = fit.stats().get_stat_dmg(
+                Default::default(),
+                StatTimeOptions::Burst(StatTimeOptionsBurst {
+                    spool: Some(Spool::Cycles(Count::from_u32(index))),
+                }),
+                StatCritOptions::Exclude,
+            );
+            let v = stats.volley.em.into_f64()
+                + stats.volley.thermal.into_f64()
+                + stats.volley.kinetic.into_f64()
+                + stats.volley.explosive.into_f64();
+            if !v.is_finite() || v < 0.0 {
+                return Err(SpoolTimeError::InvalidInput);
+            }
+            volleys.push(v);
+        }
+        // Static within optimal: chance-to-hit is one; Pyfa includes wrecking hits.
+        let wreck = 0.01;
+        let application = wreck * 3.0 + (1.0 - wreck) * ((wreck + 1.0) / 2.0 + 0.49);
+        Ok(Self {
+            cycle_s,
+            application,
+            volleys,
+        })
+    }
+    pub fn sample(
+        &self,
+        times: &[f64],
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<SpoolTimeMarker>, SpoolTimeError> {
+        spool_time_markers(
+            &self.volleys,
+            self.cycle_s,
+            self.application,
+            times,
+            is_cancelled,
+        )
+    }
+}
+
+/// A bounded turret time-cache sampler for one uninterrupted, immediate-volley module.
+/// `volleys` contains unresisted per-cycle native paper volleys through the cap;
+/// the last entry is used for all subsequent cycles. `application` is the
+/// independently resolved Pyfa graph multiplier (which can exceed one).
+#[derive(Debug, Clone, Copy)]
+pub struct SpoolTimeMarker {
+    pub dps: f64,
+    pub volley: f64,
+    pub damage: f64,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SpoolTimeError {
+    InvalidInput,
+    Cancelled,
+}
+pub fn spool_time_markers(
+    volleys: &[f64],
+    cycle_s: f64,
+    application: f64,
+    times: &[f64],
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<Vec<SpoolTimeMarker>, SpoolTimeError> {
+    if volleys.is_empty()
+        || volleys.len() > 65
+        || volleys.iter().any(|v| !v.is_finite() || *v < 0.0)
+        || !cycle_s.is_finite()
+        || cycle_s < 1.0
+        || !application.is_finite()
+        || application < 0.0
+        || times.is_empty()
+        || times.len() > 201
+        || times
+            .iter()
+            .any(|v| !v.is_finite() || !(0.0..=600.0).contains(v))
+        || times.windows(2).any(|v| v[0] >= v[1])
+    {
+        return Err(SpoolTimeError::InvalidInput);
+    }
+    let unerr = |x: f64| -> f64 {
+        if x == 0.0 || (x.abs() < 1_000_000.0 && x.fract() == 0.0) {
+            x
+        } else {
+            format!("{x:.6e}").parse().expect("finite time")
+        }
+    };
+    let mut out = Vec::with_capacity(times.len());
+    let mut cycle = 0usize;
+    let mut at = 0.0;
+    let mut cumulative = 0.0;
+    for &time in times {
+        if is_cancelled() {
+            return Err(SpoolTimeError::Cancelled);
+        }
+        while unerr(at) <= unerr(time) {
+            cumulative += volleys[cycle.min(volleys.len() - 1)];
+            cycle += 1;
+            at += cycle_s;
+        }
+        let index = cycle.saturating_sub(1).min(volleys.len() - 1);
+        let raw = volleys[index];
+        // Pyfa computes the active segment from successive accumulated times.
+        let start = at - cycle_s;
+        let span = (start + cycle_s) - start;
+        out.push(SpoolTimeMarker {
+            dps: raw / span * application,
+            volley: raw * application,
+            damage: cumulative * application,
+        });
+    }
+    Ok(out)
 }

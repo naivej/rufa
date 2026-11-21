@@ -1,4 +1,5 @@
 //! Draft applied missile range graph for two pinned target profiles.
+use crate::time_graph::{TimeGraphError, missile_damage_time_graph};
 use crate::{
     CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, catalog, refine_data,
     refine_evaluation::add_module,
@@ -6,10 +7,7 @@ use crate::{
 use refine_core::{
     Coordinates, Direction, ItemCommon, Movement, PValue, SecZone, SecZoneCorruption, SkillLevel,
     SolOwned, Src, UnitInterval, Value,
-    pyfa_graph::{
-        MissileMagazine, MissileTimeSeries as NativeTimeSeries, RemoteRepairTimeError,
-        missile_damage_time_graph,
-    },
+    pyfa_graph::MissileMagazine,
     stats::{StatCritOptions, StatResistsLayer},
 };
 use serde::{Deserialize, Serialize};
@@ -282,28 +280,27 @@ impl MissileGraphEvaluator {
             cancelled,
         )?;
         let magazine = magazine.expect("requested a qualified magazine");
-        let (series, y_unit) = match request.series {
-            MissileTimeSeries::Dps => (NativeTimeSeries::Dps, "HP/s"),
-            MissileTimeSeries::Volley => (NativeTimeSeries::Volley, "HP"),
-            MissileTimeSeries::Damage => (NativeTimeSeries::Damage, "HP"),
+        let y_unit = match request.series {
+            MissileTimeSeries::Dps => "HP/s",
+            MissileTimeSeries::Volley | MissileTimeSeries::Damage => "HP",
         };
         let graph = missile_damage_time_graph(
             magazine,
             range.points[0].2,
-            series,
+            request.series,
             &request.samples_s,
             request.plot_range_s,
             cancelled,
         )
         .map_err(|failure| {
             let (code, detail) = match failure {
-                RemoteRepairTimeError::Cancelled => {
+                TimeGraphError::Cancelled => {
                     ("cancelled", "Missile time graph evaluation was cancelled.")
                 }
-                RemoteRepairTimeError::PointLimit => {
+                TimeGraphError::PointLimit => {
                     ("resource_limit", "The magazine generates too many events.")
                 }
-                RemoteRepairTimeError::InvalidInput => (
+                TimeGraphError::InvalidInput => (
                     "refine_engine_error",
                     "The fitted missile magazine could not be sampled.",
                 ),

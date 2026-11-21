@@ -2313,19 +2313,19 @@ mod vedmak_spool_proof {
         let cycle_s = cycle_native;
         assert!((cycle_s - row["duration_s"].as_f64().unwrap()).abs() < 1e-12);
         assert!(matches!(
-            refine_core::pyfa_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| true),
-            Err(refine_core::pyfa_graph::SpoolTimeError::Cancelled)
+            crate::refine_spool_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| true),
+            Err(crate::refine_spool_graph::SpoolTimeError::Cancelled)
         ));
         let prepared =
-            refine_core::pyfa_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| false)
+            crate::refine_spool_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| false)
                 .unwrap();
         assert_eq!(
             prepared.sample(&[601.0], &|| false).unwrap_err(),
-            refine_core::pyfa_graph::SpoolTimeError::InvalidInput
+            crate::refine_spool_graph::SpoolTimeError::InvalidInput
         );
         assert_eq!(
             prepared.sample(&[1.0, 1.0], &|| false).unwrap_err(),
-            refine_core::pyfa_graph::SpoolTimeError::InvalidInput
+            crate::refine_spool_graph::SpoolTimeError::InvalidInput
         );
         for line in recorded.lines() {
             let expected_row: serde_json::Value = serde_json::from_str(line).unwrap();
@@ -2349,7 +2349,7 @@ mod vedmak_spool_proof {
             }
         }
         assert_eq!(
-            refine_core::pyfa_graph::spool_time_markers(
+            crate::refine_spool_graph::spool_time_markers(
                 &raw[..32],
                 cycle_s,
                 application,
@@ -2357,7 +2357,7 @@ mod vedmak_spool_proof {
                 &|| true
             )
             .unwrap_err(),
-            refine_core::pyfa_graph::SpoolTimeError::Cancelled
+            crate::refine_spool_graph::SpoolTimeError::Cancelled
         );
     }
 }

@@ -52,6 +52,7 @@ pub use catalog_browse::{BrowseCatalog, CatalogItem, CatalogPage, InspectCatalog
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};
 pub use fit_files::{FitFilesImport, ImportFitFiles};
+pub(crate) use fleet::RemoteRepairTimeSeries;
 pub use fleet::{
     EvaluateFleet, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, FleetEvaluation,
     RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
