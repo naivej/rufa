@@ -107,6 +107,7 @@ pub struct LiveClient {
     capture_enabled: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
+    live_tab_inventory: bool,
 }
 
 struct Outgoing {
@@ -278,6 +279,7 @@ impl LiveClient {
             capture_enabled: false,
             temporary_skill_capture: false,
             replace_enabled: false,
+            live_tab_inventory: false,
         };
         let hello = client.exchange(
             json!({"method":"hello"}),
@@ -298,6 +300,7 @@ impl LiveClient {
         client.capture_enabled = supports("capture_active_fit");
         client.temporary_skill_capture = supports("capture_temporary_skills");
         client.replace_enabled = supports("replace_active_fit");
+        client.live_tab_inventory = supports("inspect_live_tabs");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let status = client.exchange(
@@ -342,6 +345,25 @@ impl LiveClient {
     }
     pub(super) fn replace_enabled(&self) -> bool {
         self.replace_enabled
+    }
+
+    pub(super) fn live_tab_inventory(&self) -> bool {
+        self.live_tab_inventory
+    }
+
+    pub(super) fn inspect_tabs(
+        &mut self,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        if !self.live_tab_inventory {
+            return Err(problem(
+                "desktop_unavailable",
+                "The registered launcher does not support live tab inspection.",
+                false,
+            ));
+        }
+        self.exchange(json!({"method":"inspect_live_tabs"}), timeout, cancellation)
     }
 
     pub(super) fn replace(
@@ -428,8 +450,18 @@ impl LiveClient {
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
         let deadline = Instant::now() + timeout;
-        let capture = request.get("method").and_then(Value::as_str) == Some("capture_active_fit");
-        let reply_error = if capture {
+        let read_only = match request.get("method").and_then(Value::as_str) {
+            Some("capture_active_fit") => Some((
+                "Capture was cancelled.",
+                "The desktop did not finish capture before the deadline.",
+            )),
+            Some("inspect_live_tabs") => Some((
+                "Tab inspection was cancelled.",
+                "The desktop did not finish tab inspection before the deadline.",
+            )),
+            _ => None,
+        };
+        let reply_error = if read_only.is_some() {
             "desktop_unavailable"
         } else {
             "outcome_unknown"
@@ -498,7 +530,7 @@ impl LiveClient {
                         cancellation: CancellationToken::new(),
                     });
                 }
-                if capture {
+                if let Some((cancelled_detail, timeout_detail)) = read_only {
                     return Err(problem(
                         if cancelled {
                             "cancelled"
@@ -506,9 +538,9 @@ impl LiveClient {
                             "desktop_busy"
                         },
                         if cancelled {
-                            "Capture was cancelled."
+                            cancelled_detail
                         } else {
-                            "The desktop did not finish capture before the deadline."
+                            timeout_detail
                         },
                         true,
                     ));
@@ -646,6 +678,7 @@ mod tests {
             capture_enabled: false,
             temporary_skill_capture: false,
             replace_enabled: false,
+            live_tab_inventory: false,
         };
         let issue = client
             .exchange(
@@ -673,7 +706,7 @@ mod tests {
         let script = r#"import json,sys,time
 for line in sys.stdin.buffer:
     request=json.loads(line)
-    if request['id']=='1': time.sleep(.2)
+    if request['id'] in ('1', '3'): time.sleep(.2)
     print(json.dumps({'version':1,'id':request['id'],'echo':request['id']}),flush=True)
 "#;
         let mut child = Command::new(python)
@@ -713,6 +746,7 @@ for line in sys.stdin.buffer:
             capture_enabled: false,
             temporary_skill_capture: false,
             replace_enabled: false,
+            live_tab_inventory: true,
         };
         let error = client
             .exchange(
@@ -730,6 +764,20 @@ for line in sys.stdin.buffer:
             )
             .unwrap();
         assert_eq!(reply["echo"], "2");
+        let cancellation = CancellationToken::new();
+        let cancel = cancellation.clone();
+        thread::spawn(move || {
+            thread::sleep(Duration::from_millis(20));
+            cancel.cancel();
+        });
+        let error = client
+            .inspect_tabs(Duration::from_secs(3), &cancellation)
+            .unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        let reply = client
+            .inspect_tabs(Duration::from_secs(3), &CancellationToken::new())
+            .unwrap();
+        assert_eq!(reply["echo"], "4");
     }
 
     #[test]
@@ -759,6 +807,7 @@ for line in sys.stdin.buffer:
             capture_enabled: false,
             temporary_skill_capture: false,
             replace_enabled: false,
+            live_tab_inventory: false,
         };
         let cancelled = CancellationToken::new();
         cancelled.cancel();

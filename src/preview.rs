@@ -84,9 +84,9 @@ pub use fleet::{
     FleetPilot, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
 };
 #[cfg(windows)]
-pub use live_mcp::LiveDesktop;
-#[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
+#[cfg(windows)]
+pub use live_mcp::{InspectLiveTabs, LiveDesktop, LiveTabs};
 pub use market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
     MarketMember,

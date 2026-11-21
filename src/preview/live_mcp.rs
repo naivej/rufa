@@ -5,7 +5,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use serde::Deserialize;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -53,7 +54,43 @@ pub struct LiveDesktop {
     capture_enabled: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
+    live_tab_inventory: bool,
     client: Arc<Mutex<LiveClient>>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectLiveTabs {
+    pub profile: u64,
+    pub profile_generation: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TabSnapshot {
+    /// Notebook order, with null for a tab without an active fit.
+    tab_fit_ids: Vec<Option<i64>>,
+    /// Zero-based selected tab, or null when Pyfa has no selected page.
+    #[serde(deserialize_with = "Option::deserialize")]
+    selected_index: Option<usize>,
+    /// Saved ID on the selected tab, or null for a blank page or no selection.
+    #[serde(deserialize_with = "Option::deserialize")]
+    active_fit_id: Option<i64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct LiveTabs {
+    profile: u64,
+    profile_generation: String,
+    source_state: &'static str,
+    #[serde(flatten)]
+    tabs: TabSnapshot,
+}
+
+#[derive(Deserialize)]
+struct TabsReply {
+    tabs: Option<TabSnapshot>,
+    error: Option<DesktopIssue>,
 }
 
 impl LiveDesktop {
@@ -64,6 +101,7 @@ impl LiveDesktop {
             capture_enabled: client.capture_enabled(),
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
+            live_tab_inventory: client.live_tab_inventory(),
             client: Arc::new(Mutex::new(client)),
         }
     }
@@ -82,6 +120,9 @@ impl LiveDesktop {
     pub fn replace_enabled(&self) -> bool {
         self.replace_enabled
     }
+    pub fn live_tab_inventory(&self) -> bool {
+        self.live_tab_inventory
+    }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
         if attachment.directory_checked()? != self.profile || generation != self.generation {
@@ -93,6 +134,82 @@ impl LiveDesktop {
             ));
         }
         Ok(())
+    }
+
+    pub async fn inspect_tabs(
+        &self,
+        preview: &Preview,
+        request: InspectLiveTabs,
+        cancellation: &CancellationToken,
+    ) -> Result<LiveTabs, Issue> {
+        let deadline = Instant::now() + CAPTURE_TIMEOUT;
+        let attachment = preview.profiles()?.get(request.profile)?;
+        let desktop = self.clone();
+        run_desktop_request(
+            deadline,
+            cancellation,
+            || {
+                Issue::new(
+                    "desktop_busy",
+                    "tabs",
+                    "The tab inspection deadline expired. Retry inspection.",
+                    true,
+                )
+            },
+            |_| {
+                Issue::new(
+                    "desktop_error",
+                    "tabs",
+                    "The tab inspection worker stopped. Retry inspection.",
+                    true,
+                )
+            },
+            move |cancellation| {
+                let mut client = desktop.client.try_lock().map_err(|_| {
+                    Issue::new(
+                        "desktop_busy",
+                        "tabs",
+                        "A desktop request is active. Retry inspection.",
+                        true,
+                    )
+                })?;
+                desktop.check(&attachment, &request.profile_generation)?;
+                let value = client.inspect_tabs(
+                    deadline.saturating_duration_since(Instant::now()),
+                    &cancellation,
+                )?;
+                desktop.check(&attachment, &request.profile_generation)?;
+                let invalid_reply = || {
+                    Issue::new(
+                        "desktop_error",
+                        "tabs",
+                        "The desktop returned an invalid tab inventory.",
+                        true,
+                    )
+                };
+                let reply: TabsReply =
+                    serde_json::from_value(value).map_err(|_| invalid_reply())?;
+                let tabs = match (reply.tabs, reply.error) {
+                    (Some(tabs), None) => tabs,
+                    (None, Some(error)) => return Err(error.into_issue("desktop_error")),
+                    _ => return Err(invalid_reply()),
+                };
+                let expected_active = match tabs.selected_index {
+                    Some(index) => *tabs.tab_fit_ids.get(index).ok_or_else(invalid_reply)?,
+                    None => None,
+                };
+                if tabs.tab_fit_ids.len() > 32 || tabs.active_fit_id != expected_active {
+                    return Err(invalid_reply());
+                }
+                Ok(LiveTabs {
+                    profile: request.profile,
+                    profile_generation: desktop.generation,
+                    source_state: "effective",
+                    tabs,
+                })
+            },
+        )
+        .await
     }
 
     pub async fn capture_fit(

@@ -301,6 +301,31 @@ def capture_active_fit(app, wx, profile):
                                                        unlearned_skill_ids=unlearned_skills, settings=settings))
 
 
+def inspect_live_tabs(app):
+    """Observe only the actual wx fit notebook. Do not load or calculate fits."""
+    frame = app.GetTopWindow()
+    if frame is None or not frame.IsShownOnScreen():
+        raise CaptureIssue("desktop_unavailable", "profile", "The Pyfa window is unavailable.", True)
+    notebook = frame.fitMultiSwitch
+    count = notebook.GetPageCount()
+    if count > 32:
+        raise CaptureIssue("resource_limit", "tabs", "Inspect up to 32 open Pyfa tabs.")
+    pages = [notebook.GetPage(index) for index in range(count)]
+    selected_index = notebook.GetSelection()
+    selected_page = notebook.GetSelectedPage()
+    if selected_index is None:
+        consistent = selected_page is None
+    else:
+        consistent = (0 <= selected_index < len(pages) and selected_page is pages[selected_index]
+                      and selected_page.IsShownOnScreen())
+    tab_fit_ids = [getattr(page, "getActiveFit", lambda: None)() for page in pages]
+    active_fit_id = frame.getActiveFit()
+    indexed_fit_id = tab_fit_ids[selected_index] if consistent and selected_index is not None else None
+    if not consistent or active_fit_id != indexed_fit_id:
+        raise CaptureIssue("desktop_busy", "tabs", "The selected Pyfa tab is updating. Retry inspection.", True)
+    return dict(tab_fit_ids=tab_fit_ids, selected_index=selected_index, active_fit_id=active_fit_id)
+
+
 def serve(reader, writer, wx, app, profile, verifier, library):
     """Serve one bounded request at a time and dispatch on the wx lane."""
     def respond(request):
@@ -395,7 +420,10 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                     return
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
-                                                           "capture_active_fit", "capture_temporary_skills", "replace_active_fit"])
+                                                           "capture_active_fit", "capture_temporary_skills",
+                                                           "replace_active_fit", "inspect_live_tabs"])
+                elif request["method"] == "inspect_live_tabs":
+                    result["tabs"] = inspect_live_tabs(app)
                 elif request["method"] == "capture_active_fit":
                     import eos.db
                     with eos.db.sd_lock:
