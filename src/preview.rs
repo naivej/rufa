@@ -267,7 +267,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or one Firbolg I (23059) squadron of 1 to 6 fighters. Either allows one optional online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. In derive_fit, use add_fighter on an empty registered Thanatos for six launched Firbolg I with both attacks. Use set_fighter_active, set_fighter_ability and set_fighter_quantity to change the squadron. Paper damage uses reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Paper damage uses reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
                 validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
@@ -852,7 +852,7 @@ impl Preview {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
                     format!("edits[{index}].edit"),
-                    "This revision is outside the registered Thanatos comparison. Register a typed Thanatos (23911) with an empty fighter bay before using add_fighter.",
+                    "Register a typed Thanatos (23911) before using add_fighter.",
                     false,
                 ));
             }
@@ -899,17 +899,26 @@ impl Preview {
                 ));
             }
             checked_hash = None;
-            if let Change::DroneActiveQuantity { before, after, .. } = &change
-                && after.active_quantity > before.active_quantity
-            {
+            let drone_launch = matches!(&change, Change::DroneActiveQuantity { before, after, .. }
+                if after.active_quantity > before.active_quantity);
+            let fighter_overage = matches!(&change, Change::Fighter {
+                before: Some(before), after: Some(after), ..
+            } if !before.active && after.active)
+                && refine_fighters::launched_squadrons(&fit)
+                    > refine_fighters::THANATOS_LIGHT_SLOTS;
+            if drone_launch || fighter_overage {
                 let fit_hash = content_hash(fit.as_ref(), "fit")?.into();
                 let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
                 check_derive_cancellation(cancellation, "edits")?;
-                if let Some(issue) =
-                    drone_stacks::bandwidth_issue(&fit, fitting_metrics(&metrics), || {
+                let metrics = fitting_metrics(&metrics);
+                let issue = if drone_launch {
+                    drone_stacks::bandwidth_issue(&fit, metrics, || {
                         format!("edits[{index}].active_quantity")
                     })
-                {
+                } else {
+                    fighter_light_slots_issue(&fit, metrics, || format!("edits[{index}].active"))
+                };
+                if let Some(issue) = issue {
                     if enforce_rufa_limits {
                         return Err(issue);
                     }
@@ -1274,6 +1283,9 @@ impl Preview {
                         "fit.drones[0].active_quantity".into()
                     })
                     .into_iter()
+                    .chain(fighter_light_slots_issue(&fit, metrics, || {
+                        "fit.fighters".into()
+                    }))
                     .collect();
                     LocalVariant::Complete {
                         index,
@@ -1868,23 +1880,25 @@ fn apply_edit(
                     false,
                 ));
             }
-            if !fit.fighters.is_empty() {
+            let stack_index = fit.fighters.len();
+            if stack_index >= refine_fighters::MAX_SQUADRONS {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
                     field("edit"),
-                    "Pyfa can add multiple squadrons. This Rufa comparison covers one Firbolg I squadron. Use set_fighter_quantity to resize the existing squadron, or set quantity to zero before adding again.",
+                    "This Thanatos comparison supports up to four Firbolg I squadrons. Set an existing squadron's quantity to zero before adding another.",
                     false,
                 ));
             }
             let stack = crate::FighterStack {
                 type_id,
                 quantity: refine_fighters::FIRBOLG_MAX_QUANTITY,
-                active: true,
+                active: refine_fighters::launched_squadrons(fit)
+                    < refine_fighters::THANATOS_LIGHT_SLOTS,
                 active_effect_ids: None,
             };
             fit.fighters.push(stack.clone());
             return Ok(Change::Fighter {
-                stack_index: 0,
+                stack_index,
                 before: None,
                 after: Some(stack),
             });
@@ -2024,6 +2038,33 @@ fn apply_edit(
         after: Some(after),
         adjusted_states,
     })
+}
+
+fn fighter_light_slots_issue(
+    fit: &Fit,
+    metrics: &crate::Evaluation,
+    field: impl FnOnce() -> String,
+) -> Option<Issue> {
+    if fit.ship_type_id != refine_fighters::THANATOS || fit.fighters.is_empty() {
+        return None;
+    }
+    let slots @ [required, available] = metrics.resources[&crate::Resource::FLightSlots];
+    if !crate::refine_resources::is_over_capacity(slots) {
+        return None;
+    }
+    let mut issue = Issue::new(
+        "fighter_light_slots_exceeded",
+        field(),
+        format!(
+            "Launched Firbolg I squadrons require {required} light fighter slots. The fit has {available}."
+        ),
+        false,
+    );
+    issue.fitting_limit = Some(Box::new(FittingLimit::FighterLightSlots {
+        required,
+        available,
+    }));
+    Some(issue)
 }
 
 fn set_fighter_ability(
@@ -2589,11 +2630,17 @@ mod tests {
                 type_id: refine_fighters::FIRBOLG_I,
             };
             let issue = preview
-                .edit(workspace, base, false, vec![add(), add()], &cancel)
+                .edit(
+                    workspace,
+                    base,
+                    false,
+                    (0..5).map(|_| add()).collect(),
+                    &cancel,
+                )
                 .await
                 .unwrap_err();
             assert_eq!(issue.code, "unsupported_fighter_edit");
-            assert_eq!(issue.field, "edits[1].edit");
+            assert_eq!(issue.field, "edits[4].edit");
             let mut lineage = [base; 4];
             for (index, (edit, adding)) in [
                 (add(), true),

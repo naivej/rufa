@@ -815,9 +815,9 @@ impl RefineEvaluator {
                 let (field, detail) = explicit_abilities
                     .then(|| refine_fighters::fit_shape_issue(fit))
                     .flatten()
-                    .unwrap_or((
-                        "fit.fighters",
-                        "Use one Firbolg I squadron of one to six on a Thanatos with an All 5 pilot, default local settings and at most one online Drone Damage Amplifier II.",
+                    .unwrap_or_else(|| (
+                        "fit.fighters".into(),
+                        "Use up to four Firbolg I squadrons of one to six on a Thanatos with an All 5 pilot, default local settings and at most one online Drone Damage Amplifier II.",
                     ));
                 return Err(EvaluationError::new("unsupported_fighter", field, detail));
             }

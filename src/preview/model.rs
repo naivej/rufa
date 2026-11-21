@@ -34,6 +34,10 @@ pub enum FittingLimit {
         stack_index: usize,
         type_id: TypeId,
     },
+    FighterLightSlots {
+        required: f64,
+        available: f64,
+    },
 }
 
 #[cfg(windows)]
@@ -274,7 +278,7 @@ pub enum FitEdit {
         stack_index: usize,
         active_quantity: u32,
     },
-    /// Add a launched squadron of six Firbolg I with both attacks enabled to a registered Thanatos with an empty fighter bay.
+    /// Append six Firbolg I with both attacks enabled. The new squadron stays stowed if all three light slots are occupied.
     AddFighter {
         /// Firbolg I (23059).
         type_id: TypeId,
@@ -297,7 +301,7 @@ pub enum FitEdit {
     SetFighterQuantity {
         /// Zero-based squadron index.
         stack_index: usize,
-        /// Zero removes the squadron. Requests above six use six and return a warning.
+        /// Zero removes the squadron and shifts later indices down by one. Requests above six use six and return a warning.
         #[schemars(range(max = u32::MAX))]
         quantity: u32,
     },

@@ -8,8 +8,11 @@ use crate::{
 
 pub(crate) const THANATOS: TypeId = 23911;
 pub(crate) const THANATOS_LOW_SLOTS: u32 = 6;
+#[cfg(feature = "mcp-preview")]
+pub(crate) const THANATOS_LIGHT_SLOTS: usize = 3;
 pub(crate) const FIRBOLG_I: TypeId = 23059;
 pub(crate) const FIRBOLG_MAX_QUANTITY: u32 = 6;
+pub(crate) const MAX_SQUADRONS: usize = 4;
 pub(crate) const MISSILES: i32 = 6431;
 pub(crate) const PRIMARY_ATTACK: i32 = 6465;
 pub(crate) const MICROWARPDRIVE: u32 = 6441;
@@ -50,28 +53,41 @@ pub(crate) fn supports_ability(effect_id: u32) -> bool {
     DEFAULT_ACTIVE_EFFECT_IDS.contains(&effect_id)
 }
 
-pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)> {
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn launched_squadrons(fit: &Fit) -> usize {
+    fit.fighters.iter().filter(|stack| stack.active).count()
+}
+
+pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(String, &'static str)> {
     if fit.ship_type_id != THANATOS {
-        return Some(("fit.ship_type_id", "Use a Thanatos (23911)."));
+        return Some(("fit.ship_type_id".into(), "Use a Thanatos (23911)."));
     }
-    match fit.fighters.as_slice() {
-        [] => {}
-        [squadron] => {
-            if squadron.type_id != FIRBOLG_I {
-                return Some(("fit.fighters[0].type_id", "Use Firbolg I (23059)."));
-            }
-            if !(1..=FIRBOLG_MAX_QUANTITY).contains(&squadron.quantity) {
-                return Some(("fit.fighters[0].quantity", "Supply one to six fighters."));
-            }
-            if let Some(detail) = squadron
-                .active_effect_ids
-                .as_deref()
-                .and_then(ability_selection_issue)
-            {
-                return Some(("fit.fighters[0].active_effect_ids", detail));
-            }
+    if fit.fighters.len() > MAX_SQUADRONS {
+        return Some((
+            "fit.fighters".into(),
+            "Supply at most four fighter squadrons.",
+        ));
+    }
+    for (index, squadron) in fit.fighters.iter().enumerate() {
+        if squadron.type_id != FIRBOLG_I {
+            return Some((
+                format!("fit.fighters[{index}].type_id"),
+                "Use Firbolg I (23059).",
+            ));
         }
-        _ => return Some(("fit.fighters", "Supply at most one fighter squadron.")),
+        if !(1..=FIRBOLG_MAX_QUANTITY).contains(&squadron.quantity) {
+            return Some((
+                format!("fit.fighters[{index}].quantity"),
+                "Supply one to six fighters.",
+            ));
+        }
+        if let Some(detail) = squadron
+            .active_effect_ids
+            .as_deref()
+            .and_then(ability_selection_issue)
+        {
+            return Some((format!("fit.fighters[{index}].active_effect_ids"), detail));
+        }
     }
     for (field, present) in [
         ("fit.mode_type_id", fit.mode_type_id.is_some()),
@@ -81,13 +97,21 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)>
         ("fit.boosters", !fit.boosters.is_empty()),
     ] {
         if present {
-            return Some((field, "Leave this field empty for the Thanatos comparison."));
+            return Some((
+                field.into(),
+                "Leave this field empty for the Thanatos comparison.",
+            ));
         }
     }
     let module = match fit.modules.as_slice() {
         [] => return None,
         [module] => module,
-        _ => return Some(("fit.modules", "Fit at most one Drone Damage Amplifier II.")),
+        _ => {
+            return Some((
+                "fit.modules".into(),
+                "Fit at most one Drone Damage Amplifier II.",
+            ));
+        }
     };
     [
         (
@@ -129,7 +153,7 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(&'static str, &'static str)>
         ),
     ]
     .into_iter()
-    .find_map(|(invalid, field, detail)| invalid.then_some((field, detail)))
+    .find_map(|(invalid, field, detail)| invalid.then(|| (field.into(), detail)))
 }
 
 pub(crate) fn supports_fitting(fit: &Fit, scenario: &Scenario) -> bool {
