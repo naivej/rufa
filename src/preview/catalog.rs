@@ -41,6 +41,9 @@ pub struct CatalogItemDetails {
     /// English item text, including EVE markup. Present when requested and Pyfa has a Description page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<Arc<str>>,
+    /// English bonuses from Pyfa's Traits page, including their original markup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub traits: Option<Arc<str>>,
     /// Raw translations from the pinned database.
     pub localized_names: LocalizedNames,
     /// English-locale Pyfa variation family for this type, sorted by type ID.
@@ -122,7 +125,7 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are include_description, replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are include_description, include_traits, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
@@ -130,6 +133,9 @@ pub enum InspectCatalogItem {
         /// Include the English game text used by Pyfa's Description page.
         #[serde(default)]
         include_description: bool,
+        /// Include the English bonus text used by Pyfa's Traits page.
+        #[serde(default)]
+        include_traits: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -143,6 +149,9 @@ pub enum InspectCatalogItem {
         /// Include the English game text used by Pyfa's Description page.
         #[serde(default)]
         include_description: bool,
+        /// Include the English bonus text used by Pyfa's Traits page.
+        #[serde(default)]
+        include_traits: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -157,6 +166,7 @@ pub(super) struct BrowseIndex {
     folded_names: Vec<String>,
     meta_levels: Box<[u8]>,
     descriptions: Box<[Option<Arc<str>>]>,
+    traits: HashMap<u32, Arc<str>>,
     ship_indices: Vec<usize>,
     skills_by_name: Box<[usize]>,
     replacements: ReplacementIndex,
@@ -334,6 +344,18 @@ impl BrowseIndex {
         let booster_slots = slot_query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        let mut traits = HashMap::new();
+        let mut trait_query = db.prepare("SELECT typeID, traitText FROM invtraits")?;
+        let mut rows = trait_query.query([])?;
+        while let Some(row) = rows.next()? {
+            let type_id = row.get(0)?;
+            if items
+                .binary_search_by_key(&type_id, |item| item.type_id)
+                .is_ok()
+            {
+                traits.insert(type_id, Arc::from(row.get::<_, String>(1)?));
+            }
+        }
         let market_tree = MarketTree::load(
             db,
             &items,
@@ -354,6 +376,7 @@ impl BrowseIndex {
             folded_names,
             meta_levels: meta_levels.into_boxed_slice(),
             descriptions: descriptions.into_boxed_slice(),
+            traits,
             ship_indices,
             skills_by_name: skills_by_name.into_boxed_slice(),
             ship_groups,
@@ -550,6 +573,7 @@ impl BrowseIndex {
         type_id: u32,
         rig_ids: Option<&[u32]>,
         include_description: bool,
+        include_traits: bool,
     ) -> Result<CatalogItemDetails, Issue> {
         let fitted_sets = rig_ids
             .map(|ids| self.replacements.fitted_sets(ids))
@@ -574,6 +598,11 @@ impl BrowseIndex {
                     meta_level: self.meta_level(index),
                     description: if include_description {
                         self.descriptions[index].clone()
+                    } else {
+                        None
+                    },
+                    traits: if include_traits {
+                        self.traits.get(&type_id).cloned()
                     } else {
                         None
                     },
