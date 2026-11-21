@@ -1,6 +1,6 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
-mod cargo_paste;
+mod addition_paste;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod catalog_prices;
@@ -833,8 +833,8 @@ impl Preview {
                     fit
                 } else if report::has_mwd(&fit) {
                     report::normalize_mwd(*fit)?
-                } else if drone_stacks::applies(&fit) {
-                    drone_stacks::validate(&fit)?;
+                } else if drone_stacks::applies(&fit) || drone_stacks::is_bare_dominix(&fit) {
+                    drone_stacks::validate_bay(&fit)?;
                     *fit
                 } else if fit.modules.len() > 2
                     && fit
@@ -918,25 +918,31 @@ impl Preview {
                 edits,
             } => match edits {
                 FitEdits::Typed(edits) => {
+                    check_length("edits", edits.len(), MAX_EDITS)?;
                     self.edit(workspace, base, enforce_rufa_limits, edits, cancellation)
                         .await
                 }
                 FitEdits::Cargo(input) => {
-                    let paste = cargo_paste::parse(&self.catalog, &input.cargo_text)?;
-                    let mut result = self
-                        .edit(
-                            workspace,
-                            base,
-                            enforce_rufa_limits,
-                            paste.edits,
-                            cancellation,
-                        )
-                        .await
-                        .map_err(|issue| cargo_paste::locate(issue, &paste.source_lines))?;
-                    if let DeriveResult::Edit { warnings, .. } = &mut result {
-                        warnings.extend(paste.omissions);
-                    }
-                    Ok(result)
+                    self.edit_paste(
+                        workspace,
+                        base,
+                        enforce_rufa_limits,
+                        &input.cargo_text,
+                        addition_paste::Pane::Cargo,
+                        cancellation,
+                    )
+                    .await
+                }
+                FitEdits::Bay(input) => {
+                    self.edit_paste(
+                        workspace,
+                        base,
+                        enforce_rufa_limits,
+                        &input.bay_text,
+                        addition_paste::Pane::Bay,
+                        cancellation,
+                    )
+                    .await
                 }
             },
             DeriveFit::Fork { workspace, base } => {
@@ -947,6 +953,38 @@ impl Preview {
                 })
             }
         }
+    }
+
+    async fn edit_paste(
+        &self,
+        workspace: u64,
+        base: u64,
+        enforce_rufa_limits: bool,
+        text: &str,
+        pane: addition_paste::Pane,
+        cancellation: &CancellationToken,
+    ) -> Result<DeriveResult, Issue> {
+        let paste = addition_paste::parse(&self.catalog, text, pane)?;
+        let mut result = self
+            .edit(
+                workspace,
+                base,
+                enforce_rufa_limits,
+                paste.edits,
+                cancellation,
+            )
+            .await
+            .map_err(|mut issue| {
+                addition_paste::locate(&mut issue, &paste.source_lines, pane);
+                issue
+            })?;
+        if let DeriveResult::Edit { warnings, .. } = &mut result {
+            for warning in warnings.iter_mut() {
+                addition_paste::locate(warning, &paste.source_lines, pane);
+            }
+            warnings.extend(paste.omissions);
+        }
+        Ok(result)
     }
 
     async fn import(
@@ -1144,9 +1182,23 @@ impl Preview {
         edits: Vec<FitEdit>,
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
-        check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
         let typed_thanatos = original.is_typed_thanatos();
+        let bay_paste = matches!(edits.first(), Some(FitEdit::StowBayStack { .. }));
+        if bay_paste && !matches!(original.source, RevisionSource::Typed) {
+            return Err(Issue::new(
+                "unsupported_bay_fit",
+                "edits.bay_text",
+                "Register a typed drone-only Dominix or qualified Thanatos before pasting bay stacks.",
+                false,
+            ));
+        }
+        let drone_paste = bay_paste && original.fit.ship_type_id == drone_stacks::DOMINIX;
+        let mut drones_in_bay = if drone_paste {
+            drone_stacks::validate_bay(&original.fit)?
+        } else {
+            0
+        };
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
@@ -1157,6 +1209,7 @@ impl Preview {
         let mut changes = Vec::with_capacity(edits.len());
         let mut warnings = Vec::new();
         let mut checked_hash = None;
+        let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
             if matches!(edit, FitEdit::AddFighter { .. }) && !typed_thanatos {
@@ -1171,6 +1224,7 @@ impl Preview {
                 && !matches!(
                     edit,
                     FitEdit::AddFighter { .. }
+                        | FitEdit::StowBayStack { .. }
                         | FitEdit::SetFighterActive { .. }
                         | FitEdit::SetFighterAbility { .. }
                         | FitEdit::SetFighterQuantity { .. }
@@ -1198,6 +1252,13 @@ impl Preview {
                 can_edit_heat,
                 &self.catalog,
             )?;
+            if let Change::DroneStow { stack, .. } = &change {
+                drones_in_bay += u64::from(stack.quantity);
+                drone_stacks::check_total(drones_in_bay, || format!("edits[{index}].quantity"))?;
+                if stack.quantity > 0 {
+                    last_drone_addition = Some(index);
+                }
+            }
             if fit.ship_type_id == refine_data::RIFTER {
                 match &change {
                     Change::Slot {
@@ -1283,6 +1344,21 @@ impl Preview {
             Some(hash) => hash,
             None => content_hash(fit.as_ref(), "fit")?.into(),
         };
+        if let Some(index) = last_drone_addition {
+            // A paste groups the stowed rows in one action. Its last positive
+            // addition introduces or increases any resulting bay overage.
+            let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
+            check_derive_cancellation(cancellation, "edits")?;
+            if let Some(issue) = drone_stacks::volume_issue(
+                fitting_metrics(&metrics),
+                format!("edits[{index}].quantity"),
+            ) {
+                if enforce_rufa_limits {
+                    return Err(issue);
+                }
+                warnings.push(issue);
+            }
+        }
         let tengu_racks = if let Some(racks) = original.tengu_racks {
             let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
             check_derive_cancellation(cancellation, "edits")?;
@@ -2411,37 +2487,40 @@ fn apply_edit(
         } => {
             return drone_stacks::set_active_quantity(fit, stack_index, active_quantity, field);
         }
-        FitEdit::AddFighter { type_id } => {
-            if type_id != refine_fighters::FIRBOLG_I {
-                return Err(Issue::new(
-                    "unsupported_fighter_edit",
-                    field("type_id"),
-                    "Use Firbolg I (23059) for this Thanatos comparison.",
+        FitEdit::StowBayStack { type_id, quantity } => {
+            return match fit.ship_type_id {
+                drone_stacks::DOMINIX => drone_stacks::stow(fit, type_id, quantity, field),
+                refine_fighters::THANATOS if quantity > 0 => append_firbolg(
+                    fit,
+                    type_id,
+                    quantity.min(refine_fighters::FIRBOLG_MAX_QUANTITY),
                     false,
-                ));
-            }
-            let stack_index = fit.fighters.len();
-            if stack_index >= refine_fighters::MAX_SQUADRONS {
-                return Err(Issue::new(
-                    "unsupported_fighter_edit",
+                    field,
+                ),
+                refine_fighters::THANATOS => Err(Issue::new(
+                    "unsupported_fighter_quantity",
+                    field("quantity"),
+                    "Pyfa keeps an empty squadron row at zero. The qualified fighter bay requires at least one fighter per row.",
+                    false,
+                )),
+                _ => Err(Issue::new(
+                    "unsupported_bay_fit",
                     field("edit"),
-                    "This Thanatos comparison supports up to four Firbolg I squadrons. Set an existing squadron's quantity to zero before adding another.",
+                    "Paste Hobgoblin I or Warrior II into a drone-only Dominix, or Firbolg I into a qualified Thanatos.",
                     false,
-                ));
-            }
-            let stack = crate::FighterStack {
-                type_id,
-                quantity: refine_fighters::FIRBOLG_MAX_QUANTITY,
-                active: refine_fighters::launched_squadrons(fit)
-                    < refine_fighters::THANATOS_LIGHT_SLOTS,
-                active_effect_ids: None,
+                )),
             };
-            fit.fighters.push(stack.clone());
-            return Ok(Change::Fighter {
-                stack_index,
-                before: None,
-                after: Some(stack),
-            });
+        }
+        FitEdit::AddFighter { type_id } => {
+            let active =
+                refine_fighters::launched_squadrons(fit) < refine_fighters::THANATOS_LIGHT_SLOTS;
+            return append_firbolg(
+                fit,
+                type_id,
+                refine_fighters::FIRBOLG_MAX_QUANTITY,
+                active,
+                field,
+            );
         }
         FitEdit::SetFighterActive { stack_index, .. }
         | FitEdit::SetFighterAbility { stack_index, .. }
@@ -2561,6 +2640,7 @@ fn apply_edit(
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }
         | FitEdit::AddFighter { .. }
+        | FitEdit::StowBayStack { .. }
         | FitEdit::SetFighterActive { .. }
         | FitEdit::SetFighterAbility { .. }
         | FitEdit::SetFighterQuantity { .. }
@@ -2606,6 +2686,44 @@ fn fighter_light_slots_issue(
         available,
     }));
     Some(issue)
+}
+
+fn append_firbolg(
+    fit: &mut Fit,
+    type_id: crate::TypeId,
+    quantity: u32,
+    active: bool,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    if type_id != refine_fighters::FIRBOLG_I {
+        return Err(Issue::new(
+            "unsupported_fighter_edit",
+            field("type_id"),
+            "Use Firbolg I (23059) for this Thanatos comparison.",
+            false,
+        ));
+    }
+    let stack_index = fit.fighters.len();
+    if stack_index >= refine_fighters::MAX_SQUADRONS {
+        return Err(Issue::new(
+            "unsupported_fighter_edit",
+            field("edit"),
+            "This Thanatos comparison supports up to four Firbolg I squadrons. Set an existing squadron's quantity to zero before adding another.",
+            false,
+        ));
+    }
+    let stack = crate::FighterStack {
+        type_id,
+        quantity,
+        active,
+        active_effect_ids: None,
+    };
+    fit.fighters.push(stack.clone());
+    Ok(Change::Fighter {
+        stack_index,
+        before: None,
+        after: Some(stack),
+    })
 }
 
 fn set_fighter_ability(

@@ -354,6 +354,10 @@ For ancillary shield repair over time, register `describe_environment.fleet.anci
 
 ## Local fit comparisons
 
+To paste directly into a registered fit's bay, use `derive_fit` with `operation: "edit"` and `edits: {"bay_text":"Hobgoblin I x2\nWarrior II x1"}` for a drone-only Dominix (645). A qualified Thanatos (23911) accepts Firbolg I. Each recognized line appends a separate stowed row. Unknown item lines are reported as omissions. Drone rows preserve zero, and positive Firbolg quantities above six become six. Zero-quantity fighter rows reject the paste. Use at most 64 lines and 4,096 UTF-8 bytes.
+
+The Dominix accepts up to 64 stacks and 256 total drones. The Thanatos accepts up to four Firbolg I squadrons. If the Dominix paste introduces or increases a drone bay overage, the default edit policy rejects the batch and reports the required and available volume. Set `enforce_rufa_limits` to `false` to publish the child with the same warning.
+
 Use `evaluate_local_fits` to compare up to eight typed fits or eligible workspace revisions with explicit pilots. Supply a changed fit or pilot as another candidate. The results are in input order. Each result reports the pilot and either metrics or a typed issue. Referenced outcomes also echo their workspace and revision in `source`. Review each issue; other candidates can still complete.
 
 ```json
