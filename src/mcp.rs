@@ -9,13 +9,13 @@ use rmcp::{
     transport::{async_rw::AsyncRwTransport, stdio},
 };
 use rufa::preview::{
-    AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseSavedFits, BrowseShipGroups,
-    CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage, DeriveFit, DeriveResult,
-    Environment, EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits,
-    EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit,
-    ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation, ImportFitFiles,
-    ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue,
-    LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
+    AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseCombatProfiles,
+    BrowseSavedFits, BrowseShipGroups, CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage,
+    CombatProfilePage, DeriveFit, DeriveResult, Environment, EstimateFitPrice, EvaluateFits,
+    EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph,
+    EvaluationResult, ExportFit, ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation,
+    ImportFitFiles, ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences,
+    Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
     ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
     RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup,
     SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
@@ -203,6 +203,19 @@ impl Server {
     ) -> Result<Json<ShipGroupPage>, Json<Issue>> {
         self.preview
             .browse_ship_groups(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "List Pyfa incoming damage patterns or target profiles and their fitting values. Try {\"kind\":\"damage_patterns\"} for built-ins. Supply an attached profile handle for saved custom entries. Pass a returned next_after_id to continue. Use values in evaluate_fits metrics.profiles for a qualified fit. Row issues explain unavailable data or values a comparison rejects."
+    )]
+    fn browse_combat_profiles(
+        &self,
+        Parameters(request): Parameters<BrowseCombatProfiles>,
+    ) -> Result<Json<CombatProfilePage>, Json<Issue>> {
+        self.preview
+            .browse_combat_profiles(request)
             .map(Json)
             .map_err(Json)
     }

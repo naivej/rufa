@@ -2,6 +2,7 @@
 
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
+mod combat_profile_library;
 mod combat_profiles;
 mod dna;
 mod drone_stacks;
@@ -56,6 +57,9 @@ use crate::{
 };
 pub use catalog_browse::{
     BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, InspectCatalogItem,
+};
+pub use combat_profile_library::{
+    BrowseCombatProfiles, CombatProfileEntry, CombatProfileKind, CombatProfilePage,
 };
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};
