@@ -14,10 +14,11 @@ use rufa::preview::{
     EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
     FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
-    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult, Preview,
-    PriceEstimate, PyfaPreferences, ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation,
-    RemoteRepairTimeEvaluation, RetainFit, RetentionResult, SavedFitPage, SavedFitsBackup,
-    SavedHtmlReport, SearchHandle, SearchRequest, SearchStatus,
+    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult, PlanSavedFitPurchase,
+    Preview, PriceEstimate, PyfaPreferences, ReleaseResult, ReleaseWorkspace,
+    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, RetainFit, RetentionResult,
+    SavedFitPage, SavedFitPurchase, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest,
+    SearchStatus,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -575,6 +576,19 @@ For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\
     ) -> Result<Json<PriceEstimate>, Json<Issue>> {
         self.preview
             .estimate_fit_price(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Build a read-only optimized MultiBuy plan for a committed Kestrel by profile and fit_id, using caller quotes. Try {\"profile\":1,\"fit_id\":3,\"quotes\":[{\"type_id\":15681,\"unit_isk\":100},{\"type_id\":15683,\"unit_isk\":25}]}. Supports ordinary fittings and the faction Ballistic Control System family. A fitted Small Caldari Navy Synchronizer (96139) preserves Caldari Navy set membership. The original and proposed orders include canonical MultiBuy text and type quantities. Decisions expose eligible and tied alternatives. The pinned Pyfa tie order selects the first cheapest alternative, and a tie with the original keeps it. Zero, null and omitted quotes are unavailable for replacement. Set loaded_charges or include_cargo to false to omit that group. Both default to true. Ships with local drones or fighters and unsupported fitted or carried items are outside scope."
+    )]
+    fn plan_saved_fit_purchase(
+        &self,
+        Parameters(request): Parameters<PlanSavedFitPurchase>,
+    ) -> Result<Json<SavedFitPurchase>, Json<Issue>> {
+        self.preview
+            .plan_saved_fit_purchase(request)
             .map(Json)
             .map_err(Json)
     }

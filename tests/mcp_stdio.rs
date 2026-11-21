@@ -332,6 +332,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "import_skill_text",
                 "inspect_catalog_item",
                 "inspect_pyfa_preferences",
+                "plan_saved_fit_purchase",
                 "release_job",
                 "release_workspace",
                 "retain_fit",

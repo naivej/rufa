@@ -107,12 +107,12 @@ pub struct SavedEstimate {
 }
 
 #[derive(Serialize, JsonSchema)]
-struct SavedPriceSource {
-    profile: u64,
-    fit_id: u64,
-    source_state: &'static str,
+pub(super) struct SavedPriceSource {
+    pub(super) profile: u64,
+    pub(super) fit_id: u64,
+    pub(super) source_state: &'static str,
     /// SHA-256 of the committed pricing inputs and effective component switches.
-    snapshot_sha256: String,
+    pub(super) snapshot_sha256: String,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -167,7 +167,7 @@ fn issue(code: &'static str, field: impl Into<String>, detail: impl Into<String>
     Issue::new(code, field, detail, false)
 }
 
-fn supported(id: TypeId) -> bool {
+pub(super) fn supported(id: TypeId) -> bool {
     id == refine_data::KESTREL
         || refine_data::MODULES
             .iter()
@@ -190,7 +190,7 @@ impl Preview {
         &self,
         request: WorkspacePrice,
     ) -> Result<WorkspaceEstimate, Issue> {
-        let quotes = checked_quotes(&request.quotes)?;
+        let quotes = checked_quotes(&request.quotes, supported)?;
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
@@ -244,7 +244,7 @@ impl Preview {
     }
 
     fn estimate_saved_price(&self, request: SavedPrice) -> Result<SavedEstimate, Issue> {
-        let quotes = checked_quotes(&request.quotes)?;
+        let quotes = checked_quotes(&request.quotes, supported)?;
         let attachment = self.profiles()?.get(request.profile)?;
         let (components, mut price_includes) = attachment.read_saved_price(request.fit_id)?;
         apply_override(&mut price_includes.cargo, request.include_cargo);
@@ -393,7 +393,10 @@ fn apply_override(setting: &mut Preference<bool>, value: Option<bool>) {
     }
 }
 
-fn checked_quotes(quotes: &[Quote]) -> Result<HashMap<TypeId, Option<f64>>, Issue> {
+pub(super) fn checked_quotes(
+    quotes: &[Quote],
+    supports: impl Fn(TypeId) -> bool,
+) -> Result<HashMap<TypeId, Option<f64>>, Issue> {
     if quotes.len() > MAX_CARGO_STACKS {
         return Err(issue(
             "resource_limit",
@@ -403,7 +406,7 @@ fn checked_quotes(quotes: &[Quote]) -> Result<HashMap<TypeId, Option<f64>>, Issu
     }
     let mut checked = HashMap::with_capacity(quotes.len());
     for (index, quote) in quotes.iter().enumerate() {
-        if !supported(quote.type_id) {
+        if !supports(quote.type_id) {
             return Err(issue(
                 "unsupported_quote",
                 format!("quotes[{index}].type_id"),

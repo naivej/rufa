@@ -1,6 +1,9 @@
-//! Unoptimized Pyfa MultiBuy text for the bounded Kestrel equipment slice.
+//! Pyfa MultiBuy quantities and text for the bounded Kestrel equipment slice.
 
 use std::{collections::HashMap, fmt::Write};
+
+use schemars::JsonSchema;
+use serde::Serialize;
 
 use super::EftCatalog;
 use crate::{CargoStack, Module, Slot, TypeId, refine_data::KESTREL};
@@ -22,12 +25,32 @@ pub(super) fn export(
     for stack in cargo {
         *counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
     }
-    let mut items: Vec<_> = counts.into_iter().collect();
-    items.sort_unstable_by_key(|&(id, _)| catalog.multi_buy_order(id));
+    format_items(catalog, &ordered_items(catalog, counts))
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct MultiBuyItem {
+    pub(super) type_id: TypeId,
+    pub(super) quantity: u64,
+}
+
+pub(super) fn ordered_items(
+    catalog: &EftCatalog,
+    counts: HashMap<TypeId, u64>,
+) -> Vec<MultiBuyItem> {
+    let mut items: Vec<_> = counts
+        .into_iter()
+        .map(|(type_id, quantity)| MultiBuyItem { type_id, quantity })
+        .collect();
+    items.sort_unstable_by_key(|item| catalog.multi_buy_order(item.type_id));
+    items
+}
+
+pub(super) fn format_items(catalog: &EftCatalog, items: &[MultiBuyItem]) -> String {
     let mut text = catalog.export_name(KESTREL).to_owned();
-    for (id, quantity) in items {
+    for &MultiBuyItem { type_id, quantity } in items {
         text.push('\n');
-        text.push_str(catalog.export_name(id));
+        text.push_str(catalog.export_name(type_id));
         if quantity != 1 {
             write!(text, " x{quantity}").expect("writing to String cannot fail");
         }
