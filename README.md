@@ -224,6 +224,8 @@ The projected modules and order are part of the request. Other equipment, projec
 
 Use `metrics.kind: profiles` to compare HP, resonance, effective HP and paper damage after target resistances for the qualified Kestrel scope. Supply incoming damage weights in EM, thermal, kinetic and explosive order and target resistance fractions in the same order. Omitted values inherit captured profiles when available, then use Pyfa defaults. Capture saved profiles with `capture_fit` and `combat_profiles: true`. If Pyfa uses a global incoming pattern, supply its weights explicitly.
 
+Set `include_ship_geometry` to `true` inside `metrics` to read the fitted ship's maximum speed in m/s, radius and signature radius in metres alongside paper DPS, volley and layer HP. Damage Stats uses the sum of the three raw HP layers for a fitted target. Geometry covers All 0 and All 5 on the capacitor example, a bare Kestrel, or a Kestrel with one Light Missile Launcher I or one Small Shield Extender I. Use Scourge Light Missile or unload the launchers. Use captured fits with the ordinary Profiles comparison. For saved target profiles, `browse_combat_profiles` reports stored geometry and HP. Null signature or HP means unlimited. An explicit zero remains zero.
+
 ```json
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"profiles","profiles":{"incoming_damage_weights":[1,0,0,0],"target":{"resistances":[0.5,0,0,0]}}}}
 ```

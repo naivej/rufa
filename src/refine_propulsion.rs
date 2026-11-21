@@ -4,8 +4,7 @@ use crate::{EvaluationError, Fit, ModuleState, PropulsionMetrics, PropulsionModu
 
 const AFTERBURNER: TypeId = 439;
 pub(crate) const IMPROVED_CLOAK: TypeId = 11577;
-// Kestrel and afterburner requirements are already part of the compact skill set.
-pub(crate) const SKILLS: [TypeId; 3] = [3449, 3452, 11579];
+pub(crate) const CLOAKING: TypeId = 11579;
 
 pub(crate) fn supports(fit: &Fit) -> bool {
     if fit.ship_type_id != crate::refine_data::KESTREL

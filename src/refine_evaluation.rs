@@ -36,7 +36,10 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     Report(crate::refine_report::ReportOptions),
     #[cfg(feature = "mcp-preview")]
-    Profiles(refine_core::stats::StatResistsLayer),
+    Profiles {
+        target: refine_core::stats::StatResistsLayer,
+        include_ship_geometry: bool,
+    },
     Capacitor(Option<crate::CapacitorTrace>),
     Graph {
         request: &'a crate::GraphRequest,
@@ -435,6 +438,7 @@ impl RefineEvaluator {
         scenario: &Scenario,
         target: crate::TargetProfile,
         captured: bool,
+        include_ship_geometry: bool,
     ) -> Result<crate::ProfileEvaluation, EvaluationError> {
         let target = target.refine_resists()?;
         if captured {
@@ -446,7 +450,10 @@ impl RefineEvaluator {
             fit,
             scenario,
             captured,
-            CalculationRequest::Profiles(target),
+            CalculationRequest::Profiles {
+                target,
+                include_ship_geometry,
+            },
         )? {
             CalculatedResults::Profiles(result) => Ok(*result),
             _ => unreachable!("requested combat profiles"),
@@ -1224,7 +1231,7 @@ impl RefineEvaluator {
         let mut extra_skills = BTreeSet::new();
         #[cfg(feature = "mcp-preview")]
         if propulsion {
-            extra_skills.extend(crate::refine_propulsion::SKILLS);
+            extra_skills.insert(crate::refine_propulsion::CLOAKING);
         }
         if shield_repair && !fit.implants.is_empty() {
             extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
@@ -1267,8 +1274,21 @@ impl RefineEvaluator {
             extra_skills.insert(3431);
         }
         #[cfg(feature = "mcp-preview")]
+        if propulsion
+            || matches!(
+                request,
+                CalculationRequest::MobilityGraph { .. }
+                    | CalculationRequest::Profiles {
+                        include_ship_geometry: true,
+                        ..
+                    }
+            )
+        {
+            extra_skills.extend(refine_data::PROPULSION_SPEED_SKILLS);
+        }
+        #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::MobilityGraph { .. }) {
-            extra_skills.extend([3327, 3449, 3452, 3453]);
+            extra_skills.extend([3327, 3453]);
         }
         #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::WarpGraph { .. }) {
@@ -1282,7 +1302,7 @@ impl RefineEvaluator {
         let tank_skills = match request {
             CalculationRequest::Tank | CalculationRequest::Graph { .. } => true,
             #[cfg(feature = "mcp-preview")]
-            CalculationRequest::Profiles(_)
+            CalculationRequest::Profiles { .. }
             | CalculationRequest::SimulatedTimeline { .. }
             | CalculationRequest::EcmBurstGraph { .. } => true,
             _ => false,
@@ -1862,7 +1882,11 @@ impl RefineEvaluator {
             }
         }
         #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::Profiles(target) = request {
+        if let CalculationRequest::Profiles {
+            target,
+            include_ship_geometry,
+        } = request
+        {
             let resisted = damage.after_target_resists(target);
             return Ok(CalculatedResults::Profiles(Box::new(
                 crate::ProfileEvaluation {
@@ -1877,6 +1901,13 @@ impl RefineEvaluator {
                         resisted.volley,
                         "volley_hp_after_target_resists",
                     )?,
+                    ship_geometry: if include_ship_geometry {
+                        Some(crate::refine_profiles::ShipGeometry::measure(
+                            &mut calculation,
+                        )?)
+                    } else {
+                        None
+                    },
                 },
             )));
         }

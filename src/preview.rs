@@ -2219,6 +2219,23 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(
+            &metrics,
+            ComparisonRequest::Profiles {
+                include_ship_geometry: true,
+                ..
+            }
+        ) && (self.has_captured_context()
+            || !(fleet::supports_fighter_recipient(self)
+                || (!report::has_mwd(&self.fit) && report::validate_fit(&self.fit).is_ok())))
+        {
+            return Err(Issue::new(
+                "unsupported_ship_geometry",
+                "metrics.include_ship_geometry",
+                "Use a non-captured Kestrel, bare, with one Small Shield Extender I or supported Light Missile Launcher I, or from describe_environment.capacitor.example_eft.",
+                false,
+            ));
+        }
         if matches!(&metrics, ComparisonRequest::FighterRangeGraph { .. })
             && !self.is_typed_thanatos()
         {
@@ -2301,7 +2318,10 @@ impl Revision {
                     false,
                 ));
             }
-            ComparisonRequest::Profiles { profiles } => {
+            ComparisonRequest::Profiles {
+                profiles,
+                include_ship_geometry,
+            } => {
                 let resolved =
                     profiles.resolve(saved, "metrics.profiles.incoming_damage_weights")?;
                 (
@@ -2310,6 +2330,7 @@ impl Revision {
                             incoming_damage_weights: Some(resolved.incoming_damage_weights),
                             target: Some(resolved.target),
                         },
+                        include_ship_geometry,
                     },
                     resolved,
                 )

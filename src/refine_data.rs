@@ -1700,6 +1700,8 @@ const EFFECT_SKILLS: &[TypeId] = &[
 ];
 pub(crate) const SHIELD_MANAGEMENT: TypeId = 3419;
 pub(crate) const TANK_SKILLS: &[TypeId] = &[3392, 3394, SHIELD_MANAGEMENT];
+#[cfg(feature = "mcp-preview")]
+pub(crate) const PROPULSION_SPEED_SKILLS: &[TypeId] = &[3449, 3452];
 pub(crate) const WARP_GRAPH_SKILLS: &[TypeId] = &[3449, 3455];
 pub(crate) const CAPACITOR_SKILLS: &[TypeId] = &[3417, 3418, 3451, 21059];
 #[cfg(feature = "mcp-preview")]
