@@ -13,6 +13,7 @@ use super::{
     Issue,
     catalog_prices::{CatalogPriceComparison, CompareCatalogPrices},
     replacements::{MarketReplacements, ReplacementIndex},
+    skill_text::{CatalogSkillInfo, InspectCatalogSkills},
 };
 use crate::catalog::CatalogError;
 use rusqlite::Connection;
@@ -49,6 +50,9 @@ pub struct CatalogItemDetails {
     /// Present when compare_prices was supplied for an attached profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub price_comparison: Option<Box<CatalogPriceComparison>>,
+    /// Present when skill_info was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_info: Option<CatalogSkillInfo>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -115,7 +119,7 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optionally supply replacement_rigs or compare_prices."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
@@ -124,6 +128,8 @@ pub enum InspectCatalogItem {
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
         compare_prices: Option<CompareCatalogPrices>,
+        /// Read the displayed prerequisite tree and one page of direct skill dependents.
+        skill_info: Option<InspectCatalogSkills>,
     },
     Name {
         /// Exact case-sensitive English name or Pyfa legacy name, up to 256 UTF-8 bytes.
@@ -132,6 +138,8 @@ pub enum InspectCatalogItem {
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
         compare_prices: Option<CompareCatalogPrices>,
+        /// Read the displayed prerequisite tree and one page of direct skill dependents.
+        skill_info: Option<InspectCatalogSkills>,
     },
 }
 
@@ -544,6 +552,7 @@ impl BrowseIndex {
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),
                     price_comparison: None,
+                    skill_info: None,
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
                             type_ids: Vec::new(),
