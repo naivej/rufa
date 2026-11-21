@@ -61,28 +61,37 @@ impl LocalTypeCatalog {
         self.0.iter().map(|(&id, item)| (id, item.category))
     }
 
-    pub(crate) fn cargo_used(&self, cargo: &[CargoStack]) -> Result<f64, EvaluationError> {
-        if cargo.len() > MAX_CARGO_STACKS {
+    pub(crate) fn check_stack_count(count: usize) -> Result<(), EvaluationError> {
+        if count > MAX_CARGO_STACKS {
             return Err(EvaluationError::new(
                 "unsupported_cargo",
                 "fit.cargo",
                 format!("The local comparison supports up to {MAX_CARGO_STACKS} cargo stacks"),
             ));
         }
+        Ok(())
+    }
+
+    pub(crate) fn stack_volume(
+        &self,
+        index: usize,
+        type_id: TypeId,
+    ) -> Result<f64, EvaluationError> {
+        self.0.get(&type_id).map(|item| item.volume).ok_or_else(|| {
+            EvaluationError::new(
+                "unsupported_cargo",
+                format!("fit.cargo[{index}].type_id"),
+                format!("Cargo type {type_id} is not in the pinned game database"),
+            )
+        })
+    }
+
+    pub(crate) fn cargo_used(&self, cargo: &[CargoStack]) -> Result<f64, EvaluationError> {
+        Self::check_stack_count(cargo.len())?;
         let mut used = 0.0;
         for (index, stack) in cargo.iter().enumerate() {
-            let item = self.0.get(&stack.type_id).ok_or_else(|| {
-                EvaluationError::new(
-                    "unsupported_cargo",
-                    format!("fit.cargo[{index}].type_id"),
-                    format!(
-                        "Cargo type {} is not in the pinned game database",
-                        stack.type_id
-                    ),
-                )
-            })?;
             // Preserve Pyfa's per-stack order; do not combine duplicate types.
-            used += item.volume * f64::from(stack.quantity);
+            used += self.stack_volume(index, stack.type_id)? * f64::from(stack.quantity);
         }
         Ok(used)
     }

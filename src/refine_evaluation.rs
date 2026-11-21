@@ -4,7 +4,8 @@ use std::{
 };
 
 use refine_core::{
-    AddMode, Fit as RefineFit, ItemCommon, ItemTypeId, ModRack, ModuleState as RefineState,
+    AddMode, CountNz, Fit as RefineFit, ItemCommon, ItemTypeId, ModRack,
+    ModuleState as RefineState,
     OptionExt::Enabled,
     RackPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
     stats::{
@@ -854,6 +855,7 @@ impl RefineEvaluator {
                     ));
                 return Err(EvaluationError::new("unsupported_fighter", field, detail));
             }
+            LocalTypeCatalog::check_stack_count(fit.fighters.len())?;
         }
         if let Some(field) = if self.catalog_profile || qualified_fighter {
             fit.unsupported_catalog_equipment(self.local)
@@ -1099,6 +1101,8 @@ impl RefineEvaluator {
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         let mut fighter_ids = Vec::new();
+        let mut missing_stowed_fighter = false;
+        let mut empty_fighter_error = None;
         if self.local {
             calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
             if self.catalog_profile
@@ -1111,19 +1115,35 @@ impl RefineEvaluator {
                     .add_implant(item_id(implant.type_id))
                     .set_state(implant.active.unwrap_or(true));
             }
-            for stack in &fit.fighters {
+            for (index, stack) in fit.fighters.iter().enumerate() {
                 if qualified_fighter {
                     fighter_ids.push(refine_fighters::add(&mut calculation, stack));
                     continue;
                 }
-                for _ in 0..stack.quantity {
-                    calculation.add_fighter(
-                        item_id(stack.type_id),
+                let count = CountNz::from_u32_checked(stack.quantity).ok();
+                if let Some(types) = &self.local_types
+                    && let Err(error) = types.stack_volume(index, stack.type_id)
+                {
+                    if count.is_some() {
+                        missing_stowed_fighter = true;
+                    } else {
+                        empty_fighter_error.get_or_insert(error);
+                    }
+                    continue;
+                }
+                let Some(count) = count else { continue };
+                let Ok(type_id) = i32::try_from(stack.type_id) else {
+                    missing_stowed_fighter = true;
+                    continue;
+                };
+                calculation
+                    .add_fighter(
+                        ItemTypeId::from_i32(type_id),
                         refine_core::MinionState::InBay,
                         None,
                         None,
-                    );
-                }
+                    )
+                    .set_count_override(Some(count));
             }
         }
         let skills = selected_skills
@@ -1230,7 +1250,7 @@ impl RefineEvaluator {
                 .with_charge_volume(Enabled)
                 .with_module_state(Enabled),
         );
-        if validation.not_loaded_item.is_failed() {
+        if missing_stowed_fighter || validation.not_loaded_item.is_failed() {
             return Err(engine_error(
                 "fit",
                 "Refine could not load a supported type",
@@ -1453,20 +1473,9 @@ impl RefineEvaluator {
                 &mut resources,
                 cargo_used,
             )?;
-            if !qualified_fighter
-                && let Some(types) = &self.local_types
-                && !fit.fighters.is_empty()
-            {
-                let fighter_stacks = fit
-                    .fighters
-                    .iter()
-                    .map(|stack| crate::fit::CargoStack {
-                        type_id: stack.type_id,
-                        quantity: stack.quantity,
-                    })
-                    .collect::<Vec<_>>();
-                resources.get_mut(&Resource::FighterBayM3).unwrap()[0] =
-                    types.cargo_used(&fighter_stacks)?;
+            // Empty rows reach the legacy catalog check because they have no native squadron.
+            if let Some(error) = empty_fighter_error {
+                return Err(error);
             }
             fitting_issues = resources
                 .iter()
@@ -1493,7 +1502,7 @@ impl RefineEvaluator {
             }
             for validation in [validation.launcher_slot_count, validation.turret_slot_count] {
                 if let ValResult::Failed(failure) = validation {
-                    fit_ids.extend(failure.users.into_iter().map(|entry| entry.item_id));
+                    fit_ids.extend(failure.users);
                 }
             }
             for validation in [validation.max_group_online, validation.max_group_active] {
@@ -2133,6 +2142,9 @@ pub(crate) fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage,
 
 #[cfg(test)]
 mod helios_bandwidth_tests;
+
+#[cfg(test)]
+mod module_validation_tests;
 
 #[cfg(test)]
 mod thanatos_fighter_tests;

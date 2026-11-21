@@ -142,7 +142,7 @@ pub(crate) fn measure_mobility(
         .into_f64();
     let mass = fit
         .stats()
-        .get_stat_mass(refine_core::CtlAffectors::Unmodified)
+        .get_stat_mass(refine_core::stats::StatCtlAffectors::Unmodified)
         .map_err(graph_error)?
         .into_f64();
     let inertia = fit

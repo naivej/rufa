@@ -34,6 +34,78 @@ fn check_number(actual: f64, expected: &Value, context: &str) {
     );
 }
 
+#[test]
+#[ignore = "requires pinned Pyfa eve.db and replayed Thanatos fixtures"]
+fn catalog_stowed_fighter_fallback_counts_each_carried_fighter() {
+    let fixtures = env::var_os("RUFA_FIXTURES").map_or_else(
+        || Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures"),
+        Into::into,
+    );
+    let cases = read_fixtures(&fixtures.join("expected/pyfa-v2.70.0/activation-mechanics.jsonl"));
+    let id = "thanatos-mixed-stowed-fighter-volume";
+    let case = &cases[id];
+    let mut fit: Fit = serde_json::from_value(case["inputs"]["fit"].clone()).unwrap();
+    let scenario: Scenario = serde_json::from_value(case["inputs"]["scenario"].clone()).unwrap();
+    assert!(refine_fighters::fit_shape_issue(&fit).is_some());
+    assert_eq!(
+        json!(
+            fit.fighters
+                .iter()
+                .map(|stack| stack.quantity)
+                .collect::<Vec<_>>()
+        ),
+        case["expected"]["quantities"]
+    );
+
+    let database = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to pinned Pyfa eve.db");
+    let catalog = RefineEvaluator::open_catalog(database).unwrap();
+    let actual = catalog.evaluate(&fit, &scenario).unwrap();
+    for resource in [
+        Resource::FighterBayM3,
+        Resource::FighterTubes,
+        Resource::FLightSlots,
+        Resource::FSupportSlots,
+        Resource::FHeavySlots,
+    ] {
+        let [used, total] = actual.resources[&resource];
+        let expected = &case["expected"]["resources"][resource.issue()];
+        check_number(used, &expected[0], id);
+        check_number(total, &expected[1], id);
+    }
+    assert!(actual.fighter_squadrons.is_empty());
+
+    fit.fighters[3].type_id = 987_654_321;
+    let error = catalog.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_cargo");
+    assert_eq!(error.field, "fit.cargo[3].type_id");
+
+    fit.fighters[3].quantity = 1;
+    let error = catalog.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "refine_engine_error");
+    assert_eq!(error.field, "fit");
+
+    fit.fighters[3].type_id = u32::MAX;
+    let error = catalog.evaluate(&fit, &scenario).unwrap_err();
+    assert_eq!(error.code, "refine_engine_error");
+    assert_eq!(error.field, "fit");
+
+    let mut oversized = fit.clone();
+    oversized.fighters.resize(
+        crate::refine_cargo::MAX_CARGO_STACKS + 1,
+        fit.fighters[0].clone(),
+    );
+    let error = catalog.evaluate(&oversized, &scenario).unwrap_err();
+    assert_eq!(error.code, "unsupported_cargo");
+    assert_eq!(error.field, "fit.cargo");
+
+    // The earlier catalog path carried known non-fighter types as stowed rows.
+    fit.fighters.truncate(1);
+    fit.fighters[0].type_id = 2454; // Hobgoblin I, 5 m³ per unit.
+    fit.fighters[0].quantity = 3;
+    let result = catalog.evaluate(&fit, &scenario).unwrap();
+    assert_eq!(result.resources[&Resource::FighterBayM3], [15.0, 93750.0]);
+}
+
 // A squadron counts towards bay volume while launched, takes one light slot
 // and tube, and fires both attacks with its pilot, carrier and amplifier bonuses.
 #[test]
@@ -309,7 +381,7 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
                 for (kind, [used, total]) in [
                     (
                         Resource::FighterBayM3,
-                        [bay.used.into_f64(), bay.output.unwrap().into_f64()],
+                        [bay.used_all.into_f64(), bay.output.unwrap().into_f64()],
                     ),
                     (
                         Resource::FighterTubes,
@@ -323,6 +395,12 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
                     check_number(used, &resources[kind.issue()][0], reference);
                     check_number(total, &resources[kind.issue()][1], reference);
                 }
+                let in_bay = if state == MinionState::InBay {
+                    &resources[Resource::FighterBayM3.issue()][0]
+                } else {
+                    &json!(0.0)
+                };
+                check_number(bay.used_inbay.into_f64(), in_bay, reference);
             }
             let damage = stats.get_stat_dmg(
                 Default::default(),

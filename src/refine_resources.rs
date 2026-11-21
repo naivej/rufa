@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use refine_core::{
     AttrId, EveAttrId, Fit, ItemCommon,
-    stats::{StatResource, StatSlot},
+    stats::{StatCtlAffectors, StatResource, StatSlot},
 };
 
 use crate::{EvaluationError, Resource};
@@ -50,15 +50,11 @@ pub(crate) fn add_local_resources(
         ),
         (
             Resource::DroneBandwidthMbitPerS,
-            resource(stats.get_stat_drone_bandwidth()),
+            resource(stats.get_stat_drone_bandwidth(StatCtlAffectors::Unmodified)),
         ),
         (
             Resource::DronesActive,
             slots(stats.get_stat_launched_drones()),
-        ),
-        (
-            Resource::FighterBayM3,
-            resource(stats.get_stat_fighter_bay_volume()),
         ),
         (
             Resource::FighterTubes,
@@ -82,6 +78,15 @@ pub(crate) fn add_local_resources(
             slots(stats.get_stat_launched_heavy_fighters()),
         ),
     ]);
+    // Pyfa counts every carried fighter, including those loaded into tubes.
+    let fighter_bay = stats.get_stat_fighter_bay_volume();
+    resources.insert(
+        Resource::FighterBayM3,
+        [
+            fighter_bay.used_all.into_f64(),
+            fighter_bay.output.map_or(0.0, |value| value.into_f64()),
+        ],
+    );
     Ok(())
 }
 

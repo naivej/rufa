@@ -4,7 +4,8 @@ use refine_core::{
     FitId, ItemCommon, ItemId, MinionState,
     OptionExt::Enabled,
     SecZone, SecZoneCorruption, SkillLevel, SolOwned,
-    val::{ValItemStatus, ValOptions, ValResult},
+    stats::StatCtlAffectors,
+    val::{ValOptions, ValResult},
 };
 use serde_json::{Value, json};
 
@@ -92,8 +93,14 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
     let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned v2.70.0 eve.db");
     let evaluator = RefineEvaluator::open_catalog(eve_db).unwrap();
     let validation_options = ValOptions::new(false)
-        .with_drone_bandwidth(Enabled)
+        .with_drone_bandwidth_current(Enabled)
+        .with_drone_bandwidth_potential(Enabled)
         .with_unlaunchable_drone_bandwidth(Enabled);
+    let offline = &case["expected"]["stabilizer_offline"];
+    let potential_total = offline["drone_toggle"]["before"]["resources"][BANDWIDTH][1]
+        .as_f64()
+        .unwrap();
+    assert!(offline["drone_release_limit"].as_u64().unwrap() > 0);
     for control in ["empty_bare", "stabilizer_offline", "stabilizer_online"] {
         let (group, state) = control.rsplit_once('_').unwrap();
         let modules: Vec<_> = inputs["module_controls"][group]
@@ -117,10 +124,6 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
             fit.drones[0].active_quantity
         );
         assert_eq!(toggle["after"]["active_quantity"], fit.drones[0].quantity);
-        let unlaunchable = case["expected"][control]["drone_release_limit"]
-            .as_u64()
-            .unwrap()
-            == 0;
         let drone_used = toggle["after"]["resources"][BANDWIDTH][0].as_f64().unwrap();
         let (mut sol, native_fit_id, drone_id) = prepare_native(&evaluator, &fit, &scenario);
 
@@ -164,7 +167,18 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
             };
             sol.get_drone(&drone_id).unwrap().set_state(state);
             let mut native = sol.get_fit(&native_fit_id).unwrap();
-            let stat = native.stats().get_stat_drone_bandwidth();
+            let potential = native
+                .stats()
+                .get_stat_drone_bandwidth(StatCtlAffectors::Offline);
+            bandwidth_matches(potential.used.into_f64(), used, &context);
+            bandwidth_matches(
+                potential.output.unwrap().into_f64(),
+                potential_total,
+                &context,
+            );
+            let stat = native
+                .stats()
+                .get_stat_drone_bandwidth(StatCtlAffectors::Unmodified);
             bandwidth_matches(stat.used.into_f64(), used, &context);
             bandwidth_matches(stat.output.unwrap().into_f64(), total, &context);
             let validation = native.validate_verbose(&validation_options);
@@ -175,7 +189,7 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
                 .unwrap()
                 .iter()
                 .any(|issue| issue == BANDWIDTH);
-            match (over_bandwidth, validation.drone_bandwidth) {
+            match (over_bandwidth, validation.drone_bandwidth_current) {
                 (false, ValResult::Passed) => (),
                 (true, ValResult::Failed(failure)) => {
                     bandwidth_matches(failure.used.into_f64(), used, &context);
@@ -184,33 +198,23 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
                         panic!("{context}: expected one bandwidth user")
                     };
                     assert_eq!(user.item_id, drone_id, "{context}: over-bandwidth drone");
-                    assert!(
-                        user.status == ValItemStatus::Failed,
-                        "{context}: over-bandwidth drone status"
-                    );
                     bandwidth_matches(user.used.into_f64(), drone_used, &context);
                 }
                 _ => panic!("{context}: wrong active drone bandwidth validation"),
             }
-            // Pyfa divides rounded bandwidth by rounded drone volume. For this
-            // Hobgoblin I, 5 m³ and 5 Mbit/s are numerically equal. The toggle
-            // can still succeed at a zero release limit.
-            match (unlaunchable, validation.unlaunchable_drone_bandwidth) {
-                (false, ValResult::Passed) => (),
-                (true, ValResult::Failed(failure)) => {
-                    bandwidth_matches(failure.max.unwrap().into_f64(), total, &context);
-                    let [user] = failure.users.as_slice() else {
-                        panic!("{context}: expected one unlaunchable drone")
-                    };
-                    assert_eq!(user.item_id, drone_id, "{context}: unlaunchable drone");
-                    assert!(
-                        user.status == ValItemStatus::Failed,
-                        "{context}: unlaunchable drone status"
-                    );
-                    bandwidth_matches(user.used.into_f64(), drone_used, &context);
-                }
-                _ => panic!("{context}: wrong unlaunchable drone bandwidth validation"),
-            }
+            // Disabling the bandwidth reducer in Pyfa lets the same drone launch.
+            assert!(
+                matches!(validation.drone_bandwidth_potential, ValResult::Passed),
+                "{context}: wrong potential bandwidth validation"
+            );
+            assert!(
+                matches!(validation.unlaunchable_drone_bandwidth, ValResult::Passed),
+                "{context}: wrong unlaunchable drone bandwidth validation"
+            );
+            let restored = native
+                .stats()
+                .get_stat_drone_bandwidth(StatCtlAffectors::Unmodified);
+            bandwidth_matches(restored.output.unwrap().into_f64(), total, &context);
         }
     }
 }

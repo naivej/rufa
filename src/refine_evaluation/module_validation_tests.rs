@@ -1,0 +1,106 @@
+use std::{env, fs, path::PathBuf};
+
+use refine_core::{
+    AddMode, ModRack, ModuleState as NativeState, OptionExt::Enabled, SolOwned, val::ValOptions,
+};
+use serde_json::{Value, json};
+
+use crate::{EvaluationEngine, Fit, Scenario};
+
+use super::{RefineEvaluator, item_id};
+
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and activation fixture"]
+fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
+    let fixtures = env::var_os("RUFA_FIXTURES").map_or_else(
+        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"),
+        PathBuf::from,
+    );
+    let recorded =
+        fs::read_to_string(fixtures.join("expected/pyfa-v2.70.0/activation-mechanics.jsonl"))
+            .unwrap();
+    let case = recorded
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap())
+        .find(|row| row["id"] == "kestrel-charge-size-and-activation")
+        .expect("missing charge size and activation fixture");
+    let hull: u32 = serde_json::from_value(case["inputs"]["ship_type_id"].clone()).unwrap();
+    let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned v2.70.0 eve.db");
+    let evaluator = RefineEvaluator::open_catalog(eve_db).unwrap();
+    let fit = |module| -> Fit {
+        serde_json::from_value(json!({"ship_type_id": hull, "modules": [module]})).unwrap()
+    };
+    let scenario: Scenario = serde_json::from_value(case["inputs"]["scenario"].clone()).unwrap();
+    let charge_size = ValOptions::new(false).with_charge_size(Enabled);
+    for row in case["expected"]["charges"].as_array().unwrap() {
+        let module: u32 = serde_json::from_value(row["module_type_id"].clone()).unwrap();
+        let charge: u32 = serde_json::from_value(row["charge_type_id"].clone()).unwrap();
+        let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
+        let mut native = sol.add_fit();
+        native.set_ship(item_id(hull), None, None);
+        native
+            .add_module(
+                ModRack::Mid,
+                AddMode::Append,
+                item_id(module),
+                NativeState::Online,
+            )
+            .unwrap()
+            .set_charge_type_id(item_id(charge));
+        let accepted = row["accepted"].as_bool().unwrap();
+        // Refine treats explicit size zero as a size requirement. Pyfa
+        // applies a size comparison only when a module requires a positive size.
+        let native_zero_size_mismatch = row["module_size"].as_f64() == Some(0.0)
+            && row["charge_size"].as_f64().is_some_and(|size| size > 0.0);
+        assert_eq!(
+            native.validate_fast(&charge_size),
+            accepted && !native_zero_size_mismatch,
+            "native charge size {module}/{charge}"
+        );
+        let result = evaluator.evaluate(
+            &fit(json!({"type_id": module, "charge_type_id": charge, "state": "online"})),
+            &scenario,
+        );
+        if accepted {
+            let result = result.unwrap();
+            assert_eq!(result.modules[0].charge_type_id, Some(charge));
+        } else {
+            assert_eq!(result.unwrap_err().code, "incompatible_charge");
+        }
+    }
+
+    let module_state = ValOptions::new(false).with_module_state(Enabled);
+    for row in case["expected"]["states"].as_array().unwrap() {
+        let module: u32 = serde_json::from_value(row["module_type_id"].clone()).unwrap();
+        let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
+        let mut native = sol.add_fit();
+        native.set_ship(item_id(hull), None, None);
+        native
+            .add_module(
+                ModRack::Low,
+                AddMode::Append,
+                item_id(module),
+                NativeState::Active,
+            )
+            .unwrap();
+        let accepted = row["active_accepted"].as_bool().unwrap();
+        assert_eq!(
+            native.validate_fast(&module_state),
+            accepted,
+            "native state {module}"
+        );
+        let default = evaluator
+            .evaluate(&fit(json!({"type_id": module})), &scenario)
+            .unwrap();
+        assert_eq!(json!(default.modules[0].state), row["default_state"]);
+        let explicit = evaluator.evaluate(
+            &fit(json!({"type_id": module, "state": "active"})),
+            &scenario,
+        );
+        if accepted {
+            assert_eq!(json!(explicit.unwrap().modules[0].state), "active");
+        } else {
+            assert_eq!(explicit.unwrap_err().code, "invalid_module_state");
+        }
+    }
+}

@@ -9,7 +9,7 @@ refine-engine = ["dep:refine-core"]
 mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup"]
 
 [dependencies]
-refine-core = { git = "https://github.com/naivej/refine", rev = "e39ef83669c027d367cb943d08ab452088d674df", optional = true }
+refine-core = { git = "https://github.com/naivej/refine", rev = "6afcaae2cc9c27b1a7c163d3bbc1748273117da9", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }
 roxmltree = { version = "0.21.1", optional = true }
 rusqlite = { version = "0.38", features = ["bundled", "serialize"] }
