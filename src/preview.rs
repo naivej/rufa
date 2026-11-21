@@ -415,7 +415,8 @@ impl Preview {
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
                     "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit. ",
                     "Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I bay stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Compare at All 0 or All 5. ",
-                    "Archived Tengu EFT (29984) supports Amplification Node, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay and Fuel Catalyst in their physical subsystem positions. Use All 0 or All 5. Core subsystems and other fitted equipment are outside this scope."
+                    "Archived Tengu EFT (29984) supports Amplification Node, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay and Fuel Catalyst in their physical subsystem positions. Use All 0 or All 5. ",
+                    "The charged Tengu supports All 5 with Electronic Efficiency Gate, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay, Fuel Catalyst and an active Heavy Missile Launcher II with Scourge Heavy Missile in high slot 0. Replace the fitted Defensive subsystem in place. The comparison returns subsystem_attributes with raw shield_hp, armor_hp and capacitor_gj, along with the fitted launcher and rack capacities."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
@@ -423,6 +424,7 @@ impl Preview {
                     RefineEvaluator::FIGHTER_SQUADRONS_METRIC,
                     RefineEvaluator::SHIELD_REPAIR_METRIC,
                     RefineEvaluator::ARMOR_REPAIR_METRIC,
+                    RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC,
                 ],
                 resource_fields: &[
                     "cpu_tf",
@@ -683,12 +685,15 @@ impl Preview {
         revision: &Revision,
     ) -> Result<String, Issue> {
         if let (ExportFormat::Eft, Some(racks)) = (request.format, revision.tengu_racks) {
-            let modules: Vec<_> = revision
+            let mut modules: Vec<_> = revision
                 .fit
                 .modules
                 .iter()
-                .map(|module| (Slot::Subsystem, module))
+                .map(|module| (module_slot(module), module))
                 .collect();
+            modules.sort_unstable_by_key(|(slot, module)| {
+                (ordinary_rack_order(*slot), module.slot_index)
+            });
             return Ok(self.catalog.export_fitted_modules(
                 revision.fit.ship_type_id,
                 &modules,
@@ -1659,7 +1664,7 @@ impl Preview {
                     Ok(metrics) => Variant::Complete {
                         revision,
                         pilot,
-                        metrics: (*metrics).clone(),
+                        metrics,
                         saved_pilot_revision,
                         profiles: profiles.map(Box::new),
                     },
