@@ -22,7 +22,8 @@ mod managed_save_tests;
 #[cfg(test)]
 mod offline_save_probe;
 use crate::{
-    Fit, Module, ModuleState, Pilot, Slot, TypeId,
+    CargoStack, Fit, Module, ModuleState, Pilot, Slot, TypeId,
+    refine_cargo::MAX_CARGO_STACKS,
     refine_data::{KESTREL, MODULES},
 };
 
@@ -666,6 +667,21 @@ pub(super) fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, 
         |module, charge| module.charges.contains(&charge),
     )
     .map(|saved| saved.modules)
+}
+
+/// Read at most one row beyond the supported cargo limit so the caller can reject truncation.
+pub(super) fn read_cargo_rows(db: &Connection, fit_id: i64) -> Result<Vec<CargoStack>, Issue> {
+    db.prepare("SELECT itemID, amount FROM cargo WHERE fitID = ?1 ORDER BY ID LIMIT ?2")
+        .map_err(db_error)?
+        .query_map([fit_id, MAX_CARGO_STACKS as i64 + 1], |row| {
+            Ok(CargoStack {
+                type_id: row.get(0)?,
+                quantity: row.get(1)?,
+            })
+        })
+        .map_err(db_error)?
+        .collect::<Result<_, _>>()
+        .map_err(db_error)
 }
 
 pub(super) struct SavedModuleRows {

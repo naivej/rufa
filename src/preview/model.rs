@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -758,6 +758,8 @@ pub enum Imported {
     Accepted {
         input: usize,
         revision: RevisionView,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        eft_rack_observations: Option<Arc<EftRackObservations>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fitting_diagnostics: Vec<Issue>,
     },
@@ -765,6 +767,8 @@ pub enum Imported {
         input: usize,
         revision: RevisionView,
         issues: Vec<Issue>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        eft_rack_observations: Option<Arc<EftRackObservations>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fitting_diagnostics: Vec<Issue>,
     },
@@ -772,6 +776,17 @@ pub enum Imported {
         input: usize,
         issue: Issue,
     },
+}
+
+pub type EftRackObservations = BTreeMap<Slot, EftRackObservation>;
+
+/// Observations of an over-width EFT rack. Edit the physical revision rack.
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EftRackObservation {
+    /// Pyfa Port's returned rack, including empty rows.
+    pub port: Vec<Option<FittedModule>>,
+    /// The rack after Pyfa's fitting service first loads the fit.
+    pub first_load: Vec<Option<FittedModule>>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

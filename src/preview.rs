@@ -65,10 +65,10 @@ pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
 use model::{
-    AdjustedState, CapacitorEnvironment, Change, ExportFormat, FitEdit, FittedModule,
-    GraphEnvironment, Implementation, Imported, LOCAL_SETTINGS, Limits, LocalCandidate,
-    LocalFittingEnvironment, LocalRevisionReference, LocalVariant, PilotPreset, RevisionOrigin,
-    RevisionView, SETTINGS, Settings, SupportedModule, Variant,
+    AdjustedState, CapacitorEnvironment, Change, EftRackObservations, ExportFormat, FitEdit,
+    FittedModule, GraphEnvironment, Implementation, Imported, LOCAL_SETTINGS, Limits,
+    LocalCandidate, LocalFittingEnvironment, LocalRevisionReference, LocalVariant, PilotPreset,
+    RevisionOrigin, RevisionView, SETTINGS, Settings, SupportedModule, Variant,
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
@@ -765,11 +765,11 @@ impl Preview {
                 let format = format.for_text(&raw, index)?;
                 if matches!(format, ImportFormat::Esi) {
                     let (title, fit, issues) = esi_import::import(&self.catalog, &raw, index)?;
-                    return Ok((Revision::new(None, title.into(), RevisionSource::Esi(raw.into()), Arc::new(fit))?, issues));
+                    return Ok(ParsedImport::new(Revision::new(None, title.into(), RevisionSource::Esi(raw.into()), Arc::new(fit))?, issues));
                 }
                 if matches!(format, ImportFormat::Xml) {
                     let (title, fit, issues) = xml::import(&self.catalog, &raw, index)?;
-                    return Ok((Revision::new(None, title.into(), RevisionSource::Xml(raw.into()), Arc::new(fit))?, issues));
+                    return Ok(ParsedImport::new(Revision::new(None, title.into(), RevisionSource::Xml(raw.into()), Arc::new(fit))?, issues));
                 }
                 if raw.len() > MAX_EFT_BYTES || eft::lines(&raw).take(MAX_EFT_LINES + 1).count() > MAX_EFT_LINES {
                     return Err(Issue::new(
@@ -782,25 +782,26 @@ impl Preview {
                 let raw: Arc<str> = raw.into();
                 if matches!(format, ImportFormat::EftCfg) {
                     let (title, fit, issues) = eft_cfg::import(&self.catalog, &self.browse_index, &raw, index, config_hull)?;
-                    return Ok((Revision::new(None, title.into(), RevisionSource::EftCfg(raw), Arc::new(fit))?, issues));
+                    return Ok(ParsedImport::new(Revision::new(None, title.into(), RevisionSource::EftCfg(raw), Arc::new(fit))?, issues));
                 }
                 if matches!(format, ImportFormat::Dna) {
                     let (title, fit) = dna::import(&raw).map_err(|mut issue| {
                         issue.field = format!("inputs[{index}]");
                         issue
                     })?;
-                    return Ok((Revision::new(None, title.into(), RevisionSource::Dna(raw), Arc::new(fit))?, Vec::new()));
+                    return Ok(ParsedImport::new(Revision::new(None, title.into(), RevisionSource::Dna(raw), Arc::new(fit))?, Vec::new()));
                 }
                 let imported = self.catalog.import_cached(raw.clone()).map_err(|issue| in_input(index, issue))?;
-                Ok((
-                    Revision::new(
+                Ok(ParsedImport {
+                    revision: Revision::new(
                         None,
                         imported.title.clone(),
                         RevisionSource::Eft(raw),
                         imported.fit.clone(),
                     )?,
-                    imported.issues.iter().cloned().map(|issue| in_input(index, issue)).collect::<Vec<_>>(),
-                ))
+                    issues: imported.issues.iter().cloned().map(|issue| in_input(index, issue)).collect(),
+                    eft_rack_observations: imported.rack_observations.clone(),
+                })
             })
             .collect();
         let mut completed = Vec::with_capacity(parsed.len());
@@ -824,11 +825,15 @@ impl Preview {
 
     async fn complete_import(
         &self,
-        parsed: Result<(Revision, Vec<Issue>), Issue>,
+        parsed: Result<ParsedImport, Issue>,
         field: &str,
         cancellation: &CancellationToken,
     ) -> Result<CompletedImport, Issue> {
-        let (revision, issues) = parsed?;
+        let ParsedImport {
+            revision,
+            issues,
+            eft_rack_observations,
+        } = parsed?;
         let mut diagnostics = Vec::new();
         let has_observed_drones = drone_stacks::observed_stack(&revision.fit).is_some();
         let overgrid_extender = rifter_powergrid::has_online_large_extender(&revision.fit);
@@ -862,6 +867,7 @@ impl Preview {
             revision,
             issues,
             diagnostics,
+            eft_rack_observations,
         })
     }
 
@@ -1516,10 +1522,27 @@ struct Workspaces {
     entries: HashMap<u64, HashMap<u64, Arc<Revision>>>,
 }
 
+struct ParsedImport {
+    revision: Revision,
+    issues: Vec<Issue>,
+    eft_rack_observations: Option<Arc<EftRackObservations>>,
+}
+
+impl ParsedImport {
+    fn new(revision: Revision, issues: Vec<Issue>) -> Self {
+        Self {
+            revision,
+            issues,
+            eft_rack_observations: None,
+        }
+    }
+}
+
 struct CompletedImport {
     revision: Revision,
     issues: Vec<Issue>,
     diagnostics: Vec<Issue>,
+    eft_rack_observations: Option<Arc<EftRackObservations>>,
 }
 
 impl Workspaces {
@@ -1530,25 +1553,28 @@ impl Workspaces {
         parsed: Result<CompletedImport, Issue>,
     ) -> Imported {
         match parsed.and_then(|parsed| {
-            self.insert(
+            let revision = self.insert(
                 workspace.expect("a successful parse has a workspace"),
                 parsed.revision,
-            )
-            .map(|revision| (revision, parsed.issues, parsed.diagnostics))
-        }) {
-            Ok((revision, issues, fitting_diagnostics)) if issues.is_empty() => {
+            )?;
+            Ok(if parsed.issues.is_empty() {
                 Imported::Accepted {
                     input,
                     revision,
-                    fitting_diagnostics,
+                    fitting_diagnostics: parsed.diagnostics,
+                    eft_rack_observations: parsed.eft_rack_observations,
                 }
-            }
-            Ok((revision, issues, fitting_diagnostics)) => Imported::Partial {
-                input,
-                revision,
-                issues,
-                fitting_diagnostics,
-            },
+            } else {
+                Imported::Partial {
+                    input,
+                    revision,
+                    issues: parsed.issues,
+                    fitting_diagnostics: parsed.diagnostics,
+                    eft_rack_observations: parsed.eft_rack_observations,
+                }
+            })
+        }) {
+            Ok(imported) => imported,
             Err(issue) => Imported::Rejected { input, issue },
         }
     }
@@ -3174,8 +3200,8 @@ mod tests {
                 &cancellation,
             ).await.unwrap() else { panic!("expected ordered import outcomes"); };
             let [
-                Imported::Accepted { input: 0, revision, fitting_diagnostics },
-                Imported::Partial { input: 1, revision: partial, issues, fitting_diagnostics: partial_diagnostics },
+                Imported::Accepted { input: 0, revision, fitting_diagnostics, eft_rack_observations: None },
+                Imported::Partial { input: 1, revision: partial, issues, fitting_diagnostics: partial_diagnostics, eft_rack_observations: None },
                 Imported::Rejected { input: 2, issue },
             ] = inputs.as_slice() else { panic!("unexpected outcomes: {inputs:?}"); };
             assert_eq!(issue.code, "unknown_module");
