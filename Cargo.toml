@@ -7,7 +7,7 @@ description = "Agent native fitting tools for EVE Online"
 [features]
 default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup"]
+mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
 
 [dependencies]
 refine-core = { git = "https://github.com/naivej/refine", rev = "6b4d4db757dc103fa3983132914d8d02dc127d27", optional = true }

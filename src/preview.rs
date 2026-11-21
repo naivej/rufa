@@ -3,6 +3,7 @@
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod characters;
+mod combat_profile_export;
 mod combat_profile_library;
 mod combat_profiles;
 mod dna;
@@ -64,6 +65,7 @@ pub use characters::{
     BrowseSavedCharacters, CharacterPreset, CharacterSkill, CharacterSkillSource,
     InspectPyfaCharacter, PyfaCharacter, SavedCharacter, SavedCharacterPage,
 };
+pub use combat_profile_export::{ExportCombatProfiles, ExportedCombatProfiles};
 pub use combat_profile_library::{
     BrowseCombatProfiles, CombatProfileEntry, CombatProfileKind, CombatProfilePage,
 };

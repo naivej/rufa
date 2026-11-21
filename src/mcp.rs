@@ -21,8 +21,9 @@ use rufa::preview::{
     SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
-    BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, InspectPyfaCharacter,
-    MarketGroupPage, MarketItemPage, PyfaCharacter, SavedCharacterPage,
+    BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, ExportCombatProfiles,
+    ExportedCombatProfiles, InspectPyfaCharacter, MarketGroupPage, MarketItemPage, PyfaCharacter,
+    SavedCharacterPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -220,6 +221,21 @@ impl Server {
     ) -> Result<Json<CombatProfilePage>, Json<Issue>> {
         self.preview
             .browse_combat_profiles(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Export a saved Pyfa combat profile library as clipboard text. Use an attached profile handle and kind damage_patterns or targets. The result contains all exportable saved entries in Pyfa order, up to 64 KiB of UTF-8 text. For IDs and reusable fitting inputs use browse_combat_profiles."
+    )]
+    async fn export_combat_profiles(
+        &self,
+        Parameters(request): Parameters<ExportCombatProfiles>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ExportedCombatProfiles>, Json<Issue>> {
+        self.preview
+            .export_combat_profiles(request, context.ct)
+            .await
             .map(Json)
             .map_err(Json)
     }
