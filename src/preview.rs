@@ -91,7 +91,7 @@ pub use offline_mcp::{
 };
 #[cfg(windows)]
 pub use offline_mcp::{RenameSavedFit, RenameSavedFitResult};
-pub use preferences::{InspectPyfaPreferences, PyfaPreferences};
+pub use preferences::{InspectPyfaPreferences, PyfaPreferences, StatViewMode};
 pub use price::{EstimateFitPrice, PriceEstimate};
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
