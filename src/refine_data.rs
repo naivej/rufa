@@ -16,6 +16,8 @@ use std::{
     sync::Arc,
 };
 
+#[path = "refine_archived_missile.rs"]
+mod archived_missile;
 #[path = "catalog_dogma.rs"]
 mod catalog;
 #[path = "refine_common.rs"]
@@ -367,6 +369,7 @@ impl ed::EveDataHandlerCore for Handler {
                         .collect(),
                     _ if e.local => common::modifiers(effect.id)
                         .into_iter()
+                        .chain(archived_missile::modifiers(effect.id))
                         .chain(haul::modifiers(effect.id))
                         .chain(industry::modifiers(effect.id))
                         .chain(scout::modifiers(effect.id))
@@ -902,6 +905,12 @@ impl ed::EveDataHandlerCore for Handler {
         if e.local {
             for (item, effect) in [(3829, 21), (3839, 21), (2048, 2302)]
                 .into_iter()
+                .chain(
+                    archived_missile::ITEM_EFFECTS
+                        .iter()
+                        .copied()
+                        .filter(|_| e.catalog.is_none()),
+                )
                 .chain(haul::ITEM_EFFECTS.iter().copied())
                 .chain(scout::ITEM_EFFECTS.iter().copied())
             {
@@ -1040,6 +1049,8 @@ impl ed::EveDataHandlerCore for Handler {
         }
         if e.fleet {
             fleet_bursts::add_buffs(&mut data);
+        } else if e.local && e.catalog.is_none() {
+            fleet_bursts::add_ordinary_hull_defense(&mut data);
         }
         if e.local || e.fleet {
             refine_fighters::add_abilities(&mut data);
@@ -1261,14 +1272,26 @@ const FIRBOLG_EFFECTS: &[EffectTiming] = &[
 ];
 pub(crate) const KESTREL: TypeId = 602;
 pub(crate) const DRAKE: TypeId = 24698;
+pub(crate) const HEAVY_MISSILE_LAUNCHER_I: TypeId = 501;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_II: TypeId = 2410;
+pub(crate) const SCOURGE_HEAVY_MISSILE: TypeId = 209;
 pub(crate) const SCOURGE_FURY_HEAVY_MISSILE: TypeId = 2629;
 pub(crate) const MULTISPECTRUM_SHIELD_HARDENER_II: TypeId = 2281;
+pub(crate) const AFTERBURNER_10MN_II: TypeId = 12058;
 pub(crate) const HIGH_GRADE_CRYSTALS: [TypeId; 6] = [20121, 20157, 20158, 20159, 20160, 20161];
 pub(crate) const CRYSTAL_PREREQUISITES: [TypeId; 2] = [3402, 3411]; // Science and Cybernetics.
 pub(crate) const BASILISK: TypeId = 11985;
-#[cfg(feature = "mcp-preview")]
 pub(crate) const VULTURE: TypeId = 22446;
+pub(crate) const DRAKE_EFT_MODULES: &[TypeId] = &[
+    HEAVY_MISSILE_LAUNCHER_II,
+    MULTISPECTRUM_SHIELD_HARDENER_II,
+    archived_missile::MISSILE_GUIDANCE_COMPUTER_II,
+    AFTERBURNER_10MN_II,
+    archived_missile::SHIELD_POWER_RELAY,
+    2553, // EM Shield Amplifier II
+    archived_missile::MEDIUM_THERMAL_SHIELD_REINFORCER_II,
+];
+pub(crate) const VULTURE_EFT_MODULES: &[TypeId] = &[HEAVY_MISSILE_LAUNCHER_I];
 pub(crate) const REMOTE_SHIELD_BOOSTER: TypeId = 3608;
 pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
 pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
@@ -1416,18 +1439,12 @@ pub(crate) fn find_module(id: TypeId, local: bool) -> Option<&'static ModuleSupp
         .find(|spec| spec.id == id)
 }
 
-pub(crate) fn supports_drake_module(id: TypeId) -> bool {
-    matches!(
-        id,
-        HEAVY_MISSILE_LAUNCHER_II | MULTISPECTRUM_SHIELD_HARDENER_II
-    )
-}
-
-#[cfg(feature = "mcp-preview")]
-pub(crate) fn drake_eft_module(id: TypeId) -> Option<&'static ModuleSupport> {
-    supports_drake_module(id)
-        .then(|| find_module(id, true))
-        .flatten()
+pub(crate) fn archived_eft_modules(hull: TypeId) -> &'static [TypeId] {
+    match hull {
+        DRAKE => DRAKE_EFT_MODULES,
+        VULTURE => VULTURE_EFT_MODULES,
+        _ => &[],
+    }
 }
 
 pub(crate) fn is_mixed_module(hull: TypeId, id: TypeId) -> bool {
@@ -1448,6 +1465,7 @@ fn local_modules() -> impl Iterator<Item = &'static ModuleSupport> {
 fn scoped_local_modules() -> impl Iterator<Item = &'static ModuleSupport> {
     common::MODULES
         .iter()
+        .chain(archived_missile::MODULES)
         .chain(haul::MODULES)
         .chain(industry::MODULES)
         .chain(scout::MODULES)
@@ -1459,6 +1477,7 @@ fn local_rigs() -> impl Iterator<Item = TypeId> {
         .chain(haul::RIGS)
         .chain(scout::RIGS)
         .copied()
+        .chain([archived_missile::MEDIUM_THERMAL_SHIELD_REINFORCER_II])
 }
 
 pub(crate) fn is_local_rig(id: TypeId) -> bool {
@@ -1475,6 +1494,7 @@ pub(crate) fn is_scoped_local_module(id: TypeId) -> bool {
 
 pub(crate) fn supports_local_module(hull: TypeId, id: TypeId) -> bool {
     common::supports(hull, id)
+        || archived_missile::supports(hull, id)
         || haul::supports(hull, id)
         || industry::supports(hull, id)
         || scout::supports(hull, id)
@@ -1941,6 +1961,11 @@ fn prepare_slice_inner(
             .chain(
                 LOCAL_EFFECTS
                     .iter()
+                    .chain(
+                        archived_missile::EFFECTS
+                            .iter()
+                            .filter(|_| !catalog_profile),
+                    )
                     .chain(common::EFFECTS)
                     .chain(haul::EFFECTS)
                     .chain(industry::EFFECTS)
@@ -2005,6 +2030,9 @@ fn prepare_slice_inner(
                     effect == 10
                         || effect == refine_fighters::PRIMARY_ATTACK
                         || (local && !catalog_profile && effect == 6422)
+                        || (local
+                            && !catalog_profile
+                            && effect == archived_missile::MISSILE_GUIDANCE_EFFECT)
                         || DEFAULT_EFFECTS.contains(&effect)
                         || (local
                             && !catalog_profile

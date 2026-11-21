@@ -47,8 +47,8 @@ impl FileRules {
                 CatalogError::Refine(format!("Invalid {name} count {value} on hull {hull}"))
             })
         };
-        let mut hulls = HashMap::with_capacity(FILE_HULLS.len() + 1);
-        for hull in FILE_HULLS.into_iter().chain([refine_data::DRAKE]) {
+        let mut hulls = HashMap::with_capacity(FILE_HULLS.len() + eft::ARCHIVED_HULLS.len());
+        for hull in FILE_HULLS.into_iter().chain(eft::ARCHIVED_HULLS) {
             let racks = super::fleet::racks(hull);
             for (&(rack, expected), name) in racks
                 .iter()
@@ -79,7 +79,7 @@ impl FileRules {
         let module_ids = refine_data::MODULES
             .iter()
             .map(|support| support.id)
-            .chain([refine_data::HEAVY_MISSILE_LAUNCHER_II]);
+            .chain(eft::archived_module_type_ids());
         for id in module_ids {
             let mut rows = effects.query([id])?;
             if let Some(row) = rows.next()? {

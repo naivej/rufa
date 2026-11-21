@@ -65,6 +65,8 @@ Kestrel EFT supports Small Core Defense Field Extender I (31788) and skips known
 
 The Drake EFT scope covers Multispectrum Shield Hardener II and Heavy Missile Launcher II with Scourge Fury Heavy Missile. Pyfa’s single alias lookup resolves the April 2020 name Adaptive Invulnerability Shield Hardener II. A seventh launcher in a seven-slot rack produces a hardpoint omission and leaves that slot empty. Compare the imported revision with `evaluate_local_fits` at All 0 or All 5. Use `export_fit` with `format` set to `eft` for the current equipment names.
 
+Earlier Drake fits can retain the Missile Guidance Computer II with its range script, 10MN Afterburner II, power relay, EM shield amplifier and medium thermal shield rig. Vulture EFT can retain a Heavy Missile Launcher I with Scourge Heavy Missile after omitting obsolete warfare equipment. The ordered issues identify omissions and EFT export preserves the remaining items and their slots.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

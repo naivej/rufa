@@ -1,7 +1,7 @@
 //! Narrow weapon data translated from pinned Pyfa v2.70.0.
 use super::{
-    DRAKE, HEAVY_MISSILE_LAUNCHER_II, Mod, ModuleSupport, SCOURGE_FURY_HEAVY_MISSILE, TypeId,
-    modifier,
+    DRAKE, HEAVY_MISSILE_LAUNCHER_I, HEAVY_MISSILE_LAUNCHER_II, Mod, ModuleSupport,
+    SCOURGE_FURY_HEAVY_MISSILE, SCOURGE_HEAVY_MISSILE, TypeId, VULTURE, modifier,
 };
 use refine_core::{ModRack, ed};
 
@@ -9,6 +9,12 @@ pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(10678, ModRack::High, true, &[222]),
     ModuleSupport::new(572, ModRack::High, true, &[238]),
     ModuleSupport::new(1875, ModRack::High, true, &[210]),
+    ModuleSupport::new(
+        HEAVY_MISSILE_LAUNCHER_I,
+        ModRack::High,
+        true,
+        &[SCOURGE_HEAVY_MISSILE],
+    ),
     ModuleSupport::new(
         HEAVY_MISSILE_LAUNCHER_II,
         ModRack::High,
@@ -106,7 +112,6 @@ pub(super) fn drake_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)>
     };
     [
         (5286, CALDARI_BATTLECRUISER, 0, vec![direct(280, 743, 0)]),
-        (5287, CALDARI_BATTLECRUISER, 0, vec![direct(280, 745, 0)]),
         (5340, hull, 0, vec![required(743, 117, HEAVY_MISSILES)]),
         (6175, hull, 0, vec![required(2043, 37, 3319)]),
         (
@@ -117,11 +122,6 @@ pub(super) fn drake_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)>
         ),
     ]
     .into_iter()
-    .chain(
-        (5335..=5338)
-            .zip(271..=274)
-            .map(move |(effect, attr)| (effect, hull, 0, vec![direct(745, attr, 8)])),
-    )
     // The native scope uses a fixed required skill, so Heavy Missiles needs
     // its own assignments of Pyfa's four family damage effects.
     .chain(
@@ -147,6 +147,7 @@ pub(super) fn supports(hull: TypeId, module: TypeId) -> bool {
             | (602, 499) // Kestrel, Light Missile Launcher I
             | (621, 1875) // Caracal, Rapid Light Missile Launcher I
             | (DRAKE, HEAVY_MISSILE_LAUNCHER_II)
+            | (VULTURE, HEAVY_MISSILE_LAUNCHER_I)
             | (615 | 617 | 16236 | 17703 | 72907 | 78333, 10678)
             | (4302 | 95629 | 95741, 572)
             | (73795, 499)
