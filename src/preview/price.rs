@@ -302,7 +302,7 @@ impl Preview {
             &revision.fit,
             self.engine.dna_charges(),
             super::ExportFormat::MultiBuy,
-            false,
+            None,
         )
         .map_err(|mut err| {
             err.code = "unsupported_price_fit";

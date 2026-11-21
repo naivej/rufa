@@ -4,7 +4,7 @@ use std::{
     fmt::Write,
 };
 
-use super::Issue;
+use super::{ExportFormat, Issue, profile_storage::SavedModulePositions};
 use crate::{CargoStack, Fit, Module, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
 pub(super) enum Signature<'a> {
@@ -210,14 +210,11 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
 pub(super) fn validate_export<'a>(
     fit: &'a Fit,
     quantities: &HashMap<(TypeId, TypeId), u32>,
-    format: super::ExportFormat,
-    saved_layout: bool,
+    format: ExportFormat,
+    saved_positions: Option<&SavedModulePositions>,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
-    let eft = matches!(format, super::ExportFormat::Eft);
-    let allow_cargo = !matches!(
-        format,
-        super::ExportFormat::Dna | super::ExportFormat::ChatLink
-    );
+    let eft = matches!(format, ExportFormat::Eft);
+    let allow_cargo = !matches!(format, ExportFormat::Dna | ExportFormat::ChatLink);
     let hull = fit.ship_type_id;
     let kestrel = hull == refine_data::KESTREL;
     let hull_name = match hull {
@@ -298,7 +295,7 @@ pub(super) fn validate_export<'a>(
         let capacity = racks[slot as usize].1;
         let position = (rank, index);
         if index as usize >= capacity
-            || (!saved_layout && previous.is_some_and(|last| last >= position))
+            || (saved_positions.is_none() && previous.is_some_and(|last| last >= position))
         {
             return Err(unsupported(
                 format!("{field}.slot_index"),
@@ -337,11 +334,15 @@ pub(super) fn validate_export<'a>(
         }
         admitted.push((slot, module));
     }
-    // Pyfa's saved rows can interleave racks. EFT groups them by rack and
-    // sorted MultiBuy quantities are independent of their stored order.
-    if saved_layout {
+    if let Some(saved_positions) = saved_positions {
+        // Pyfa EFT groups racks, while ESI visits saved items in physical order.
         let position = |(slot, module): &(Slot, &Module)| {
-            (super::ordinary_rack_order(*slot), module.slot_index)
+            let index = module.slot_index.expect("admitted module position");
+            if matches!(format, ExportFormat::Esi) {
+                saved_positions.export_order(*slot, index)
+            } else {
+                (0, super::ordinary_rack_order(*slot), index)
+            }
         };
         admitted.sort_unstable_by_key(position);
         if admitted

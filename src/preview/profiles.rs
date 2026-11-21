@@ -84,6 +84,17 @@ pub(super) struct SavedSource {
     pub scenario_hash: [u8; 32],
 }
 
+impl SavedSource {
+    pub(super) fn export_notes(&self) -> Result<&str, Issue> {
+        Ok(self
+            .notes
+            .as_ref()
+            .map_err(Clone::clone)?
+            .as_deref()
+            .unwrap_or(""))
+    }
+}
+
 impl Attachment {
     pub(super) fn open(directory: &Path) -> Result<Self, Issue> {
         if !directory.is_absolute() {
