@@ -349,7 +349,7 @@ pub(super) fn environment() -> FleetEnvironment {
         settings: LOCAL_SETTINGS,
         stasis_web_coverage: "Register a typed Kestrel (602) with only one active or online Stasis Webifier II (527). Use a typed or EFT revision of the fitted Kestrel from fleet.example_fits as recipient. Use All 0 or All 5. A stasis_web link specifies source, recipient, active and range_m from 0 through 300000. Named ships in each qualified Kestrel variant report max_speed_m_per_s. Separate sources may web the same recipient.",
         energy_neutralizer_coverage: "Register a typed Kestrel (602) with only one active or online Medium Energy Neutralizer II (12267). Use the fitted Kestrel from fleet.example_fits as recipient. An energy_neutralizer link specifies source, recipient, active and range_m from 0 through 300000. Separate sources can target the same ship. Capacitor drain is reported independently of incoming capacitor transfer.",
-        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel with All 0 or All 5, or an All 5 Kestrel with one online or offline Small Shield Extender I. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. The source's outgoing_fighter_damage shows applied DPS and volley.",
+        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel or one with a single online or offline Small Shield Extender I as recipient. Set the Kestrel pilot to All 0 or All 5. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. The source's outgoing_fighter_damage shows applied DPS and volley.",
         max_ships: MAX_SHIPS,
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
@@ -780,12 +780,6 @@ fn resolve_links(
                         "Use All 5 for the Thanatos fighter attack source.",
                     ));
                 }
-                if !fits[recipient].modules.is_empty() && levels[recipient] != 5 {
-                    return Err(link_issue(
-                        index,
-                        "Use All 5 for the fitted Kestrel recipient.",
-                    ));
-                }
                 if !(0.0..=refine_fighter_damage::MAX_RANGE_M).contains(&range_m) {
                     return Err(link_issue(index, "Use a range from 0 to 500000 metres."));
                 }
@@ -1061,25 +1055,28 @@ impl Preview {
             return Err(Issue::new(
                 "unsupported_graph_pilot",
                 "pilots",
-                "Use All 5 for Firbolg I Damage Stats.",
+                "Use All 5 for the attacking Thanatos.",
                 false,
             ));
         }
         if let Some((field, detail)) = refine_fighters::fit_shape_issue(&source.fit) {
             return Err(Issue::new("unsupported_graph_fit", field, detail, false));
         }
+        let mut request = request.clone();
+        let target_pilot = request.target_pilot.unwrap_or(FleetPilot::All5);
+        request.target_pilot = Some(target_pilot);
         let key = content_hash(
-            &(source.content_hash, target.content_hash, request),
+            &(source.content_hash, target.content_hash, &request),
             "metrics.fighter_range_graph",
         )?;
         let fits = [Arc::clone(&source.fit), Arc::clone(&target.fit)];
         let engine = Arc::clone(&self.engine);
-        let request = request.clone();
         self.scheduler
             .evaluate_registered_fighter_graph(
                 key.into(),
                 move |cancel| {
-                    let (mut sol, installed) = install_fleet(&engine, &fits, &[5, 5], cancel)?;
+                    let (mut sol, installed) =
+                        install_fleet(&engine, &fits, &[5, target_pilot.level()], cancel)?;
                     let target = FighterTarget {
                         ship: installed[1].ship,
                         fit: installed[1].fit,

@@ -6,7 +6,9 @@ use refine_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{EvaluationError, FighterStack, Fit, refine_data, refine_fighters};
+use crate::{
+    EvaluationError, FighterStack, Fit, preview::FleetPilot, refine_data, refine_fighters,
+};
 
 pub(crate) const MAX_RANGE_M: f64 = 500_000.0;
 const PLOT_INTERVALS: usize = 50;
@@ -17,11 +19,14 @@ const GRAPH_FIELD: &str = "metrics.fighter_range_graph";
 pub struct FighterRangeGraphRequest {
     /// 1–201 strictly increasing ranges, from 0 through 500000 m.
     pub ranges_m: Vec<f64>,
-    /// The Kestrel target's speed as a percentage of its All 5 maximum speed.
+    /// The Kestrel target's speed as a percentage of its maximum under the selected pilot.
     pub target_speed_percent: f64,
     /// A Kestrel revision in this workspace. The default is a bare All 5 Kestrel.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_revision: Option<u64>,
+    /// The registered Kestrel's pilot. Defaults to All 5.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_pilot: Option<FleetPilot>,
     /// An optional closed plot interval in metres, ordered from start to end.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plot_range_m: Option<[f64; 2]>,
@@ -55,6 +60,13 @@ impl FighterRangeGraphRequest {
                 "Supply a percentage from 0 through 100.",
             ));
         }
+        if self.target_pilot.is_some() && self.target_revision.is_none() {
+            return Err(EvaluationError::new(
+                "invalid_graph_request",
+                "metrics.fighter_range_graph.target_pilot",
+                "Select a target_revision before specifying its pilot.",
+            ));
+        }
         if let Some([start, end]) = self.plot_range_m
             && (!(0.0..=MAX_RANGE_M).contains(&start)
                 || !(0.0..=MAX_RANGE_M).contains(&end)
@@ -83,6 +95,9 @@ pub struct FighterRangeGraphEvaluation {
     /// The workspace revision used as the target, when requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_revision: Option<u64>,
+    /// The effective pilot of a registered target.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_pilot: Option<FleetPilot>,
     /// Pyfa Damage Stats plot samples in the same units and column order as points.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plot_points: Option<Vec<(f64, f64, f64)>>,
@@ -173,6 +188,7 @@ impl FighterApplication {
             volley_unit: "HP",
             points,
             target_revision: request.target_revision,
+            target_pilot: request.target_pilot,
             plot_points,
         })
     }
