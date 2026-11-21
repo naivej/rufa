@@ -16,6 +16,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Issue, MAX_REVISIONS, Preview,
     fit_files::local_path,
+    model::ExportedFitFile,
     profile_storage::{check_schema, connect, db_error, read_module_rows},
     xml,
 };
@@ -55,6 +56,7 @@ pub(super) struct SavedCollectionFit {
 pub(super) enum CollectionOutput {
     Backup,
     Html,
+    FitXml,
 }
 
 impl CollectionOutput {
@@ -62,12 +64,13 @@ impl CollectionOutput {
         match self {
             Self::Backup => "backup",
             Self::Html => "HTML report",
+            Self::FitXml => "fit XML export",
         }
     }
 
     fn extension(self) -> &'static str {
         match self {
-            Self::Backup => "xml",
+            Self::Backup | Self::FitXml => "xml",
             Self::Html => "html",
         }
     }
@@ -76,6 +79,7 @@ impl CollectionOutput {
         match self {
             Self::Backup => "fit_backup_failed",
             Self::Html => "html_report_failed",
+            Self::FitXml => "fit_xml_export_failed",
         }
     }
 
@@ -83,6 +87,7 @@ impl CollectionOutput {
         match self {
             Self::Backup => "fit_backup_exists",
             Self::Html => "html_report_exists",
+            Self::FitXml => "fit_xml_export_exists",
         }
     }
 
@@ -90,6 +95,7 @@ impl CollectionOutput {
         match self {
             Self::Backup => "unsupported_backup_fit",
             Self::Html => "unsupported_html_report_fit",
+            Self::FitXml => "unsupported_export_fit",
         }
     }
 }
@@ -154,7 +160,7 @@ impl Preview {
                     hull: fit.ship_type_id,
                     cargo: &fit.cargo,
                     drones: &fit.drones,
-                    backup_catalog: Some(&self.browse_index),
+                    cargo_names: xml::CargoNames::RestoreChecked(&self.browse_index),
                 },
             )
             .map_err(annotate)?;
@@ -244,7 +250,7 @@ fn snapshot_fits(
             CollectionOutput::Backup => {
                 notes.ok_or_else(|| annotate("The fit notes contain a NUL character."))?
             }
-            CollectionOutput::Html => String::new(),
+            CollectionOutput::Html | CollectionOutput::FitXml => String::new(),
         };
         let has_fighters: bool = row.get(4).map_err(db_error)?;
         let is_backup = matches!(output, CollectionOutput::Backup);
@@ -372,6 +378,35 @@ fn snapshot_fits(
         });
     }
     Ok(fits)
+}
+
+pub(super) async fn export_fit_xml_file(
+    path: PathBuf,
+    text: String,
+    cancellation: &CancellationToken,
+) -> Result<ExportedFitFile, Issue> {
+    let output = CollectionOutput::FitXml;
+    check_cancelled(cancellation, output)?;
+    let path = collection_path(path, output)?;
+    let cancellation = cancellation.clone();
+    tokio::task::spawn_blocking(move || {
+        let bytes = text.as_bytes();
+        write_new_collection_file(&path, bytes, output, &cancellation)?;
+        Ok(ExportedFitFile {
+            path,
+            bytes: bytes.len(),
+            sha256: format!("{:x}", Sha256::digest(bytes)),
+        })
+    })
+    .await
+    .map_err(|_| {
+        Issue::new(
+            output.failed(),
+            "path",
+            "The export worker stopped. Check the destination before retrying.",
+            true,
+        )
+    })?
 }
 
 pub(super) fn collection_path(
@@ -510,7 +545,11 @@ mod tests {
         fs::create_dir(&work).unwrap();
         let cancellation = CancellationToken::new();
         cancellation.cancel();
-        for output in [CollectionOutput::Backup, CollectionOutput::Html] {
+        for output in [
+            CollectionOutput::Backup,
+            CollectionOutput::Html,
+            CollectionOutput::FitXml,
+        ] {
             let destination = work.join(format!("report.{}", output.extension()));
             let result = write_new_collection_file(&destination, b"draft", output, &cancellation);
             assert_eq!(result.unwrap_err().code, "cancelled");

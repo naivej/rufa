@@ -603,24 +603,10 @@ pub(super) fn export(
     catalog: &EftCatalog,
     admitted: &[(Slot, &Module)],
     quantities: &HashMap<(TypeId, TypeId), u32>,
-    cargo: &[CargoStack],
-    title: &str,
+    entry: ExportFitting<'_>,
 ) -> Result<String, Issue> {
     let mut xml = start_collection(1);
-    append_collection_fit(
-        &mut xml,
-        catalog,
-        admitted,
-        quantities,
-        ExportFitting {
-            title,
-            notes: "",
-            hull: KESTREL,
-            cargo,
-            drones: &[],
-            backup_catalog: None,
-        },
-    )?;
+    append_collection_fit(&mut xml, catalog, admitted, quantities, entry)?;
     finish_collection(&mut xml, 1);
     Ok(xml)
 }
@@ -643,7 +629,13 @@ pub(super) struct ExportFitting<'a> {
     pub hull: TypeId,
     pub cargo: &'a [CargoStack],
     pub drones: &'a [DroneStack],
-    pub backup_catalog: Option<&'a BrowseIndex>,
+    pub cargo_names: CargoNames<'a>,
+}
+
+pub(super) enum CargoNames<'a> {
+    QualifiedEquipment,
+    PinnedCatalog(&'a BrowseIndex),
+    RestoreChecked(&'a BrowseIndex),
 }
 
 pub(super) fn append_collection_fit(
@@ -659,7 +651,7 @@ pub(super) fn append_collection_fit(
         hull,
         cargo,
         drones,
-        backup_catalog,
+        cargo_names,
     } = entry;
     let notes = export_notes(notes);
     for (field, value) in [("fit.title", title), ("fit.notes", notes.as_str())] {
@@ -733,7 +725,7 @@ pub(super) fn append_collection_fit(
     let mut restored_drone_stacks = drones.len();
     let mut restored_cargo_stacks = 0;
     for (id, count) in charges {
-        let name = if let Some(browse) = backup_catalog {
+        let name = if let CargoNames::RestoreChecked(browse) = cargo_names {
             let invalid = |detail| Issue::new("unsupported_backup_fit", "fit.cargo", detail, false);
             if count > u64::from(u32::MAX) {
                 return Err(invalid(format!(
@@ -767,6 +759,18 @@ pub(super) fn append_collection_fit(
                 }
             }
             &item.name
+        } else if let CargoNames::PinnedCatalog(browse) = cargo_names {
+            browse
+                .item(id)
+                .map(|item| item.name.as_ref())
+                .ok_or_else(|| {
+                    Issue::new(
+                        "unsupported_export_fit",
+                        "fit.cargo",
+                        format!("Cargo type {id} has no name in the pinned catalog."),
+                        false,
+                    )
+                })?
         } else {
             catalog.export_name(id)
         };

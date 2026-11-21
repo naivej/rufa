@@ -72,8 +72,8 @@ use model::{
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
-    ExportFit, ExportResult, FittingLimit, ImportFormat, Issue, LocalEvaluationResult,
-    ReleaseResult, ReleaseWorkspace, RetainFit, RetentionResult,
+    ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
+    LocalEvaluationResult, ReleaseResult, ReleaseWorkspace, RetainFit, RetentionResult,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -385,14 +385,20 @@ impl Preview {
         request: ExportFit,
         cancellation: &CancellationToken,
     ) -> Result<ExportResult, Issue> {
-        let cargo_format = match request.format {
-            ExportFormat::Eft => Some("EFT"),
-            ExportFormat::MultiBuy => Some("MultiBuy"),
-            ExportFormat::Esi => Some("ESI"),
-            ExportFormat::Xml => Some("XML"),
-            ExportFormat::HtmlSafe => Some("HTML"),
-            _ => None,
-        };
+        if request.path.is_some() {
+            if !matches!(request.format, ExportFormat::Xml) {
+                return Err(Issue::new(
+                    "unsupported_export_option",
+                    "path",
+                    "The path option applies to XML export.",
+                    false,
+                ));
+            }
+            fit_file_backup::check_cancelled(
+                cancellation,
+                fit_file_backup::CollectionOutput::FitXml,
+            )?;
+        }
         let supports_toggles = matches!(request.format, ExportFormat::Eft | ExportFormat::MultiBuy);
         if !supports_toggles && request.loaded_charges.is_some() {
             return Err(Issue::new(
@@ -425,7 +431,8 @@ impl Preview {
                 workspace: request.workspace,
                 revision: request.revision,
                 format: request.format,
-                text,
+                text: Some(text),
+                file: None,
             });
         }
         if request.pilot.is_some() {
@@ -436,6 +443,63 @@ impl Preview {
                 false,
             ));
         }
+        let text = self.export_interchange(&request, &revision)?;
+        let (text, file) = if let Some(path) = request.path {
+            let file = fit_file_backup::export_fit_xml_file(path, text, cancellation).await?;
+            (None, Some(file))
+        } else {
+            (Some(text), None)
+        };
+        Ok(ExportResult {
+            workspace: request.workspace,
+            revision: request.revision,
+            format: request.format,
+            text,
+            file,
+        })
+    }
+
+    fn export_interchange(
+        &self,
+        request: &ExportFit,
+        revision: &Revision,
+    ) -> Result<String, Issue> {
+        let quantities = self.engine.dna_charges();
+        if matches!(request.format, ExportFormat::Xml)
+            && let RevisionSource::XmlFile { notes, .. } = &revision.source
+        {
+            let fit = &revision.fit;
+            let mut admitted: Vec<_> = fit
+                .modules
+                .iter()
+                .map(|module| (supported_module(module).slot(), module))
+                .collect();
+            // Moving a module may change storage order. Pyfa compacts the native low-to-high layout.
+            admitted.sort_unstable_by_key(|(slot, module)| {
+                (ordinary_rack_order(*slot), module.slot_index)
+            });
+            return xml::export(
+                &self.catalog,
+                &admitted,
+                quantities,
+                xml::ExportFitting {
+                    title: &revision.title,
+                    notes,
+                    hull: fit.ship_type_id,
+                    cargo: &fit.cargo,
+                    drones: &fit.drones,
+                    cargo_names: xml::CargoNames::PinnedCatalog(&self.browse_index),
+                },
+            );
+        }
+        let cargo_format = match request.format {
+            ExportFormat::Eft => Some("EFT"),
+            ExportFormat::MultiBuy => Some("MultiBuy"),
+            ExportFormat::Esi => Some("ESI"),
+            ExportFormat::Xml => Some("XML"),
+            ExportFormat::HtmlSafe => Some("HTML"),
+            _ => None,
+        };
         let supports_esi_origin = matches!(
             request.format,
             ExportFormat::Eft | ExportFormat::Esi | ExportFormat::Xml | ExportFormat::HtmlSafe
@@ -456,7 +520,7 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI imports and their edits and forks."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML file imports and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
@@ -468,7 +532,6 @@ impl Preview {
                 false,
             ));
         }
-        let quantities = self.engine.dna_charges();
         let admitted = dna::validate(&revision.fit, quantities, cargo_format.is_some())?;
         if let Some(format) = cargo_format
             && admitted
@@ -491,7 +554,7 @@ impl Preview {
         } else {
             &[]
         };
-        let text = match request.format {
+        Ok(match request.format {
             ExportFormat::Dna => dna::export(&revision.fit, quantities)?,
             ExportFormat::ChatLink => format!(
                 "<url=fitting:{}>{}</url>",
@@ -508,8 +571,14 @@ impl Preview {
                 &self.catalog,
                 &admitted,
                 quantities,
-                &revision.fit.cargo,
-                &revision.title,
+                xml::ExportFitting {
+                    title: &revision.title,
+                    notes: "",
+                    hull: revision.fit.ship_type_id,
+                    cargo: &revision.fit.cargo,
+                    drones: &[],
+                    cargo_names: xml::CargoNames::QualifiedEquipment,
+                },
             )?,
             ExportFormat::MultiBuy => multi_buy::export(
                 &self.catalog,
@@ -526,12 +595,6 @@ impl Preview {
                     .export(&admitted, &revision.title, true, &revision.fit.cargo),
             )?,
             ExportFormat::Stats | ExportFormat::Efs => unreachable!("calculated report"),
-        };
-        Ok(ExportResult {
-            workspace: request.workspace,
-            revision: request.revision,
-            format: request.format,
-            text,
         })
     }
 
@@ -3105,6 +3168,7 @@ mod tests {
             workspace,
             revision: revision.id,
             format: ExportFormat::Stats,
+            path: None,
             pilot: Some(PilotPreset::All5),
             loaded_charges: None,
             include_cargo: None,

@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::PathBuf};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -191,6 +191,9 @@ pub struct ExportFit {
     pub workspace: u64,
     pub revision: u64,
     pub format: ExportFormat,
+    /// For XML only. Write to a new absolute local path. Append .xml when the name has no dot.
+    /// Omit to receive text. Cancellation before publication leaves no new file.
+    pub path: Option<PathBuf>,
     /// Required for Stats and EFS. Select all_0 or all_5.
     #[serde(default)]
     pub pilot: Option<PilotPreset>,
@@ -215,7 +218,21 @@ pub struct ExportResult {
     pub workspace: u64,
     pub revision: u64,
     pub format: ExportFormat,
-    pub text: String,
+    /// Text when no output path was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Receipt when an XML file was published.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<ExportedFitFile>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ExportedFitFile {
+    pub path: PathBuf,
+    /// UTF-8 byte count of the published XML.
+    pub bytes: usize,
+    /// SHA-256 of the published XML bytes.
+    pub sha256: String,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
