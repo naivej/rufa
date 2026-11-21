@@ -26,6 +26,8 @@ use crate::{
         VULTURE, WEBIFIER_II, item_id,
     },
     refine_evaluation::paper_damage,
+    refine_fighter_damage::{self, FighterTarget},
+    refine_fighters,
     refine_tank::hp_and_resonance,
 };
 
@@ -172,6 +174,16 @@ impl FleetPilot {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FleetLink {
+    /// Apply Firbolg I attacks from a qualified Thanatos to a bare Kestrel.
+    FighterAttack {
+        source: String,
+        recipient: String,
+        range_m: f64,
+        target_speed_percent: f64,
+        #[serde(default)]
+        apply_target_resists: bool,
+        active: bool,
+    },
     /// Apply a single Kestrel Stasis Webifier II to the named fitted Kestrel.
     StasisWeb {
         source: String,
@@ -211,7 +223,10 @@ pub enum FleetLink {
 impl FleetLink {
     fn endpoints(&self) -> (&str, &str) {
         match self {
-            Self::ShieldRepair {
+            Self::FighterAttack {
+                source, recipient, ..
+            }
+            | Self::ShieldRepair {
                 source, recipient, ..
             }
             | Self::StasisWeb {
@@ -268,6 +283,8 @@ pub struct FleetShipResult {
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FleetMetrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outgoing_fighter_damage: Option<FleetFighterDamage>,
     /// Effective ship maximum speed after incoming webs, for the directed web workflow.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_speed_m_per_s: Option<f64>,
@@ -284,6 +301,17 @@ pub struct FleetMetrics {
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FleetFighterDamage {
+    /// Zero-based index of the recipient in this variant's ships.
+    pub recipient_index: usize,
+    pub source_lock_range_m: f64,
+    pub target_signature_m: f64,
+    pub target_speed_m_per_s: f64,
+    pub applied_dps: f64,
+    pub applied_volley_hp: f64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RemoteOutgoing {
     #[serde(flatten)]
     pub repair: LayerValues<f64>,
@@ -295,6 +323,7 @@ pub struct FleetEnvironment {
     pub coverage: &'static str,
     pub stasis_web_coverage: &'static str,
     pub energy_neutralizer_coverage: &'static str,
+    pub fighter_attack_coverage: &'static str,
     pub settings: Settings,
     pub max_ships: usize,
     pub max_links: usize,
@@ -319,6 +348,7 @@ pub(super) fn environment() -> FleetEnvironment {
         settings: LOCAL_SETTINGS,
         stasis_web_coverage: "Register a typed Kestrel (602) with only one active or online Stasis Webifier II (527). Use a typed or EFT revision of the fitted Kestrel from fleet.example_fits as recipient. Use All 0 or All 5. A stasis_web link specifies source, recipient, active and range_m from 0 through 300000. Named ships in each qualified Kestrel variant report max_speed_m_per_s. Separate sources may web the same recipient.",
         energy_neutralizer_coverage: "Register a typed Kestrel (602) with only one active or online Medium Energy Neutralizer II (12267). Use the fitted Kestrel from fleet.example_fits as recipient. An energy_neutralizer link specifies source, recipient, active and range_m from 0 through 300000. Separate sources can target the same ship. Capacitor drain is reported independently of incoming capacitor transfer.",
+        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel local revision as recipient with All 0 or All 5. For example, import [Kestrel, Target] as EFT. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. The source's outgoing_fighter_damage shows applied DPS and volley.",
         max_ships: MAX_SHIPS,
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
@@ -611,6 +641,14 @@ pub(super) fn normalize_ancillary_repair(mut fit: Fit) -> Result<Fit, Issue> {
 
 #[derive(Clone, Copy, Serialize)]
 enum Link {
+    Fighter {
+        source: usize,
+        recipient: usize,
+        range_m: f64,
+        target_speed_percent: f64,
+        apply_target_resists: bool,
+        active: bool,
+    },
     Web {
         source: usize,
         recipient: usize,
@@ -707,6 +745,7 @@ fn resolve_links(
     links: &[FleetLink],
     endpoints: &[(usize, usize)],
     fits: &[Arc<Fit>],
+    levels: &[u8],
 ) -> Result<Vec<Link>, Issue> {
     let mut repair_pairs = BTreeSet::new();
     let mut boost_pairs = BTreeSet::new();
@@ -717,6 +756,47 @@ fn resolve_links(
     for (index, (link, &(source, recipient))) in links.iter().zip(endpoints).enumerate() {
         let (from, to) = (fits[source].ship_type_id, fits[recipient].ship_type_id);
         match *link {
+            FleetLink::FighterAttack {
+                range_m,
+                target_speed_percent,
+                apply_target_resists,
+                active,
+                ..
+            } => {
+                if links.len() != 1
+                    || fits.len() != 2
+                    || from != refine_fighters::THANATOS
+                    || !is_bare_kestrel(&fits[recipient])
+                {
+                    return Err(link_issue(
+                        index,
+                        "Use one fighter attack link from a Thanatos to a bare Kestrel in a two-ship fleet.",
+                    ));
+                }
+                if levels[source] != 5 {
+                    return Err(link_issue(
+                        index,
+                        "Use All 5 for the Thanatos fighter attack source.",
+                    ));
+                }
+                if !(0.0..=refine_fighter_damage::MAX_RANGE_M).contains(&range_m) {
+                    return Err(link_issue(index, "Use a range from 0 to 500000 metres."));
+                }
+                if !(0.0..=100.0).contains(&target_speed_percent) {
+                    return Err(link_issue(
+                        index,
+                        "Use a target speed percentage from 0 through 100.",
+                    ));
+                }
+                resolved.push(Link::Fighter {
+                    source,
+                    recipient,
+                    range_m,
+                    target_speed_percent,
+                    apply_target_resists,
+                    active,
+                });
+            }
             FleetLink::StasisWeb {
                 range_m, active, ..
             } => {
@@ -852,6 +932,12 @@ fn is_fitted_kestrel(fit: &Fit) -> bool {
     fit.ship_type_id == KESTREL && fit.modules.len() == equipment(KESTREL).len()
 }
 
+fn is_bare_kestrel(fit: &Fit) -> bool {
+    fit.ship_type_id == KESTREL
+        && fit.modules.is_empty()
+        && fit.unsupported_equipment(false).is_none()
+}
+
 fn normalize_projection_source(
     mut fit: Fit,
     equipment_issue: &str,
@@ -886,6 +972,31 @@ fn normalize_projection_source(
 }
 
 impl FleetFit {
+    fn resolve_fighter_damage(revision: &super::Revision) -> Result<Self, Issue> {
+        let fit = &revision.fit;
+        if is_bare_kestrel(fit) && !revision.has_captured_context() {
+            return Ok(Self {
+                key: revision.content_hash,
+                fit: Arc::clone(fit),
+            });
+        }
+        if !matches!(&revision.source, super::RevisionSource::Typed) {
+            return Err(Issue::new(
+                "unsupported_fleet_fit",
+                "revision",
+                "Use a typed Thanatos source and a bare local Kestrel recipient. Captured projections and profile settings are outside this scope.",
+                false,
+            ));
+        }
+        if let Some((field, detail)) = refine_fighters::fit_shape_issue(fit) {
+            return Err(Issue::new("unsupported_fleet_fit", field, detail, false));
+        }
+        Ok(Self {
+            key: revision.content_hash,
+            fit: Arc::clone(fit),
+        })
+    }
+
     fn resolve(fit: &Fit, allow_projection_source: bool) -> Result<Self, Issue> {
         let fit = if allow_projection_source && is_web_source(fit) {
             normalize_projection_source(
@@ -917,6 +1028,10 @@ impl Preview {
     ) -> Result<FleetEvaluation, Issue> {
         let mut fleet = request.fleet;
         let endpoints = fleet.check_request()?;
+        let fighter_damage_requested = fleet
+            .links
+            .iter()
+            .any(|link| matches!(link, FleetLink::FighterAttack { .. }));
         let _permit = self.comparisons.try_acquire().map_err(|_| {
             Issue::new(
                 "resource_limit",
@@ -950,6 +1065,8 @@ impl Preview {
                 let resolved = if revision.has_saved_hisec_fit_implants() {
                     Err(Issue::new("unsupported_capture_scope", "fit.settings",
                         "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.", false))
+                } else if fighter_damage_requested {
+                    FleetFit::resolve_fighter_damage(&revision)
                 } else {
                     FleetFit::resolve(&revision.fit, true)
                 };
@@ -1024,7 +1141,7 @@ impl Preview {
                     keys.push(fit.key);
                     fits.push(Arc::clone(&fit.fit));
                 }
-                let links = resolve_links(&fleet.links, &endpoints, &fits)?;
+                let links = resolve_links(&fleet.links, &endpoints, &fits, &levels)?;
                 let key = content_hash(&(&keys, &levels, &links, measure_web_speed, measure_capacitor_drain), "fleet")?.into();
                 let engine = Arc::clone(&self.engine);
                 self.scheduler
@@ -1061,7 +1178,12 @@ impl Preview {
         }
         Ok(FleetEvaluation {
             workspace: request.workspace,
-            implementation: if measure_capacitor_drain {
+            implementation: if fighter_damage_requested {
+                Implementation {
+                    coverage: "Directed Thanatos Firbolg I damage against a bare Kestrel",
+                    ..implementation()
+                }
+            } else if measure_capacitor_drain {
                 Implementation {
                     coverage: "Directed Kestrel energy neutralization and qualified fleet projections",
                     ..implementation()
@@ -1292,6 +1414,7 @@ struct InstalledFleetShip {
     transfer: Option<ItemId>,
     web: Option<ItemId>,
     neutralizer: Option<ItemId>,
+    fighters: Vec<ItemId>,
 }
 
 fn install_fleet(
@@ -1313,7 +1436,7 @@ fn install_fleet(
             Ok(())
         }
     };
-    let (mut sol, skills) = engine.fleet_engine();
+    let (mut sol, skills, fighter_skills) = engine.fleet_engine();
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let mut ships = Vec::with_capacity(fits.len());
     for (index, (fit, &level)) in fits.iter().zip(levels).enumerate() {
@@ -1325,7 +1448,12 @@ fn install_fleet(
             .get_item_id();
         let skill_level =
             SkillLevel::from_i32_checked(i32::from(level)).expect("qualified pilot level");
-        for &skill in skills {
+        let fighter_skills = if fit.ship_type_id == refine_fighters::THANATOS {
+            fighter_skills
+        } else {
+            &[]
+        };
+        for &skill in skills.iter().chain(fighter_skills) {
             calc.add_skill(item_id(skill), skill_level)
                 .map_err(|failure| error(field(), failure.to_string()))?;
         }
@@ -1337,7 +1465,12 @@ fn install_fleet(
         let mut web = None;
         let mut neutralizer = None;
         for module in &fit.modules {
-            let support = module_support(module.type_id).expect("qualified fleet module");
+            let support = if module.type_id == crate::refine_data::DRONE_DAMAGE_AMPLIFIER_II {
+                crate::refine_data::find_module(module.type_id, true)
+            } else {
+                module_support(module.type_id)
+            }
+            .expect("qualified fleet module");
             let state = if module.state == Some(ModuleState::Active) {
                 RefineState::Active
             } else {
@@ -1370,6 +1503,11 @@ fn install_fleet(
                 neutralizer = Some(fitted.get_item_id());
             }
         }
+        let fighters = fit
+            .fighters
+            .iter()
+            .map(|stack| refine_fighters::add(&mut calc, stack))
+            .collect();
         ships.push(InstalledFleetShip {
             fit: calc.get_fit_id(),
             ship,
@@ -1377,6 +1515,7 @@ fn install_fleet(
             transfer,
             web,
             neutralizer,
+            fighters,
         });
     }
     Ok((sol, ships))
@@ -1406,8 +1545,49 @@ fn calculate(
     };
     let (mut sol, ships) = install_fleet(engine, fits, levels, cancellation)?;
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
+    let mut fighter_damage = None;
     for link in links {
         let (projector, recipient, range_m) = match *link {
+            Link::Fighter {
+                source,
+                recipient,
+                range_m,
+                target_speed_percent,
+                apply_target_resists,
+                active,
+            } => {
+                check_cancel()?;
+                let from = &ships[source];
+                let to = &ships[recipient];
+                let target = FighterTarget {
+                    ship: to.ship,
+                    fit: to.fit,
+                    speed_percent: target_speed_percent,
+                    apply_resists: apply_target_resists,
+                };
+                let application = refine_fighter_damage::measure_following(
+                    &mut sol,
+                    &from.fit,
+                    &fits[source].fighters,
+                    &from.fighters,
+                    target,
+                    active,
+                )
+                .map_err(|failure| error("fleet.links".into(), failure))?;
+                let (applied_dps, applied_volley_hp) = application.at(range_m, false);
+                fighter_damage = Some((
+                    source,
+                    FleetFighterDamage {
+                        recipient_index: recipient,
+                        source_lock_range_m: application.lock_range_m,
+                        target_signature_m: application.target_signature_m,
+                        target_speed_m_per_s: application.target_speed_m_per_s,
+                        applied_dps,
+                        applied_volley_hp,
+                    },
+                ));
+                continue;
+            }
             Link::Repair {
                 source,
                 recipient,
@@ -1497,6 +1677,10 @@ fn calculate(
                 .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
             let outgoing = stats.get_stat_outgoing_rps(Default::default(), Default::default());
             let result = FleetMetrics {
+                outgoing_fighter_damage: fighter_damage
+                    .as_ref()
+                    .filter(|(source, _)| *source == index)
+                    .map(|(_, damage)| damage.clone()),
                 max_speed_m_per_s: if measure_web_speed {
                     Some(
                         stats

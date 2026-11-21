@@ -16,6 +16,8 @@ pub mod refine_data;
 mod refine_drones;
 #[cfg(feature = "refine-engine")]
 mod refine_evaluation;
+#[cfg(feature = "mcp-preview")]
+mod refine_fighter_damage;
 #[cfg(feature = "refine-engine")]
 mod refine_fighters;
 #[cfg(feature = "refine-engine")]
@@ -49,6 +51,8 @@ pub use fit::{
 };
 #[cfg(feature = "refine-engine")]
 pub use refine_evaluation::RefineEvaluator;
+#[cfg(feature = "mcp-preview")]
+pub use refine_fighter_damage::{FighterRangeGraphEvaluation, FighterRangeGraphRequest};
 #[cfg(feature = "mcp-preview")]
 pub use refine_graph::{
     EcmBurstGraphEvaluation, EcmBurstGraphRequest, EcmBurstGraphSeries, EwarGraphEvaluation,

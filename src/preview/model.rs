@@ -384,6 +384,9 @@ pub enum ComparisonRequest {
     MissileGraph {
         missile_graph: Box<crate::MissileGraphRequest>,
     },
+    FighterRangeGraph {
+        fighter_range_graph: Box<crate::FighterRangeGraphRequest>,
+    },
     MissileTimeGraph {
         missile_time_graph: Box<crate::MissileTimeGraphRequest>,
     },
@@ -599,6 +602,7 @@ pub struct GraphEnvironment {
     pub warp_time_coverage: &'static str,
     pub ewar_coverage: &'static str,
     pub missile_graph_coverage: &'static str,
+    pub fighter_range_graph_coverage: &'static str,
     pub missile_time_graph_coverage: &'static str,
     pub spool_time_graph_coverage: &'static str,
     pub application_profile_coverage: &'static str,
@@ -1022,6 +1026,7 @@ pub enum ComparisonMetrics {
     WarpGraph(crate::WarpGraphEvaluation),
     EwarGraph(crate::EwarGraphEvaluation),
     MissileGraph(crate::MissileGraphEvaluation),
+    FighterRangeGraph(crate::FighterRangeGraphEvaluation),
     MissileTimeGraph(crate::MissileTimeGraphEvaluation),
     SpoolTimeGraph(crate::SpoolTimeEvaluation),
     ApplicationProfile(crate::ApplicationProfileEvaluation),
