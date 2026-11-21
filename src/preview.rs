@@ -37,6 +37,7 @@ mod profile_settings;
 mod profile_storage;
 mod profiles;
 mod purchase_plan;
+mod purchase_revision;
 mod replacements;
 mod report;
 mod report_html;
@@ -141,6 +142,7 @@ pub use profile_storage::managed_save::{
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};
+pub use purchase_revision::PurchaseProvenance;
 pub use replacements::MarketReplacements;
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
 pub use saved_browser::{
@@ -783,6 +785,7 @@ impl Preview {
                 cargo_format.is_some()
             }
             RevisionSource::Esi(_) => supports_esi_origin,
+            RevisionSource::Purchase(_) => matches!(request.format, ExportFormat::MultiBuy),
             RevisionSource::Saved(_) => matches!(
                 request.format,
                 ExportFormat::Eft | ExportFormat::MultiBuy | ExportFormat::Esi
@@ -809,12 +812,21 @@ impl Preview {
                 false,
             ));
         }
-        let admitted = dna::validate_export(
-            &revision.fit,
-            quantities,
-            request.format,
-            saved_source.map(|saved| &saved.module_positions),
-        )?;
+        let admitted = if matches!(&revision.source, RevisionSource::Purchase(_)) {
+            revision
+                .fit
+                .modules
+                .iter()
+                .map(|module| (purchase_revision::purchase_module_slot(module), module))
+                .collect()
+        } else {
+            dna::validate_export(
+                &revision.fit,
+                quantities,
+                request.format,
+                saved_source.map(|saved| &saved.module_positions),
+            )?
+        };
         if let Some(format) = cargo_format
             && admitted
                 .iter()
@@ -1298,6 +1310,14 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
+        if matches!(original.source, RevisionSource::Purchase(_)) {
+            return Err(Issue::new(
+                "unsupported_edit_origin",
+                "base",
+                "Use plan_saved_fit_purchase for price alternatives. A purchase revision can be retained with a fork, priced or exported as MultiBuy.",
+                false,
+            ));
+        }
         let typed_thanatos = original.is_typed_thanatos();
         let bay_paste = matches!(edits.first(), Some(FitEdit::StowBayStack { .. }));
         if bay_paste && !matches!(original.source, RevisionSource::Typed) {
@@ -2251,12 +2271,25 @@ enum RevisionSource {
     Esi(Arc<str>),
     Created,
     Typed,
+    Purchase(Arc<purchase_revision::PurchaseRevisionSource>),
     Saved(Arc<SavedSource>),
     #[cfg(windows)]
     Live(Arc<live_mcp::LiveSource>),
 }
 
 impl Revision {
+    fn check_calculation_origin(&self) -> Result<(), Issue> {
+        if matches!(self.source, RevisionSource::Purchase(_)) {
+            return Err(Issue::new(
+                "unsupported_calculation_origin",
+                "revision",
+                "Use estimate_fit_price or MultiBuy export for an optimized purchase revision.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
     fn has_captured_context(&self) -> bool {
         match self.source {
             RevisionSource::Saved(_) => true,
@@ -2272,6 +2305,7 @@ impl Revision {
     }
 
     fn check_local_source(&self) -> Result<(), Issue> {
+        self.check_calculation_origin()?;
         if !self.has_captured_context() {
             return Ok(());
         }
@@ -2292,6 +2326,7 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        self.check_calculation_origin()?;
         if matches!(
             &metrics,
             ComparisonRequest::Profiles {
@@ -2484,8 +2519,13 @@ impl Revision {
             },
             tengu::Racks::view,
         );
+        let slot = if matches!(self.source, RevisionSource::Purchase(_)) {
+            purchase_revision::purchase_module_slot
+        } else {
+            module_slot
+        };
         for module in &self.fit.modules {
-            let rack = racks.get_mut(&module_slot(module)).expect("supported rack");
+            let rack = racks.get_mut(&slot(module)).expect("supported rack");
             rack[module.slot_index.expect("imported rack position") as usize] =
                 Some(module_view(module));
         }
@@ -2493,6 +2533,10 @@ impl Revision {
             RevisionSource::XmlFile { notes, .. } => (Some(notes.to_string()), None),
             RevisionSource::EftCfgFile { notes, .. } => (notes.as_deref().map(str::to_owned), None),
             RevisionSource::Saved(source) => match &source.notes {
+                Ok(notes) => (notes.clone(), None),
+                Err(issue) => (None, Some(issue.clone())),
+            },
+            RevisionSource::Purchase(source) => match &source.notes {
                 Ok(notes) => (notes.clone(), None),
                 Err(issue) => (None, Some(issue.clone())),
             },
@@ -2525,6 +2569,9 @@ impl Revision {
                 RevisionSource::Esi(text) => RevisionOrigin::Esi { bytes: text.len() },
                 RevisionSource::Created => RevisionOrigin::Created,
                 RevisionSource::Typed => RevisionOrigin::Typed,
+                RevisionSource::Purchase(source) => RevisionOrigin::Purchase {
+                    provenance: Box::new(source.provenance.clone()),
+                },
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),
                 },

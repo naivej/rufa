@@ -1147,6 +1147,7 @@ impl Preview {
                     )), saved));
                 }
                 let resolved = revision.require_saved_reload_off().and_then(|()| {
+                    revision.check_calculation_origin()?;
                     if revision.has_saved_hisec_fit_implants() {
                         Err(Issue::new("unsupported_capture_scope", "fit.settings",
                             "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.", false))
@@ -1330,6 +1331,7 @@ impl Preview {
             graph.revision,
             "remote_repair_graph.revision",
         )?;
+        revision.check_calculation_origin()?;
         revision.require_saved_reload_off()?;
         let fit = FleetFit::resolve(&revision.fit, false)?;
         if fit.fit.ship_type_id != BASILISK
@@ -1428,6 +1430,7 @@ impl Preview {
             graph.revision,
             "remote_repair_time_graph.revision",
         )?;
+        revision.check_calculation_origin()?;
         revision.require_saved_reload_off()?;
         let ancillary = has_ancillary_repair(&revision.fit);
         let (fit, fit_key) = if ancillary {

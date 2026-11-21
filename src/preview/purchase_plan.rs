@@ -1,6 +1,6 @@
 //! Read-only price optimization for a committed Kestrel MultiBuy order.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension};
 use schemars::JsonSchema;
@@ -17,8 +17,9 @@ use super::{
     },
     profile_storage::{db_error, read_cargo_rows},
     profiles::Attachment,
+    purchase_revision::{PurchaseDraft, PurchaseRevision},
 };
-use crate::{TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
+use crate::{CargoStack, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
 const CALDARI_NAVY_BALLISTIC_CONTROL: TypeId = 15681;
 // The pinned Price.findCheaperReplacements call uses a two-hour success window.
@@ -27,6 +28,12 @@ pub(super) const SMALL_CALDARI_SYNCHRONIZER: TypeId = 96139;
 // Faction modules accepted by the qualified saved Kestrel purchase workflow.
 pub(super) const FACTION_BALLISTIC_CONTROLS: [TypeId; 5] =
     [CALDARI_NAVY_BALLISTIC_CONTROL, 13937, 15683, 28563, 13935];
+
+pub(super) fn supports_quote(id: TypeId) -> bool {
+    price::supported(id)
+        || FACTION_BALLISTIC_CONTROLS.contains(&id)
+        || id == SMALL_CALDARI_SYNCHRONIZER
+}
 
 #[derive(JsonSchema)]
 #[schemars(untagged)]
@@ -76,6 +83,9 @@ struct PurchaseSelection {
     /// Include committed cargo. Defaults to true.
     #[serde(default = "yes")]
     pub include_cargo: bool,
+    /// Create a workspace parent and an optimized child when the complete fitting has replacements.
+    #[serde(default)]
+    materialize_revision: bool,
 }
 
 fn yes() -> bool {
@@ -94,6 +104,8 @@ pub struct SavedFitPurchase {
     /// Included for cached plans. Lists the quote rows used to choose replacements.
     #[serde(skip_serializing_if = "Option::is_none")]
     price_cache: Option<Box<PriceCache>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    materialization: Option<PurchaseRevision>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -127,11 +139,7 @@ impl Preview {
     ) -> Result<SavedFitPurchase, Issue> {
         let (selection, quote_source) = match request {
             PlanSavedFitPurchase::Fixed(request) => {
-                let quotes = price::checked_quotes(&request.quotes, |id| {
-                    price::supported(id)
-                        || FACTION_BALLISTIC_CONTROLS.contains(&id)
-                        || id == SMALL_CALDARI_SYNCHRONIZER
-                })?;
+                let quotes = price::checked_quotes(&request.quotes, supports_quote)?;
                 (request.selection, PurchaseQuotes::Fixed(quotes))
             }
             PlanSavedFitPurchase::Cached(request) => {
@@ -142,11 +150,21 @@ impl Preview {
                 )
             }
         };
+        if selection.materialize_revision && (!selection.loaded_charges || !selection.include_cargo)
+        {
+            return Err(Issue::new(
+                "unsupported_purchase_options",
+                "materialize_revision",
+                "Materializing the optimized fitting requires loaded_charges and include_cargo.",
+                false,
+            ));
+        }
         let profile = self.profiles()?.get(selection.profile)?;
         let PurchaseSnapshot {
             inventory,
             eligible,
             cache,
+            draft,
         } = profile.read_purchase_snapshot(
             &selection,
             self.engine.dna_charges(),
@@ -180,6 +198,19 @@ impl Preview {
             selection.loaded_charges,
             selection.include_cargo,
         );
+        let quote_snapshot = draft
+            .as_ref()
+            .map(|_| {
+                let hash = match &cached {
+                    Some((cache, _)) => content_hash(&("pyfa_cache", cache), "quotes")?,
+                    None => {
+                        let ordered: BTreeMap<_, _> = quotes.iter().collect();
+                        content_hash(&("fixed", ordered), "quotes")?
+                    }
+                };
+                Ok::<_, Issue>(format!("{hash:x}"))
+            })
+            .transpose()?;
         let (hash, price_cache) = match cached {
             Some((cache, as_of)) => (
                 content_hash(&(inputs, &cache), "fit_id")?,
@@ -189,6 +220,24 @@ impl Preview {
             ),
             None => (content_hash(&inputs, "fit_id")?, None),
         };
+        let materialization = draft
+            .zip(quote_snapshot)
+            .map(|(draft, quote_snapshot)| {
+                let replacements = decisions
+                    .iter()
+                    .filter_map(|decision| {
+                        Some((decision.source_type_id, decision.replacement_type_id?))
+                    })
+                    .collect();
+                draft.publish(
+                    self,
+                    selection.profile,
+                    selection.fit_id,
+                    replacements,
+                    quote_snapshot,
+                )
+            })
+            .transpose()?;
         Ok(SavedFitPurchase {
             source: SavedPriceSource {
                 profile: selection.profile,
@@ -205,6 +254,7 @@ impl Preview {
             proposed: PurchaseOrder::new(&self.catalog, proposed_counts),
             decisions,
             price_cache,
+            materialization,
         })
     }
 }
@@ -261,6 +311,7 @@ struct PurchaseSnapshot {
     inventory: PurchaseInventory,
     eligible: Vec<(TypeId, Vec<TypeId>)>,
     cache: Option<CacheSnapshot>,
+    draft: Option<PurchaseDraft>,
 }
 
 impl Attachment {
@@ -278,7 +329,25 @@ impl Attachment {
             .transpose()?
             .unzip();
         let result = self.read_snapshot(|db| {
-            let inventory = read_purchase_inventory(db, fit_id, request, charge_quantities)?;
+            let draft = request
+                .materialize_revision
+                .then(|| PurchaseDraft::read(db, fit_id, charge_quantities))
+                .transpose()?;
+            let inventory = match &draft {
+                Some(draft) => {
+                    let mut inventory = PurchaseInventory::new();
+                    for module in &draft.fit.modules {
+                        inventory.add_fitted(
+                            module.type_id,
+                            module.charge_type_id,
+                            charge_quantities,
+                        )?;
+                    }
+                    inventory.add_cargo(&draft.fit.cargo)?;
+                    inventory
+                }
+                None => read_purchase_inventory(db, fit_id, request, charge_quantities)?,
+            };
             let rig = inventory.synchronizer.then_some(SMALL_CALDARI_SYNCHRONIZER);
             let eligible = FACTION_BALLISTIC_CONTROLS
                 .into_iter()
@@ -296,6 +365,7 @@ impl Attachment {
                 inventory,
                 eligible,
                 cache,
+                draft,
             })
         })?;
         if let Some(before) = settings_hash {
@@ -350,31 +420,7 @@ fn read_purchase_inventory(
     }
     let mut inventory = read_fitted_items(db, fit_id, request.loaded_charges, charge_quantities)?;
     if request.include_cargo {
-        let cargo = read_cargo_rows(db, fit_id)?;
-        if cargo.len() > MAX_CARGO_STACKS {
-            return Err(Issue::new(
-                "resource_limit",
-                "fit.cargo",
-                format!("At most {MAX_CARGO_STACKS} cargo stacks are supported."),
-                false,
-            ));
-        }
-        for stack in cargo {
-            if !FACTION_BALLISTIC_CONTROLS.contains(&stack.type_id)
-                && !refine_data::MODULES
-                    .iter()
-                    .any(|module| module.charges.contains(&stack.type_id))
-            {
-                return Err(unsupported(
-                    "fit.cargo",
-                    format!(
-                        "Cargo type {} is outside the purchase scope.",
-                        stack.type_id
-                    ),
-                ));
-            }
-            *inventory.counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
-        }
+        inventory.add_cargo(&read_cargo_rows(db, fit_id)?)?;
     }
     Ok(inventory)
 }
@@ -395,10 +441,7 @@ fn read_fitted_items(
     let mut rows = query
         .query((fit_id, capacity as i64 + 1))
         .map_err(db_error)?;
-    let mut inventory = PurchaseInventory {
-        counts: HashMap::new(),
-        synchronizer: false,
-    };
+    let mut inventory = PurchaseInventory::new();
     let mut rows_seen = 0;
     while let Some(row) = rows.next().map_err(db_error)? {
         rows_seen += 1;
@@ -419,8 +462,27 @@ fn read_fitted_items(
             }
             continue;
         };
+        inventory.add_fitted(id, charge.filter(|_| loaded_charges), charge_quantities)?;
+    }
+    Ok(inventory)
+}
+
+impl PurchaseInventory {
+    fn new() -> Self {
+        Self {
+            counts: HashMap::new(),
+            synchronizer: false,
+        }
+    }
+
+    fn add_fitted(
+        &mut self,
+        id: TypeId,
+        charge: Option<TypeId>,
+        charge_quantities: &HashMap<(TypeId, TypeId), u32>,
+    ) -> Result<(), Issue> {
         if id == SMALL_CALDARI_SYNCHRONIZER {
-            inventory.synchronizer = true;
+            self.synchronizer = true;
         } else if !FACTION_BALLISTIC_CONTROLS.contains(&id)
             && refine_data::find_module(id, false).is_none()
         {
@@ -429,21 +491,45 @@ fn read_fitted_items(
                 format!("Fitted item {id} is outside the purchase scope."),
             ));
         }
-        *inventory.counts.entry(id).or_default() += 1;
-        if let Some(charge) = charge.filter(|_| loaded_charges) {
+        *self.counts.entry(id).or_default() += 1;
+        if let Some(charge) = charge {
             let quantity = charge_quantities.get(&(id, charge)).ok_or_else(|| {
                 unsupported(
                     "fit.modules",
                     format!("Charge {charge} on fitted item {id} is outside the purchase scope."),
                 )
             })?;
-            *inventory.counts.entry(charge).or_default() += u64::from(*quantity);
+            *self.counts.entry(charge).or_default() += u64::from(*quantity);
         }
+        Ok(())
     }
-    Ok(inventory)
+
+    fn add_cargo(&mut self, cargo: &[CargoStack]) -> Result<(), Issue> {
+        if cargo.len() > MAX_CARGO_STACKS {
+            return Err(Issue::new(
+                "resource_limit",
+                "fit.cargo",
+                format!("At most {MAX_CARGO_STACKS} cargo stacks are supported."),
+                false,
+            ));
+        }
+        for stack in cargo {
+            if !price::saved_price_cargo(stack.type_id) {
+                return Err(unsupported(
+                    "fit.cargo",
+                    format!(
+                        "Cargo type {} is outside the purchase scope.",
+                        stack.type_id
+                    ),
+                ));
+            }
+            *self.counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
+        }
+        Ok(())
+    }
 }
 
-fn unsupported(field: &'static str, reason: impl Into<String>) -> Issue {
+pub(super) fn unsupported(field: &'static str, reason: impl Into<String>) -> Issue {
     Issue::new("unsupported_purchase_fit", field, reason, false)
 }
 

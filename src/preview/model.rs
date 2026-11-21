@@ -991,6 +991,9 @@ pub enum RevisionOrigin {
     },
     Created,
     Typed,
+    Purchase {
+        provenance: Box<super::PurchaseProvenance>,
+    },
     Saved {
         capture: Box<SavedProvenance>,
     },
