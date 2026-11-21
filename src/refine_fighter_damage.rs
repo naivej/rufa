@@ -1,7 +1,7 @@
 use refine_core::{
-    Coordinates, Direction, FitId, ItemCommon, ItemId, Movement, PValue, SkillLevel, SolOwned,
-    Value,
-    stats::{StatCritOptions, StatDmgEntryApplied},
+    Coordinates, Direction, FitId, ItemCommon, ItemId, Movement, PValue, RearmMinion, SkillLevel,
+    SolOwned, Value,
+    stats::{StatCritOptions, StatDmgEntryApplied, StatTimeOptions, StatTimeOptionsSim},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,9 @@ pub struct FighterRangeGraphRequest {
     /// Apply the Kestrel target's shield resistances after damage application.
     #[serde(default)]
     pub apply_target_resists: bool,
+    /// Use the attacking fit's steady DPS with Pyfa Factor Reload enabled.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub factor_reload: bool,
 }
 
 impl FighterRangeGraphRequest {
@@ -131,8 +134,16 @@ pub(crate) fn measure_range(
         speed_percent: request.target_speed_percent,
         apply_resists: request.apply_target_resists,
     };
-    let application = measure_following(sol, source_id, &source.fighters, fighters, target, true)
-        .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
+    let application = measure_following(
+        sol,
+        source_id,
+        &source.fighters,
+        fighters,
+        target,
+        true,
+        request.factor_reload,
+    )
+    .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
     application.range_graph(request, cancelled)
 }
 
@@ -251,6 +262,7 @@ pub(crate) fn measure_following(
     fighters: &[ItemId],
     target: FighterTarget,
     active: bool,
+    factor_reload: bool,
 ) -> Result<FighterApplication, String> {
     let issue = |error: &dyn std::fmt::Display| error.to_string();
     let mut from = sol.get_fit(source_id).map_err(|error| issue(&error))?;
@@ -321,7 +333,7 @@ pub(crate) fn measure_following(
         .stats()
         .get_stat_dmg_applied(
             Default::default(),
-            Default::default(),
+            time_options(factor_reload),
             StatCritOptions::Exclude,
             &target.ship,
         )
@@ -336,6 +348,17 @@ pub(crate) fn measure_following(
         target_speed_m_per_s,
         damage: (total(damage.dps), total(damage.volley)),
     })
+}
+
+pub(crate) fn time_options(factor_reload: bool) -> StatTimeOptions {
+    if factor_reload {
+        StatTimeOptions::Sim(StatTimeOptionsSim {
+            rearm_minions: Some(RearmMinion::OnFirstEmpty),
+            ..Default::default()
+        })
+    } else {
+        Default::default()
+    }
 }
 
 fn engine_error(field: &str, error: &dyn std::fmt::Display) -> EvaluationError {
