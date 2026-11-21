@@ -702,8 +702,12 @@ pub(crate) fn pyfa_charge_count(magazine: f64) -> f64 {
     ((magazine * precision).round_ties_even() / precision).floor()
 }
 
-fn unknown_type(field: impl Into<String>, id: TypeId) -> EvaluationError {
-    EvaluationError::new("unknown_type_id", field, format!("type {id}"))
+pub(crate) fn unknown_type(field: impl Into<String>, id: TypeId) -> EvaluationError {
+    EvaluationError::new(
+        "unknown_type_id",
+        field,
+        format!("Type {id} is absent from the pinned game database."),
+    )
 }
 
 fn pilot_level(pilot: &Pilot, id: TypeId) -> u8 {

@@ -2,6 +2,7 @@
 #[cfg(feature = "mcp-preview")]
 use crate::ModuleState;
 use crate::catalog::CatalogError;
+use crate::refine_cargo::LocalTypeCatalog;
 use crate::{Fit, Pilot, Slot, TypeId};
 use crate::{refine_drones, refine_fighters};
 use refine_core::{
@@ -1442,17 +1443,17 @@ pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =
     ModuleSupport::new(REPORT_MWD, ModRack::Mid, true, &[]);
 
 pub(crate) fn prepare(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, false, false, false, false)
+    prepare_slice_inner(db, false, None, false, false, false)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_missile_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, false, true, false, false)
+    prepare_slice_inner(db, false, None, true, false, false)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_t2_crossover(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, false, true, true, false)
+    prepare_slice_inner(db, false, None, true, true, false)
 }
 
 pub(crate) struct PreparedLocal {
@@ -1471,7 +1472,7 @@ pub(crate) struct PreparedLocal {
 }
 
 pub(crate) fn prepare_local(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, false, false, false, false)
+    prepare_slice_inner(db, true, None, false, false, false)
 }
 
 fn collect_required_skills(
@@ -1498,23 +1499,27 @@ fn collect_required_skills(
     Ok(())
 }
 
-pub(crate) fn prepare_catalog(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, true, false, false, false)
+pub(crate) fn prepare_catalog(
+    db: &Connection,
+    types: &LocalTypeCatalog,
+) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(db, true, Some(types), false, false, false)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_vedmak_spool_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, false, false, false, true)
+    prepare_slice_inner(db, true, None, false, false, true)
 }
 
 fn prepare_slice_inner(
     db: &Connection,
     local: bool,
-    catalog_profile: bool,
+    catalog_types: Option<&LocalTypeCatalog>,
     missile_graph: bool,
     crossover: bool,
     vedmak_spool: bool,
 ) -> Result<PreparedLocal, CatalogError> {
+    let catalog_profile = catalog_types.is_some();
     let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
@@ -1688,14 +1693,9 @@ fn prepare_slice_inner(
         ids.extend(fleet_ids);
         ids.extend(&fleet_skills);
     }
-    if catalog_profile {
-        let mut all_items =
-            db.prepare("SELECT typeID, categoryID FROM invtypes JOIN invgroups USING(groupID)")?;
-        for row in all_items.query_map([], |row| {
-            Ok((row.get::<_, TypeId>(0)?, row.get::<_, Option<u32>>(1)?))
-        })? {
-            let (id, category) = row?;
-            if category == Some(16) {
+    if let Some(types) = catalog_types {
+        for (id, category) in types.identities() {
+            if category == 16 {
                 skills.insert(id);
             }
             ids.insert(id);

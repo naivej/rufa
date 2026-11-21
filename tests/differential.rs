@@ -402,7 +402,7 @@ fn refine_bare_hulls_reject_equipment_and_nonfixture_pilots() {
     fit.ship_type_id = 499;
     assert_eq!(
         evaluator.evaluate(&fit, &scenario).unwrap_err().code,
-        "unsupported_ship"
+        "expected_ship"
     );
     for id in [34317, 89807] {
         fit.ship_type_id = id;

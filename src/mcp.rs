@@ -657,7 +657,7 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
     }
 
     #[tool(
-        description = r#"Compare up to eight inline fits or revision references with explicit pilots. For two Rifter revisions use {"candidates":[{"workspace":1,"revision":1,"pilot":{"default_skill_level":5,"skill_levels":{}}},{"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}]}. Results preserve order and reference identity. See describe_environment.local_fitting for qualified fits and sparse-rack positions. Over-bandwidth Helios variants report active and available bandwidth and the affected stack in fitting_diagnostics. Use evaluate_fits for captured contexts."#
+        description = r#"Compare up to eight inline fits or revision references with explicit pilots. For two Rifter revisions use {"candidates":[{"workspace":1,"revision":1,"pilot":{"default_skill_level":5,"skill_levels":{}}},{"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}]}. Results preserve order and reference identity. Failed candidates include a field and cause, including unknown_type_id for missing Kestrel module IDs and expected_ship for non-ship hull IDs. See describe_environment.local_fitting for qualified fits and sparse-rack positions. Over-bandwidth Helios variants report active and available bandwidth and the affected stack in fitting_diagnostics. Use evaluate_fits for captured contexts."#
     )]
     async fn evaluate_local_fits(
         &self,

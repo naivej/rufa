@@ -17,7 +17,8 @@ use crate::{
     CatalogError, Damage, Evaluation, EvaluationEngine, EvaluationError, Fit, ImplantSource,
     Module, ModuleState, ResolvedModule, Resource, Scenario, Slot, SpoolKind, SystemSecurity,
     TypeId, catalog,
-    refine_cargo::CargoVolumes,
+    evaluation::unknown_type,
+    refine_cargo::LocalTypeCatalog,
     refine_data::{self, item_id},
     refine_drones, refine_fighters,
 };
@@ -117,7 +118,7 @@ pub struct RefineEvaluator {
     fighter_skills: Vec<TypeId>,
     ordinary_drone_hulls: HashSet<TypeId>,
     mixed_skills: Vec<TypeId>,
-    cargo_volumes: Option<CargoVolumes>,
+    local_types: Option<LocalTypeCatalog>,
     catalog_modules: HashMap<TypeId, refine_data::CatalogModule>,
 }
 
@@ -176,7 +177,7 @@ impl RefineEvaluator {
             fighter_skills: Vec::new(),
             ordinary_drone_hulls: HashSet::new(),
             mixed_skills: Vec::new(),
-            cargo_volumes: None,
+            local_types: None,
             catalog_modules: HashMap::new(),
         })
     }
@@ -210,6 +211,7 @@ impl RefineEvaluator {
         catalog_profile: bool,
     ) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
+        let local_types = LocalTypeCatalog::load(&db)?;
         let refine_data::PreparedLocal {
             source,
             skills,
@@ -224,11 +226,10 @@ impl RefineEvaluator {
             mixed_skills,
             catalog_modules,
         } = if catalog_profile {
-            refine_data::prepare_catalog(&db)?
+            refine_data::prepare_catalog(&db, &local_types)?
         } else {
             refine_data::prepare_local(&db)?
         };
-        let cargo_volumes = CargoVolumes::load(&db)?;
         Ok(Self {
             source,
             skills,
@@ -243,7 +244,7 @@ impl RefineEvaluator {
             fighter_skills,
             ordinary_drone_hulls,
             mixed_skills,
-            cargo_volumes: Some(cargo_volumes),
+            local_types: Some(local_types),
             catalog_modules,
         })
     }
@@ -863,6 +864,19 @@ impl RefineEvaluator {
             .then(|| self.bare_skills.get(&fit.ship_type_id))
             .flatten();
         if fit.ship_type_id != refine_data::KESTREL && bare_skills.is_none() {
+            if let Some(types) = &self.local_types {
+                match types.category(fit.ship_type_id) {
+                    None => return Err(unknown_type("fit.ship_type_id", fit.ship_type_id)),
+                    Some(6) => (),
+                    Some(_) => {
+                        return Err(EvaluationError::new(
+                            "expected_ship",
+                            "fit.ship_type_id",
+                            format!("Type {} does not identify a ship.", fit.ship_type_id),
+                        ));
+                    }
+                }
+            }
             return Err(EvaluationError::new(
                 "unsupported_ship",
                 "fit.ship_type_id",
@@ -1037,8 +1051,8 @@ impl RefineEvaluator {
             }
         }
 
-        let cargo_used = match &self.cargo_volumes {
-            Some(volumes) => volumes.used(&fit.cargo)?,
+        let cargo_used = match &self.local_types {
+            Some(types) => types.cargo_used(&fit.cargo)?,
             None => 0.0,
         };
         let mut sol = if self.catalog_profile {
@@ -1151,7 +1165,18 @@ impl RefineEvaluator {
                 self.local,
                 rocket_family,
                 catalog,
-            )?;
+            )
+            .map_err(|error| {
+                if error.code == "unsupported_module"
+                    && self
+                        .local_types
+                        .as_ref()
+                        .is_some_and(|types| types.category(module.type_id).is_none())
+                {
+                    return unknown_type(error.field, module.type_id);
+                }
+                error
+            })?;
             module_ids.push(id);
             fitted_per_rack[resolved.slot as usize] += 1.0;
             modules.push(resolved);
@@ -1400,7 +1425,7 @@ impl RefineEvaluator {
                 cargo_used,
             )?;
             if !qualified_fighter
-                && let Some(volumes) = &self.cargo_volumes
+                && let Some(types) = &self.local_types
                 && !fit.fighters.is_empty()
             {
                 let fighter_stacks = fit
@@ -1412,7 +1437,7 @@ impl RefineEvaluator {
                     })
                     .collect::<Vec<_>>();
                 resources.get_mut(&Resource::FighterBayM3).unwrap()[0] =
-                    volumes.used(&fighter_stacks)?;
+                    types.cargo_used(&fighter_stacks)?;
             }
             fitting_issues = resources
                 .iter()
