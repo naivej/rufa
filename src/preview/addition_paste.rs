@@ -1,10 +1,23 @@
-//! Pyfa cargo additions applied through the ordinary typed cargo edit path.
+//! Pyfa clipboard additions applied through the ordinary revision edit path.
 use super::{
     EftCatalog, FitEdit, ImportFormat, Issue, MAX_EDITS, MAX_EFT_BYTES, MAX_EFT_LINES, eft,
 };
 use crate::TypeId;
 
-const TEXT: &str = "edits.cargo_text";
+#[derive(Clone, Copy)]
+pub(super) enum Pane {
+    Cargo,
+    Bay,
+}
+
+impl Pane {
+    pub(super) fn field(self) -> &'static str {
+        match self {
+            Self::Cargo => "edits.cargo_text",
+            Self::Bay => "edits.bay_text",
+        }
+    }
+}
 
 pub(super) struct Paste {
     pub edits: Vec<FitEdit>,
@@ -36,13 +49,29 @@ fn has_dynamic_item_link(raw: &str) -> bool {
     })
 }
 
-pub(super) fn parse(catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
-    if raw.len() > MAX_EFT_BYTES || eft::lines(raw).take(MAX_EFT_LINES + 1).count() > MAX_EFT_LINES
-    {
+pub(super) fn parse(catalog: &EftCatalog, raw: &str, pane: Pane) -> Result<Paste, Issue> {
+    let field = pane.field();
+    let (name, invalid, unsupported, omitted, line_limit) = match pane {
+        Pane::Cargo => (
+            "cargo",
+            "invalid_cargo_text",
+            "unsupported_cargo",
+            "omitted_cargo_line",
+            MAX_EFT_LINES,
+        ),
+        Pane::Bay => (
+            "bay",
+            "invalid_bay_text",
+            "unsupported_bay",
+            "omitted_bay_line",
+            super::drone_stacks::MAX_STACKS,
+        ),
+    };
+    if raw.len() > MAX_EFT_BYTES || eft::lines(raw).take(line_limit + 1).count() > line_limit {
         return Err(Issue::new(
             "resource_limit",
-            TEXT,
-            format!("Use up to {MAX_EFT_BYTES} UTF-8 bytes and {MAX_EFT_LINES} lines."),
+            field,
+            format!("Use up to {MAX_EFT_BYTES} UTF-8 bytes and {line_limit} lines."),
             false,
         ));
     }
@@ -51,17 +80,17 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
         .is_some()
     {
         return Err(Issue::new(
-            "invalid_cargo_text",
-            TEXT,
+            invalid,
+            field,
             "Use operation import for fitting text.",
             false,
         ));
     }
     if has_dynamic_item_link(raw) {
         return Err(Issue::new(
-            "unsupported_cargo",
-            TEXT,
-            "Linked dynamic items are outside the supported cargo scope.",
+            unsupported,
+            field,
+            format!("Linked dynamic items are outside the supported {name} scope."),
             false,
         ));
     }
@@ -79,22 +108,22 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
             .filter(|(_, digits)| decimal_digits(digits))
             .ok_or_else(|| {
                 Issue::new(
-                    "invalid_cargo_text",
-                    TEXT,
+                    invalid,
+                    field,
                     format!("Line {number} must end with x followed by a decimal quantity."),
                     false,
                 )
             })?;
         // A literal space introduces an amount. Otherwise Pyfa looks up the entire name.
-        let name = prefix
+        let item_name = prefix
             .strip_suffix(' ')
             .filter(|name| !name.is_empty())
             .unwrap_or(line);
-        let type_id = catalog.type_id(eft::port_type_name(name));
-        let Some(type_id) = type_id.filter(|_| !name.contains([',', '/', '[', ']'])) else {
+        let type_id = catalog.type_id(eft::port_type_name(item_name));
+        let Some(type_id) = type_id.filter(|_| !item_name.contains([',', '/', '[', ']'])) else {
             omissions.push(Issue::new(
-                "omitted_cargo_line",
-                TEXT,
+                omitted,
+                field,
                 format!("Line {number} was omitted because Pyfa could not resolve its item."),
                 false,
             ));
@@ -103,12 +132,12 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
         let overflow = || {
             Issue::new(
                 "invalid_quantity",
-                TEXT,
-                format!("Line {number} exceeds the supported cargo stack quantity."),
+                field,
+                format!("Line {number} exceeds the supported {name} stack quantity."),
                 false,
             )
         };
-        let quantity = if name == line {
+        let quantity = if item_name == line {
             1
         } else {
             digits
@@ -118,13 +147,15 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
                 })
                 .ok_or_else(overflow)?
         };
-        if let Some((_, amount)) = stacks.iter_mut().find(|(id, _)| *id == type_id) {
+        if matches!(pane, Pane::Cargo)
+            && let Some((_, amount)) = stacks.iter_mut().find(|(id, _)| *id == type_id)
+        {
             *amount = amount.checked_add(quantity).ok_or_else(overflow)?;
         } else {
-            if stacks.len() == MAX_EDITS {
+            if matches!(pane, Pane::Cargo) && stacks.len() == MAX_EDITS {
                 return Err(Issue::new(
                     "resource_limit",
-                    TEXT,
+                    field,
                     format!("A cargo edit supports up to {MAX_EDITS} distinct items."),
                     false,
                 ));
@@ -135,15 +166,18 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
     }
     if stacks.is_empty() {
         return Err(Issue::new(
-            "invalid_cargo_text",
-            TEXT,
-            "No cargo items were recognized.",
+            invalid,
+            field,
+            format!("No {name} items were recognized."),
             false,
         ));
     }
     let edits = stacks
         .into_iter()
-        .map(|(type_id, quantity)| FitEdit::AddCargo { type_id, quantity })
+        .map(|(type_id, quantity)| match pane {
+            Pane::Cargo => FitEdit::AddCargo { type_id, quantity },
+            Pane::Bay => FitEdit::StowBayStack { type_id, quantity },
+        })
         .collect();
     Ok(Paste {
         edits,
@@ -153,7 +187,7 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
 }
 
 /// Point a typed-edit rejection at the corresponding line in the caller's paste.
-pub(super) fn locate(mut issue: Issue, lines: &[usize]) -> Issue {
+pub(super) fn locate(issue: &mut Issue, lines: &[usize], pane: Pane) {
     if let Some(number) = issue
         .field
         .strip_prefix("edits[")
@@ -161,8 +195,7 @@ pub(super) fn locate(mut issue: Issue, lines: &[usize]) -> Issue {
         .and_then(|(index, _)| index.parse::<usize>().ok())
         .and_then(|index| lines.get(index))
     {
-        issue.field = TEXT.into();
+        issue.field = pane.field().into();
         issue.detail = format!("Line {number}. {}", issue.detail);
     }
-    issue
 }

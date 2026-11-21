@@ -69,6 +69,7 @@ impl CombatProfileKey {
 enum MetricKey {
     Fitting,
     LocalShieldRepair,
+    LocalPropulsion,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
     Graph([u8; 32]),
@@ -709,6 +710,9 @@ impl Scheduler {
                         LocalFitMetrics::ShieldRepair => local_evaluator()?
                             .evaluate_shield_repair(fit, &scenario, false)
                             .map(|(evaluation, _)| evaluation),
+                        LocalFitMetrics::Propulsion => {
+                            local_evaluator()?.evaluate_propulsion(fit, &scenario)
+                        }
                     },
                 };
                 result.map(|value| Arc::new(ComparisonMetrics::Fitting(value)))
@@ -802,6 +806,10 @@ impl Scheduler {
                 metrics: LocalFitMetrics::ShieldRepair,
                 ..
             } => MetricKey::LocalShieldRepair,
+            ScheduledPilot::Local {
+                metrics: LocalFitMetrics::Propulsion,
+                ..
+            } => MetricKey::LocalPropulsion,
             _ => MetricKey::new(&metrics)?,
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
@@ -1234,6 +1242,7 @@ mod tests {
             fighter_squadrons: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,
+            propulsion: None,
         }))
     }
     fn runtime() -> tokio::runtime::Runtime {

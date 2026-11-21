@@ -34,6 +34,11 @@ pub enum FittingLimit {
         stack_index: usize,
         type_id: TypeId,
     },
+    DroneBayM3 {
+        required: f64,
+        available: f64,
+        unit: &'static str,
+    },
     FighterLightSlots {
         required: f64,
         available: f64,
@@ -147,7 +152,7 @@ pub enum DeriveFit {
         /// Set false to observe an audited Rufa limit as a warning. Pyfa restrictions still apply.
         #[serde(default = "default_enforce_rufa_limits")]
         enforce_rufa_limits: bool,
-        /// Apply typed edits in order, or paste ammunition cargo text into this revision.
+        /// Apply typed edits, paste ammunition cargo, or paste stowed drone or fighter stacks.
         edits: FitEdits,
     },
     /// Copy an immutable revision into a new, independent workspace.
@@ -244,6 +249,7 @@ pub struct ExportedFitFile {
 pub enum FitEdits {
     Typed(Vec<FitEdit>),
     Cargo(CargoText),
+    Bay(BayText),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -253,12 +259,16 @@ pub struct CargoText {
     pub cargo_text: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BayText {
+    /// Pasted Pyfa "item xquantity" lines, one stowed stack per recognized line.
+    pub bay_text: String,
+}
+
 impl<'de> Deserialize<'de> for FitEdits {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        use serde::de::{
-            MapAccess, SeqAccess, Visitor,
-            value::{MapAccessDeserializer, SeqAccessDeserializer},
-        };
+        use serde::de::{Error, MapAccess, SeqAccess, Visitor, value::SeqAccessDeserializer};
 
         // Dispatch by JSON shape so a malformed typed edit retains its specific diagnostic.
         struct EditsVisitor;
@@ -266,15 +276,44 @@ impl<'de> Deserialize<'de> for FitEdits {
             type Value = FitEdits;
 
             fn expecting(&self, context: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                context.write_str("an array of typed edits or an object with cargo_text")
+                context
+                    .write_str("an array of typed edits or an object with cargo_text or bay_text")
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
                 Vec::deserialize(SeqAccessDeserializer::new(seq)).map(FitEdits::Typed)
             }
 
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                CargoText::deserialize(MapAccessDeserializer::new(map)).map(FitEdits::Cargo)
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let key = map
+                    .next_key::<String>()?
+                    .ok_or_else(|| A::Error::custom("missing field cargo_text or bay_text"))?;
+                let (expected, edit): (&'static [&'static str], _) = match key.as_str() {
+                    "cargo_text" => (
+                        &["cargo_text"],
+                        FitEdits::Cargo(CargoText {
+                            cargo_text: map.next_value()?,
+                        }),
+                    ),
+                    "bay_text" => (
+                        &["bay_text"],
+                        FitEdits::Bay(BayText {
+                            bay_text: map.next_value()?,
+                        }),
+                    ),
+                    _ => return Err(A::Error::unknown_field(&key, &["cargo_text", "bay_text"])),
+                };
+                if let Some(extra) = map.next_key::<String>()? {
+                    if extra == expected[0] {
+                        return Err(A::Error::duplicate_field(expected[0]));
+                    }
+                    return Err(if matches!(extra.as_str(), "cargo_text" | "bay_text") {
+                        A::Error::custom("supply exactly one of cargo_text and bay_text")
+                    } else {
+                        A::Error::unknown_field(&extra, expected)
+                    });
+                }
+                Ok(edit)
             }
         }
         deserializer.deserialize_any(EditsVisitor)
@@ -318,6 +357,12 @@ pub enum FitEdit {
     },
     /// Add units to the first matching carried ammunition stack or create a stack.
     AddCargo {
+        type_id: TypeId,
+        quantity: u32,
+    },
+    #[serde(skip)]
+    #[schemars(skip)]
+    StowBayStack {
         type_id: TypeId,
         quantity: u32,
     },
@@ -450,7 +495,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting metrics alone or add effective local shield repair for qualified Kestrels.
+    /// Request fitting metrics alone, effective local shield repair, or propulsion speed and activation cycles for the qualified Kestrel fits.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -464,6 +509,7 @@ pub enum LocalFitMetrics {
     #[default]
     Fitting,
     ShieldRepair,
+    Propulsion,
 }
 
 #[derive(Debug, JsonSchema)]
@@ -1026,6 +1072,10 @@ pub enum Change {
         before: crate::DroneStack,
         remaining: crate::DroneStack,
         appended: crate::DroneStack,
+    },
+    DroneStow {
+        stack_index: usize,
+        stack: crate::DroneStack,
     },
     DroneMerge {
         source_index: usize,
