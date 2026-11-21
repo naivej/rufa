@@ -2054,6 +2054,12 @@ pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
             (Slot::Low, 4),
             (Slot::Rig, 3),
         ],
+        crate::refine_data::TEMPEST => &[
+            (Slot::High, 8),
+            (Slot::Med, 5),
+            (Slot::Low, 6),
+            (Slot::Rig, 3),
+        ],
         crate::refine_data::CARACAL => &[
             (Slot::High, crate::refine_data::CARACAL_HIGH_SLOTS as usize),
             (Slot::Med, 5),

@@ -25,6 +25,7 @@ mod model;
 mod multi_buy;
 #[cfg(windows)]
 mod offline_mcp;
+mod powergrid_limits;
 mod preferences;
 mod price;
 mod profile_settings;
@@ -34,7 +35,6 @@ mod purchase_plan;
 mod replacements;
 mod report;
 mod report_html;
-mod rifter_powergrid;
 mod saved_browser;
 mod saved_fit_search;
 mod scheduler;
@@ -341,13 +341,15 @@ impl Preview {
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
-                    "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5."
+                    "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
+                    "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
                 conditional_metrics: &[
                     RefineEvaluator::FIGHTER_SQUADRONS_METRIC,
                     RefineEvaluator::SHIELD_REPAIR_METRIC,
+                    RefineEvaluator::ARMOR_REPAIR_METRIC,
                 ],
                 resource_fields: &[
                     "cpu_tf",
@@ -985,8 +987,8 @@ impl Preview {
         } = parsed?;
         let mut diagnostics = Vec::new();
         let has_observed_drones = drone_stacks::observed_stack(&revision.fit).is_some();
-        let overgrid_extender = rifter_powergrid::has_online_large_extender(&revision.fit);
-        if has_observed_drones || overgrid_extender {
+        let grid_diagnostics = powergrid_limits::needs_diagnostics(&revision.fit);
+        if has_observed_drones || grid_diagnostics {
             let evaluation = self
                 .all_five_fitting(&revision.fit, revision.content_hash, cancellation)
                 .await;
@@ -1001,7 +1003,7 @@ impl Preview {
                             || format!("{field}.fit.drones[0].active_quantity"),
                         ));
                     } else {
-                        diagnostics.extend(rifter_powergrid::issue(metrics, || {
+                        diagnostics.extend(powergrid_limits::issue(metrics, || {
                             format!("{field}.fit.modules")
                         }));
                     }
@@ -1171,8 +1173,8 @@ impl Preview {
             } if !before.active && after.active)
                 && refine_fighters::launched_squadrons(&fit)
                     > refine_fighters::THANATOS_LIGHT_SLOTS;
-            let extender_online = rifter_powergrid::is_online_transition(&fit, &change);
-            if drone_launch || fighter_overage || extender_online {
+            let grid_increases = powergrid_limits::increases_use(&fit, &change);
+            if drone_launch || fighter_overage || grid_increases {
                 let fit_hash = content_hash(fit.as_ref(), "fit")?.into();
                 let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
                 check_derive_cancellation(cancellation, "edits")?;
@@ -1184,7 +1186,7 @@ impl Preview {
                 } else if fighter_overage {
                     fighter_light_slots_issue(&fit, metrics, || format!("edits[{index}].active"))
                 } else {
-                    rifter_powergrid::issue(metrics, || format!("edits[{index}].state"))
+                    powergrid_limits::issue(metrics, || format!("edits[{index}].state"))
                 };
                 if let Some(issue) = issue {
                     if enforce_rufa_limits {
@@ -1642,7 +1644,7 @@ impl Preview {
                     .chain(fighter_light_slots_issue(&fit, metrics, || {
                         "fit.fighters".into()
                     }))
-                    .chain(rifter_powergrid::diagnostic(&fit, metrics))
+                    .chain(powergrid_limits::diagnostic(&fit, metrics))
                     .collect();
                     LocalVariant::Complete {
                         index,

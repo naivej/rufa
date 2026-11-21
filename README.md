@@ -73,6 +73,8 @@ Earlier Drake fits can retain the Missile Guidance Computer II with its range sc
 
 Magnate EFT retains one Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. A duplicate stabilizer leaves its slot empty, including when the first stabilizer is offline. Edits enforce the same fitting rule in both modes. Evaluate at All 0 or All 5.
 
+Tempest EFT retains Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L, including fits over powergrid. Evaluate the revision at All 0 or All 5 for resources, artillery damage and effective armor repair. To bring powergrid use within capacity, offline equipment on a child and compare it with the original.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

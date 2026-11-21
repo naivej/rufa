@@ -19,13 +19,13 @@ use crate::{
     refine_data::{
         AFTERBURNER_10MN_II, APPLICATION_T2_MODULES, COMPACT_5MN_MICROWARPDRIVE, DRAKE, KESTREL,
         MAGNATE, MJOLNIR_ROCKET, MODULES, ModuleSupport, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
-        VULTURE, archived_eft_modules, find_module, is_local_rig,
+        TEMPEST, VULTURE, archived_eft_modules, find_module, is_local_rig,
     },
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
-pub(super) const ARCHIVED_HULLS: [TypeId; 3] = [DRAKE, VULTURE, MAGNATE];
-const EFT_HULLS: [TypeId; 4] = [KESTREL, DRAKE, VULTURE, MAGNATE];
+pub(super) const ARCHIVED_HULLS: [TypeId; 4] = [DRAKE, VULTURE, MAGNATE, TEMPEST];
+const EFT_HULLS: [TypeId; 5] = [KESTREL, DRAKE, VULTURE, MAGNATE, TEMPEST];
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
 
 pub(super) fn archived_module_type_ids() -> impl Iterator<Item = TypeId> {
@@ -575,7 +575,7 @@ impl EftCatalog {
                     "unsupported_ship",
                     header_line,
                     format!(
-                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture and Magnate EFT scope."
+                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture, Magnate and Tempest EFT scope."
                     ),
                 ));
             }

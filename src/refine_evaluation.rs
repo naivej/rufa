@@ -184,6 +184,7 @@ impl RefineEvaluator {
     ];
     pub const FIGHTER_SQUADRONS_METRIC: &str = "fighter_squadrons";
     pub const SHIELD_REPAIR_METRIC: &str = "effective_shield_repair_hp_per_s";
+    pub const ARMOR_REPAIR_METRIC: &str = "effective_armor_repair_hp_per_s";
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
@@ -285,6 +286,7 @@ impl RefineEvaluator {
                 field,
                 Self::FIGHTER_SQUADRONS_METRIC
                     | Self::SHIELD_REPAIR_METRIC
+                    | Self::ARMOR_REPAIR_METRIC
                     | "hp"
                     | "resonance"
                     | "ehp"
@@ -971,6 +973,23 @@ impl RefineEvaluator {
             ));
         }
         let shield_repair = matches!(request, CalculationRequest::ShieldRepair { .. });
+        let tempest_fitting = self.local
+            && matches!(request, CalculationRequest::Fitting)
+            && refine_data::supports_tempest_artillery_fit(fit);
+        if self.local
+            && !self.catalog_profile
+            && !tempest_fitting
+            && fit
+                .modules
+                .iter()
+                .any(|module| refine_data::TEMPEST_EFT_MODULES.contains(&module.type_id))
+        {
+            return Err(EvaluationError::new(
+                "unsupported_fit_shape",
+                "fit.modules",
+                "Use a Tempest with unheated Large Armor Repairer II or 1400mm Howitzer Artillery II and optional EMP L.",
+            ));
+        }
         if shield_repair {
             crate::refine_tank::check_crystal_repair(fit)?;
         }
@@ -1148,6 +1167,9 @@ impl RefineEvaluator {
         }
         if mixed {
             extra_skills.extend(&self.mixed_skills);
+        }
+        if tempest_fitting && !self.catalog_profile {
+            extra_skills.extend(refine_data::tempest::EFFECT_SKILLS);
         }
         if qualified_fighter {
             extra_skills.extend(&self.fighter_skills);
@@ -1587,7 +1609,20 @@ impl RefineEvaluator {
         let mut stats = calculation.stats();
         let effective_shield_repair_hp_per_s = shield_repair
             .then(|| {
-                crate::refine_tank::effective_shield_repair(&mut stats, scenario.damage_pattern)
+                crate::refine_tank::effective_repair(
+                    &mut stats,
+                    scenario.damage_pattern,
+                    crate::refine_tank::RepairLayer::Shield,
+                )
+            })
+            .transpose()?;
+        let effective_armor_repair_hp_per_s = tempest_fitting
+            .then(|| {
+                crate::refine_tank::effective_repair(
+                    &mut stats,
+                    scenario.damage_pattern,
+                    crate::refine_tank::RepairLayer::Armor,
+                )
             })
             .transpose()?;
         let resource = |stat: StatResource| {
@@ -1762,6 +1797,7 @@ impl RefineEvaluator {
                 paper_volley_hp: paper_damage(damage.volley, "paper_volley_hp")?,
                 fighter_squadrons,
                 effective_shield_repair_hp_per_s,
+                effective_armor_repair_hp_per_s,
             },
             tank,
         ))

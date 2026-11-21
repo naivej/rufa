@@ -118,10 +118,21 @@ pub(crate) fn damage_profile(weights: [f64; 4]) -> Result<DpsProfile, Evaluation
     })
 }
 
-pub(crate) fn effective_shield_repair(
+#[derive(Clone, Copy)]
+pub(crate) enum RepairLayer {
+    Shield,
+    Armor,
+}
+
+pub(crate) fn effective_repair(
     stats: &mut FitStats<'_>,
     weights: [f64; 4],
+    layer: RepairLayer,
 ) -> Result<f64, EvaluationError> {
+    let field = match layer {
+        RepairLayer::Shield => "effective_shield_repair_hp_per_s",
+        RepairLayer::Armor => "effective_armor_repair_hp_per_s",
+    };
     let profile = damage_profile(weights)?;
     let result = stats
         .get_stat_erps(
@@ -130,14 +141,12 @@ pub(crate) fn effective_shield_repair(
             // The recharge threshold only affects the passive component.
             refine_core::UnitInterval::from_f64_clamped(0.25),
         )
-        .map_err(|e| error("effective_shield_repair_hp_per_s", e))?;
-    let shield = result.shield.ok_or_else(|| {
-        error(
-            "effective_shield_repair_hp_per_s",
-            "Missing shield repair result",
-        )
-    })?;
-    Ok(shield.local.into_f64())
+        .map_err(|e| error(field, e))?;
+    match layer {
+        RepairLayer::Shield => result.shield.map(|repair| repair.local.into_f64()),
+        RepairLayer::Armor => result.armor.map(|repair| repair.local.into_f64()),
+    }
+    .ok_or_else(|| error(field, "Missing local repair result"))
 }
 
 pub(crate) fn measure(
