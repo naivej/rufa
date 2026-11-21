@@ -866,6 +866,42 @@ pub(super) fn read_module_rows(
     })
 }
 
+const SAVED_FIT_TEXT_BYTES: i64 = 4096;
+const SAVED_FIT_HEADER_COLUMNS: &str = "fits.ID,
+    CASE WHEN octet_length(fits.name) <= ?2 THEN fits.name END, octet_length(fits.name) > ?2,
+    fits.shipID,
+    CASE WHEN octet_length(fits.notes) <= ?2 THEN fits.notes END, octet_length(fits.notes) > ?2,
+    fits.booster,
+    CASE WHEN octet_length(fits.created) <= 128 THEN fits.created END,
+    CASE WHEN octet_length(fits.modified) <= 128 THEN fits.modified END,
+    fits.timestamp";
+
+fn saved_fit_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<super::saved_browser::SavedFit> {
+    Ok(super::saved_browser::SavedFit {
+        fit_id: row.get(0)?,
+        name: row.get(1)?,
+        name_oversize: row.get::<_, Option<bool>>(2)?.unwrap_or(false),
+        ship_type_id: row.get(3)?,
+        ship_name: None,
+        notes: row.get(4)?,
+        notes_oversize: row.get::<_, Option<bool>>(5)?.unwrap_or(false),
+        booster: row.get(6)?,
+        created: row.get(7)?,
+        modified: row.get(8)?,
+        timestamp: row.get(9)?,
+    })
+}
+
+fn enforce_saved_fit_utf8_limit(value: &mut Option<String>, oversize: &mut bool) {
+    if value
+        .as_ref()
+        .is_some_and(|text| text.len() > SAVED_FIT_TEXT_BYTES as usize)
+    {
+        *value = None;
+        *oversize = true;
+    }
+}
+
 impl ProfileStorage {
     /// Read a bounded page of headers in one SQLite snapshot, including rows capture cannot load.
     pub(super) fn scan_saved_fit_headers(
@@ -883,32 +919,13 @@ impl ProfileStorage {
                 "ID >= ?1"
             };
             let mut query = tx.prepare(&format!(
-                "SELECT ID,
-                        CASE WHEN octet_length(name) <= 4096 THEN name END, octet_length(name) > 4096,
-                        shipID,
-                        CASE WHEN octet_length(notes) <= 4096 THEN notes END, octet_length(notes) > 4096,
-                        booster,
-                        CASE WHEN octet_length(created) <= 128 THEN created END,
-                        CASE WHEN octet_length(modified) <= 128 THEN modified END,
-                        timestamp
-                 FROM fits WHERE {predicate} ORDER BY ID LIMIT 1001"
+                "SELECT {SAVED_FIT_HEADER_COLUMNS} FROM fits WHERE {predicate} ORDER BY ID LIMIT 1001"
             )).map_err(db_error)?;
             let rows = query
-                .query_map([after_id.unwrap_or(i64::MIN)], |row| {
-                    Ok(super::saved_browser::SavedFit {
-                        fit_id: row.get(0)?,
-                        name: row.get(1)?,
-                        name_oversize: row.get::<_, Option<bool>>(2)?.unwrap_or(false),
-                        ship_type_id: row.get(3)?,
-                        ship_name: None,
-                        notes: row.get(4)?,
-                        notes_oversize: row.get::<_, Option<bool>>(5)?.unwrap_or(false),
-                        booster: row.get(6)?,
-                        created: row.get(7)?,
-                        modified: row.get(8)?,
-                        timestamp: row.get(9)?,
-                    })
-                })
+                .query_map(
+                    (after_id.unwrap_or(i64::MIN), SAVED_FIT_TEXT_BYTES),
+                    saved_fit_header,
+                )
                 .map_err(db_error)?;
             for row in rows {
                 if !visit(row.map_err(db_error)?) {
@@ -917,6 +934,45 @@ impl ProfileStorage {
             }
         }
         tx.commit().map_err(db_error)
+    }
+
+    pub(super) fn search_saved_fit_headers(
+        &self,
+        pattern: &str,
+    ) -> Result<Vec<super::saved_browser::SavedFit>, Issue> {
+        let mut db = connect(&self.directory)?;
+        // Python sorts Unicode code points. SQLite's BINARY collation uses
+        // the database encoding, which gives a different order on UTF-16.
+        db.create_collation("pyfa_title", |left, right| left.cmp(right))
+            .map_err(db_error)?;
+        let tx = db.transaction().map_err(db_error)?;
+        check_schema(&tx)?;
+        let headers = {
+            // Pyfa takes 100 matches before inspecting the hulls and sorting.
+            // Sort by the full title here while keeping oversized text off the wire.
+            let mut query = tx
+                .prepare(&format!(
+                    "WITH matched AS MATERIALIZED (
+                    SELECT ID FROM fits WHERE name LIKE ?1 ESCAPE '\\' ORDER BY ID LIMIT 100
+                 ) SELECT {SAVED_FIT_HEADER_COLUMNS} FROM matched JOIN fits USING (ID)
+                   ORDER BY fits.name COLLATE pyfa_title, fits.ID"
+                ))
+                .map_err(db_error)?;
+            // UTF-16 uses at most twice the UTF-8 byte count. A loose stored-byte
+            // bound avoids dropping short ASCII titles before UTF-8 conversion.
+            query
+                .query_map((pattern, SAVED_FIT_TEXT_BYTES * 2), |row| {
+                    let mut fit = saved_fit_header(row)?;
+                    enforce_saved_fit_utf8_limit(&mut fit.name, &mut fit.name_oversize);
+                    enforce_saved_fit_utf8_limit(&mut fit.notes, &mut fit.notes_oversize);
+                    Ok(fit)
+                })
+                .map_err(db_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_error)?
+        };
+        tx.commit().map_err(db_error)?;
+        Ok(headers)
     }
 }
 

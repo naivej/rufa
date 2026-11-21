@@ -4,8 +4,11 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
-use super::Issue;
 use super::ship_groups::ShipGroups;
+use super::{
+    Issue,
+    replacements::{MarketReplacements, ReplacementIndex},
+};
 use crate::catalog::CatalogError;
 use rusqlite::Connection;
 use schemars::JsonSchema;
@@ -33,6 +36,9 @@ pub struct CatalogItemDetails {
     pub variation_type_ids: Vec<u32>,
     /// Effective English-locale assignments used by Pyfa's Market service.
     pub pyfa_market: PyfaMarketItem,
+    /// Present when replacement_rigs was supplied.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replacements: Option<MarketReplacements>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -99,15 +105,19 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Omit other fields."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optionally supply replacement_rigs."
 )]
 pub enum InspectCatalogItem {
     Id {
         type_id: u32,
+        /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
+        replacement_rigs: Option<Vec<u32>>,
     },
     Name {
         /// Exact case-sensitive English name or Pyfa legacy name, up to 256 UTF-8 bytes.
         name: String,
+        /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
+        replacement_rigs: Option<Vec<u32>>,
     },
 }
 
@@ -115,6 +125,7 @@ pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     ship_indices: Vec<usize>,
+    replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     localized_names: Vec<[(u32, u32); 5]>,
     localized_text: String,
@@ -167,7 +178,7 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 impl BrowseIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
+        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
                 CatalogItem {
@@ -187,6 +198,7 @@ impl BrowseIndex {
                     r.get(11)?,
                     r.get(12)?,
                 ],
+                r.get::<_, Option<String>>(13)?,
             ))
         })?;
         let mut items = Vec::new();
@@ -194,8 +206,12 @@ impl BrowseIndex {
         let mut localized_names = Vec::new();
         let mut localized_text = String::new();
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
+        let mut replacement_rows = Vec::new();
         for row in rows {
-            let (item, names) = row?;
+            let (item, names, replacements) = row?;
+            if let Some(text) = replacements.filter(|text| !text.is_empty()) {
+                replacement_rows.push((item.type_id, text));
+            }
             let mut ranges = [(0, u32::MAX); 5];
             for (range, name) in ranges.iter_mut().zip(names) {
                 if let Some(name) = name {
@@ -259,6 +275,7 @@ impl BrowseIndex {
             folded_names,
             ship_indices,
             ship_groups,
+            replacements: ReplacementIndex::load(db, replacement_rows)?,
             localized_names,
             localized_text,
             variation_edges,
@@ -354,7 +371,14 @@ impl BrowseCatalog {
 }
 
 impl BrowseIndex {
-    pub(super) fn inspect(&self, type_id: u32) -> Result<CatalogItemDetails, Issue> {
+    pub(super) fn inspect(
+        &self,
+        type_id: u32,
+        rig_ids: Option<&[u32]>,
+    ) -> Result<CatalogItemDetails, Issue> {
+        let fitted_sets = rig_ids
+            .map(|ids| self.replacements.fitted_sets(ids))
+            .transpose()?;
         self.items
             .binary_search_by_key(&type_id, |item| item.type_id)
             .map(|index| {
@@ -375,6 +399,21 @@ impl BrowseIndex {
                     localized_names,
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),
+                    replacements: fitted_sets.map(|sets| {
+                        let mut result = MarketReplacements {
+                            type_ids: Vec::new(),
+                            debug_type_ids: Vec::new(),
+                        };
+                        for alternative in self.replacement_items(type_id, sets) {
+                            if market_publication(alternative, false) {
+                                result.type_ids.push(alternative.type_id);
+                            }
+                            if market_publication(alternative, true) {
+                                result.debug_type_ids.push(alternative.type_id);
+                            }
+                        }
+                        result
+                    }),
                 }
             })
             .map_err(|_| {
@@ -387,11 +426,38 @@ impl BrowseIndex {
             })
     }
 
+    pub(super) fn purchase_alternatives(
+        &self,
+        id: u32,
+        rig_ids: &[u32],
+    ) -> Result<Vec<u32>, Issue> {
+        let sets = self.replacements.fitted_sets(rig_ids)?;
+        Ok(self
+            .replacement_items(id, sets)
+            .filter(|item| market_publication(item, false))
+            .map(|item| item.type_id)
+            .collect())
+    }
+
+    fn replacement_items(&self, source: u32, sets: u16) -> impl Iterator<Item = &CatalogItem> {
+        self.replacements
+            .candidates(source, sets)
+            .filter_map(|id| self.item(id))
+    }
+
     pub(super) fn item(&self, id: u32) -> Option<&CatalogItem> {
         self.items
             .binary_search_by_key(&id, |item| item.type_id)
             .ok()
             .map(|i| &self.items[i])
+    }
+
+    pub(super) fn saved_search_ship(&self, id: u32) -> Option<(Arc<str>, Arc<str>, bool)> {
+        let item = self
+            .item(id)
+            .filter(|item| matches!(item.category_id, 6 | 65))?;
+        let group = self.ship_groups.raw_name(item.group_id)?;
+        Some((item.name.clone(), group, market_publication(item, false)))
     }
 
     fn variation_family(&self, item: &CatalogItem) -> Vec<u32> {

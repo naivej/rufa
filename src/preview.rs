@@ -28,10 +28,12 @@ mod profile_settings;
 mod profile_storage;
 mod profiles;
 mod purchase_plan;
+mod replacements;
 mod report;
 mod report_html;
 mod rifter_powergrid;
 mod saved_browser;
+mod saved_fit_search;
 mod scheduler;
 mod search;
 mod ship_groups;
@@ -99,8 +101,10 @@ pub use profile_storage::managed_save::{
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};
+pub use replacements::MarketReplacements;
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
-pub use saved_browser::{BrowseSavedFits, SavedFitPage};
+pub use saved_browser::{BrowseSavedFits, SavedFit, SavedFitPage};
+pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SavedFitTimeSource, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
 pub use ship_groups::{BrowseShipGroups, ShipGroupHull, ShipGroupPage, ShipGroupSummary};
@@ -219,9 +223,15 @@ impl Preview {
         &self,
         request: InspectCatalogItem,
     ) -> Result<CatalogItemDetails, Issue> {
-        let type_id = match request {
-            InspectCatalogItem::Id { type_id } => type_id,
-            InspectCatalogItem::Name { name } => {
+        let (type_id, rigs) = match request {
+            InspectCatalogItem::Id {
+                type_id,
+                replacement_rigs,
+            } => (type_id, replacement_rigs),
+            InspectCatalogItem::Name {
+                name,
+                replacement_rigs,
+            } => {
                 if name.len() > 256 {
                     return Err(Issue::new(
                         "invalid_name",
@@ -230,12 +240,13 @@ impl Preview {
                         false,
                     ));
                 }
-                self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
+                let id = self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
                     Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
-                })?
+                })?;
+                (id, replacement_rigs)
             }
         };
-        self.browse_index.inspect(type_id)
+        self.browse_index.inspect(type_id, rigs.as_deref())
     }
 
     pub fn describe(&self) -> Environment {
@@ -375,6 +386,11 @@ impl Preview {
     pub fn browse_saved_fits(&self, request: BrowseSavedFits) -> Result<SavedFitPage, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
         attachment.browse_saved_fits(request, &self.browse_index)
+    }
+
+    pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        attachment.search_saved_fits(&request.text, &self.browse_index)
     }
 
     pub fn inspect_pyfa_preferences(

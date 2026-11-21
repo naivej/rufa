@@ -17,8 +17,7 @@ use crate::{TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
 const CALDARI_NAVY_BALLISTIC_CONTROL: TypeId = 15681;
 pub(super) const SMALL_CALDARI_SYNCHRONIZER: TypeId = 96139;
-// The pinned Market.getReplacements order for each of these five sources is
-// this order with the source removed. Pyfa selects the first minimum on a tie.
+// Faction modules accepted by the qualified saved Kestrel purchase workflow.
 pub(super) const FACTION_BALLISTIC_CONTROLS: [TypeId; 5] =
     [CALDARI_NAVY_BALLISTIC_CONTROL, 13937, 15683, 28563, 13935];
 
@@ -87,11 +86,16 @@ impl Preview {
         })?;
         let profile = self.profiles()?.get(request.profile)?;
         let inventory = profile.read_purchase_inventory(&request, self.engine.dna_charges())?;
+        let rig = inventory.synchronizer.then_some(SMALL_CALDARI_SYNCHRONIZER);
         let decisions: Vec<_> = FACTION_BALLISTIC_CONTROLS
             .into_iter()
             .filter(|id| inventory.counts.contains_key(id))
-            .map(|id| decide(id, &quotes, inventory.synchronizer))
-            .collect();
+            .map(|id| {
+                self.browse_index
+                    .purchase_alternatives(id, rig.as_slice())
+                    .map(|eligible| decide(id, &quotes, eligible))
+            })
+            .collect::<Result<_, _>>()?;
         let mut proposed_counts = HashMap::with_capacity(inventory.counts.len());
         for (&id, &quantity) in &inventory.counts {
             let proposed = decisions
@@ -136,7 +140,7 @@ impl Preview {
 fn decide(
     source_type_id: TypeId,
     quotes: &HashMap<TypeId, Option<f64>>,
-    synchronizer: bool,
+    eligible_type_ids: Vec<TypeId>,
 ) -> PurchaseDecision {
     // Pyfa treats zero as unavailable during optimization, even when it is a
     // valid caller-supplied price for the separate fixed-price estimator.
@@ -147,15 +151,6 @@ fn decide(
             .flatten()
             .filter(|&price| price > 0.0)
     };
-    let eligible_type_ids: Vec<_> = FACTION_BALLISTIC_CONTROLS
-        .into_iter()
-        .filter(|&id| id != source_type_id)
-        .filter(|&id| {
-            !synchronizer
-                || (source_type_id == CALDARI_NAVY_BALLISTIC_CONTROL)
-                    == (id == CALDARI_NAVY_BALLISTIC_CONTROL)
-        })
-        .collect();
     let lowest = eligible_type_ids
         .iter()
         .filter_map(|&id| quote(id))
