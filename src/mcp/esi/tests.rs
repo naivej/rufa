@@ -148,7 +148,13 @@ impl EsiProvider for FakeEve {
                 })).unwrap()),
                 ReadResource::Fittings => ReadResult::Fittings(serde_json::from_value(json!([{
                     "fitting_id":17,"name":"Fixture Kestrel","description":"","ship_type_id":602,
-                    "items":[{"type_id":499,"flag":"HiSlot0","quantity":1}],
+                    "items":[
+                        {"type_id":10629,"flag":"HiSlot2","quantity":1},
+                        {"type_id":2046,"flag":"LoSlot0","quantity":1},
+                        {"type_id":499,"flag":"HiSlot0","quantity":1},
+                        {"type_id":439,"flag":"MedSlot0","quantity":1},
+                        {"type_id":499,"flag":"HiSlot2","quantity":1}
+                    ],
                 }])).unwrap()),
             })
         })
@@ -603,11 +609,33 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         let skills = call_tool(&mut read, &mut write, 4, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
         assert_eq!(skills["structuredContent"]["data"]["skills"][0]["trained_skill_level"], 4);
         let fits = call_tool(&mut read, &mut write, 5, "read_esi_character", json!({"connection":connection,"resource":"fittings"})).await;
-        assert_eq!(fits["structuredContent"]["data"][0]["fitting_id"], 17);
+        let fitting = &fits["structuredContent"]["data"][0];
+        assert_eq!(fitting["fitting_id"], 17);
+        assert_eq!(fitting["items"][0]["flag"], "HiSlot2");
         assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
-        let released = call_tool(&mut read, &mut write, 6, "release_esi_connection", json!({"connection":connection})).await;
+        let raw = fitting.to_string();
+        let imported = call_tool(&mut read, &mut write, 6, "derive_fit", json!({
+            "operation": "import", "format": "esi", "inputs": [raw],
+        })).await;
+        let result = &imported["structuredContent"];
+        let entry = &result["inputs"][0];
+        assert_eq!(entry["outcome"], "accepted");
+        let revision = &entry["revision"];
+        assert_eq!(revision["source"], json!({"kind":"esi","bytes":raw.len()}));
+        assert_eq!(revision["ship_type_id"], 602);
+        assert_eq!(revision["title"], "Fixture Kestrel");
+        assert_eq!(revision["racks"]["low"][0]["type_id"], 2046);
+        assert_eq!(revision["racks"]["med"][0]["type_id"], 439);
+        let high: Vec<_> = revision["racks"]["high"].as_array().unwrap().iter()
+            .filter_map(|row| row["type_id"].as_u64()).collect();
+        assert_eq!(high, [499, 10629, 499]);
+        let forgotten = call_tool(&mut read, &mut write, 7, "release_workspace", json!({
+            "workspace": result["workspace"],
+        })).await;
+        assert_eq!(forgotten["structuredContent"]["released_revisions"], 1);
+        let released = call_tool(&mut read, &mut write, 8, "release_esi_connection", json!({"connection":connection})).await;
         assert_eq!(released["structuredContent"]["released"], true);
-        let after = call_tool(&mut read, &mut write, 7, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
+        let after = call_tool(&mut read, &mut write, 9, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
         assert_eq!(after["structuredContent"]["code"], "esi_unknown_handle");
         write.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();

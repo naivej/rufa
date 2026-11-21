@@ -1,6 +1,6 @@
 //! Bounded Pyfa ESI fitting JSON import.
 
-use std::{fmt, marker::PhantomData};
+use std::{fmt, marker::PhantomData, mem::discriminant};
 
 use serde::{
     Deserialize, Deserializer,
@@ -22,9 +22,19 @@ struct Payload {
 
 #[derive(Deserialize)]
 struct Item {
-    flag: u64,
+    flag: Flag,
     quantity: u64,
     type_id: TypeId,
+}
+
+#[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(
+    untagged,
+    expecting = "an unsigned numeric flag or a named fitted-slot flag"
+)]
+enum Flag {
+    Numeric(u64),
+    Named(String),
 }
 
 // Deriving Deserialize for a struct also accepts arrays of positional fields.
@@ -86,14 +96,45 @@ pub(super) fn import(
 
     // Pyfa sorts by flag stably, then assigns a module to its actual rack.
     let mut items: Vec<_> = payload.items.into_iter().enumerate().collect();
-    items.sort_by_key(|(_, Object(item))| item.flag);
+    if let Some((_, Object(first))) = items.first()
+        && items
+            .iter()
+            .any(|(_, Object(item))| discriminant(&item.flag) != discriminant(&first.flag))
+    {
+        return Err(Issue::new(
+            "invalid_esi",
+            format!("{input}.items"),
+            "Use one flag representation throughout the fit. Pyfa cannot sort strings and numbers together.",
+            false,
+        ));
+    }
+    items.sort_by(|(_, Object(left)), (_, Object(right))| left.flag.cmp(&right.flag));
     let mut racks: [Vec<Module>; 3] = Default::default();
     let mut cargo = Vec::new();
     let mut issues = Vec::new();
     for (row, Object(item)) in items {
         let field = format!("{input}.items[{row}]");
         let issue = |code, detail: String| Issue::new(code, &field, detail, false);
-        if matches!(item.flag, 87 | 158) {
+        let numeric_flag = match &item.flag {
+            Flag::Numeric(flag) => Some(*flag),
+            Flag::Named(flag) => {
+                if !["HiSlot", "MedSlot", "LoSlot"].into_iter().any(|prefix| {
+                    flag.strip_prefix(prefix)
+                        .is_some_and(|index| matches!(index.as_bytes(), [b'0'..=b'7']))
+                }) {
+                    return Err(Issue::new(
+                        "unsupported_esi_flag",
+                        format!("{field}.flag"),
+                        format!(
+                            "Named flag {flag:?} is outside the supported Kestrel fitted slots."
+                        ),
+                        false,
+                    ));
+                }
+                None
+            }
+        };
+        if matches!(numeric_flag, Some(87 | 158)) {
             return Err(issue(
                 "unsupported_esi",
                 "Drone and fighter rows are outside this import scope.".into(),
@@ -102,7 +143,7 @@ pub(super) fn import(
         let ammunition = refine_data::MODULES
             .iter()
             .any(|m| m.charges.contains(&item.type_id));
-        if item.flag == u64::from(super::esi::CARGO_FLAG) {
+        if numeric_flag == Some(u64::from(super::esi::CARGO_FLAG)) {
             if !ammunition {
                 return Err(issue(
                     "unsupported_item",
