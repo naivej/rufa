@@ -13,7 +13,7 @@ use super::{
 };
 use crate::{CargoStack, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
-mod cache;
+pub(super) mod cache;
 use cache::{CacheSnapshot, PriceCache, PriceProviderSettings, observation_time};
 
 #[derive(Debug, JsonSchema)]
@@ -72,7 +72,7 @@ pub struct CachedSavedPrice {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-enum CachedQuoteSource {
+pub(super) enum CachedQuoteSource {
     PyfaCache,
 }
 

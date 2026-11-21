@@ -1,32 +1,75 @@
 //! Read-only price optimization for a committed Kestrel MultiBuy order.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::{Connection, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    EftCatalog, Issue, KESTREL_RACKS, Preview, content_hash,
+    EftCatalog, Issue, KESTREL_RACKS, Preview,
+    catalog_browse::BrowseIndex,
+    content_hash,
     multi_buy::{MultiBuyItem, format_items, ordered_items},
-    price::{self, Quote, SavedPriceSource},
-    profile_storage::{check_schema, connect, db_error, read_cargo_rows},
+    price::{
+        self, CachedQuoteSource, Quote, SavedPriceSource,
+        cache::{CacheSnapshot, PriceCache, PriceProviderSettings, observation_time},
+    },
+    profile_storage::{db_error, read_cargo_rows},
     profiles::Attachment,
 };
 use crate::{TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
 const CALDARI_NAVY_BALLISTIC_CONTROL: TypeId = 15681;
+// The pinned Price.findCheaperReplacements call uses a two-hour success window.
+const REPLACEMENT_VALIDITY_SECONDS: f64 = 7_200.0;
 pub(super) const SMALL_CALDARI_SYNCHRONIZER: TypeId = 96139;
 // Faction modules accepted by the qualified saved Kestrel purchase workflow.
 pub(super) const FACTION_BALLISTIC_CONTROLS: [TypeId; 5] =
     [CALDARI_NAVY_BALLISTIC_CONTROL, 13937, 15683, 28563, 13935];
 
+#[derive(JsonSchema)]
+#[schemars(untagged)]
+pub enum PlanSavedFitPurchase {
+    Fixed(FixedPurchase),
+    Cached(CachedPurchase),
+}
+
+impl<'de> Deserialize<'de> for PlanSavedFitPurchase {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("quote_source").is_some() {
+            serde_json::from_value(value).map(Self::Cached)
+        } else {
+            serde_json::from_value(value).map(Self::Fixed)
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct PlanSavedFitPurchase {
+pub struct FixedPurchase {
+    #[serde(flatten)]
+    selection: PurchaseSelection,
+    pub quotes: Vec<Quote>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CachedPurchase {
+    #[serde(flatten)]
+    selection: PurchaseSelection,
+    quote_source: CachedQuoteSource,
+    /// Time for inspecting the saved candidate quotes, in Unix seconds. Defaults to the current time.
+    as_of_unix_seconds: Option<f64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct PurchaseSelection {
     pub profile: u64,
     pub fit_id: u64,
-    pub quotes: Vec<Quote>,
     /// Include ammunition in fitted magazines. Defaults to true.
     #[serde(default = "yes")]
     pub loaded_charges: bool,
@@ -48,6 +91,9 @@ pub struct SavedFitPurchase {
     original: PurchaseOrder,
     proposed: PurchaseOrder,
     decisions: Vec<PurchaseDecision>,
+    /// Included for cached plans. Lists the quote rows used to choose replacements.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    price_cache: Option<Box<PriceCache>>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -79,23 +125,45 @@ impl Preview {
         &self,
         request: PlanSavedFitPurchase,
     ) -> Result<SavedFitPurchase, Issue> {
-        let quotes = price::checked_quotes(&request.quotes, |id| {
-            price::supported(id)
-                || FACTION_BALLISTIC_CONTROLS.contains(&id)
-                || id == SMALL_CALDARI_SYNCHRONIZER
-        })?;
-        let profile = self.profiles()?.get(request.profile)?;
-        let inventory = profile.read_purchase_inventory(&request, self.engine.dna_charges())?;
-        let rig = inventory.synchronizer.then_some(SMALL_CALDARI_SYNCHRONIZER);
-        let decisions: Vec<_> = FACTION_BALLISTIC_CONTROLS
+        let (selection, quote_source) = match request {
+            PlanSavedFitPurchase::Fixed(request) => {
+                let quotes = price::checked_quotes(&request.quotes, |id| {
+                    price::supported(id)
+                        || FACTION_BALLISTIC_CONTROLS.contains(&id)
+                        || id == SMALL_CALDARI_SYNCHRONIZER
+                })?;
+                (request.selection, PurchaseQuotes::Fixed(quotes))
+            }
+            PlanSavedFitPurchase::Cached(request) => {
+                let CachedQuoteSource::PyfaCache = request.quote_source;
+                (
+                    request.selection,
+                    PurchaseQuotes::Cached(observation_time(request.as_of_unix_seconds)?),
+                )
+            }
+        };
+        let profile = self.profiles()?.get(selection.profile)?;
+        let PurchaseSnapshot {
+            inventory,
+            eligible,
+            cache,
+        } = profile.read_purchase_snapshot(
+            &selection,
+            self.engine.dna_charges(),
+            &self.browse_index,
+            matches!(quote_source, PurchaseQuotes::Cached(_)),
+        )?;
+        let (quotes, cached) = match quote_source {
+            PurchaseQuotes::Fixed(quotes) => (quotes, None),
+            PurchaseQuotes::Cached(as_of) => {
+                let cache = cache.expect("cached purchases read a quote snapshot");
+                (cache.quotes().collect(), Some((cache, as_of)))
+            }
+        };
+        let decisions: Vec<_> = eligible
             .into_iter()
-            .filter(|id| inventory.counts.contains_key(id))
-            .map(|id| {
-                self.browse_index
-                    .purchase_alternatives(id, rig.as_slice())
-                    .map(|eligible| decide(id, &quotes, eligible))
-            })
-            .collect::<Result<_, _>>()?;
+            .map(|(id, alternatives)| decide(id, &quotes, alternatives))
+            .collect();
         let mut proposed_counts = HashMap::with_capacity(inventory.counts.len());
         for (&id, &quantity) in &inventory.counts {
             let proposed = decisions
@@ -106,35 +174,44 @@ impl Preview {
             *proposed_counts.entry(proposed).or_default() += quantity;
         }
         let original = PurchaseOrder::new(&self.catalog, inventory.counts);
-        let snapshot_sha256 = format!(
-            "{:x}",
-            content_hash(
-                &(
-                    &original.items,
-                    inventory.synchronizer,
-                    request.loaded_charges,
-                    request.include_cargo,
-                ),
-                "fit_id",
-            )?
+        let inputs = (
+            &original.items,
+            inventory.synchronizer,
+            selection.loaded_charges,
+            selection.include_cargo,
         );
+        let (hash, price_cache) = match cached {
+            Some((cache, as_of)) => (
+                content_hash(&(inputs, &cache), "fit_id")?,
+                Some(Box::new(
+                    cache.observe(as_of, Some(REPLACEMENT_VALIDITY_SECONDS))?,
+                )),
+            ),
+            None => (content_hash(&inputs, "fit_id")?, None),
+        };
         Ok(SavedFitPurchase {
             source: SavedPriceSource {
-                profile: request.profile,
-                fit_id: request.fit_id,
+                profile: selection.profile,
+                fit_id: selection.fit_id,
                 source_state: "persisted",
-                snapshot_sha256,
+                snapshot_sha256: format!("{hash:x}"),
             },
-            loaded_charges: request.loaded_charges,
-            include_cargo: request.include_cargo,
+            loaded_charges: selection.loaded_charges,
+            include_cargo: selection.include_cargo,
             fitted_synchronizer_type_id: inventory
                 .synchronizer
                 .then_some(SMALL_CALDARI_SYNCHRONIZER),
             original,
             proposed: PurchaseOrder::new(&self.catalog, proposed_counts),
             decisions,
+            price_cache,
         })
     }
+}
+
+enum PurchaseQuotes {
+    Fixed(HashMap<TypeId, Option<f64>>),
+    Cached(f64),
 }
 
 fn decide(
@@ -180,68 +257,126 @@ struct PurchaseInventory {
     synchronizer: bool,
 }
 
+struct PurchaseSnapshot {
+    inventory: PurchaseInventory,
+    eligible: Vec<(TypeId, Vec<TypeId>)>,
+    cache: Option<CacheSnapshot>,
+}
+
 impl Attachment {
-    fn read_purchase_inventory(
+    fn read_purchase_snapshot(
         &self,
-        request: &PlanSavedFitPurchase,
+        request: &PurchaseSelection,
         charge_quantities: &HashMap<(TypeId, TypeId), u32>,
-    ) -> Result<PurchaseInventory, Issue> {
+        catalog: &BrowseIndex,
+        read_cache: bool,
+    ) -> Result<PurchaseSnapshot, Issue> {
         let fit_id = i64::try_from(request.fit_id)
             .map_err(|_| not_found("Fit ID is outside the SQLite integer range."))?;
-        let mut database = connect(self.directory_checked()?)?;
-        let snapshot = database.transaction().map_err(db_error)?;
-        check_schema(&snapshot)?;
-        let (hull, has_drone_or_fighter): (TypeId, bool) = snapshot
-            .query_row(
-                "SELECT shipID,
-                    EXISTS(SELECT 1 FROM drones WHERE fitID = fits.ID AND coalesce(projected, 0) = 0)
-                    OR EXISTS(SELECT 1 FROM fighters WHERE fitID = fits.ID AND coalesce(projected, 0) = 0)
-                FROM fits WHERE ID = ?1",
-                [fit_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()
-            .map_err(db_error)?
-            .ok_or_else(|| not_found("The saved fit does not exist."))?;
-        if hull != refine_data::KESTREL || has_drone_or_fighter {
-            return Err(unsupported(
-                "fit",
-                "Use a committed Kestrel with no local drones or fighters.",
-            ));
-        }
-        let mut inventory =
-            read_fitted_items(&snapshot, fit_id, request.loaded_charges, charge_quantities)?;
-        if request.include_cargo {
-            let cargo = read_cargo_rows(&snapshot, fit_id)?;
-            if cargo.len() > MAX_CARGO_STACKS {
+        let (settings_hash, providers) = read_cache
+            .then(|| PriceProviderSettings::read(self.directory_checked()?))
+            .transpose()?
+            .unzip();
+        let result = self.read_snapshot(|db| {
+            let inventory = read_purchase_inventory(db, fit_id, request, charge_quantities)?;
+            let rig = inventory.synchronizer.then_some(SMALL_CALDARI_SYNCHRONIZER);
+            let eligible = FACTION_BALLISTIC_CONTROLS
+                .into_iter()
+                .filter(|id| inventory.counts.contains_key(id))
+                .map(|id| {
+                    catalog
+                        .purchase_alternatives(id, rig.as_slice())
+                        .map(|ids| (id, ids))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let cache = providers
+                .map(|providers| CacheSnapshot::read(db, candidate_price_ids(&eligible), providers))
+                .transpose()?;
+            Ok(PurchaseSnapshot {
+                inventory,
+                eligible,
+                cache,
+            })
+        })?;
+        if let Some(before) = settings_hash {
+            let (after, _) = PriceProviderSettings::read(self.directory_checked()?)?;
+            self.directory_checked()?;
+            if before != after {
                 return Err(Issue::new(
-                    "resource_limit",
-                    "fit.cargo",
-                    format!("At most {MAX_CARGO_STACKS} cargo stacks are supported."),
-                    false,
+                    "profile_busy",
+                    "profile.settings",
+                    "The persisted price settings changed during the purchase plan. Retry.",
+                    true,
                 ));
             }
-            for stack in cargo {
-                if !FACTION_BALLISTIC_CONTROLS.contains(&stack.type_id)
-                    && !refine_data::MODULES
-                        .iter()
-                        .any(|module| module.charges.contains(&stack.type_id))
-                {
-                    return Err(unsupported(
-                        "fit.cargo",
-                        format!(
-                            "Cargo type {} is outside the purchase scope.",
-                            stack.type_id
-                        ),
-                    ));
-                }
-                *inventory.counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
-            }
         }
-        snapshot.commit().map_err(db_error)?;
-        self.directory_checked()?;
-        Ok(inventory)
+        Ok(result)
     }
+}
+
+fn candidate_price_ids(eligible: &[(TypeId, Vec<TypeId>)]) -> BTreeSet<TypeId> {
+    eligible
+        .iter()
+        .filter(|(_, alternatives)| !alternatives.is_empty())
+        .flat_map(|(source, alternatives)| {
+            std::iter::once(*source).chain(alternatives.iter().copied())
+        })
+        .collect()
+}
+
+fn read_purchase_inventory(
+    db: &Connection,
+    fit_id: i64,
+    request: &PurchaseSelection,
+    charge_quantities: &HashMap<(TypeId, TypeId), u32>,
+) -> Result<PurchaseInventory, Issue> {
+    let (hull, has_drone_or_fighter): (TypeId, bool) = db
+        .query_row(
+            "SELECT shipID,
+                EXISTS(SELECT 1 FROM drones WHERE fitID = fits.ID AND coalesce(projected, 0) = 0)
+                OR EXISTS(SELECT 1 FROM fighters WHERE fitID = fits.ID AND coalesce(projected, 0) = 0)
+            FROM fits WHERE ID = ?1",
+            [fit_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or_else(|| not_found("The saved fit does not exist."))?;
+    if hull != refine_data::KESTREL || has_drone_or_fighter {
+        return Err(unsupported(
+            "fit",
+            "Use a committed Kestrel with no local drones or fighters.",
+        ));
+    }
+    let mut inventory = read_fitted_items(db, fit_id, request.loaded_charges, charge_quantities)?;
+    if request.include_cargo {
+        let cargo = read_cargo_rows(db, fit_id)?;
+        if cargo.len() > MAX_CARGO_STACKS {
+            return Err(Issue::new(
+                "resource_limit",
+                "fit.cargo",
+                format!("At most {MAX_CARGO_STACKS} cargo stacks are supported."),
+                false,
+            ));
+        }
+        for stack in cargo {
+            if !FACTION_BALLISTIC_CONTROLS.contains(&stack.type_id)
+                && !refine_data::MODULES
+                    .iter()
+                    .any(|module| module.charges.contains(&stack.type_id))
+            {
+                return Err(unsupported(
+                    "fit.cargo",
+                    format!(
+                        "Cargo type {} is outside the purchase scope.",
+                        stack.type_id
+                    ),
+                ));
+            }
+            *inventory.counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
+        }
+    }
+    Ok(inventory)
 }
 
 fn read_fitted_items(
