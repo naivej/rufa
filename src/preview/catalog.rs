@@ -5,6 +5,7 @@ use std::{
 };
 
 use super::Issue;
+use super::ship_groups::ShipGroups;
 use crate::catalog::CatalogError;
 use rusqlite::Connection;
 use schemars::JsonSchema;
@@ -114,6 +115,7 @@ pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     ship_indices: Vec<usize>,
+    pub(super) ship_groups: ShipGroups,
     localized_names: Vec<[(u32, u32); 5]>,
     localized_text: String,
     variation_edges: Vec<(u32, u32)>,
@@ -244,10 +246,19 @@ impl BrowseIndex {
         let booster_slots = slot_query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        let ship_groups = ShipGroups::load(
+            db,
+            ship_indices
+                .iter()
+                .map(|&index| &items[index])
+                .filter(|item| market_publication(item, false))
+                .map(|item| (effective_group(item).0, item)),
+        )?;
         Ok(Self {
             items,
             folded_names,
             ship_indices,
+            ship_groups,
             localized_names,
             localized_text,
             variation_edges,
@@ -449,11 +460,7 @@ impl BrowseIndex {
 
     fn market_item(&self, item: &CatalogItem) -> PyfaMarketItem {
         let id = item.type_id;
-        let (group_id, category_id) = MARKET
-            .groups
-            .get(&id)
-            .copied()
-            .unwrap_or((i64::from(item.group_id), item.category_id));
+        let (group_id, category_id) = effective_group(item);
         let variation_parent_type_id = effective_parent(item);
         let market_group_id = MARKET
             .market_groups
@@ -484,6 +491,14 @@ impl BrowseIndex {
             variation_parent_type_id,
         }
     }
+}
+
+fn effective_group(item: &CatalogItem) -> (i64, u32) {
+    MARKET
+        .groups
+        .get(&item.type_id)
+        .copied()
+        .unwrap_or((i64::from(item.group_id), item.category_id))
 }
 
 fn market_publication(item: &CatalogItem, debug: bool) -> bool {

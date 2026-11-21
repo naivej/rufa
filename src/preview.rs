@@ -34,6 +34,7 @@ mod rifter_powergrid;
 mod saved_browser;
 mod scheduler;
 mod search;
+mod ship_groups;
 mod skill_text;
 mod xml;
 
@@ -102,6 +103,7 @@ pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
 pub use saved_browser::{BrowseSavedFits, SavedFitPage};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
+pub use ship_groups::{BrowseShipGroups, ShipGroupHull, ShipGroupPage, ShipGroupSummary};
 pub use skill_text::{ImportSkillText, ImportedSkillText};
 
 const MAX_WORKSPACES: usize = 8;
@@ -203,6 +205,10 @@ impl Preview {
 
     pub fn browse_catalog(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
         self.browse_index.browse(request)
+    }
+
+    pub fn browse_ship_groups(&self, request: BrowseShipGroups) -> Result<ShipGroupPage, Issue> {
+        self.browse_index.ship_groups.browse(request)
     }
 
     pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {

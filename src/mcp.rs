@@ -9,16 +9,16 @@ use rmcp::{
     transport::{async_rw::AsyncRwTransport, stdio},
 };
 use rufa::preview::{
-    AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseSavedFits, CaptureFit,
-    CaptureResult, CatalogItemDetails, CatalogPage, DeriveFit, DeriveResult, Environment,
-    EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
-    EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
-    FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
-    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult, PlanSavedFitPurchase,
-    Preview, PriceEstimate, PyfaPreferences, ReleaseResult, ReleaseWorkspace,
-    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, RetainFit, RetentionResult,
-    SavedFitPage, SavedFitPurchase, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest,
-    SearchStatus,
+    AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseSavedFits, BrowseShipGroups,
+    CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage, DeriveFit, DeriveResult,
+    Environment, EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits,
+    EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit,
+    ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation, ImportFitFiles,
+    ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue,
+    LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
+    ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+    RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitsBackup, SavedHtmlReport,
+    SearchHandle, SearchRequest, SearchStatus, ShipGroupPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -192,6 +192,19 @@ impl Server {
         Parameters(request): Parameters<BrowseCatalog>,
     ) -> Result<Json<CatalogPage>, Json<Issue>> {
         self.preview.browse_catalog(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Browse Pyfa's English ship and structure groups. Send {} for group IDs, names, categories and hull counts. Send a group_id to list its visible hulls in type ID order. Limited Issue Ships uses -1. Use inspect_catalog_item for details of a returned hull."
+    )]
+    fn browse_ship_groups(
+        &self,
+        Parameters(request): Parameters<BrowseShipGroups>,
+    ) -> Result<Json<ShipGroupPage>, Json<Issue>> {
+        self.preview
+            .browse_ship_groups(request)
+            .map(Json)
+            .map_err(Json)
     }
 
     #[tool(
