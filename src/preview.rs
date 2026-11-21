@@ -66,7 +66,7 @@ use model::{
     AdjustedState, CapacitorEnvironment, Change, ExportFormat, FitEdit, FittedModule,
     GraphEnvironment, Implementation, Imported, LOCAL_SETTINGS, Limits, LocalCandidate,
     LocalFittingEnvironment, LocalRevisionReference, LocalVariant, PilotPreset, RevisionOrigin,
-    RevisionView, SETTINGS, SupportedModule, Variant,
+    RevisionView, SETTINGS, Settings, SupportedModule, Variant,
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
@@ -107,7 +107,7 @@ const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
-const REFINE_REVISION: &str = "6c4b7617b52dd6ea6172d6723b45ffcd8e3a416e";
+const REFINE_REVISION: &str = "e39ef83669c027d367cb943d08ab452088d674df";
 const CAPACITOR_EXAMPLE_EFT: &str = "[Kestrel, Four missiles with active tank]\n\n\
     Ballistic Control System I\nDamage Control I\n\n\
     1MN Afterburner I\nSmall Shield Booster I\nCap Recharger I\nSmall Shield Extender I\n\n\
@@ -267,10 +267,10 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Paper damage uses reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
-                validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility, against the pinned Pyfa tuple.",
+                validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
                 conditional_metrics: &[RefineEvaluator::FIGHTER_SQUADRONS_METRIC],
                 resource_fields: &[
@@ -797,10 +797,10 @@ impl Preview {
         self.local_fitting(
             fit.clone(),
             fit_hash,
-            Pilot {
+            LOCAL_SETTINGS.scenario(Pilot {
                 default_skill_level: 5,
                 skill_levels: BTreeMap::new(),
-            },
+            }),
             cancellation,
         )
         .await
@@ -810,10 +810,9 @@ impl Preview {
         &self,
         fit: Arc<Fit>,
         fit_hash: [u8; 32],
-        pilot: Pilot,
+        scenario: crate::Scenario,
         cancellation: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        let scenario = LOCAL_SETTINGS.scenario(pilot);
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
         self.scheduler
             .evaluate(
@@ -1188,6 +1187,10 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<LocalEvaluationResult, Issue> {
         check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
+        let settings = Settings {
+            factor_reload: request.factor_reload,
+            ..LOCAL_SETTINGS
+        };
         let _permit = self.comparisons.try_acquire().map_err(|_| {
             Issue::new(
                 "resource_limit",
@@ -1248,6 +1251,20 @@ impl Preview {
                     continue;
                 }
             };
+            if settings.factor_reload && fit.ship_type_id != refine_fighters::THANATOS {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue: Issue::new(
+                        "unsupported_reload",
+                        "factor_reload",
+                        "Reload factoring supports the qualified Thanatos fits.",
+                        false,
+                    ),
+                });
+                continue;
+            }
             if fit.modules.iter().any(|m| m.type_id == 2404) {
                 variants.push(LocalVariant::Failed {
                     index,
@@ -1267,7 +1284,12 @@ impl Preview {
                 None => content_hash(fit.as_ref(), "fit")?.into(),
             };
             let outcome = self
-                .local_fitting(fit.clone(), fit_hash, pilot.clone(), cancellation)
+                .local_fitting(
+                    fit.clone(),
+                    fit_hash,
+                    settings.scenario(pilot.clone()),
+                    cancellation,
+                )
                 .await;
             if cancellation.is_cancelled() {
                 return Err(Issue::new(
@@ -1296,21 +1318,31 @@ impl Preview {
                         fitting_diagnostics,
                     }
                 }
-                Err(issue) => LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue,
-                },
+                Err(mut issue) => {
+                    if settings.factor_reload
+                        && let Some(field) = issue
+                            .field
+                            .strip_prefix("scenario.")
+                            .filter(|field| field.starts_with("pilot."))
+                    {
+                        issue.field = field.into();
+                    }
+                    LocalVariant::Failed {
+                        index,
+                        pilot,
+                        source,
+                        issue,
+                    }
+                }
             });
         }
         Ok(LocalEvaluationResult {
             implementation: Implementation {
                 coverage: "guarded local fitting families",
-                validation_status: "qualified maintained family cases including Thanatos fighter mobility",
+                validation_status: "qualified maintained family cases including Thanatos fighter mobility and reload",
                 ..implementation()
             },
-            settings: LOCAL_SETTINGS,
+            settings,
             variants,
         })
     }

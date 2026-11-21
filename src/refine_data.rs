@@ -1006,6 +1006,9 @@ impl ed::EveDataHandlerCore for Handler {
         if e.fleet {
             fleet_bursts::add_buffs(&mut data);
         }
+        if e.local {
+            refine_fighters::add_abilities(&mut data);
+        }
         Ok(data)
     }
 }

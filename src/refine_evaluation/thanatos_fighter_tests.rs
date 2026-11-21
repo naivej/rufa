@@ -5,8 +5,9 @@ use std::{
 };
 
 use refine_core::{
-    DogmaEffectId, EffectId, EffectMode, ItemCommon, MinionState, SecZone, SecZoneCorruption,
-    SkillLevel, SolOwned, stats::StatCritOptions,
+    AbilityId, DogmaEffectId, EffectId, EffectMode, ItemCommon, MinionState, RearmMinion, SecZone,
+    SecZoneCorruption, SkillLevel, SolOwned,
+    stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsSim},
 };
 use serde_json::{Value, json};
 
@@ -185,9 +186,20 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
         stowed.fighters[0].active_effect_ids = Some(vec![6441]);
         let mut with_reload = scenario.clone();
         with_reload.factor_reload = true;
+        let sustained = evaluator.evaluate(&stowed, &with_reload).unwrap();
+        assert_eq!(sustained.paper_dps.total, 0.0, "{label}");
+        assert_eq!(sustained.paper_volley_hp.total, 0.0, "{label}");
+        with_reload.pilot.default_skill_level = 0;
+        let error = evaluator.evaluate(&stowed, &with_reload).unwrap_err();
+        assert_eq!(error.code, "unsupported_reload", "{label}");
+        assert_eq!(error.field, "scenario.pilot.default_skill_level", "{label}");
+        assert_eq!(error.detail, "Set the default skill level to 5.", "{label}");
+        with_reload.pilot.default_skill_level = 5;
+        stowed.fighters[0].quantity = 7;
         let error = evaluator.evaluate(&stowed, &with_reload).unwrap_err();
         assert_eq!(error.code, "unsupported_fighter", "{label}");
-        assert_eq!(error.field, "fit.fighters", "{label}");
+        assert_eq!(error.field, "fit.fighters[0].quantity", "{label}");
+        assert_eq!(error.detail, "Supply one to six fighters.", "{label}");
     }
 
     for (id, amplified) in [
@@ -265,6 +277,14 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
                 &expected["missile_cycle_ms"],
                 id,
             );
+            let missile_data = squadron
+                .get_ability(&AbilityId::from_i32(refine_fighters::MISSILE_ABILITY_ID))
+                .unwrap();
+            assert_eq!(
+                json!(missile_data.get_charge_count().unwrap().into_u32()),
+                expected["missile_salvos"],
+                "{id}"
+            );
             let mut running = squadron
                 .iter_effects()
                 .unwrap()
@@ -313,11 +333,25 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
             let volley = paper_damage(damage.volley, "paper_volley_hp")
                 .unwrap()
                 .total;
+            let sustained = stats.get_stat_dmg(
+                Default::default(),
+                StatTimeOptions::Sim(StatTimeOptionsSim {
+                    rearm_minions: Some(RearmMinion::OnFirstEmpty),
+                    ..Default::default()
+                }),
+                StatCritOptions::Exclude,
+            );
+            let sustained_dps = paper_damage(sustained.dps, "paper_dps").unwrap().total;
+            let sustained_volley = paper_damage(sustained.volley, "paper_volley_hp")
+                .unwrap()
+                .total;
             if let Some(key) = snapshot {
                 let state = &expected[key];
                 assert_eq!(json!(running), state["active_effect_ids"], "{id} {key}");
                 check_number(dps, &state["burst_dps"], id);
                 check_number(volley, &state["squadron_volley_hp"], id);
+                check_number(sustained_dps, &state["sustained_dps"], id);
+                check_number(sustained_volley, &state["squadron_volley_hp"], id);
                 if key == "missiles_disabled" {
                     check_number(
                         enabled_volley - volley,
@@ -331,6 +365,8 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
                 assert!(running.is_empty(), "{id} {state:?}");
                 assert_eq!(dps, 0.0, "{id} {state:?}");
                 assert_eq!(volley, 0.0, "{id} {state:?}");
+                assert_eq!(sustained_dps, 0.0, "{id} {state:?}");
+                assert_eq!(sustained_volley, 0.0, "{id} {state:?}");
             }
         }
     }

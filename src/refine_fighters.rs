@@ -1,6 +1,7 @@
 use refine_core::{
     CountNz, DogmaEffectId, EffectId, EffectMode, Fit as RefineFit, ItemCommon, ItemId,
     MinionState, SolOwned,
+    ed::{EAbil, EAbilId, EData, EFloat, EInt, EItemAbil, EItemId},
 };
 
 use crate::{
@@ -18,6 +19,9 @@ pub(crate) const MAX_SQUADRONS: usize = 4;
 pub(crate) const MISSILES: i32 = 6431;
 pub(crate) const MICROWARPDRIVE: i32 = 6441;
 pub(crate) const PRIMARY_ATTACK: i32 = 6465;
+pub(crate) const MISSILE_ABILITY_ID: i32 = 34;
+const MISSILE_SALVOS: i32 = 12;
+const MISSILE_REARM_SECONDS_PER_SALVO: f64 = 4.0;
 const DEFAULT_ACTIVE_EFFECT_IDS: [u32; 2] = [MISSILES as u32, PRIMARY_ATTACK as u32];
 const SUPPORTED_EFFECT_IDS: [i32; 3] = [MISSILES, MICROWARPDRIVE, PRIMARY_ATTACK];
 
@@ -158,15 +162,59 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(String, &'static str)> {
     .find_map(|(invalid, field, detail)| invalid.then(|| (field.into(), detail)))
 }
 
-pub(crate) fn supports_fitting(fit: &Fit, scenario: &Scenario) -> bool {
-    !fit.fighters.is_empty()
-        && fit_shape_issue(fit).is_none()
-        && scenario.pilot.default_skill_level == 5
-        && scenario.pilot.skill_levels.is_empty()
-        && scenario.system_security == SystemSecurity::Hisec
-        && scenario.damage_pattern == [25.0; 4]
-        && scenario.implant_source == ImplantSource::Fit
-        && !scenario.factor_reload
+pub(crate) fn fitting_scenario_issue(scenario: &Scenario) -> Option<(&'static str, &'static str)> {
+    [
+        (
+            scenario.pilot.default_skill_level != 5,
+            "scenario.pilot.default_skill_level",
+            "Set the default skill level to 5.",
+        ),
+        (
+            !scenario.pilot.skill_levels.is_empty(),
+            "scenario.pilot.skill_levels",
+            "Omit individual skill overrides.",
+        ),
+        (
+            scenario.system_security != SystemSecurity::Hisec,
+            "scenario.system_security",
+            "Use high security.",
+        ),
+        (
+            scenario.damage_pattern != [25.0; 4],
+            "scenario.damage_pattern",
+            "Use a weight of 25 for each of the four damage types.",
+        ),
+        (
+            scenario.implant_source != ImplantSource::Fit,
+            "scenario.implant_source",
+            "Use fit implants.",
+        ),
+    ]
+    .into_iter()
+    .find_map(|(invalid, field, detail)| invalid.then_some((field, detail)))
+}
+
+pub(crate) fn add_abilities(data: &mut EData) {
+    // The pinned Pyfa FighterAbility maps the light attack role to 12
+    // missile salvos and 4000 ms of rearming per salvo. Refine takes seconds.
+    for (slot, id) in [(0, 24), (1, 4), (2, MISSILE_ABILITY_ID)] {
+        let ability_id = EAbilId::from_i32(id);
+        let uses_ammunition = id == MISSILE_ABILITY_ID;
+        data.abils.data.push(EAbil {
+            id: ability_id,
+            disallow_hisec: false,
+            disallow_lowsec: false,
+        });
+        data.item_abils.data.push(EItemAbil {
+            item_id: EItemId::from_i32(FIRBOLG_I as i32),
+            abil_id: ability_id,
+            slot: EInt::from_i32(slot),
+            cooldown: None,
+            charge_count: uses_ammunition.then_some(EInt::from_i32(MISSILE_SALVOS)),
+            charge_rearm_duration: uses_ammunition
+                .then_some(EFloat::from_f64(MISSILE_REARM_SECONDS_PER_SALVO)),
+        });
+    }
 }
 
 pub(crate) fn add(fit: &mut RefineFit<'_>, stack: &FighterStack) -> ItemId {

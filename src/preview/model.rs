@@ -384,6 +384,9 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
+    /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
+    #[serde(default)]
+    pub factor_reload: bool,
 }
 
 #[derive(Debug, JsonSchema)]

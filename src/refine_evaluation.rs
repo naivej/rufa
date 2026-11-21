@@ -6,7 +6,7 @@ use std::{
 use refine_core::{
     AddMode, Fit as RefineFit, ItemCommon, ItemTypeId, ModRack, ModuleState as RefineState,
     OptionExt::Enabled,
-    RackPos, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
+    RackPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
     stats::{
         StatCritOptions, StatDmgEntry, StatResource, StatSlot, StatTimeOptions, StatTimeOptionsSim,
     },
@@ -763,9 +763,29 @@ impl RefineEvaluator {
         #[cfg(not(feature = "mcp-preview"))]
         let ewar_request = false;
         let default_level = check_scenario(scenario, captured, self.local)?;
-        let qualified_fighter = self.local
+        let thanatos_fitting = self.local
             && matches!(request, CalculationRequest::Fitting)
-            && refine_fighters::supports_fitting(fit, scenario);
+            && fit.ship_type_id == refine_fighters::THANATOS;
+        let (fighter_shape_issue, fighter_scenario_issue) = if thanatos_fitting {
+            (
+                refine_fighters::fit_shape_issue(fit),
+                refine_fighters::fitting_scenario_issue(scenario),
+            )
+        } else {
+            (None, None)
+        };
+        let qualified_thanatos =
+            thanatos_fitting && fighter_shape_issue.is_none() && fighter_scenario_issue.is_none();
+        let qualified_fighter = qualified_thanatos && !fit.fighters.is_empty();
+        let fighter_reload = qualified_thanatos && scenario.factor_reload;
+        if thanatos_fitting && scenario.factor_reload {
+            if let Some((field, detail)) = &fighter_shape_issue {
+                return Err(EvaluationError::new("unsupported_fighter", field, *detail));
+            }
+            if let Some((field, detail)) = fighter_scenario_issue {
+                return Err(EvaluationError::new("unsupported_reload", field, detail));
+            }
+        }
         if self.local
             && !self.catalog_profile
             && fit.ship_type_id == refine_drones::HELIOS
@@ -820,7 +840,13 @@ impl RefineEvaluator {
                     .any(|stack| stack.active || stack.quantity > 64)
             {
                 let (field, detail) = explicit_abilities
-                    .then(|| refine_fighters::fit_shape_issue(fit))
+                    .then(|| {
+                        if thanatos_fitting {
+                            fighter_shape_issue
+                        } else {
+                            refine_fighters::fit_shape_issue(fit)
+                        }
+                    })
                     .flatten()
                     .unwrap_or_else(|| (
                         "fit.fighters".into(),
@@ -942,7 +968,7 @@ impl RefineEvaluator {
         if (!kestrel || mixed || !fit.drones.is_empty() || !fit.cargo.is_empty())
             && (!(self.catalog_profile && matches!(scenario.pilot.default_skill_level, 0 | 3 | 5)
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
-                || scenario.factor_reload
+                || (scenario.factor_reload && !fighter_reload)
                 || scenario.system_security != SystemSecurity::Hisec
                 || scenario.implant_source != ImplantSource::Fit
                 || scenario.damage_pattern != [25.0; 4])
@@ -1055,7 +1081,7 @@ impl RefineEvaluator {
             Some(types) => types.cargo_used(&fit.cargo)?,
             None => 0.0,
         };
-        let mut sol = if self.catalog_profile {
+        let mut sol = if self.catalog_profile || fighter_reload {
             SolOwned::new_with_pyfa_compatibility(&self.source)
         } else {
             SolOwned::new_with_pyfa_fitting_rounding(&self.source)
@@ -1412,7 +1438,10 @@ impl RefineEvaluator {
         let damage = stats.get_stat_dmg(
             Default::default(),
             if self.local && scenario.factor_reload {
-                StatTimeOptions::Sim(StatTimeOptionsSim::default())
+                StatTimeOptions::Sim(StatTimeOptionsSim {
+                    rearm_minions: fighter_reload.then_some(RearmMinion::OnFirstEmpty),
+                    ..Default::default()
+                })
             } else {
                 Default::default()
             },
