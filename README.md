@@ -24,6 +24,8 @@ Use `browse_market_groups` with `{}` to list Pyfa's English Market roots. Supply
 
 Use `inspect_catalog_item` with `{"type_id":12274,"compare_prices":{"profile":1}}` to read the Item Compare prices for an English variation family from your attached Pyfa profile. The default order follows a fresh Pyfa comparison. Choose `price_ascending` or `price_descending` in `compare_prices.order`. Blank prices sort as infinity in Pyfa. Each row reports the exact ISK value or null for a blank cell. The offline cache receipt distinguishes missing and zero rows and reports the validity of each stored quote.
 
+Add `"skill_info":{}` to `inspect_catalog_item` to read Pyfa's Requirements tree and the selected skill's direct Dependents. Each requirement row names its parent by zero-based row index, with null for direct requirements. Dependents are ordered by required level and English name, and are null for other item types. Pass the returned `next_offset` as `skill_info.dependent_offset` to continue. Set `dependent_limit` to 1–100 or omit it for 50.
+
 Exact item inspection also reports the stored `meta_level`. A missing catalog value is null and sorts as zero in a fresh Compare panel. The Meta Level dogma column can display a different value.
 
 To import one bounded Kestrel EFT Config per input, set `format` to `eft_cfg`:

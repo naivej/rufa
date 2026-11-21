@@ -1,7 +1,8 @@
-//! Convert bounded Pyfa character-editor skill text to a local pilot.
+//! Shared Pyfa skill relationships for character editing and Item Stats.
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
+    sync::Arc,
 };
 
 use rusqlite::Connection;
@@ -24,10 +25,63 @@ pub struct ImportedSkillText {
     pub lines_applied: usize,
 }
 
-pub(super) struct SkillTextIndex {
+pub(super) struct SkillIndex {
+    skills: HashSet<TypeId>,
     requirements: HashMap<TypeId, Vec<(TypeId, u8)>>,
-    dependents: HashMap<TypeId, Vec<(TypeId, u8)>>,
+    dependents: HashMap<TypeId, Dependents>,
     alpha_clones: HashMap<i64, HashMap<TypeId, u8>>,
+}
+
+struct Dependents {
+    // Store each edge once. Pyfa's editor uses source order and visits skills only.
+    entries: Vec<(TypeId, u8)>,
+    skill_order: Vec<usize>,
+    display_order: Vec<usize>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectCatalogSkills {
+    /// Start the direct dependents page at this zero-based offset.
+    #[serde(default)]
+    pub dependent_offset: usize,
+    /// Number of dependents to return, from 1 to 100. Defaults to 50.
+    #[serde(default = "dependent_limit")]
+    pub dependent_limit: usize,
+}
+
+fn dependent_limit() -> usize {
+    50
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CatalogSkillInfo {
+    pub requirements: Vec<CatalogSkillRequirement>,
+    /// Null for non-skills. An empty page means the skill has no dependents.
+    pub dependents: Option<CatalogSkillDependentPage>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CatalogSkillRequirement {
+    pub type_id: TypeId,
+    pub name: Arc<str>,
+    pub level: u8,
+    /// Zero-based index of the parent requirement row. Null for direct requirements.
+    pub parent_index: Option<usize>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CatalogSkillDependent {
+    pub type_id: TypeId,
+    pub name: Arc<str>,
+    pub level: u8,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CatalogSkillDependentPage {
+    pub items: Vec<CatalogSkillDependent>,
+    pub total: usize,
+    pub next_offset: Option<usize>,
 }
 
 // Pyfa iterates JSON object members in their stored order. A sorted map can
@@ -61,54 +115,96 @@ fn invalid(field: impl Into<String>, detail: impl Into<String>) -> Issue {
     Issue::new("invalid_skill_text", field, detail, false)
 }
 
-impl SkillTextIndex {
-    pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.reqskills, t.requiredfor FROM invtypes t JOIN invgroups g USING(groupID) WHERE g.categoryID = 16 ORDER BY t.typeID")?;
+impl SkillIndex {
+    pub(super) fn load(db: &Connection, catalog: &BrowseIndex) -> Result<Self, CatalogError> {
+        let mut query = db.prepare(
+            "SELECT t.typeID, g.categoryID = 16, t.reqskills,
+                    CASE WHEN g.categoryID = 16 THEN t.requiredfor END
+             FROM invtypes t JOIN invgroups g USING(groupID)
+             WHERE g.categoryID = 16 OR (t.typeName IS NOT NULL AND NULLIF(t.reqskills, '') IS NOT NULL)",
+        )?;
         let rows = query.query_map([], |row| {
             Ok((
                 row.get::<_, TypeId>(0)?,
-                row.get::<_, Option<String>>(1)?,
+                row.get::<_, bool>(1)?,
                 row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
             ))
         })?;
+        let mut skills = HashSet::new();
         let mut requirements = HashMap::new();
-        let mut dependents = HashMap::new();
+        let mut reverse_edges = HashMap::new();
         for row in rows {
-            let (id, raw, reverse) = row?;
+            let (id, skill, raw, reverse) = row?;
             let parse = |raw: Option<String>| -> Result<Vec<(TypeId, u8)>, CatalogError> {
-                match raw {
-                    Some(raw) if !raw.is_empty() => serde_json::from_str::<OrderedSkills>(&raw)
-                        .map(|entries| entries.0)
-                        .map_err(|e| {
-                            CatalogError::Refine(format!("invalid skill requirements: {e}"))
-                        }),
-                    _ => Ok(Vec::new()),
-                }
+                raw.filter(|raw| !raw.is_empty()).map_or_else(
+                    || Ok(Vec::new()),
+                    |raw| {
+                        serde_json::from_str::<OrderedSkills>(&raw)
+                            .map(|entries| entries.0)
+                            .map_err(|e| {
+                                CatalogError::Refine(format!("invalid skill edges for {id}: {e}"))
+                            })
+                    },
+                )
             };
-            requirements.insert(id, parse(raw)?);
-            dependents.insert(id, parse(reverse)?);
+            let prerequisites = parse(raw)?;
+            if !prerequisites.is_empty() {
+                requirements.insert(id, prerequisites);
+            }
+            if skill {
+                skills.insert(id);
+                let entries = parse(reverse)?;
+                if !entries.is_empty() {
+                    reverse_edges.insert(id, entries);
+                }
+            }
         }
-        for entries in dependents.values_mut() {
-            entries.retain(|(id, _)| requirements.contains_key(id));
-        }
+        let dependents = reverse_edges
+            .into_iter()
+            .map(|(id, entries)| {
+                let mut skill_order = Vec::new();
+                let mut labels = Vec::new();
+                for (index, &(dependent, level)) in entries.iter().enumerate() {
+                    if skills.contains(&dependent) {
+                        skill_order.push(index);
+                    }
+                    if let Some(item) = catalog.item(dependent) {
+                        labels.push((index, level, item.name.as_ref()));
+                    }
+                }
+                // Stable sorting preserves Pyfa's stored order when names and levels match.
+                labels.sort_by_key(|&(_, level, name)| (level, name));
+                let display_order = labels.into_iter().map(|(index, _, _)| index).collect();
+                (
+                    id,
+                    Dependents {
+                        entries,
+                        skill_order,
+                        display_order,
+                    },
+                )
+            })
+            .collect();
         let mut query = db.prepare(
             "SELECT alphaCloneID, typeID, level FROM alphaClones LEFT JOIN alphaCloneSkills USING(alphaCloneID)",
         )?;
         let mut rows = query.query([])?;
         let mut alpha_clones = HashMap::<_, HashMap<_, _>>::new();
         while let Some(row) = rows.next()? {
-            let skills = alpha_clones.entry(row.get(0)?).or_default();
+            let caps = alpha_clones.entry(row.get(0)?).or_default();
             if let Some(id) = row.get::<_, Option<TypeId>>(1)? {
                 let cap: u8 = row.get(2)?;
-                if cap > 5 || !requirements.contains_key(&id) {
+                if cap > 5 || !skills.contains(&id) {
                     return Err(CatalogError::Refine(
                         "invalid Alpha clone skill cap".to_owned(),
                     ));
                 }
-                skills.insert(id, cap);
+                caps.insert(id, cap);
             }
         }
         Ok(Self {
+            skills,
             requirements,
             dependents,
             alpha_clones,
@@ -116,7 +212,88 @@ impl SkillTextIndex {
     }
 
     pub(super) fn contains(&self, id: TypeId) -> bool {
-        self.requirements.contains_key(&id)
+        self.skills.contains(&id)
+    }
+
+    pub(super) fn inspect(
+        &self,
+        type_id: TypeId,
+        request: InspectCatalogSkills,
+        catalog: &BrowseIndex,
+    ) -> Result<CatalogSkillInfo, Issue> {
+        if !(1..=100).contains(&request.dependent_limit) {
+            return Err(Issue::new(
+                "invalid_page",
+                "skill_info.dependent_limit",
+                "Use a dependent limit from 1 to 100.",
+                false,
+            ));
+        }
+        let mut requirements = Vec::new();
+        self.append_requirements(
+            type_id,
+            None,
+            &mut requirements,
+            &mut HashSet::new(),
+            catalog,
+        );
+        let dependents = self.contains(type_id).then(|| {
+            let mut page = CatalogSkillDependentPage {
+                items: Vec::new(),
+                total: 0,
+                next_offset: None,
+            };
+            if let Some(dependents) = self.dependents.get(&type_id) {
+                page.total = dependents.display_order.len();
+                let offset = request.dependent_offset.min(page.total);
+                let end = (offset + request.dependent_limit).min(page.total);
+                page.items = dependents.display_order[offset..end]
+                    .iter()
+                    .map(|&index| {
+                        let (type_id, level) = dependents.entries[index];
+                        let item = catalog.item(type_id).expect("indexed catalog dependent");
+                        CatalogSkillDependent {
+                            type_id,
+                            name: item.name.clone(),
+                            level,
+                        }
+                    })
+                    .collect();
+                page.next_offset = (end < page.total).then_some(end);
+            }
+            page
+        });
+        Ok(CatalogSkillInfo {
+            requirements,
+            dependents,
+        })
+    }
+
+    fn append_requirements(
+        &self,
+        type_id: TypeId,
+        parent_index: Option<usize>,
+        rows: &mut Vec<CatalogSkillRequirement>,
+        expanded: &mut HashSet<TypeId>,
+        catalog: &BrowseIndex,
+    ) {
+        if let Some(requirements) = self.requirements.get(&type_id) {
+            for &(type_id, level) in requirements {
+                let Some(item) = catalog.item(type_id) else {
+                    continue;
+                };
+                let index = rows.len();
+                rows.push(CatalogSkillRequirement {
+                    type_id,
+                    name: item.name.clone(),
+                    level,
+                    parent_index,
+                });
+                if expanded.insert(type_id) {
+                    self.append_requirements(type_id, Some(index), rows, expanded, catalog);
+                }
+            }
+        }
     }
 
     pub(super) fn editor_text(
@@ -176,7 +353,7 @@ impl SkillTextIndex {
             ));
         }
         for (&id, &level) in &request.base.skill_levels {
-            if !self.requirements.contains_key(&id) || level > 5 {
+            if !self.contains(id) || level > 5 {
                 return Err(invalid(
                     "base",
                     "Base pilot contains an unknown skill or level outside 0–5.",
@@ -215,7 +392,7 @@ impl SkillTextIndex {
             };
             let id = catalog
                 .type_id(name)
-                .filter(|id| self.requirements.contains_key(id))
+                .filter(|&id| self.contains(id))
                 .ok_or_else(|| {
                     invalid(
                         format!("text.line.{count}"),
@@ -252,7 +429,7 @@ impl SkillTextIndex {
                 if level > 5 {
                     return Err(invalid("text", "Skill prerequisite level is unsupported."));
                 }
-                if self.requirements.contains_key(&required) && current(pilot, required) < level {
+                if self.contains(required) && current(pilot, required) < level {
                     self.set_level(pilot, required, Some(level), work)?;
                     self.train_requirements(pilot, required, stack, work)?;
                 }
@@ -273,8 +450,9 @@ impl SkillTextIndex {
         let mut pending = vec![(id, level)];
         let mut cleared = HashSet::new();
         while let Some((skill, value)) = pending.pop() {
-            if let Some(entries) = self.dependents.get(&skill) {
-                for &(dependent, minimum) in entries {
+            if let Some(dependents) = self.dependents.get(&skill) {
+                for &index in &dependents.skill_order {
+                    let (dependent, minimum) = dependents.entries[index];
                     *work += 1;
                     if *work > 5_000_000 {
                         return Err(invalid(

@@ -10,7 +10,7 @@ use super::{
     model::Issue,
     profile_storage::{db_error, level, visit_pilot_skills},
     profiles::Attachment,
-    skill_text::SkillTextIndex,
+    skill_text::SkillIndex,
 };
 use crate::{Pilot, TypeId};
 
@@ -147,7 +147,7 @@ impl PyfaCharacter {
         &mut self,
         selection: SkillTextSelection,
         catalog: &BrowseIndex,
-        skills: &SkillTextIndex,
+        skills: &SkillIndex,
     ) {
         self.skill_text = match selection {
             SkillTextSelection::Include(false) => None,
@@ -319,7 +319,7 @@ impl Attachment {
         &self,
         character_id: i64,
         requested: Vec<(TypeId, Arc<str>)>,
-        index: &SkillTextIndex,
+        index: &SkillIndex,
     ) -> Result<PyfaCharacter, Issue> {
         let (character, saved_default, saved_levels, unresolved_skill_type_ids) =
             self.read_snapshot(|db| {

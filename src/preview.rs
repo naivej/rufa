@@ -133,7 +133,10 @@ pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
 pub use ship_groups::{BrowseShipGroups, ShipGroupHull, ShipGroupPage, ShipGroupSummary};
-pub use skill_text::{ImportSkillText, ImportedSkillText};
+pub use skill_text::{
+    CatalogSkillDependent, CatalogSkillDependentPage, CatalogSkillInfo, CatalogSkillRequirement,
+    ImportSkillText, ImportedSkillText, InspectCatalogSkills,
+};
 
 const MAX_WORKSPACES: usize = 8;
 const MAX_REVISIONS: usize = 32;
@@ -204,7 +207,7 @@ impl ImportFormat {
 pub struct Preview {
     catalog: EftCatalog,
     browse_index: catalog_browse::BrowseIndex,
-    skill_text: skill_text::SkillTextIndex,
+    skill_index: skill_text::SkillIndex,
     profiles: Mutex<Profiles>,
     workspaces: Mutex<Workspaces>,
     engine: Arc<RefineEvaluator>,
@@ -220,10 +223,11 @@ impl Preview {
         let db = catalog::open_verified(eve_db)?;
         let engine = Arc::new(RefineEvaluator::from_verified(&db)?);
         let browse_index = catalog_browse::BrowseIndex::load(&db)?;
+        let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
         Ok(Self {
             catalog: EftCatalog::from_verified(&db, browse_index.names())?,
             browse_index,
-            skill_text: skill_text::SkillTextIndex::load(&db)?,
+            skill_index,
             profiles: Mutex::new(Profiles::default()),
             workspaces: Mutex::new(Workspaces::default()),
             scheduler: Scheduler::new(engine.clone(), eve_db.to_path_buf()),
@@ -251,7 +255,7 @@ impl Preview {
     }
 
     pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {
-        self.skill_text.import(&self.catalog, request)
+        self.skill_index.import(&self.catalog, request)
     }
 
     pub async fn inspect_catalog_item(
@@ -259,16 +263,18 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (type_id, rigs, compare) = match request {
+        let (type_id, rigs, compare, skill_info) = match request {
             InspectCatalogItem::Id {
                 type_id,
                 replacement_rigs,
                 compare_prices,
-            } => (type_id, replacement_rigs, compare_prices),
+                skill_info,
+            } => (type_id, replacement_rigs, compare_prices, skill_info),
             InspectCatalogItem::Name {
                 name,
                 replacement_rigs,
                 compare_prices,
+                skill_info,
             } => {
                 if name.len() > 256 {
                     return Err(Issue::new(
@@ -281,10 +287,17 @@ impl Preview {
                 let id = self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
                     Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
                 })?;
-                (id, replacement_rigs, compare_prices)
+                (id, replacement_rigs, compare_prices, skill_info)
             }
         };
         let mut details = self.browse_index.inspect(type_id, rigs.as_deref())?;
+        if let Some(request) = skill_info {
+            details.skill_info = Some(self.skill_index.inspect(
+                type_id,
+                request,
+                &self.browse_index,
+            )?);
+        }
         if let Some(compare) = compare {
             details.price_comparison = Some(Box::new(
                 self.compare_catalog_prices(&details.variation_type_ids, compare, cancellation)
@@ -479,12 +492,12 @@ impl Preview {
                 let attachment = self.profiles()?.get(profile)?;
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
                 (
-                    attachment.inspect_saved_character(character_id, skills, &self.skill_text)?,
+                    attachment.inspect_saved_character(character_id, skills, &self.skill_index)?,
                     include_skill_text,
                 )
             }
         };
-        character.add_skill_text(include_skill_text, &self.browse_index, &self.skill_text);
+        character.add_skill_text(include_skill_text, &self.browse_index, &self.skill_index);
         Ok(character)
     }
 
