@@ -9,18 +9,26 @@ use serde::{Deserialize, Serialize};
 use crate::{EvaluationError, FighterStack, Fit, refine_data, refine_fighters};
 
 pub(crate) const MAX_RANGE_M: f64 = 500_000.0;
+const PLOT_INTERVALS: usize = 50;
+const GRAPH_FIELD: &str = "metrics.fighter_range_graph";
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FighterRangeGraphRequest {
     /// 1–201 strictly increasing ranges, from 0 through 500000 m.
     pub ranges_m: Vec<f64>,
-    /// The bare Kestrel target's speed as a percentage of its All 5 maximum speed.
+    /// The Kestrel target's speed as a percentage of its All 5 maximum speed.
     pub target_speed_percent: f64,
+    /// A Kestrel revision in this workspace. The default is a bare All 5 Kestrel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_revision: Option<u64>,
+    /// An optional closed plot interval in metres, ordered from start to end.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot_range_m: Option<[f64; 2]>,
     /// Ignore the attacker's target lock range, as in the Pyfa Damage Stats graph.
     #[serde(default)]
     pub ignore_lock_range: bool,
-    /// Apply the bare Kestrel target's shield resistances after damage application.
+    /// Apply the Kestrel target's shield resistances after damage application.
     #[serde(default)]
     pub apply_target_resists: bool,
 }
@@ -47,6 +55,17 @@ impl FighterRangeGraphRequest {
                 "Supply a percentage from 0 through 100.",
             ));
         }
+        if let Some([start, end]) = self.plot_range_m
+            && (!(0.0..=MAX_RANGE_M).contains(&start)
+                || !(0.0..=MAX_RANGE_M).contains(&end)
+                || start > end)
+        {
+            return Err(EvaluationError::new(
+                "invalid_graph_request",
+                "metrics.fighter_range_graph.plot_range_m",
+                "Supply ordered plot bounds from 0 through 500000 metres.",
+            ));
+        }
         Ok(())
     }
 }
@@ -61,6 +80,12 @@ pub struct FighterRangeGraphEvaluation {
     pub volley_unit: &'static str,
     /// Each row holds range, applied DPS and applied volley in that order.
     pub points: Vec<(f64, f64, f64)>,
+    /// The workspace revision used as the target, when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_revision: Option<u64>,
+    /// Pyfa Damage Stats plot samples in the same units and column order as points.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot_points: Option<Vec<(f64, f64, f64)>>,
 }
 
 pub(crate) fn measure_range(
@@ -71,7 +96,6 @@ pub(crate) fn measure_range(
     request: &FighterRangeGraphRequest,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<FighterRangeGraphEvaluation, EvaluationError> {
-    let field = "metrics.fighter_range_graph";
     let origin = Coordinates::new(Value::default(), Value::default(), Value::default());
     let mut target = sol.add_fit();
     let target_id = target
@@ -85,7 +109,7 @@ pub(crate) fn measure_range(
     let all_five = SkillLevel::from_i32_checked(5).expect("All 5 skill level");
     target
         .add_skill(refine_data::item_id(3449), all_five)
-        .map_err(|error| engine_error(field, &error))?;
+        .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
     let target = FighterTarget {
         ship: target_id,
         fit: target.get_fit_id(),
@@ -93,28 +117,8 @@ pub(crate) fn measure_range(
         apply_resists: request.apply_target_resists,
     };
     let application = measure_following(sol, source_id, &source.fighters, fighters, target, true)
-        .map_err(|error| engine_error(field, &error))?;
-    let mut points = Vec::with_capacity(request.ranges_m.len());
-    for &range in &request.ranges_m {
-        if cancelled() {
-            return Err(EvaluationError::new(
-                "cancelled",
-                field,
-                "Fighter graph evaluation was cancelled.",
-            ));
-        }
-        let (dps, volley) = application.at(range, request.ignore_lock_range);
-        points.push((range, dps, volley));
-    }
-    Ok(FighterRangeGraphEvaluation {
-        source_lock_range_m: application.lock_range_m,
-        target_signature_m: application.target_signature_m,
-        target_speed_m_per_s: application.target_speed_m_per_s,
-        x_unit: "m",
-        dps_unit: "HP/s",
-        volley_unit: "HP",
-        points,
-    })
+        .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
+    application.range_graph(request, cancelled)
 }
 
 pub(crate) struct FighterTarget {
@@ -134,12 +138,94 @@ pub(crate) struct FighterApplication {
 impl FighterApplication {
     pub(crate) fn at(&self, range_m: f64, ignore_lock_range: bool) -> (f64, f64) {
         // Pyfa's distance graph converts kilometres back to metres before checking lock.
-        if ignore_lock_range || range_m / 1000.0 * 1000.0 <= self.lock_range_m {
+        self.at_normalized_range(range_m / 1000.0 * 1000.0, ignore_lock_range)
+    }
+
+    fn at_normalized_range(&self, range_m: f64, ignore_lock_range: bool) -> (f64, f64) {
+        if ignore_lock_range || range_m <= self.lock_range_m {
             self.damage
         } else {
             (0.0, 0.0)
         }
     }
+
+    pub(crate) fn range_graph(
+        &self,
+        request: &FighterRangeGraphRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<FighterRangeGraphEvaluation, EvaluationError> {
+        let mut points = Vec::with_capacity(request.ranges_m.len());
+        for &range in &request.ranges_m {
+            check_graph_cancelled(cancelled)?;
+            let (dps, volley) = self.at(range, request.ignore_lock_range);
+            points.push((range, dps, volley));
+        }
+        let plot_points = request
+            .plot_range_m
+            .map(|range| self.plot(range, request.ignore_lock_range, cancelled))
+            .transpose()?;
+        Ok(FighterRangeGraphEvaluation {
+            source_lock_range_m: self.lock_range_m,
+            target_signature_m: self.target_signature_m,
+            target_speed_m_per_s: self.target_speed_m_per_s,
+            x_unit: "m",
+            dps_unit: "HP/s",
+            volley_unit: "HP",
+            points,
+            target_revision: request.target_revision,
+            plot_points,
+        })
+    }
+
+    fn plot(
+        &self,
+        [start, end]: [f64; 2],
+        ignore_lock_range: bool,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<(f64, f64, f64)>, EvaluationError> {
+        let start = start / 1000.0 * 1000.0;
+        let end = end / 1000.0 * 1000.0;
+        let step = (end - start) / PLOT_INTERVALS as f64;
+        let sample = |range| {
+            let (dps, volley) = self.at_normalized_range(range, ignore_lock_range);
+            (range, dps, volley)
+        };
+        check_graph_cancelled(cancelled)?;
+        if step == 0.0 {
+            return Ok(vec![sample(start)]);
+        }
+        let mut points = Vec::with_capacity(PLOT_INTERVALS + 3);
+        let mut previous = sample(start);
+        points.push(previous);
+        for index in 1..=PLOT_INTERVALS {
+            check_graph_cancelled(cancelled)?;
+            let current = sample(start + step * index as f64);
+            if (previous.1, previous.2) != (current.1, current.2) {
+                // Firbolg damage only changes at the lock cutoff. Pyfa bisects that
+                // interval twice and retains the resulting two intermediate samples.
+                let middle = sample((previous.0 + current.0) / 2.0);
+                if (previous.1, previous.2) != (middle.1, middle.2) {
+                    points.extend([sample((previous.0 + middle.0) / 2.0), middle]);
+                } else {
+                    points.extend([middle, sample((middle.0 + current.0) / 2.0)]);
+                }
+            }
+            points.push(current);
+            previous = current;
+        }
+        Ok(points)
+    }
+}
+
+fn check_graph_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationError> {
+    if cancelled() {
+        return Err(EvaluationError::new(
+            "cancelled",
+            GRAPH_FIELD,
+            "Fighter graph evaluation was cancelled.",
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn measure_following(
@@ -205,7 +291,7 @@ pub(crate) fn measure_following(
                 )
             })
         {
-            // Mobile Firbolgs catch the qualified bare Kestrel at every requested
+            // Mobile Firbolgs catch the qualified Kestrel at every requested
             // speed. Their own range is zero while the requested range controls the carrier's lock.
             let mut fighter = sol.get_fighter(id).map_err(|error| issue(&error))?;
             fighter.set_coordinates(target_position);

@@ -830,6 +830,13 @@ impl RefineEvaluator {
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::FighterRangeGraphEvaluation, EvaluationError> {
         request.validate()?;
+        if request.target_revision.is_some() {
+            return Err(EvaluationError::new(
+                "unsupported_graph_target",
+                "metrics.fighter_range_graph.target_revision",
+                "Resolve a registered target in its workspace.",
+            ));
+        }
         match self.evaluate_with_pilot(
             fit,
             scenario,
