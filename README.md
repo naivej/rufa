@@ -390,7 +390,7 @@ Use `evaluate_fits` for captured saved or live revisions and their Pyfa contexts
 
 An otherwise empty Rifter can fit Small Shield Extender I (377), Large Shield Extender I (3839), or one of each. Install them in medium slots or import an existing XML file, then compare the fit with All 5. Bringing an offline extender online rejects the edit batch when it introduces or increases a powergrid overage. Set `enforce_rufa_limits` to `false` for that batch to publish the revision with the same warning. An existing online overage can be compared, moved, repaired by offlining the extender, or removed.
 
-The tool uses hisec, fit implants, spool scale 1, equal incoming damage weights and strict skill levels. The optional batch setting `factor_reload` defaults to `false`; set it to `true` for the scoped Thanatos workflow to include fighter rearm in paper DPS. The response reports the effective settings. `describe_environment.local_fitting` reports the limits, settings, six always-present result groups and resource fields. Resource values are `[used, available]`. The groups are resources, resolved modules, missing skills, fitting issues, paper DPS and paper volley. Resources include CPU, powergrid, calibration, cargo, drone and fighter capacity, hardpoints and slot counts.
+The tool uses hisec, fit implants, spool scale 1, equal incoming damage weights and strict skill levels. The optional batch setting `factor_reload` defaults to `false`. Set it to `true` for the scoped Thanatos workflow to include fighter rearm in paper DPS. The response reports the effective settings. `describe_environment.local_fitting` reports the limits, settings, and default fitting result groups. Resource values are `[used, available]`. The fitting groups are resources, resolved modules, missing skills, fitting issues, paper DPS and paper volley. Resources include CPU, powergrid, calibration, cargo, drone and fighter capacity, hardpoints and slot counts.
 
 Set `metrics` to `shield_repair` to add `effective_shield_repair_hp_per_s` for a qualified All 5 Kestrel with one Small Shield Booster I. The result measures the booster's local repair cycle at the fit's shield resistances under uniform incoming damage. Use an implant-free fit as the baseline and supply Crystal variants inline. An omitted implant `active` defaults to `true`. The example compares a baseline, High-grade Crystal Alpha with Omega enabled, and the same pair with Omega disabled.
 
@@ -400,6 +400,14 @@ Set `metrics` to `shield_repair` to add `effective_shield_repair_hp_per_s` for a
   {"fit":{"ship_type_id":602,"modules":[{"type_id":399}],"implants":[{"type_id":20121},{"type_id":20161}]},"pilot":{"default_skill_level":5,"skill_levels":{}}},
   {"fit":{"ship_type_id":602,"modules":[{"type_id":399}],"implants":[{"type_id":20121},{"type_id":20161,"active":false}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}
 ]}
+```
+
+Set `metrics` to `mining` for an inline or registered All 5 Procurer (17480) with reload off. Fit an active Strip Miner I (17482), an online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) across one or two stacks. You can also use one active Modulated Strip Miner II (17912), with no drones or other modules. Leave it unloaded or load a Simple Asteroid Mining Crystal Type A, B or C I (60276, 60279 or 60280). Use rack position zero.
+
+The result reports module and drone ore yield and asteroid drain in m³/s, plus the miner's cycle in milliseconds, residue chance and residue volume multiplier. Pyfa includes the entire quantity of an individual drone stack once any of its drones are active. Registration and evaluation preserve the authored active quantity.
+
+```json
+{"metrics":"mining","candidates":[{"fit":{"ship_type_id":17480,"modules":[{"type_id":17912,"state":"active","charge_type_id":60279}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
 ```
 
 The scoped Thanatos workflow supports up to four ordered Firbolg I squadrons with one to six fighters each under All 5, with reload off or on. The fit can include one online Drone Damage Amplifier II. Reload affects paper DPS; paper volley and fighter mobility remain available under either setting. Use `set_fighter_ability` or supply `active_effect_ids` to select the two attacks and Microwarpdrive effect `6441`. Omitting the selection defaults to both attacks. An explicit empty selection enables none.

@@ -60,9 +60,15 @@ impl CatalogDogma {
             .expect("valid pinned catalog metadata")
     }
 
-    pub(super) fn open_tengu() -> Self {
-        serde_json::from_str(include_str!("catalog_tengu_dogma.json"))
-            .expect("valid pinned Tengu catalog metadata")
+    pub(super) fn open_local() -> Self {
+        let mut local: Self = serde_json::from_str(include_str!("catalog_tengu_dogma.json"))
+            .expect("valid pinned Tengu catalog metadata");
+        let procurer: Self = serde_json::from_str(include_str!("catalog_procurer_dogma.json"))
+            .expect("valid pinned Procurer catalog metadata");
+        local.effects.extend(procurer.effects);
+        local.defaults.extend(procurer.defaults);
+        local.modules.extend(procurer.modules);
+        local
     }
 
     pub(super) fn stackable(&self, id: i32) -> Option<bool> {
