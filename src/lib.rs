@@ -16,6 +16,8 @@ mod refine_cargo;
 pub mod refine_data;
 #[cfg(feature = "refine-engine")]
 mod refine_drones;
+#[cfg(feature = "mcp-preview")]
+mod refine_environment;
 #[cfg(feature = "refine-engine")]
 mod refine_evaluation;
 #[cfg(feature = "mcp-preview")]
@@ -59,6 +61,8 @@ pub use fit::{
 };
 #[cfg(feature = "mcp-preview")]
 pub use refine_booster::{BoosterCapacitor, BoosterEffectsEvaluation};
+#[cfg(feature = "mcp-preview")]
+pub use refine_environment::{C5PulsarEvaluation, EnvironmentSnapshot};
 #[cfg(feature = "refine-engine")]
 pub use refine_evaluation::RefineEvaluator;
 #[cfg(feature = "mcp-preview")]

@@ -1065,6 +1065,12 @@ impl ed::EveDataHandlerCore for Handler {
             {
                 compact.include_blue_pill();
             }
+            if e.catalog_item_effects
+                .iter()
+                .any(|&(type_id, _)| type_id == C5_PULSAR as i32)
+            {
+                compact.include_c5_pulsar();
+            }
             compact.augment(&mut data, &e.catalog_item_effects);
         }
         if e.fleet {
@@ -1346,6 +1352,7 @@ pub(crate) const STANDARD_BLUE_PILL: TypeId = 9950;
 // Target Navigation Prediction gives the charge's baseline velocity. Neurotoxin
 // Control modifies the selected penalties before they are applied.
 pub(crate) const BLUE_PILL_SKILLS: [TypeId; 2] = [20314, 25538];
+pub(crate) const C5_PULSAR: TypeId = 30868;
 pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
 pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
 pub(crate) const REMOTE_CAPACITOR_TRANSMITTER: TypeId = 12102;
@@ -1816,7 +1823,7 @@ fn prepare_slice_inner(
     let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
     let crystal_repair = local && !catalog_profile && !vedmak_spool;
     let local_catalog_effects = local && !catalog_profile && !vedmak_spool;
-    let booster_effects = cfg!(feature = "mcp-preview") && local_catalog_effects;
+    let local_mcp_effects = cfg!(feature = "mcp-preview") && local_catalog_effects;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
         .as_ref()
@@ -2060,8 +2067,8 @@ fn prepare_slice_inner(
         ids.extend(crate::refine_tengu::SUBSYSTEMS.iter().map(|&(id, _)| id));
         ids.extend(crate::refine_procurer::catalog_types());
     }
-    if booster_effects {
-        ids.insert(STANDARD_BLUE_PILL);
+    if local_mcp_effects {
+        ids.extend([STANDARD_BLUE_PILL, C5_PULSAR]);
         ids.extend(BLUE_PILL_SKILLS);
     }
     let mut export = GameData {
@@ -2172,7 +2179,8 @@ fn prepare_slice_inner(
                 && (crate::refine_tengu::uses_catalog_effects(id)
                     || crate::refine_procurer::catalog_types()
                         .any(|mining_type| mining_type == id))
-            || booster_effects && (id == STANDARD_BLUE_PILL || BLUE_PILL_SKILLS.contains(&id));
+            || local_mcp_effects
+                && (matches!(id, STANDARD_BLUE_PILL | C5_PULSAR) || BLUE_PILL_SKILLS.contains(&id));
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
             if catalog_effects {

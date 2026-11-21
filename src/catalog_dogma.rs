@@ -80,6 +80,12 @@ impl CatalogDogma {
         self.stackable.extend(booster.stackable);
     }
 
+    pub(super) fn include_c5_pulsar(&mut self) {
+        let pulsar: Self = serde_json::from_str(include_str!("catalog_c5_pulsar_dogma.json"))
+            .expect("valid pinned Class 5 Pulsar metadata");
+        self.effects.extend(pulsar.effects);
+    }
+
     pub(super) fn stackable(&self, id: i32) -> Option<bool> {
         self.stackable.get(&id).copied()
     }

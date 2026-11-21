@@ -69,6 +69,7 @@ impl CombatProfileKey {
 enum MetricKey {
     Fitting,
     BoosterEffects,
+    C5Pulsar,
     LocalShieldRepair,
     LocalPropulsion,
     LocalMining,
@@ -93,6 +94,7 @@ impl MetricKey {
         Ok(match request {
             ComparisonRequest::Fitting => Self::Fitting,
             ComparisonRequest::BoosterEffects => Self::BoosterEffects,
+            ComparisonRequest::C5Pulsar => Self::C5Pulsar,
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
             }
@@ -323,6 +325,35 @@ impl Scheduler {
                         .map(|result| {
                             Arc::new(ComparisonMetrics::BoosterEffects(Box::new(result)))
                         });
+                }
+                if matches!(metrics, ComparisonRequest::C5Pulsar) {
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_pulsar_pilot",
+                            "pilots",
+                            "Use All 5 for the Class 5 Pulsar comparison.",
+                        ));
+                    }
+                    let check_cancelled = || {
+                        if cancellation.is_cancelled() {
+                            return Err(EvaluationError::new(
+                                "cancelled",
+                                "evaluation",
+                                "The Class 5 Pulsar comparison was cancelled.",
+                            ));
+                        }
+                        Ok(())
+                    };
+                    check_cancelled()?;
+                    crate::refine_environment::check_kestrel(fit)?;
+                    let evaluator = local_evaluator()?;
+                    check_cancelled()?;
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 preset");
+                    return evaluator
+                        .compare_c5_pulsar(fit, &scenario)
+                        .map(|result| Arc::new(ComparisonMetrics::C5Pulsar(result)));
                 }
                 if let ComparisonRequest::Capacitor {
                     trace,
