@@ -210,7 +210,10 @@ fn run_refine(options: &Options) -> Result<(), String> {
         RefineEvaluator::check_metric(metric).map_err(|issue| issue.to_string())?;
         if matches!(options.engine, Engine::RefineCatalog)
             && !RefineEvaluator::METRIC_FIELDS.contains(&metric.as_str())
-            && metric != RefineEvaluator::FIGHTER_SQUADRONS_METRIC
+            && !matches!(
+                metric.as_str(),
+                RefineEvaluator::FIGHTER_SQUADRONS_METRIC | RefineEvaluator::SHIELD_REPAIR_METRIC
+            )
         {
             return Err(EvaluationError {
                 code: "unsupported_metric",
@@ -238,7 +241,21 @@ fn run_refine(options: &Options) -> Result<(), String> {
     let wants_tank = fields
         .iter()
         .any(|field| matches!(*field, "hp" | "resonance" | "ehp"));
-    let evaluate: Box<EvaluationFn<'_>> = if wants_tank {
+    let wants_shield_repair = fields.contains(&RefineEvaluator::SHIELD_REPAIR_METRIC);
+    let evaluate: Box<EvaluationFn<'_>> = if wants_shield_repair {
+        Box::new(|fit, scenario| {
+            evaluator
+                .evaluate_shield_repair(fit, scenario, wants_tank)
+                .map(|(result, tank)| {
+                    (
+                        result,
+                        tank.map(|value| {
+                            serde_json::to_value(value).expect("tank values serialize")
+                        }),
+                    )
+                })
+        })
+    } else if wants_tank {
         Box::new(|fit, scenario| {
             evaluator
                 .evaluate_with_tank(fit, scenario)
@@ -569,7 +586,11 @@ fn compare_case(
             }
             compare(
                 &format!("expected.{key}"),
-                expected.get(key),
+                if *key == "effective_shield_repair_hp_per_s" {
+                    expected.pointer("/effective_tank_hp_per_s/shieldRepair")
+                } else {
+                    expected.get(key)
+                },
                 actual.get(key),
                 &mut differences,
             );

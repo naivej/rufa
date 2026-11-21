@@ -171,6 +171,9 @@ pub struct Evaluation {
     pub fitting_issues: Vec<String>,
     pub paper_dps: Damage,
     pub paper_volley_hp: Damage,
+    /// Effective local shield repair for the qualified Crystal implant comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_shield_repair_hp_per_s: Option<f64>,
     /// Ordered squadron state and mobility for the qualified Thanatos comparison.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fighter_squadrons: Vec<FighterSquadron>,
@@ -327,6 +330,7 @@ impl EvaluationEngine for Evaluator<'_> {
             paper_dps: dps,
             paper_volley_hp: volley,
             fighter_squadrons: Vec::new(),
+            effective_shield_repair_hp_per_s: None,
         })
     }
 }

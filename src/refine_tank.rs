@@ -1,4 +1,4 @@
-//! Development-only tank statistics for the bounded Kestrel comparison.
+//! Shared tank statistics and the bounded Kestrel shield repair comparison.
 use crate::EvaluationError;
 use refine_core::{
     DpsProfile, Fit, PValue,
@@ -24,6 +24,65 @@ pub struct Resonance {
 }
 
 pub type ResonanceLayers = LayerValues<Resonance>;
+
+pub(crate) fn check_crystal_repair(fit: &crate::Fit) -> Result<(), EvaluationError> {
+    let issue =
+        |field, detail| EvaluationError::new("unsupported_shield_repair_fit", field, detail);
+    if fit.ship_type_id != crate::refine_data::KESTREL {
+        return Err(issue("fit.ship_type_id", "Use a Kestrel (602)."));
+    }
+    let ids = crate::refine_data::HIGH_GRADE_CRYSTALS;
+    if fit.implants.len() > ids.len()
+        || !fit.implants.iter().enumerate().all(|(index, implant)| {
+            ids.contains(&implant.type_id)
+                && fit.implants[..index]
+                    .iter()
+                    .all(|previous| previous.type_id != implant.type_id)
+        })
+    {
+        return Err(issue(
+            "fit.implants",
+            "Use up to six distinct High-grade Crystal implants.",
+        ));
+    }
+    if let Some(field) = [
+        ("fit.cargo", !fit.cargo.is_empty()),
+        ("fit.drones", !fit.drones.is_empty()),
+        ("fit.boosters", !fit.boosters.is_empty()),
+        ("fit.fighters", !fit.fighters.is_empty()),
+        ("fit.mode_type_id", fit.mode_type_id.is_some()),
+    ]
+    .into_iter()
+    .find_map(|(field, present)| present.then_some(field))
+    {
+        return Err(issue(
+            field,
+            "Remove this equipment for the shield repair comparison.",
+        ));
+    }
+    let mut boosters = 0;
+    let mut damage_controls = 0;
+    for module in &fit.modules {
+        match module.type_id {
+            399 => boosters += 1,
+            2046 => damage_controls += 1,
+            377 | 439 | 499 | 1195 | 12274 => (),
+            _ => {
+                return Err(issue(
+                    "fit.modules",
+                    "Use the qualified Crystal Kestrel modules.",
+                ));
+            }
+        }
+    }
+    if boosters != 1 || damage_controls > 1 {
+        return Err(issue(
+            "fit.modules",
+            "Use one Small Shield Booster I and at most one Damage Control I.",
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
@@ -57,6 +116,28 @@ pub(crate) fn damage_profile(weights: [f64; 4]) -> Result<DpsProfile, Evaluation
         explosive,
         breacher: None,
     })
+}
+
+pub(crate) fn effective_shield_repair(
+    stats: &mut FitStats<'_>,
+    weights: [f64; 4],
+) -> Result<f64, EvaluationError> {
+    let profile = damage_profile(weights)?;
+    let result = stats
+        .get_stat_erps(
+            Some(profile),
+            Default::default(),
+            // The recharge threshold only affects the passive component.
+            refine_core::UnitInterval::from_f64_clamped(0.25),
+        )
+        .map_err(|e| error("effective_shield_repair_hp_per_s", e))?;
+    let shield = result.shield.ok_or_else(|| {
+        error(
+            "effective_shield_repair_hp_per_s",
+            "Missing shield repair result",
+        )
+    })?;
+    Ok(shield.local.into_f64())
 }
 
 pub(crate) fn measure(

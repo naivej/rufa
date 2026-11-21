@@ -28,6 +28,9 @@ use crate::{
 enum CalculationRequest<'a> {
     Fitting,
     Tank,
+    ShieldRepair {
+        include_tank: bool,
+    },
     #[cfg(feature = "mcp-preview")]
     Report(crate::refine_report::ReportOptions),
     #[cfg(feature = "mcp-preview")]
@@ -180,6 +183,7 @@ impl RefineEvaluator {
         "paper_volley_hp",
     ];
     pub const FIGHTER_SQUADRONS_METRIC: &str = "fighter_squadrons";
+    pub const SHIELD_REPAIR_METRIC: &str = "effective_shield_repair_hp_per_s";
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
@@ -279,7 +283,11 @@ impl RefineEvaluator {
         if Self::METRIC_FIELDS.contains(&field)
             || matches!(
                 field,
-                Self::FIGHTER_SQUADRONS_METRIC | "hp" | "resonance" | "ehp"
+                Self::FIGHTER_SQUADRONS_METRIC
+                    | Self::SHIELD_REPAIR_METRIC
+                    | "hp"
+                    | "resonance"
+                    | "ehp"
             )
         {
             Ok(())
@@ -350,6 +358,43 @@ impl RefineEvaluator {
             ));
         }
         Ok(())
+    }
+
+    /// Evaluate fitting and effective local shield repair for the Crystal Kestrel scope.
+    /// Set `include_tank` to also return legacy HP, resonance and EHP metrics.
+    pub fn evaluate_shield_repair(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        include_tank: bool,
+    ) -> Result<(Evaluation, Option<crate::TankEvaluation>), EvaluationError> {
+        if !self.local {
+            return Err(EvaluationError::new(
+                "unsupported_metric",
+                "metrics.effective_shield_repair_hp_per_s",
+                "Use the local or catalog evaluator for this shield repair metric.",
+            ));
+        }
+        if scenario.pilot.default_skill_level != 5
+            || !scenario.pilot.skill_levels.is_empty()
+            || scenario.factor_reload
+            || scenario.system_security != SystemSecurity::Hisec
+            || scenario.implant_source != ImplantSource::Fit
+            || scenario.damage_pattern != [25.0; 4]
+        {
+            return Err(EvaluationError::new(
+                "unsupported_shield_repair_scenario",
+                "scenario",
+                "Use All 5, high security, fit implants, uniform incoming damage and reload off.",
+            ));
+        }
+        self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::ShieldRepair { include_tank },
+        )
+        .map(CalculatedResults::fitting)
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -910,6 +955,10 @@ impl RefineEvaluator {
                 "The local comparison supports up to 64 modules",
             ));
         }
+        let shield_repair = matches!(request, CalculationRequest::ShieldRepair { .. });
+        if shield_repair {
+            crate::refine_tank::check_crystal_repair(fit)?;
+        }
         if self.local && !qualified_fighter && !fit.fighters.is_empty() {
             let explicit_abilities = refine_fighters::has_explicit_abilities(fit);
             if !self.catalog_profile
@@ -936,7 +985,7 @@ impl RefineEvaluator {
             }
             LocalTypeCatalog::check_stack_count(fit.fighters.len())?;
         }
-        if let Some(field) = if self.catalog_profile || qualified_fighter {
+        if let Some(field) = if self.catalog_profile || qualified_fighter || shield_repair {
             fit.unsupported_catalog_equipment(self.local)
         } else {
             fit.unsupported_equipment(self.local)
@@ -1076,6 +1125,9 @@ impl RefineEvaluator {
             bare_skills.unwrap()
         };
         let mut extra_skills = BTreeSet::new();
+        if shield_repair && !fit.implants.is_empty() {
+            extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
+        }
         if rocket_family {
             extra_skills.extend(&self.skills);
         }
@@ -1131,7 +1183,7 @@ impl RefineEvaluator {
             | CalculationRequest::EcmBurstGraph { .. } => true,
             _ => false,
         };
-        if tank_skills {
+        if tank_skills || shield_repair {
             extra_skills.extend(refine_data::TANK_SKILLS);
         }
         let active_drones = refine_drones::collect_skills(
@@ -1518,6 +1570,11 @@ impl RefineEvaluator {
         .collect();
 
         let mut stats = calculation.stats();
+        let effective_shield_repair_hp_per_s = shield_repair
+            .then(|| {
+                crate::refine_tank::effective_shield_repair(&mut stats, scenario.damage_pattern)
+            })
+            .transpose()?;
         let resource = |stat: StatResource| {
             stat.output
                 .map(|output| [stat.used.into_f64(), output.into_f64()])
@@ -1663,7 +1720,10 @@ impl RefineEvaluator {
                 },
             )));
         }
-        let tank = if matches!(request, CalculationRequest::Tank) {
+        let tank = if matches!(
+            request,
+            CalculationRequest::Tank | CalculationRequest::ShieldRepair { include_tank: true }
+        ) {
             Some(Box::new(crate::refine_tank::measure(
                 &mut calculation,
                 scenario.damage_pattern,
@@ -1686,6 +1746,7 @@ impl RefineEvaluator {
                 paper_dps: paper_damage(damage.dps, "paper_dps")?,
                 paper_volley_hp: paper_damage(damage.volley, "paper_volley_hp")?,
                 fighter_squadrons,
+                effective_shield_repair_hp_per_s,
             },
             tank,
         ))

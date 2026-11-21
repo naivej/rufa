@@ -344,6 +344,16 @@ An otherwise empty Rifter can fit Small Shield Extender I (377), Large Shield Ex
 
 The tool uses hisec, fit implants, spool scale 1, equal incoming damage weights and strict skill levels. The optional batch setting `factor_reload` defaults to `false`; set it to `true` for the scoped Thanatos workflow to include fighter rearm in paper DPS. The response reports the effective settings. `describe_environment.local_fitting` reports the limits, settings, six always-present result groups and resource fields. Resource values are `[used, available]`. The groups are resources, resolved modules, missing skills, fitting issues, paper DPS and paper volley. Resources include CPU, powergrid, calibration, cargo, drone and fighter capacity, hardpoints and slot counts.
 
+Set `metrics` to `shield_repair` to add `effective_shield_repair_hp_per_s` for a qualified All 5 Kestrel with one Small Shield Booster I. The result measures the booster's local repair cycle at the fit's shield resistances under uniform incoming damage. Use an implant-free fit as the baseline and supply Crystal variants inline. An omitted implant `active` defaults to `true`. The example compares a baseline, High-grade Crystal Alpha with Omega enabled, and the same pair with Omega disabled.
+
+```json
+{"metrics":"shield_repair","candidates":[
+  {"fit":{"ship_type_id":602,"modules":[{"type_id":399}]},"pilot":{"default_skill_level":5,"skill_levels":{}}},
+  {"fit":{"ship_type_id":602,"modules":[{"type_id":399}],"implants":[{"type_id":20121},{"type_id":20161}]},"pilot":{"default_skill_level":5,"skill_levels":{}}},
+  {"fit":{"ship_type_id":602,"modules":[{"type_id":399}],"implants":[{"type_id":20121},{"type_id":20161,"active":false}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}
+]}
+```
+
 The scoped Thanatos workflow supports up to four ordered Firbolg I squadrons with one to six fighters each under All 5, with reload off or on. The fit can include one online Drone Damage Amplifier II. Reload affects paper DPS; paper volley and fighter mobility remain available under either setting. Use `set_fighter_ability` or supply `active_effect_ids` to select the two attacks and Microwarpdrive effect `6441`. Omitting the selection defaults to both attacks. An explicit empty selection enables none.
 
 When qualified fighter rows are present, `evaluate_local_fits` automatically includes `metrics.fighter_squadrons` with ordered rows containing `stack_index`, `type_id`, `quantity`, `active`, stored `active_effect_ids`, `effective_active_effect_ids`, `max_velocity_m_per_s` and `signature_radius_m`. A stowed squadron retains its ability selection for its next launch. Its selected Microwarpdrive has no effective mobility change while stowed.
