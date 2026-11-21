@@ -5,6 +5,7 @@ private inherited pipes. The Rust-owned profile lease is held until exit.
 """
 
 import argparse
+from contextlib import closing, nullcontext
 import ctypes
 import hashlib
 import json
@@ -13,6 +14,7 @@ import os
 import queue
 from pathlib import Path
 import runpy
+import secrets
 import sqlite3
 import subprocess
 import sys
@@ -105,7 +107,7 @@ def session_has_pending_work(session, *, check_dirty_skills=True):
     return driver.in_transaction
 
 
-def notes_have_pending_edit(frame, profile):
+def notes_have_pending_edit(frame, profile, *, database=None):
     """Reject the pinned Pyfa notes control's delayed, unflushed edit."""
     for view in descendants(frame):
         if type(view).__name__ != "NotesView":
@@ -114,7 +116,9 @@ def notes_have_pending_edit(frame, profile):
             return True
         fit_id = view.lastFitId
         if fit_id is not None:
-            with sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True) as db:
+            connection = (nullcontext(database) if database is not None
+                          else closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)))
+            with connection as db:
                 row = db.execute("SELECT notes FROM fits WHERE ID=?", (fit_id,)).fetchone()
             if row is None or view.editNotes.GetValue() != (row[0] or ""):
                 return True
@@ -128,11 +132,13 @@ def other_editors_open(frame, wx):
                for view in descendants(frame))
 
 
-def selection_would_rewrite_null_notes(frame, profile, target_fit_id=None):
+def selection_would_rewrite_null_notes(frame, profile, target_fit_id=None, *, database=None):
     """Pyfa fitChanged saves the previous notes control as an empty string."""
     fit_ids = {view.lastFitId for view in descendants(frame) if type(view).__name__ == "NotesView"}
     fit_ids.add(target_fit_id)
-    with sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True) as db:
+    connection = (nullcontext(database) if database is not None
+                  else closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)))
+    with connection as db:
         for fit_id in fit_ids - {None}:
             row = db.execute("SELECT notes IS NULL FROM fits WHERE ID=?", (fit_id,)).fetchone()
             if row is None or row[0]:
@@ -331,6 +337,183 @@ def inspect_live_tabs(app):
     return dict(tab_fit_ids=tab_fit_ids, selected_index=selected_index, active_fit_id=active_fit_id)
 
 
+# Stored Pyfa rows are in low, medium, high and rig order. Include the dummy
+# slots because Pyfa's first fill writes any missing or excess positions.
+SELECTION_KESTREL = (
+    (12274, None, 0, None), (2046, None, 0, None),
+    (439, None, 1, None), (399, None, 1, None), (1195, None, 0, None), (377, None, 0, None),
+    *((499, 210, 1, None),) * 4,
+    *((None, None, 0, 4),) * 3,
+)
+SELECTION_HERALD = tuple((None, None, 0, slot) for slot in (1,) * 5 + (2,) * 5 + (3,) * 2 + (4,) * 2)
+SELECTION_LAYOUT = ("Use the filled 13-slot Kestrel with four active Light Missile Launcher I loaded "
+                    "with Scourge and empty rigs, or the filled bare Herald. Inspect the tool's supported layout.")
+SELECTION_NOTE_BYTES = 65_536
+
+
+def selection_note_round_trips(database, fit_id):
+    row = database.execute(
+        "SELECT CASE WHEN typeof(notes)='text' AND octet_length(notes)<=? THEN CAST(notes AS BLOB) END "
+        "FROM fits WHERE ID=?", (2 * SELECTION_NOTE_BYTES, fit_id)).fetchone()
+    if row is None or row[0] is None:
+        return False
+    encoding = database.execute("PRAGMA encoding").fetchone()[0]
+    try:
+        note = row[0].decode(encoding)
+    except UnicodeError:
+        return False
+    # Pinned wx replaces CR and CRLF with LF and truncates at an embedded NUL.
+    return "\r" not in note and "\0" not in note and len(note.encode("utf-8")) <= SELECTION_NOTE_BYTES
+
+
+def selection_local_layout(database, fit_id, hull):
+    fit = database.execute(
+        """
+        SELECT f.characterID FROM fits f JOIN characters c ON c.ID = f.characterID
+        WHERE f.ID = ? AND f.shipID = ? AND f.modeID IS NULL AND NOT f.booster
+          AND f.ignoreRestrictions IS NOT TRUE AND f.implantLocation = 1
+          AND f.damagePatternID IS NULL AND f.builtinDamagePatternID IS NULL
+          AND f.targetResistsID IS NULL AND f.builtinTargetResistsID IS NULL
+          AND c.defaultLevel = 3 AND c.alphaCloneID IS NULL
+          AND NOT EXISTS (SELECT 1 FROM charImplants WHERE charID = c.ID)
+        """, (fit_id, hull)).fetchone()
+    if fit is None or any(database.execute(f"SELECT 1 FROM {table} WHERE fitID=? LIMIT 1", (fit_id,)).fetchone()
+                          for table in ("cargo", "drones", "fighters", "boosters", "fitImplants", "commandLinks")):
+        return False
+    if database.execute("SELECT 1 FROM commandFits WHERE boostedID=? LIMIT 1", (fit_id,)).fetchone():
+        return False
+    expected = SELECTION_KESTREL if hull == 602 else SELECTION_HERALD
+    rows = database.execute(
+        """
+        SELECT position, itemID, chargeID, state, dummySlot,
+               projected OR baseItemID IS NOT NULL OR mutaplasmidID IS NOT NULL
+               OR spoolType IS NOT NULL OR spoolAmount IS NOT NULL OR projectionRange IS NOT NULL
+               OR EXISTS (SELECT 1 FROM mutators WHERE moduleID=modules.ID)
+        FROM modules WHERE fitID=? LIMIT ?
+        """, (fit_id, len(expected) + 1)).fetchall()
+    rows.sort(key=lambda row: row[0] if type(row[0]) is int else -1)
+    return rows == [(position, *module, 0) for position, module in enumerate(expected)]
+
+
+def selection_layout_is_qualified(database, fit_id, hull):
+    if not selection_local_layout(database, fit_id, hull) or database.execute("SELECT 1 FROM overrides LIMIT 1").fetchone():
+        return False
+    projected = database.execute(
+        "SELECT sourceID, amount, active, projectionRange FROM projectedFits WHERE victimID=? LIMIT 2",
+        (fit_id,)).fetchall()
+    if not projected:
+        return True
+    # The saved Kestrel can keep the same inactive bare Herald projection
+    # used by the stock Open Fit in New Tab menu. No recursive projection.
+    if hull != 602 or len(projected) != 1 or projected[0][1:] != (1, 0, None):
+        return False
+    source_id = projected[0][0]
+    return (selection_local_layout(database, source_id, 97793)
+            and database.execute("SELECT 1 FROM projectedFits WHERE victimID=? LIMIT 1", (source_id,)).fetchone() is None)
+
+
+class LiveFitSelection:
+    """One current intent and one completed outcome on the owning wx lane."""
+
+    def __init__(self):
+        self.armed = None
+        self.receipt = None
+
+    def inspect(self, app):
+        tabs = inspect_live_tabs(app)
+        if self.armed is None or self.armed[1] != tabs:
+            self.armed = (secrets.token_hex(16), tabs)
+        return dict(tabs=tabs, selection_token=self.armed[0])
+
+    def select(self, command, app, wx, profile, cancelled):
+        import eos.db
+        from gui.builtinShipBrowser.events import FitSelected
+        from service.fit import Fit
+
+        token = command["operation_id"].removeprefix("live-selection-")
+        fit_id = command["fit_id"]
+        with eos.db.sd_lock:
+            if self.receipt is not None and token == self.receipt[0]:
+                if fit_id != self.receipt[1]["fit_id"]:
+                    raise CaptureIssue("selection_token_conflict", "selection_token",
+                                       "This token already selected a different fit.")
+                return self.receipt[1] | {"replayed": True}
+            if self.armed is None or token != self.armed[0]:
+                raise CaptureIssue("stale_tab_selection", "selection_token",
+                                   "Read inspect_live_tabs again before selecting a fit.", True)
+            tabs = inspect_live_tabs(app)
+            if tabs != self.armed[1]:
+                self.armed = None
+                raise CaptureIssue("stale_tab_selection", "selection_token",
+                                   "The notebook changed. Read inspect_live_tabs again.", True)
+            already_selected = tabs["active_fit_id"] == fit_id
+            opening = fit_id not in tabs["tab_fit_ids"]
+            if opening and len(tabs["tab_fit_ids"]) == 32:
+                raise CaptureIssue("resource_limit", "tabs", "Close a tab before opening another saved fit.")
+            if cancelled.is_set():
+                raise CaptureIssue("cancelled", "selection_token", "Cancelled before fit selection.", True)
+            connection = (profile / "saveddata.db").as_uri() + "?mode=ro"
+            read_deadline = time.monotonic() + .2
+            try:
+                with closing(sqlite3.connect(connection, uri=True, timeout=.1)) as db:
+                    db.set_progress_handler(lambda: cancelled.is_set() or time.monotonic() >= read_deadline, 1000)
+                    db.execute("BEGIN")
+                    row = db.execute("SELECT shipID FROM fits WHERE ID=?", (fit_id,)).fetchone()
+                    if row is None:
+                        raise CaptureIssue("fit_not_found", "fit_id", "No committed fit has this ID.")
+                    if row[0] not in (602, 97793):
+                        raise CaptureIssue("unsupported_selection_fit", "fit_id", SELECTION_LAYOUT)
+                    if not already_selected:
+                        frame = check_edit_controls(app, wx, profile, action="fit selection", database=db)
+                        options = Fit.getInstance().serviceFittingOptions
+                        if options["useGlobalCharacter"] or options["useGlobalDamagePattern"]:
+                            raise CaptureIssue("unsupported_selection_settings", "profile",
+                                               "Disable global pilot and damage pattern before selecting a fit.")
+                        if selection_would_rewrite_null_notes(frame, profile, fit_id, database=db):
+                            raise CaptureIssue("desktop_pending_edit", "fit.notes",
+                                               "Pyfa would rewrite NULL notes while selecting this fit.", True)
+                        if not selection_note_round_trips(db, fit_id):
+                            raise CaptureIssue("unsupported_selection_fit", "fit.notes",
+                                               "Selection requires at most 64 KiB of UTF-8 notes with LF line breaks.")
+                    if not selection_layout_is_qualified(db, fit_id, row[0]):
+                        raise CaptureIssue("unsupported_selection_fit", "fit_id", SELECTION_LAYOUT)
+            except sqlite3.OperationalError as error:
+                code = getattr(error, "sqlite_errorcode", 0) & 0xff
+                if code == sqlite3.SQLITE_INTERRUPT:
+                    if cancelled.is_set():
+                        raise CaptureIssue("cancelled", "selection_token", "Cancelled before fit selection.", True) from error
+                    raise CaptureIssue("desktop_busy", "profile", "The saved fit check exceeded its read deadline.",
+                                       True) from error
+                if code in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+                    raise CaptureIssue("desktop_busy", "profile", "The committed Pyfa fit is busy. Retry selection.",
+                                       True) from error
+                raise
+            if cancelled.is_set():
+                raise CaptureIssue("cancelled", "selection_token", "Cancelled before fit selection.", True)
+
+            result = dict(fit_id=fit_id, replayed=False, outcome="presentation_unconfirmed", tabs=None)
+            self.armed = None
+            self.receipt = (token, result)
+            if already_selected:
+                result.update(outcome="already_selected", tabs=tabs)
+                return result
+            try:
+                frame.GetEventHandler().ProcessEvent(FitSelected(fitID=fit_id, startup=2))
+                observed = inspect_live_tabs(app)
+                if observed["active_fit_id"] == fit_id:
+                    remaining = observed["tab_fit_ids"]
+                    if opening:
+                        index = observed["selected_index"]
+                        remaining = remaining[:index] + remaining[index + 1:]
+                    if remaining == tabs["tab_fit_ids"]:
+                        result.update(outcome="opened" if opening else "selected", tabs=observed)
+            except Exception:
+                # A handler can fail after changing the notebook. Keep the
+                # consumed token so its retry never dispatches a second event.
+                pass
+            return result
+
+
 def live_history(app):
     """Read the same fit command processor as the Pyfa menu without creating one."""
     from service.fit import Fit
@@ -395,6 +578,7 @@ def inspect_live_history(app, steps_enabled=False):
 def serve(reader, writer, wx, app, profile, verifier, library):
     """Serve one bounded request at a time and dispatch on the wx lane."""
     history_steps = all(hasattr(library, f"rufa_live_v1_{name}") for name in ("resolve_history_step", "write_history_step"))
+    fit_selection = LiveFitSelection()
     def respond(request):
         frame = app.GetTopWindow()
         if request["method"] == "status":
@@ -430,7 +614,7 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 fields.update(("command", "open", "captured_source_revision", "captured_pilot_revision"))
             elif request.get("method") == "replace":
                 fields.update(("command", "expected_effective_revision", "captured"))
-            elif request.get("method") == "step_replacement_history":
+            elif request.get("method") in ("step_replacement_history", "select_live_fit"):
                 fields.add("command")
             if (set(request) != fields or type(request["version"]) is not int or request["version"] != 1
                     or not isinstance(request["id"], str) or not 1 <= len(request["id"]) <= 128
@@ -441,7 +625,7 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 if (not isinstance(operation, str) or not 1 <= len(operation) <= 96
                         or not all(c.isascii() and (c.isalnum() or c in "-_") for c in operation)):
                     raise ValueError("Invalid operation ID")
-            writes = ("save", "replace", "step_replacement_history")
+            writes = ("save", "replace", "step_replacement_history", "select_live_fit")
             if request["method"] in writes and not isinstance(request["command"],dict):
                 raise ValueError("Invalid command")
             if request["method"] == "save" and type(request["open"]) is not bool:
@@ -459,6 +643,13 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                         or any(not isinstance(command[key], str) or len(command[key]) != 64
                                for key in ("profile_generation", "target", "expected_effective_revision"))):
                     raise ValueError("Invalid history step")
+            if request["method"] == "select_live_fit":
+                command = request["command"]
+                token = operation.removeprefix("live-selection-")
+                if (set(command) != {"fit_id", "operation_id"} or type(command["fit_id"]) is not int
+                        or not 0 < command["fit_id"] < 2**63
+                        or operation == token or len(token) != 32 or any(c not in "0123456789abcdef" for c in token)):
+                    raise ValueError("Invalid saved fit selection")
             if request["method"] == "replace":
                 captured = request["captured"]
                 keys = {"source_revision","pilot_revision","effective_revision"}
@@ -499,11 +690,16 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills",
-                                                           "replace_active_fit", "inspect_live_tabs", "inspect_live_history"])
+                                                           "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
+                                                           "inspect_tab_selection", "select_live_fit"])
                     if history_steps:
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
+                elif request["method"] == "inspect_tab_selection":
+                    result.update(fit_selection.inspect(app))
+                elif request["method"] == "select_live_fit":
+                    result["selection"] = fit_selection.select(request["command"], app, wx, profile, cancelled)
                 elif request["method"] == "inspect_live_history":
                     result["history"] = inspect_live_history(app)
                 elif request["method"] == "inspect_history_targets" and history_steps:
@@ -659,15 +855,15 @@ def inspect_replace(library, capture, include_saved_base, *, undo_history=False)
                             {"capture": capture, "include_saved_base": include_saved_base, "undo_history": undo_history})
 
 
-def check_replace_controls(app, wx, profile):
+def check_edit_controls(app, wx, profile, *, action="replacement", database=None):
     import eos.db
     from service.character import UpdateAPIThread
     frame = app.GetTopWindow()
     if frame is None or not frame.IsShownOnScreen():
         raise CaptureIssue("desktop_unavailable", "profile", "The desktop is unavailable.", True)
     if any(isinstance(t, UpdateAPIThread) for t in threading.enumerate()) or session_has_pending_work(eos.db.saveddata_session):
-        raise CaptureIssue("desktop_busy", "profile", "Finish pending profile or skill work before replacement.", True)
-    if notes_have_pending_edit(frame,profile) or other_editors_open(frame,wx):
+        raise CaptureIssue("desktop_busy", "profile", f"Finish pending profile or skill work before {action}.", True)
+    if notes_have_pending_edit(frame, profile, database=database) or other_editors_open(frame, wx):
         raise CaptureIssue("desktop_pending_edit","profile","Finish the active Pyfa editor first.",True)
     return frame
 
@@ -714,7 +910,7 @@ def step_replacement_history(command, app, wx, profile, library, cancelled):
         return dict(receipt=receipt, replayed=True, cursor_moved=None, desktop_visibility="not_observed")
 
     with eos.db.sd_lock, eos.db.saveddata_session.no_autoflush:
-        frame = check_replace_controls(app, wx, profile)
+        frame = check_edit_controls(app, wx, profile)
         fit_id, processor, commands, index, undo, redo = live_history(app)
         direction = command["direction"]
         target = undo if direction == "undo" else redo
@@ -834,7 +1030,7 @@ def replacement_undo(wx, app, profile, library, receipt):
             with eos.db.sd_lock, session.no_autoflush:
                 reserved = attempted = committed = False
                 try:
-                    frame = check_replace_controls(app,wx,profile)
+                    frame = check_edit_controls(app,wx,profile)
                     visible = capture_active_fit(app,wx,profile)
                     if visible["fit_id"] != fit_id:
                         return False
@@ -908,13 +1104,13 @@ def finish_replacement(receipt, pending, profile, verifier, library, wx, app, re
     try:
         with eos.db.sd_lock:
             verify_saved()
-            frame = check_replace_controls(app,wx,profile)
+            frame = check_edit_controls(app,wx,profile)
             if frame.getActiveFit() != fit_id:
                 if not select or pending is not None:
                     raise CaptureIssue("presentation_pending","fit","Select the replaced fit to verify its rendered launcher.",True)
                 check_replacement_refresh(frame, profile, fit_id)
                 frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=602))
-                check_replace_controls(app, wx, profile)
+                check_edit_controls(app, wx, profile)
                 check_replacement_refresh(frame, profile, fit_id)
                 frame.GetEventHandler().ProcessEvent(FitSelected(fitID=fit_id))
             if pending is not None:
@@ -944,7 +1140,7 @@ def finish_replacement(receipt, pending, profile, verifier, library, wx, app, re
         def observe():
             try:
                 with eos.db.sd_lock:
-                    frame = check_replace_controls(app,wx,profile)
+                    frame = check_edit_controls(app,wx,profile)
                     visible = capture_active_fit(app,wx,profile)
                     if visible["fit_id"] != fit_id:
                         raise CaptureIssue("presentation_pending","fit","The desktop selection changed.",True)
@@ -1026,7 +1222,7 @@ def replace_live(message, profile, verifier, library, wx, app, result, done, can
             if receipt is None:
                 if pending is not None and not matching:
                     reconcile_pending_replacement(app, library, pending)
-                frame = check_replace_controls(app,wx,profile)
+                frame = check_edit_controls(app,wx,profile)
                 current = capture_active_fit(app,wx,profile)
                 if current["fit_id"] != command["source_fit_id"]:
                     observed = inspect_replace(library, current, True)

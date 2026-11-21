@@ -108,6 +108,7 @@ pub struct LiveClient {
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
+    fit_selection_enabled: bool,
     live_fit_history: bool,
     history_step_enabled: bool,
 }
@@ -304,6 +305,7 @@ impl LiveClient {
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
+            fit_selection_enabled: false,
             live_fit_history: false,
             history_step_enabled: false,
         };
@@ -327,6 +329,9 @@ impl LiveClient {
         client.temporary_skill_capture = supports("capture_temporary_skills");
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
+        client.fit_selection_enabled = client.live_tab_inventory
+            && supports("inspect_tab_selection")
+            && supports("select_live_fit");
         client.live_fit_history = supports("inspect_live_history");
         client.history_step_enabled =
             supports("step_replacement_history") && supports("inspect_history_targets");
@@ -379,6 +384,9 @@ impl LiveClient {
     pub(super) fn live_tab_inventory(&self) -> bool {
         self.live_tab_inventory
     }
+    pub(super) fn fit_selection_enabled(&self) -> bool {
+        self.fit_selection_enabled
+    }
 
     pub(super) fn live_fit_history(&self) -> bool {
         self.live_fit_history
@@ -425,13 +433,28 @@ impl LiveClient {
                 false,
             ));
         }
-        let method =
-            if matches!(observation, DesktopObservation::History) && self.history_step_enabled {
-                "inspect_history_targets"
-            } else {
-                observation.method()
-            };
+        let method = match observation {
+            DesktopObservation::Tabs if self.fit_selection_enabled => "inspect_tab_selection",
+            DesktopObservation::History if self.history_step_enabled => "inspect_history_targets",
+            _ => observation.method(),
+        };
         self.exchange(json!({"method": method}), timeout, cancellation)
+    }
+
+    pub(super) fn select_fit(
+        &mut self,
+        fit_id: i64,
+        token: &str,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        self.exchange(
+            json!({"method": "select_live_fit", "command": {
+                "fit_id": fit_id, "operation_id": format!("live-selection-{token}")
+            }}),
+            timeout,
+            cancellation,
+        )
     }
 
     pub(super) fn replace(
@@ -523,7 +546,7 @@ impl LiveClient {
                 "Capture was cancelled.",
                 "The desktop did not finish capture before the deadline.",
             )),
-            Some("inspect_live_tabs") => Some((
+            Some("inspect_live_tabs" | "inspect_tab_selection") => Some((
                 "Tab inspection was cancelled.",
                 "The desktop did not finish tab inspection before the deadline.",
             )),
@@ -751,6 +774,7 @@ mod tests {
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
+            fit_selection_enabled: false,
             live_fit_history: false,
             history_step_enabled: false,
         };
@@ -821,6 +845,7 @@ for line in sys.stdin.buffer:
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: true,
+            fit_selection_enabled: false,
             live_fit_history: true,
             history_step_enabled: false,
         };
@@ -892,6 +917,7 @@ for line in sys.stdin.buffer:
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
+            fit_selection_enabled: false,
             live_fit_history: false,
             history_step_enabled: false,
         };

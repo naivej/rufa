@@ -469,6 +469,14 @@ The response identifies the open fit and reports `effective_revision`, `settings
 
 The captured revision remains in memory in its workspace. A replacement-capable adapter can also report a `save_base` for an eligible live capture. Pyfa commits the charge edit and undo as desktop commands before posting `FitChanged`. Capture itself adds no writes.
 
+## Selecting a saved fit in live Pyfa
+
+When `describe_live_desktop` reports `live_fit_selection`, call `inspect_live_tabs` for the current notebook and its `selection_token`. Pass the token, profile, generation and saved fit ID to `select_live_fit`. Pyfa selects the existing page or opens a new one alongside the existing pages, including any blank tab.
+
+The first scope covers the filled four-Scourge Kestrel loadout and the bare Herald with a saved default-level-3 pilot. Finish pending editors and disable global pilot and damage-pattern overrides before switching. The action checks the stored slots and module states and requires committed UTF-8 notes of up to 64 KiB with LF line breaks. Selecting the already active supported fit acknowledges its visible page without dispatch.
+
+Retry with the same token and fit ID if the reply is lost. The launcher keeps the most recent consumed outcome in memory. A replay returns the notebook observed during that action. Call `inspect_live_tabs` to see the current selection or recover from an unconfirmed presentation. On reopen, Pyfa selects the last fitted tab it restores from the saved notebook order.
+
 ## Forking, searching and retaining fits
 
 Fork a supported revision into an independent workspace with `derive_fit`:

@@ -89,8 +89,8 @@ pub use fleet::{
 pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
 pub use live_mcp::{
-    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, StepLiveHistory,
-    SteppedLiveHistory,
+    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, SelectLiveFit,
+    SelectedLiveFit, StepLiveHistory, SteppedLiveHistory,
 };
 #[cfg(windows)]
 pub use market_recent::{BrowseRecentMarketItems, RecentMarketItems};
