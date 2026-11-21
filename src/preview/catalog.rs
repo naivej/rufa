@@ -26,7 +26,7 @@ pub struct CatalogItem {
 pub struct CatalogItemDetails {
     #[serde(flatten)]
     pub item: CatalogItem,
-    /// Raw translations from the pinned database, supplied by exact-ID inspection.
+    /// Raw translations from the pinned database.
     pub localized_names: LocalizedNames,
     /// English-locale Pyfa variation family for this type, sorted by type ID.
     pub variation_type_ids: Vec<u32>,
@@ -95,9 +95,19 @@ pub struct CatalogPage {
 }
 
 #[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct InspectCatalogItem {
-    pub type_id: u32,
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Omit other fields."
+)]
+pub enum InspectCatalogItem {
+    Id {
+        type_id: u32,
+    },
+    Name {
+        /// Exact case-sensitive English name or Pyfa legacy name, up to 256 UTF-8 bytes.
+        name: String,
+    },
 }
 
 pub(super) struct BrowseIndex {
@@ -333,9 +343,9 @@ impl BrowseCatalog {
 }
 
 impl BrowseIndex {
-    pub(super) fn inspect(&self, request: InspectCatalogItem) -> Result<CatalogItemDetails, Issue> {
+    pub(super) fn inspect(&self, type_id: u32) -> Result<CatalogItemDetails, Issue> {
         self.items
-            .binary_search_by_key(&request.type_id, |item| item.type_id)
+            .binary_search_by_key(&type_id, |item| item.type_id)
             .map(|index| {
                 let item = &self.items[index];
                 let mut names = self.localized_names[index].iter().map(|&(start, end)| {
@@ -360,10 +370,7 @@ impl BrowseIndex {
                 Issue::new(
                     "unknown_type",
                     "type_id",
-                    format!(
-                        "Type {} is absent from the pinned catalog.",
-                        request.type_id
-                    ),
+                    format!("Type {type_id} is absent from the pinned catalog."),
                     false,
                 )
             })

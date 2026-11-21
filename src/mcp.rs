@@ -195,7 +195,8 @@ impl Server {
     }
 
     #[tool(
-        description = "Inspect an exact type_id. Top-level fields give raw catalog data and translations. pyfa_market gives Pyfa’s English-locale group, category, meta group, variation parent, normal and debug publication, and market group under its displayed roots. A published ship can have a null market group. variation_type_ids lists the English-locale family in type ID order, including unpublished items. Catalog discovery and fitting support are checked independently."
+        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items.",
+        input_schema = object_schema::<InspectCatalogItem>()
     )]
     fn inspect_catalog_item(
         &self,

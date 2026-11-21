@@ -212,7 +212,23 @@ impl Preview {
         &self,
         request: InspectCatalogItem,
     ) -> Result<CatalogItemDetails, Issue> {
-        self.browse_index.inspect(request)
+        let type_id = match request {
+            InspectCatalogItem::Id { type_id } => type_id,
+            InspectCatalogItem::Name { name } => {
+                if name.len() > 256 {
+                    return Err(Issue::new(
+                        "invalid_name",
+                        "name",
+                        "Supply at most 256 UTF-8 bytes.",
+                        false,
+                    ));
+                }
+                self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
+                    Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
+                })?
+            }
+        };
+        self.browse_index.inspect(type_id)
     }
 
     pub fn describe(&self) -> Environment {
