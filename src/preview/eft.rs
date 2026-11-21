@@ -10,11 +10,17 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
-use super::model::{EftRackObservation, EftRackObservations};
+use super::{
+    fitting_restrictions::{FittingRestrictions, RejectedModule},
+    model::{EftRackObservation, EftRackObservations},
+};
 use crate::{
-    CargoStack, Fit, Module, ModuleState, TypeId,
+    CargoStack, Fit, Module, ModuleState, Slot, TypeId,
     catalog::CatalogError,
-    refine_data::{APPLICATION_T2_MODULES, KESTREL, MJOLNIR_ROCKET, MODULES, ModuleSupport},
+    refine_data::{
+        APPLICATION_T2_MODULES, KESTREL, MJOLNIR_ROCKET, MODULES,
+        SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
+    },
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
@@ -68,6 +74,7 @@ pub(super) struct EftCatalog {
     // distinguishes an unknown name from known, unsupported equipment.
     names: HashMap<Arc<str>, TypeId>,
     compatible_charges: HashSet<(TypeId, TypeId)>,
+    fitting_restrictions: FittingRestrictions,
     export_items: HashMap<TypeId, ExportItem>,
     pub(super) xml_files: super::xml::FileRules,
     cache: Mutex<VecDeque<(Arc<str>, CachedImport)>>,
@@ -81,8 +88,14 @@ struct ExportItem {
 struct SectionModule<'a> {
     line: usize,
     name: &'a str,
+    slot: Slot,
+    placement: Result<AdmittedModule<'a>, RejectedModule>,
+}
+
+struct AdmittedModule<'a> {
+    type_id: TypeId,
     charge: Option<&'a str>,
-    support: &'static ModuleSupport,
+    supported_charges: &'static [TypeId],
     state: ModuleState,
 }
 
@@ -97,11 +110,7 @@ impl ImportRack {
         let observe = |slots: &[Option<Module>]| {
             slots
                 .iter()
-                .map(|module| {
-                    module
-                        .as_ref()
-                        .map(|module| super::module_view(module, super::supported_module(module)))
-                })
+                .map(|module| module.as_ref().map(super::module_view))
                 .collect()
         };
         let port = observe(&self.slots);
@@ -214,6 +223,7 @@ impl EftCatalog {
             .into_iter()
             .chain([
                 super::xml::HOBGOBLIN_I,
+                SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
                 MJOLNIR_ROCKET,
                 crate::refine_data::LARGE_SHIELD_EXTENDER_I,
             ])
@@ -252,6 +262,7 @@ impl EftCatalog {
         Ok(Self {
             names: by_name,
             compatible_charges: load_compatible_charges(db)?,
+            fitting_restrictions: FittingRestrictions::load(db, &[KESTREL])?,
             export_items,
             xml_files: super::xml::FileRules::load(db)?,
             cache: Mutex::new(VecDeque::new()),
@@ -300,7 +311,7 @@ impl EftCatalog {
             let mut modules: Vec<_> = fit
                 .modules
                 .iter()
-                .map(|m| (super::supported_module(m).slot(), m))
+                .map(|m| (super::module_slot(m), m))
                 .collect();
             // Saved slot indices are rack-local. Pyfa EFT groups racks even when
             // the persisted positions interleave them.
@@ -473,7 +484,7 @@ impl EftCatalog {
         }
 
         let mut issues = Vec::new();
-        let mut racks: [ImportRack; 3] = Default::default();
+        let mut racks: [ImportRack; super::KESTREL_RACKS.len()] = Default::default();
         let mut cargo: Vec<CargoStack> = Vec::new();
         let mut application_line = None;
         let mut section = Vec::new();
@@ -589,29 +600,9 @@ impl EftCatalog {
                 section.push(None);
                 continue;
             };
-            let Some(support) = MODULES
-                .iter()
-                .chain(APPLICATION_T2_MODULES)
-                .find(|m| m.id == id)
-            else {
-                return Err(issue(
-                    "unsupported_item",
-                    line_no,
-                    format!("Item '{name}' is outside the supported preview equipment."),
-                ));
-            };
-            let state = if offline {
-                ModuleState::Offline
-            } else {
-                support.default_state()
-            };
-            section.push(Some(SectionModule {
-                line: line_no,
-                name,
-                charge,
-                support,
-                state,
-            }));
+            section.push(Some(
+                self.section_module(line_no, name, id, charge, offline)?,
+            ));
         }
         if let Some(line_no) = application_line.filter(|_| !cargo.is_empty()) {
             return Err(issue(
@@ -623,8 +614,14 @@ impl EftCatalog {
         issues.sort_by_key(|issue| issue.line);
         let mut rack_observations = EftRackObservations::new();
         let mut modules = Vec::new();
-        for (rack_index, mut rack) in racks.into_iter().enumerate().rev() {
-            let (slot, capacity) = super::KESTREL_RACKS[rack_index];
+        let [high, med, low, rig] = racks;
+        for (slot, mut rack) in [
+            (Slot::Low, low),
+            (Slot::Med, med),
+            (Slot::High, high),
+            (Slot::Rig, rig),
+        ] {
+            let capacity = super::KESTREL_RACKS[slot as usize].1;
             if rack.slots.len() > capacity {
                 rack_observations.insert(slot, rack.normalize(capacity));
             }
@@ -640,24 +637,77 @@ impl EftCatalog {
         })
     }
 
+    fn section_module<'a>(
+        &self,
+        line: usize,
+        name: &'a str,
+        type_id: TypeId,
+        charge: Option<&'a str>,
+        offline: bool,
+    ) -> Result<SectionModule<'a>, ImportIssue> {
+        if let Some(rejected) = self
+            .fitting_restrictions
+            .rejected_module(KESTREL, type_id, name)
+        {
+            return Ok(SectionModule {
+                line,
+                name,
+                slot: rejected.slot,
+                placement: Err(rejected),
+            });
+        }
+        let (slot, default_state, supported_charges) = match MODULES
+            .iter()
+            .chain(APPLICATION_T2_MODULES)
+            .find(|support| support.id == type_id)
+        {
+            Some(support) => (support.slot(), support.default_state(), support.charges),
+            None if type_id == SMALL_CORE_DEFENSE_FIELD_EXTENDER_I => {
+                (Slot::Rig, ModuleState::Online, &[][..])
+            }
+            None => {
+                return Err(issue(
+                    "unsupported_item",
+                    line,
+                    format!("Item '{name}' is outside the supported preview equipment."),
+                ));
+            }
+        };
+        Ok(SectionModule {
+            line,
+            name,
+            slot,
+            placement: Ok(AdmittedModule {
+                type_id,
+                charge,
+                supported_charges,
+                state: if offline {
+                    ModuleState::Offline
+                } else {
+                    default_state
+                },
+            }),
+        })
+    }
+
     fn flush_section(
         &self,
         section: &mut Vec<Option<SectionModule<'_>>>,
-        racks: &mut [ImportRack; 3],
+        racks: &mut [ImportRack; super::KESTREL_RACKS.len()],
         has_cargo: bool,
         issues: &mut Vec<ImportIssue>,
     ) -> Result<Option<usize>, ImportIssue> {
         while section.last().is_some_and(Option::is_none) {
             section.pop();
         }
-        let mut types = section.iter().flatten().map(|row| row.support.slot());
+        let mut types = section.iter().flatten().map(|row| row.slot);
         let first = types.next();
         // Pyfa retains rack stubs only in a pure module section.
         let stub_rack = first.filter(|&first| !has_cargo && types.all(|rack| rack == first));
         let mut application_line = None;
         for entry in section.drain(..) {
             if let Some(row) = entry {
-                let rack_index = row.support.slot() as usize;
+                let rack_index = row.slot as usize;
                 let capacity = super::KESTREL_RACKS[rack_index].1;
                 let rack = &mut racks[rack_index];
                 if rack.fitted == capacity {
@@ -671,9 +721,20 @@ impl EftCatalog {
                     ));
                     continue;
                 }
+                let admitted = match row.placement {
+                    Ok(admitted) => admitted,
+                    Err(rejected) => {
+                        issues.push(issue(rejected.code, row.line, rejected.detail));
+                        // Port leaves the original physical dummy in place for a refused row.
+                        if rack.slots.len() < capacity {
+                            rack.slots.push(None);
+                        }
+                        continue;
+                    }
+                };
                 // An omitted module cannot supply a charge or change the import scope.
-                let charge_type_id = self.import_charge(&row, issues)?;
-                let type_id = row.support.id;
+                let charge_type_id = self.import_charge(row.line, row.name, &admitted, issues)?;
+                let type_id = admitted.type_id;
                 if APPLICATION_T2_MODULES
                     .iter()
                     .any(|module| module.id == type_id)
@@ -684,7 +745,7 @@ impl EftCatalog {
                     type_id,
                     charge_type_id,
                     slot_index: Some(rack.slots.len() as u32),
-                    state: Some(row.state),
+                    state: Some(admitted.state),
                     range_m: None,
                     spool: None,
                     mutation: None,
@@ -699,26 +760,25 @@ impl EftCatalog {
 
     fn import_charge(
         &self,
-        row: &SectionModule<'_>,
+        line: usize,
+        name: &str,
+        module: &AdmittedModule<'_>,
         issues: &mut Vec<ImportIssue>,
     ) -> Result<Option<TypeId>, ImportIssue> {
-        let Some(charge_name) = row.charge.map(|name| name.trim_matches(is_pyfa_whitespace)) else {
+        let Some(charge_name) = module
+            .charge
+            .map(|name| name.trim_matches(is_pyfa_whitespace))
+        else {
             return Ok(None);
         };
-        let SectionModule {
-            line,
-            name,
-            support,
-            ..
-        } = *row;
         match self.names.get(charge_name) {
             None => issues.push(issue(
                 "unknown_charge",
                 line,
                 format!("The pinned catalog has no charge named '{charge_name}'. The charge was omitted."),
             )),
-            Some(&charge) if support.charges.contains(&charge) => return Ok(Some(charge)),
-            Some(&charge) if self.compatible_charges.contains(&(support.id, charge)) => {
+            Some(&charge) if module.supported_charges.contains(&charge) => return Ok(Some(charge)),
+            Some(&charge) if self.compatible_charges.contains(&(module.type_id, charge)) => {
                 return Err(issue(
                     "unsupported_charge",
                     line,
@@ -743,6 +803,7 @@ mod tests {
         EftCatalog {
             export_items: HashMap::new(),
             compatible_charges: HashSet::new(),
+            fitting_restrictions: Default::default(),
             xml_files: Default::default(),
             names: [
                 ("Kestrel", KESTREL),

@@ -10,6 +10,39 @@ use crate::{EvaluationEngine, Fit, Scenario};
 use super::{RefineEvaluator, item_id};
 
 #[test]
+fn eft_shield_rig_tank_support_keeps_other_rigs_outside_scope() {
+    let scenario = serde_json::from_value(json!({
+        "pilot": {"default_skill_level": 5, "skill_levels": {}},
+        "factor_reload": false,
+        "damage_pattern": [25, 25, 25, 25],
+        "implant_source": "fit",
+        "spool": {"kind": "spool_scale", "amount": 1},
+        "system_security": "hisec"
+    }))
+    .unwrap();
+    let fit_with = |type_id| -> Fit {
+        serde_json::from_value(json!({"ship_type_id": 602, "modules": [{"type_id": type_id}]}))
+            .unwrap()
+    };
+    let shield_rig = fit_with(crate::refine_data::SMALL_CORE_DEFENSE_FIELD_EXTENDER_I);
+    assert!(RefineEvaluator::check_kestrel_tank_scope(&shield_rig, &scenario, true).is_ok());
+    assert_eq!(
+        RefineEvaluator::check_kestrel_tank_scope(&shield_rig, &scenario, false)
+            .unwrap_err()
+            .code,
+        "unsupported_tank_scope"
+    );
+    for rig in [31153, 31370] {
+        assert_eq!(
+            RefineEvaluator::check_kestrel_tank_scope(&fit_with(rig), &scenario, true)
+                .unwrap_err()
+                .code,
+            "unsupported_tank_scope"
+        );
+    }
+}
+
+#[test]
 #[ignore = "requires the pinned Pyfa eve.db and activation fixture"]
 fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
     let fixtures = env::var_os("RUFA_FIXTURES").map_or_else(

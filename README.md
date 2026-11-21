@@ -61,6 +61,8 @@ A batch accepts up to eight inputs of 8,192 UTF-8 bytes each. Each requires a na
 
 Review the ordered issues on a partial Kestrel EFT import. Unknown or incompatible charges leave their modules unloaded, and a full rack omits later modules. Compatible unsupported ammunition on a retained module rejects the input. When empty rows extend a rack beyond its physical capacity, the import also returns its observed Pyfa `port` and `first_load` rows under `eft_rack_observations`. Use `revision.racks` for edits and fitting calculations.
 
+Kestrel EFT supports Small Core Defense Field Extender I (31788) and skips known equipment with a mismatched rig size or a hull restriction. An omission can leave a physical slot empty. Use `evaluate_local_fits` with All 5 to compare the resulting rigged revision. EFT export preserves the fitted rig and its slot.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

@@ -139,6 +139,22 @@ pub(super) fn validate<'a>(
     quantities: &HashMap<(TypeId, TypeId), u32>,
     allow_cargo: bool,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
+    validate_equipment(fit, quantities, allow_cargo, false)
+}
+
+pub(super) fn validate_eft<'a>(
+    fit: &'a Fit,
+    quantities: &HashMap<(TypeId, TypeId), u32>,
+) -> Result<Vec<(Slot, &'a Module)>, Issue> {
+    validate_equipment(fit, quantities, true, true)
+}
+
+fn validate_equipment<'a>(
+    fit: &'a Fit,
+    quantities: &HashMap<(TypeId, TypeId), u32>,
+    allow_cargo: bool,
+    allow_eft_rigs: bool,
+) -> Result<Vec<(Slot, &'a Module)>, Issue> {
     if fit.ship_type_id != refine_data::KESTREL {
         return Err(unsupported(
             "fit.ship_type_id",
@@ -156,7 +172,8 @@ pub(super) fn validate<'a>(
             format!("{field} is outside the ordinary Kestrel scope."),
         ));
     }
-    let max_modules: usize = super::KESTREL_RACKS[..3]
+    let rack_count = if allow_eft_rigs { 4 } else { 3 };
+    let max_modules: usize = super::KESTREL_RACKS[..rack_count]
         .iter()
         .map(|(_, capacity)| capacity)
         .sum();
@@ -170,17 +187,24 @@ pub(super) fn validate<'a>(
     let mut previous = None;
     for (module_index, module) in fit.modules.iter().enumerate() {
         let field = format!("fit.modules[{module_index}]");
-        let Some(spec) = refine_data::MODULES
-            .iter()
-            .find(|spec| spec.id == module.type_id)
-        else {
-            return Err(unsupported(
-                format!("{field}.type_id"),
-                format!(
-                    "Module type {} is outside the ordinary Kestrel scope.",
-                    module.type_id
-                ),
-            ));
+        let slot = if allow_eft_rigs
+            && module.type_id == refine_data::SMALL_CORE_DEFENSE_FIELD_EXTENDER_I
+        {
+            Slot::Rig
+        } else {
+            refine_data::MODULES
+                .iter()
+                .find(|spec| spec.id == module.type_id)
+                .map(refine_data::ModuleSupport::slot)
+                .ok_or_else(|| {
+                    unsupported(
+                        format!("{field}.type_id"),
+                        format!(
+                            "Module type {} is outside the ordinary Kestrel scope.",
+                            module.type_id
+                        ),
+                    )
+                })?
         };
         let Some(index) = module.slot_index else {
             return Err(unsupported(
@@ -188,19 +212,8 @@ pub(super) fn validate<'a>(
                 "An occupied module must have a rack position.",
             ));
         };
-        let rack = match spec.slot() {
-            Slot::Low => 2,
-            Slot::Med => 1,
-            Slot::High => 0,
-            _ => {
-                return Err(unsupported(
-                    format!("{field}.type_id"),
-                    "The module rack is outside the ordinary Kestrel scope.",
-                ));
-            }
-        };
-        let rank = super::ordinary_rack_order(spec.slot());
-        let capacity = super::KESTREL_RACKS[rack].1;
+        let rank = super::ordinary_rack_order(slot);
+        let capacity = super::KESTREL_RACKS[slot as usize].1;
         let position = (rank, index);
         if index as usize >= capacity || previous.is_some_and(|last| last >= position) {
             return Err(unsupported(
@@ -234,7 +247,7 @@ pub(super) fn validate<'a>(
                 ),
             ));
         }
-        admitted.push((spec.slot(), module));
+        admitted.push((slot, module));
     }
     Ok(admitted)
 }

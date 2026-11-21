@@ -307,7 +307,7 @@ impl RefineEvaluator {
                 "The tank comparison requires a uniform incoming damage pattern.",
             ));
         }
-        Self::check_kestrel_tank_scope(fit, scenario)?;
+        Self::check_kestrel_tank_scope(fit, scenario, self.local)?;
         self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Tank)
             .map(|result| {
                 let (evaluation, tank) = result.fitting();
@@ -315,10 +315,16 @@ impl RefineEvaluator {
             })
     }
 
-    fn check_kestrel_tank_scope(fit: &Fit, scenario: &Scenario) -> Result<(), EvaluationError> {
+    fn check_kestrel_tank_scope(
+        fit: &Fit,
+        scenario: &Scenario,
+        allow_shield_extender_rig: bool,
+    ) -> Result<(), EvaluationError> {
         if fit.ship_type_id != refine_data::KESTREL
             || fit.modules.iter().any(|module| {
-                refine_data::is_scoped_local_module(module.type_id)
+                (refine_data::is_scoped_local_module(module.type_id)
+                    && !(allow_shield_extender_rig
+                        && module.type_id == refine_data::SMALL_CORE_DEFENSE_FIELD_EXTENDER_I))
                     || (refine_data::is_local_weapon(module.type_id) && module.type_id != 499)
             })
             || !scenario.pilot.skill_levels.is_empty()
@@ -351,7 +357,7 @@ impl RefineEvaluator {
         if captured {
             self.check_captured_scope(fit, scenario, &[4])?;
         } else {
-            Self::check_kestrel_tank_scope(fit, scenario)?;
+            Self::check_kestrel_tank_scope(fit, scenario, false)?;
         }
         match self.evaluate_with_pilot(
             fit,
@@ -1900,13 +1906,6 @@ pub(crate) fn add_module(
                 "This rig cannot load a charge",
             ));
         }
-        if module.slot_index.is_some() {
-            return Err(EvaluationError::new(
-                "unsupported_rig_position",
-                field("slot_index"),
-                "Rigs use their order in the fit",
-            ));
-        }
         let state = module.state.unwrap_or(ModuleState::Online);
         if matches!(state, ModuleState::Active | ModuleState::Overheated) {
             return Err(EvaluationError::new(
@@ -1915,10 +1914,30 @@ pub(crate) fn add_module(
                 "This rig supports offline and online states",
             ));
         }
-        let slot_index = occupied
-            .range((Slot::Rig, 0)..=(Slot::Rig, u32::MAX))
-            .next_back()
-            .map_or(0, |&(_, previous)| previous + 1);
+        let slot_index = if let Some(position) = module.slot_index {
+            let capacity = fit.stats().get_stat_rig_slots().total.ok_or_else(|| {
+                engine_error(field("slot_index"), "Refine supplied no rig slot count")
+            })?;
+            if position >= capacity.into_u32() {
+                return Err(EvaluationError::new(
+                    "invalid_slot_index",
+                    field("slot_index"),
+                    "Select a physical rig position on this hull.",
+                ));
+            }
+            if occupied.contains(&(Slot::Rig, position)) {
+                return Err(EvaluationError::new(
+                    "duplicate_slot",
+                    field("slot_index"),
+                    format!("Rig slot {position} already has a module"),
+                ));
+            }
+            position
+        } else {
+            (0..=index as u32)
+                .find(|&position| !occupied.contains(&(Slot::Rig, position)))
+                .expect("at most index rig positions are occupied")
+        };
         let mut rig = fit.add_rig(item_id(module.type_id));
         rig.set_state(state == ModuleState::Online);
         occupied.insert((Slot::Rig, slot_index));

@@ -1233,6 +1233,7 @@ pub(crate) const CARACAL: TypeId = 621;
 pub(crate) const CARACAL_HIGH_SLOTS: u32 = 5;
 pub(crate) const RIFTER: TypeId = 587;
 pub(crate) const RIFTER_HIGH_SLOTS: u32 = 3;
+pub(crate) const SMALL_CORE_DEFENSE_FIELD_EXTENDER_I: TypeId = 31788;
 pub(crate) const SMALL_SHIELD_EXTENDER_I: TypeId = 377;
 pub(crate) const LARGE_SHIELD_EXTENDER_I: TypeId = 3839;
 pub(crate) const LARGE_SHIELD_EXTENDER_SUPPORT: ModuleSupport =
