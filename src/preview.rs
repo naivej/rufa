@@ -469,18 +469,36 @@ impl Preview {
         revision: &Revision,
     ) -> Result<String, Issue> {
         let quantities = self.engine.dna_charges();
-        if matches!(request.format, ExportFormat::Xml)
-            && let RevisionSource::XmlFile { notes, .. } = &revision.source
-        {
+        let native_xml = match (request.format, &revision.source) {
+            (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => {
+                Some((notes.as_ref(), None))
+            }
+            (ExportFormat::Xml, RevisionSource::Saved(saved)) => {
+                let notes = saved
+                    .notes
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .as_deref()
+                    .unwrap_or("");
+                Some((notes, Some(&saved.module_positions)))
+            }
+            _ => None,
+        };
+        if let Some((notes, saved_positions)) = native_xml {
             let fit = &revision.fit;
             let mut admitted: Vec<_> = fit
                 .modules
                 .iter()
                 .map(|module| (supported_module(module).slot(), module))
                 .collect();
-            // Moving a module may change storage order. Pyfa compacts the native low-to-high layout.
+            // Pyfa compacts each rack while visiting the fit's physical slots in list order.
             admitted.sort_unstable_by_key(|(slot, module)| {
-                (ordinary_rack_order(*slot), module.slot_index)
+                let index = module
+                    .slot_index
+                    .expect("workspace module has a rack position");
+                saved_positions.map_or((0, ordinary_rack_order(*slot), index), |positions| {
+                    positions.export_order(*slot, index)
+                })
             });
             return xml::export(
                 &self.catalog,
@@ -524,7 +542,7 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML file imports and their edits and forks."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports, captured saved Kestrels and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(

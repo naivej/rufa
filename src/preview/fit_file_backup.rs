@@ -295,6 +295,7 @@ fn snapshot_fits(
             shape.racks,
             is_backup || hull == KESTREL,
             is_backup,
+            |_, _, _| {},
             |module, charge| {
                 if is_backup {
                     xml::supports_charge(hull, module, charge)
