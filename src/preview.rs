@@ -19,6 +19,7 @@ mod fleet;
 pub mod live_client;
 #[cfg(windows)]
 mod live_mcp;
+mod market_tree;
 mod model;
 mod multi_buy;
 #[cfg(windows)]
@@ -74,6 +75,10 @@ pub use fleet::{
 pub use live_mcp::LiveDesktop;
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
+pub use market_tree::{
+    BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
+    MarketMember,
+};
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
 use model::{
@@ -218,6 +223,17 @@ impl Preview {
 
     pub fn browse_ship_groups(&self, request: BrowseShipGroups) -> Result<ShipGroupPage, Issue> {
         self.browse_index.ship_groups.browse(request)
+    }
+
+    pub fn browse_market_groups(
+        &self,
+        request: BrowseMarketGroups,
+    ) -> Result<MarketGroupPage, Issue> {
+        self.browse_index.browse_market_groups(request)
+    }
+
+    pub fn browse_market_items(&self, request: BrowseMarketItems) -> Result<MarketItemPage, Issue> {
+        self.browse_index.browse_market_items(request)
     }
 
     pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {
