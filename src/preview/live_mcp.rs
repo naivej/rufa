@@ -58,6 +58,7 @@ pub struct LiveDesktop {
     replace_enabled: bool,
     live_tab_inventory: bool,
     fit_selection_enabled: bool,
+    live_tab_notes: bool,
     live_fit_history: bool,
     history_step_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
@@ -68,6 +69,8 @@ pub struct LiveDesktop {
 pub struct InspectLiveTabs {
     pub profile: u64,
     pub profile_generation: String,
+    #[serde(default)]
+    pub include_notes: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -101,14 +104,53 @@ pub struct LiveTabs {
     /// Pass this token to select_live_fit on the same desktop generation.
     #[serde(skip_serializing_if = "Option::is_none")]
     selection_token: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes: Option<LiveTabNotes>,
     #[serde(flatten)]
     tabs: TabSnapshot,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+enum LiveTabNotes {
+    NoActiveFit,
+    Active {
+        fit_id: i64,
+        /// Whether the active fit's Notes editor is visible.
+        visible: bool,
+        text: String,
+        #[serde(deserialize_with = "Option::deserialize")]
+        committed_text: Option<String>,
+        /// Pyfa's delayed save timer was running during the observation.
+        save_scheduled: bool,
+        /// Compares the editor text with committed text, displaying SQL NULL as empty.
+        differs_from_committed: bool,
+    },
+}
+
+impl LiveTabNotes {
+    fn agrees_with(&self, tabs: &TabSnapshot) -> bool {
+        match self {
+            Self::NoActiveFit => tabs.active_fit_id.is_none(),
+            Self::Active {
+                fit_id,
+                text,
+                committed_text,
+                differs_from_committed,
+                ..
+            } => {
+                tabs.active_fit_id == Some(*fit_id)
+                    && *differs_from_committed == (text != committed_text.as_deref().unwrap_or(""))
+            }
+        }
+    }
 }
 
 #[derive(Deserialize)]
 struct TabsReply {
     tabs: Option<TabSnapshot>,
     selection_token: Option<String>,
+    notes: Option<LiveTabNotes>,
     error: Option<DesktopIssue>,
 }
 
@@ -328,6 +370,7 @@ impl LiveDesktop {
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
             fit_selection_enabled: client.fit_selection_enabled(),
+            live_tab_notes: client.live_tab_notes(),
             live_fit_history: client.live_fit_history(),
             history_step_enabled: client.history_step_enabled(),
             client: Arc::new(Mutex::new(client)),
@@ -353,6 +396,9 @@ impl LiveDesktop {
     }
     pub fn fit_selection_enabled(&self) -> bool {
         self.fit_selection_enabled
+    }
+    pub fn live_tab_notes(&self) -> bool {
+        self.live_tab_notes
     }
     pub fn live_fit_history(&self) -> bool {
         self.live_fit_history
@@ -388,6 +434,7 @@ impl LiveDesktop {
         let field = observation.field();
         let subject = match observation {
             DesktopObservation::Tabs => "tab",
+            DesktopObservation::TabNotes => "Notes",
             DesktopObservation::History => "history",
         };
         run_desktop_request(
@@ -437,20 +484,29 @@ impl LiveDesktop {
         request: InspectLiveTabs,
         cancellation: &CancellationToken,
     ) -> Result<LiveTabs, Issue> {
+        let observation = if request.include_notes {
+            DesktopObservation::TabNotes
+        } else {
+            DesktopObservation::Tabs
+        };
         let value = self
             .inspect_desktop(
                 preview,
                 request.profile,
                 request.profile_generation,
-                DesktopObservation::Tabs,
+                observation,
                 cancellation,
             )
             .await?;
         let invalid_reply = || {
             Issue::new(
                 "desktop_error",
-                "tabs",
-                "The desktop returned an invalid tab inventory.",
+                observation.field(),
+                if request.include_notes {
+                    "The desktop returned an invalid Notes observation."
+                } else {
+                    "The desktop returned an invalid tab inventory."
+                },
                 true,
             )
         };
@@ -461,6 +517,8 @@ impl LiveDesktop {
             _ => return Err(invalid_reply()),
         };
         if !tabs.valid()
+            || reply.notes.is_some() != request.include_notes
+            || reply.notes.as_ref().is_some_and(|notes| !notes.agrees_with(&tabs))
             || reply.selection_token.is_some() != self.fit_selection_enabled
             || reply
                 .selection_token
@@ -474,6 +532,7 @@ impl LiveDesktop {
             profile_generation: self.generation.clone(),
             source_state: "effective",
             selection_token: reply.selection_token,
+            notes: reply.notes,
             tabs,
         })
     }
