@@ -166,6 +166,8 @@ pub struct CharacterSkill {
     pub type_id: TypeId,
     pub name: Arc<str>,
     pub level: u8,
+    /// The nullable saved or default level before Alpha clone caps, or the fixed preset level.
+    pub uncapped_level: Option<u8>,
     /// Whether the saved or default level was non-null. Null for a fixed preset.
     pub learned: Option<bool>,
     pub source: CharacterSkillSource,
@@ -260,6 +262,7 @@ pub(super) fn preset_character(
                 type_id,
                 name,
                 level,
+                uncapped_level: Some(level),
                 learned: None,
                 source: CharacterSkillSource::Preset,
                 alpha_cap: None,
@@ -382,6 +385,7 @@ impl Attachment {
             .into_iter()
             .map(|(type_id, name)| {
                 let saved = saved_levels.get(&type_id);
+                let uncapped_level = saved.copied().unwrap_or(saved_default);
                 CharacterSkill {
                     type_id,
                     name,
@@ -390,7 +394,8 @@ impl Attachment {
                         .get(&type_id)
                         .copied()
                         .unwrap_or(pilot.default_skill_level),
-                    learned: Some(saved.copied().unwrap_or(saved_default).is_some()),
+                    uncapped_level,
+                    learned: Some(uncapped_level.is_some()),
                     source: if saved.is_some() {
                         CharacterSkillSource::Saved
                     } else {
