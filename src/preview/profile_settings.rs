@@ -120,8 +120,35 @@ pub(super) fn read_primitive_settings(
     name: &str,
     allow_single_pair: bool,
 ) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
+    let bytes = read_primitive_bytes(save_dir, name, allow_single_pair)?;
+    let map = match &bytes {
+        Some(bytes) => decode(bytes, allow_single_pair).map_err(|why| unsupported(name, why))?,
+        None => BTreeMap::new(),
+    };
+    Ok((settings_hash(bytes.as_deref()), map))
+}
+
+/// Revalidate a settings file already decoded for the operation.
+#[cfg(windows)]
+pub(super) fn primitive_settings_hash(
+    save_dir: &Path,
+    name: &str,
+) -> Result<Option<String>, Issue> {
+    let bytes = read_primitive_bytes(save_dir, name, true)?;
+    Ok(settings_hash(bytes.as_deref()))
+}
+
+fn settings_hash(bytes: Option<&[u8]>) -> Option<String> {
+    bytes.map(|value| format!("{:x}", Sha256::digest(value)))
+}
+
+fn read_primitive_bytes(
+    save_dir: &Path,
+    name: &str,
+    require_containment: bool,
+) -> Result<Option<Vec<u8>>, Issue> {
     let path = save_dir.join("settings").join(name);
-    if allow_single_pair {
+    if require_containment {
         match std::fs::canonicalize(save_dir.join("settings")) {
             Ok(directory) if !directory.starts_with(save_dir) => {
                 return Err(unsupported(
@@ -134,9 +161,9 @@ pub(super) fn read_primitive_settings(
             Err(e) => return Err(io_issue(name, e)),
         }
     }
-    let bytes = match File::open(&path) {
+    match File::open(&path) {
         Ok(file) => {
-            if allow_single_pair {
+            if require_containment {
                 verify_containment(&file, &path, save_dir, name)?;
             }
             let mut bytes = Vec::new();
@@ -146,21 +173,11 @@ pub(super) fn read_primitive_settings(
             if bytes.len() as u64 > MAX_FILE_BYTES {
                 return Err(unsupported(name, "settings file exceeds the size limit"));
             }
-            Some(bytes)
+            Ok(Some(bytes))
         }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(io_issue(name, e)),
-    };
-    let map = match &bytes {
-        Some(bytes) => decode(bytes, allow_single_pair).map_err(|why| unsupported(name, why))?,
-        None => BTreeMap::new(),
-    };
-    Ok((
-        bytes
-            .as_ref()
-            .map(|value| format!("{:x}", Sha256::digest(value))),
-        map,
-    ))
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(io_issue(name, e)),
+    }
 }
 
 fn verify_containment(file: &File, path: &Path, save_dir: &Path, name: &str) -> Result<(), Issue> {

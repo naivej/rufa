@@ -569,7 +569,7 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         let provider = Arc::new(FakeEve::default());
         let esi = setup(port, provider.clone());
         tokio::spawn(http::serve(listener, browser::router(esi.clone())));
-        let server = Server { preview: Arc::new(Preview::open(Path::new(&db)).unwrap()), tool_router: Server::tool_router(), esi: Some(Ok(esi)), live: None };
+        let server = Server { preview: Arc::new(Preview::open(Path::new(&db)).unwrap()), tool_router: Server::tool_router(), esi: Some(Ok(esi)), live: None, market: Default::default() };
         let (client, server_stream) = tokio::io::duplex(256 * 1024);
         let task = tokio::spawn(async move {
             let (read, write) = tokio::io::split(server_stream);
