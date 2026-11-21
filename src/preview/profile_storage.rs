@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::ValueRef};
 use sha2::{Digest, Sha256};
 
 use super::{
@@ -44,6 +44,7 @@ pub(super) struct PersistedFit {
     /// Hisec and fit implants are admitted together for a saved missile target capture.
     pub(super) hisec_fit_implants: bool,
     pub(super) title: String,
+    pub(super) notes: Result<Option<String>, Issue>,
     pub(super) fit: Fit,
     pub(super) pilot: Pilot,
     pub(super) pilot_id: u64,
@@ -55,6 +56,7 @@ pub(super) struct PersistedFit {
 }
 
 const MAX_NAME_BYTES: i64 = 4096;
+const MAX_NOTE_BYTES: i64 = 64 * 1024;
 
 fn problem(code: &'static str, field: &str, detail: impl Into<String>) -> Issue {
     Issue::new(code, field, detail, false)
@@ -212,7 +214,6 @@ fn revision_rows(
     queries: &[&str],
     include_history: bool,
 ) -> Result<(String, Option<String>), Issue> {
-    use rusqlite::types::ValueRef;
     let mut hash = Sha256::new();
     hash.update(b"rufa.profile.raw-rows.v1\0");
     let mut history = include_history.then(|| {
@@ -291,10 +292,42 @@ fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), I
 }
 
 fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<PersistedFit, Issue> {
-    let root = db.query_row(
-        "SELECT shipID, CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END, characterID, damagePatternID, builtinDamagePatternID, booster, targetResistsID, builtinTargetResistsID, modeID, implantLocation, ignoreRestrictions, systemSecurity, pilotSecurity, length(CAST(name AS BLOB)) > ?2 FROM fits WHERE ID=?1", params![id, MAX_NAME_BYTES], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<i64>>(2)?, r.get::<_, Option<i64>>(3)?, r.get::<_, Option<i64>>(4)?, r.get::<_, i64>(5)?, r.get::<_, Option<i64>>(6)?, r.get::<_, Option<i64>>(7)?, r.get::<_, Option<i64>>(8)?, r.get::<_, i64>(9)?, r.get::<_, Option<i64>>(10)?, r.get::<_, Option<i64>>(11)?, r.get::<_, Option<f64>>(12)?, r.get::<_, Option<bool>>(13)?))
-        }).optional().map_err(db_error)?.ok_or_else(|| problem("fit_not_found", "fit_id", "The saved fit does not exist."))?;
+    // UTF-16 can use two storage bytes for one UTF-8 byte. Bound the SQLite value
+    // before fetching it, then check the size of the UTF-8 text returned by SQLite.
+    let root = db
+        .query_row(
+            "SELECT shipID, CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END,
+                characterID, damagePatternID, builtinDamagePatternID, booster, targetResistsID,
+                builtinTargetResistsID, modeID, implantLocation, ignoreRestrictions, systemSecurity,
+                pilotSecurity, length(CAST(name AS BLOB)) > ?2,
+                CASE WHEN octet_length(notes) <= ?3 * CASE encoding WHEN 'UTF-8' THEN 1 ELSE 2 END
+                     THEN notes END,
+                octet_length(notes), encoding = 'UTF-8'
+         FROM fits CROSS JOIN pragma_encoding WHERE ID=?1",
+            params![id, MAX_NAME_BYTES, MAX_NOTE_BYTES],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, Option<i64>>(2)?,
+                    r.get::<_, Option<i64>>(3)?,
+                    r.get::<_, Option<i64>>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, Option<i64>>(6)?,
+                    r.get::<_, Option<i64>>(7)?,
+                    r.get::<_, Option<i64>>(8)?,
+                    r.get::<_, i64>(9)?,
+                    r.get::<_, Option<i64>>(10)?,
+                    r.get::<_, Option<i64>>(11)?,
+                    r.get::<_, Option<f64>>(12)?,
+                    r.get::<_, Option<bool>>(13)?,
+                    read_notes(r.get_ref(14)?, r.get(15)?, r.get(16)?),
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or_else(|| problem("fit_not_found", "fit_id", "The saved fit does not exist."))?;
     let (
         ship,
         title,
@@ -310,6 +343,7 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
         security,
         pilot_security,
         title_too_long,
+        notes,
     ) = root;
     let title = bounded_name(title, title_too_long, "fit.name")?;
     let hisec_fit_implants = include_profiles && security == Some(0) && implants == 0;
@@ -483,6 +517,7 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
     Ok(PersistedFit {
         hisec_fit_implants,
         title,
+        notes,
         fit: Fit::from_modules(KESTREL, modules),
         pilot: Pilot {
             default_skill_level: default,
@@ -495,6 +530,49 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
         undo_rows: None,
         combat_profiles,
     })
+}
+
+fn read_notes(
+    value: ValueRef<'_>,
+    stored_bytes: Option<i64>,
+    utf8_storage: bool,
+) -> Result<Option<String>, Issue> {
+    match value {
+        ValueRef::Null => match stored_bytes {
+            None => Ok(None),
+            Some(bytes) if utf8_storage => Err(notes_size_issue(format!("{bytes} UTF-8 bytes"))),
+            Some(bytes) => Err(notes_size_issue(format!(
+                "{bytes} bytes in SQLite's UTF-16 encoding"
+            ))),
+        },
+        ValueRef::Text(text) if text.len() > MAX_NOTE_BYTES as usize => {
+            Err(notes_size_issue(format!("{} UTF-8 bytes", text.len())))
+        }
+        ValueRef::Text(text) => std::str::from_utf8(text)
+            .map(|text| Some(text.to_owned()))
+            .map_err(|_| {
+                problem(
+                    "invalid_fit_notes",
+                    "fit.notes",
+                    "The saved notes contain invalid UTF-8. The fitting and pilot were captured.",
+                )
+            }),
+        _ => Err(problem(
+            "invalid_fit_notes",
+            "fit.notes",
+            "The saved notes use an unsupported SQLite type. The fitting and pilot were captured.",
+        )),
+    }
+}
+
+fn notes_size_issue(size: String) -> Issue {
+    problem(
+        "resource_limit",
+        "fit.notes",
+        format!(
+            "The saved notes use {size} and exceed the {MAX_NOTE_BYTES}-byte UTF-8 limit. The fitting and pilot were captured."
+        ),
+    )
 }
 
 fn read_combat_profiles(

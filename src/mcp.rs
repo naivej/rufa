@@ -281,7 +281,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply the profile handle and numeric fit_id. Omit workspace to create one. Set combat_profiles to true to capture the fit's saved incoming damage and target profiles. The result identifies the workspace, revision, and captured provenance. Use pilots [\"captured\"] in evaluate_fits to use the captured pilot. This tool reads persisted profile state."
+        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Set combat_profiles to true to include the fit's saved incoming damage and target profiles. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included. Use pilots [\"captured\"] in evaluate_fits to use the captured pilot."
     )]
     fn capture_fit(
         &self,

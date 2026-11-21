@@ -1791,15 +1791,21 @@ impl Revision {
             rack[module.slot_index.expect("imported rack position") as usize] =
                 Some(module_view(module, supported));
         }
+        let (notes, notes_issue) = match &self.source {
+            RevisionSource::XmlFile { notes, .. } => (Some(notes.to_string()), None),
+            RevisionSource::EftCfgFile { notes, .. } => (notes.as_deref().map(str::to_owned), None),
+            RevisionSource::Saved(source) => match &source.notes {
+                Ok(notes) => (notes.clone(), None),
+                Err(issue) => (None, Some(issue.clone())),
+            },
+            _ => (None, None),
+        };
         RevisionView {
             id,
             parent: self.parent,
             title: self.title.to_string(),
-            notes: match &self.source {
-                RevisionSource::XmlFile { notes, .. } => Some(notes.to_string()),
-                RevisionSource::EftCfgFile { notes, .. } => notes.as_deref().map(str::to_owned),
-                _ => None,
-            },
+            notes,
+            notes_issue,
             ship_type_id: self.fit.ship_type_id,
             racks,
             implants: self.fit.implants.clone(),

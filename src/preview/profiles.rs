@@ -73,6 +73,7 @@ pub(super) struct Captured {
 
 pub(super) struct SavedSource {
     pub all_five: bool,
+    pub notes: Result<Option<String>, Issue>,
     pub provenance: SavedProvenance,
     pub scenario: Arc<Scenario>,
     pub scenario_hash: [u8; 32],
@@ -160,6 +161,7 @@ impl Attachment {
             origin: Arc::new(SavedSource {
                 all_five: loaded.pilot.default_skill_level == 5
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),
+                notes: loaded.notes,
                 provenance: SavedProvenance {
                     source_state: "persisted",
                     profile,
@@ -359,7 +361,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the generated disposable Pyfa profile"]
-    fn revisions_detect_copied_fields_that_capture_does_not_interpret() {
+    fn revisions_track_notes_and_other_copied_fields() {
         let profile = DisposableProfile::copy();
         let attachment = Attachment::open(&profile.0).unwrap();
         let before = attachment.capture(1, 1).unwrap();
@@ -373,6 +375,10 @@ mod tests {
         db.execute("UPDATE fits SET notes='changed notes' WHERE ID=1", [])
             .unwrap();
         let after_notes = attachment.capture(1, 1).unwrap();
+        assert_eq!(
+            after_notes.origin.notes.as_ref().unwrap().as_deref(),
+            Some("changed notes")
+        );
         assert_ne!(
             before.origin.provenance.saved_fit_revision,
             after_notes.origin.provenance.saved_fit_revision
@@ -403,6 +409,9 @@ mod tests {
         let profile = DisposableProfile::copy();
         let attachment = Attachment::open(&profile.0).unwrap();
         let mut writer = rusqlite::Connection::open(profile.0.join("saveddata.db")).unwrap();
+        writer
+            .execute("UPDATE fits SET notes = ?1 WHERE ID = 1", ["Before Ω"])
+            .unwrap();
         let change = writer
             .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
             .unwrap();
@@ -424,14 +433,28 @@ mod tests {
                 .unwrap(),
             1
         );
+        assert_eq!(
+            change
+                .execute("UPDATE fits SET notes = ?1 WHERE ID = 1", ["After 😀\n"])
+                .unwrap(),
+            1
+        );
 
         let before_commit = attachment.capture(1, 1).unwrap();
         assert_eq!(before_commit.fit.modules[6].charge_type_id, Some(210));
         assert_eq!(before_commit.origin.provenance.pilot.skill_levels[&3319], 4);
+        assert_eq!(
+            before_commit.origin.notes.as_ref().unwrap().as_deref(),
+            Some("Before Ω")
+        );
         change.commit().unwrap();
         let after_commit = attachment.capture(1, 1).unwrap();
         assert_eq!(after_commit.fit.modules[6].charge_type_id, Some(211));
         assert_eq!(after_commit.origin.provenance.pilot.skill_levels[&3319], 3);
+        assert_eq!(
+            after_commit.origin.notes.as_ref().unwrap().as_deref(),
+            Some("After 😀\n")
+        );
         assert_ne!(
             before_commit.origin.provenance.saved_fit_revision,
             after_commit.origin.provenance.saved_fit_revision

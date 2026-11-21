@@ -344,6 +344,8 @@ The response reports `source_state` as `persisted` and `saved_data_schema` as `5
 
 The returned revision has `saved` provenance with the fit and pilot revisions and the saved pilot and settings hashes. Use its workspace and revision IDs with `derive_fit` to change the first high-slot launcher charge from type `210` to `211`. Then compare the two revisions with the captured pilot. Use the IDs returned by your server.
 
+`revision.notes` gives the committed fit notes from the same snapshot, including an empty string for a saved empty note. A saved NULL omits the field. Within the existing 4 MiB saved revision limit, notes over 64 KiB of UTF-8 or with invalid text produce `revision.notes_issue` alongside the captured fitting and pilot.
+
 ```json
 {"workspace":1,"revisions":[1,2],"pilots":["captured"]}
 ```

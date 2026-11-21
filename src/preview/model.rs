@@ -775,8 +775,12 @@ pub struct RevisionView {
     pub id: u64,
     pub parent: Option<u64>,
     pub title: String,
+    /// Imported or committed notes. An empty string is a saved empty note.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
+    /// A saved note could not be included. The fitting and pilot were captured.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notes_issue: Option<Issue>,
     pub ship_type_id: TypeId,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
