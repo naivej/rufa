@@ -2,6 +2,7 @@
 
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
+mod characters;
 mod combat_profiles;
 mod dna;
 mod drone_stacks;
@@ -56,6 +57,10 @@ use crate::{
 };
 pub use catalog_browse::{
     BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, InspectCatalogItem,
+};
+pub use characters::{
+    BrowseSavedCharacters, CharacterPreset, CharacterSkill, CharacterSkillSource,
+    InspectPyfaCharacter, PyfaCharacter, SavedCharacter, SavedCharacterPage,
 };
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};
@@ -391,6 +396,38 @@ impl Preview {
     pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
         attachment.search_saved_fits(&request.text, &self.browse_index)
+    }
+
+    pub fn browse_saved_characters(
+        &self,
+        request: BrowseSavedCharacters,
+    ) -> Result<SavedCharacterPage, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        attachment.browse_saved_characters(request)
+    }
+
+    pub fn inspect_pyfa_character(
+        &self,
+        request: InspectPyfaCharacter,
+    ) -> Result<PyfaCharacter, Issue> {
+        match request {
+            InspectPyfaCharacter::Preset {
+                preset,
+                skill_type_ids,
+            } => {
+                let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
+                Ok(characters::preset_character(preset, None, skills))
+            }
+            InspectPyfaCharacter::Saved {
+                profile,
+                character_id,
+                skill_type_ids,
+            } => {
+                let attachment = self.profiles()?.get(profile)?;
+                let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
+                attachment.inspect_saved_character(character_id, skills, &self.skill_text)
+            }
+        }
     }
 
     pub fn inspect_pyfa_preferences(

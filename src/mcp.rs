@@ -20,6 +20,9 @@ use rufa::preview::{
     RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup,
     SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
+use rufa::preview::{
+    BrowseSavedCharacters, InspectPyfaCharacter, PyfaCharacter, SavedCharacterPage,
+};
 #[cfg(windows)]
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, LiveDesktop, PrepareOfflineSave,
@@ -291,6 +294,33 @@ impl Server {
     ) -> Result<Json<SavedFitSearch>, Json<Issue>> {
         self.preview
             .search_saved_fits(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "List committed characters in an attached Pyfa profile. Results include saved names, stable character IDs, reserved All 0/All 5 markers and stored Alpha clone IDs. Duplicate names retain separate IDs. Names above 1024 UTF-8 bytes are omitted with a flag. Results are in character ID order. Pass next_after_id as after_id until null. Each page sees its own committed snapshot. Use the returned ID with inspect_pyfa_character."
+    )]
+    fn browse_saved_characters(
+        &self,
+        Parameters(request): Parameters<BrowseSavedCharacters>,
+    ) -> Result<Json<SavedCharacterPage>, Json<Issue>> {
+        self.preview
+            .browse_saved_characters(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        input_schema = object_schema::<InspectPyfaCharacter>(),
+        description = "Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show English names, effective levels, learned state, and whether a level came from the preset, a saved row, or the character default. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. This reads skill levels. Implants, security status, and unsaved editor changes are outside its scope."
+    )]
+    fn inspect_pyfa_character(
+        &self,
+        Parameters(request): Parameters<InspectPyfaCharacter>,
+    ) -> Result<Json<PyfaCharacter>, Json<Issue>> {
+        self.preview
+            .inspect_pyfa_character(request)
             .map(Json)
             .map_err(Json)
     }

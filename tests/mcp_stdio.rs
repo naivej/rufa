@@ -63,6 +63,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         "browse_ship_groups",
         "inspect_catalog_item",
         "browse_saved_fits",
+        "browse_saved_characters",
         "search_saved_fits",
         "capture_fit",
         "derive_fit",
@@ -71,6 +72,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         "import_fit_files",
         "import_skill_text",
         "inspect_pyfa_preferences",
+        "inspect_pyfa_character",
         "release_workspace",
     ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
@@ -319,6 +321,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "attach_profile",
                 "backup_saved_fits",
                 "browse_catalog",
+                "browse_saved_characters",
                 "browse_saved_fits",
                 "browse_ship_groups",
                 "cancel_job",
@@ -334,6 +337,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "import_fit_files",
                 "import_skill_text",
                 "inspect_catalog_item",
+                "inspect_pyfa_character",
                 "inspect_pyfa_preferences",
                 "plan_saved_fit_purchase",
                 "release_job",

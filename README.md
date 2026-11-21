@@ -146,6 +146,8 @@ Use `plan_saved_fit_purchase` to compare original and optimized MultiBuy text fo
 
 Call `inspect_pyfa_preferences` with the handle returned by `attach_profile` to read saved Pyfa v2.70.0 preferences. The `fitting` group reports global pilot and incoming damage choices, character implants for new fits, whether to factor reload time into calculations, strict skill levels and the default spool scale. Each value identifies its saved or default source. The capture and evaluation tools enforce their own supported setting scopes. `pyfa_item_name_locale` reports the language Pyfa selects for game-data names after resolving Auto and the English fallback.
 
+Use `browse_saved_characters` to find committed pilots in an attached profile. Pass the returned `next_after_id` as `after_id` to continue by character ID. Duplicate saved names have separate IDs. Call `inspect_pyfa_character` with `profile` and `character_id`, or with `{"preset":"all_0"}` or `{"preset":"all_5"}` on its own. The returned `pilot` is ready to use as `base` for `import_skill_text` and as the `pilot` for a supported `evaluate_local_fits` candidate. Request up to 64 `skill_type_ids` for their English names, effective levels and provenance. Saved null levels count as zero. The result applies recognized Alpha clone limits and reports stale skill IDs. Character implants, security status and unsaved editor changes remain separate.
+
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 
 ```json
