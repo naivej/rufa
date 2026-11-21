@@ -1,10 +1,10 @@
-//! Physical rack views and edits for the archived Tengu subsystem fit.
+//! Physical rack views and edits for qualified Tengu subsystem fits.
 
 use std::collections::BTreeMap;
 
 use crate::{
     Evaluation, Fit, ModuleState, Resource, Slot,
-    refine_tengu::{SubsystemKind, subsystem_kind},
+    refine_tengu::{SubsystemKind, charged_defensive, subsystem_kind, supports_charged_assembly},
 };
 
 use super::{Change, FitEdit, FittedModule, Issue, module_position, module_view};
@@ -54,11 +54,16 @@ pub(super) fn edit(
     edit: FitEdit,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
+    let charged = supports_charged_assembly(fit);
     let outside_scope = |name| {
         Issue::new(
             "unsupported_subsystem_edit",
             field(name),
-            "Replace one fitted Tengu defensive subsystem with another, or remove the offensive subsystem.",
+            if charged {
+                "Replace the fitted Supplemental Screening or Covert Reconfiguration subsystem with the other."
+            } else {
+                "Replace one fitted Tengu defensive subsystem with another, or remove the offensive subsystem."
+            },
             false,
         )
     };
@@ -67,13 +72,15 @@ pub(super) fn edit(
             slot: Slot::Subsystem,
             slot_index,
             type_id,
-        } if subsystem_kind(type_id) == Some(SubsystemKind::Defensive) => {
+        } if subsystem_kind(type_id) == Some(SubsystemKind::Defensive)
+            && (!charged || charged_defensive(type_id)) =>
+        {
             (slot_index, Some(type_id))
         }
         FitEdit::RemoveModule {
             slot: Slot::Subsystem,
             slot_index,
-        } => (slot_index, None),
+        } if !charged => (slot_index, None),
         _ => return Err(outside_scope("edit")),
     };
     let position = module_position(fit, Slot::Subsystem, slot_index).ok_or_else(|| {

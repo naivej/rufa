@@ -185,6 +185,7 @@ impl RefineEvaluator {
     pub const FIGHTER_SQUADRONS_METRIC: &str = "fighter_squadrons";
     pub const SHIELD_REPAIR_METRIC: &str = "effective_shield_repair_hp_per_s";
     pub const ARMOR_REPAIR_METRIC: &str = "effective_armor_repair_hp_per_s";
+    pub const SUBSYSTEM_ATTRIBUTES_METRIC: &str = "subsystem_attributes";
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
@@ -287,6 +288,7 @@ impl RefineEvaluator {
                 Self::FIGHTER_SQUADRONS_METRIC
                     | Self::SHIELD_REPAIR_METRIC
                     | Self::ARMOR_REPAIR_METRIC
+                    | Self::SUBSYSTEM_ATTRIBUTES_METRIC
                     | "hp"
                     | "resonance"
                     | "ehp"
@@ -1078,7 +1080,21 @@ impl RefineEvaluator {
         }
         let rocket_family = self.local && supports_local_rocket_fit(fit);
         let kestrel = fit.ship_type_id == refine_data::KESTREL;
-        let tengu_assembly = self.local && crate::refine_tengu::supports_assembly(fit);
+        let charged_tengu_shape = self.local
+            && matches!(request, CalculationRequest::Fitting)
+            && crate::refine_tengu::supports_charged_assembly(fit);
+        let charged_tengu = charged_tengu_shape
+            && scenario.pilot.default_skill_level == 5
+            && scenario.pilot.skill_levels.is_empty();
+        if charged_tengu_shape && !charged_tengu && !self.catalog_profile {
+            return Err(EvaluationError::new(
+                "unsupported_pilot",
+                "scenario.pilot",
+                "Use All 5 for the qualified charged Tengu.",
+            ));
+        }
+        let tengu_assembly =
+            self.local && (charged_tengu || crate::refine_tengu::supports_assembly(fit));
         if !kestrel
             && !self.catalog_profile
             && !tengu_assembly
@@ -1134,6 +1150,7 @@ impl RefineEvaluator {
         }
         if self.local
             && !self.catalog_profile
+            && !charged_tengu
             && fit.modules.iter().any(|module| {
                 refine_data::is_local_weapon(module.type_id)
                     && !refine_data::supports_weapon(fit.ship_type_id, module.type_id)
@@ -1235,6 +1252,9 @@ impl RefineEvaluator {
         };
         if tank_skills || shield_repair {
             extra_skills.extend(refine_data::TANK_SKILLS);
+        }
+        if charged_tengu {
+            extra_skills.insert(refine_data::SHIELD_MANAGEMENT);
         }
         let active_drones = refine_drones::collect_skills(
             fit,
@@ -1400,10 +1420,17 @@ impl RefineEvaluator {
                     rack: 13,
                     active: true,
                 })
-            } else if tengu_assembly {
+            } else if tengu_assembly
+                && crate::refine_tengu::subsystem_kind(module.type_id).is_some()
+            {
                 Some(refine_data::CatalogModule {
                     rack: 3772,
                     active: false,
+                })
+            } else if charged_tengu && module.type_id == refine_data::HEAVY_MISSILE_LAUNCHER_II {
+                Some(refine_data::CatalogModule {
+                    rack: 12,
+                    active: true,
                 })
             } else {
                 self.catalog_modules.get(&module.type_id).copied()
@@ -1624,6 +1651,25 @@ impl RefineEvaluator {
         .map(|(resource, _)| resource.issue().to_owned())
         .collect();
 
+        let subsystem_attributes = if charged_tengu {
+            let field = "metrics.subsystem_attributes";
+            let hp = calculation
+                .stats()
+                .get_stat_hp()
+                .map_err(|error| engine_error(field, error))?;
+            let capacitor = calculation
+                .get_ship()
+                .ok_or_else(|| engine_error(field, "Refine supplied no fitted ship"))?
+                .get_attr(&refine_data::aid(482))
+                .map_err(|error| engine_error(field, error))?;
+            Some(Box::new(crate::SubsystemAttributes {
+                shield_hp: hp.shield.buffer.into_f64(),
+                armor_hp: hp.armor.buffer.into_f64(),
+                capacitor_gj: capacitor.modified.into_f64(),
+            }))
+        } else {
+            None
+        };
         let mut stats = calculation.stats();
         let effective_shield_repair_hp_per_s = shield_repair
             .then(|| {
@@ -1816,6 +1862,7 @@ impl RefineEvaluator {
                 fighter_squadrons,
                 effective_shield_repair_hp_per_s,
                 effective_armor_repair_hp_per_s,
+                subsystem_attributes,
             },
             tank,
         ))

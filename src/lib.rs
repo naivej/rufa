@@ -44,7 +44,7 @@ mod time_graph;
 pub use catalog::{Build, Catalog, CatalogError, PYFA_BUILD};
 pub use evaluation::{
     Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator, FighterSquadron,
-    ResolvedModule, Resource,
+    ResolvedModule, Resource, SubsystemAttributes,
 };
 pub use fit::{
     CapacitorTrace, CargoStack, DroneStack, FighterStack, Fit, FitBooster, FitImplant,

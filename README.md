@@ -85,6 +85,8 @@ Tempest EFT retains Large Armor Repairer II and 1400mm Howitzer Artillery II wit
 
 Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M. It keeps fitted charges distinct from carried rounds and merges repeated Hobgoblin I rows in the drone bay. Use `set_drone_active_quantity` to deploy up to five or stow at zero. Use `set_state` to activate the loaded railgun. Compare with `evaluate_local_fits` at All 0 or All 5. Use `export_fit` in EFT format for handoff. Reimport starts the drones stowed.
 
+The charged Tengu EFT fit uses Electronic Efficiency Gate, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay, Fuel Catalyst and a Heavy Missile Launcher II loaded with Scourge Heavy Missile in high slot 0. Use `install_module` on the fitted Defensive subsystem position to compare the two configurations with `evaluate_local_fits` at All 5. The result includes raw `shield_hp`, `armor_hp` and `capacitor_gj` under `metrics.subsystem_attributes`. Export and reimport keep the loaded launcher and fitted subsystem positions.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

@@ -1301,6 +1301,13 @@ pub(crate) const VEXOR_RACKS: [(crate::Slot, usize); 4] = [
 pub(crate) const HEAVY_MISSILE_LAUNCHER_I: TypeId = 501;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_II: TypeId = 2410;
 pub(crate) const SCOURGE_HEAVY_MISSILE: TypeId = 209;
+#[cfg(feature = "mcp-preview")]
+pub(crate) const TENGU_CHARGED_LAUNCHER: ModuleSupport = ModuleSupport::new(
+    HEAVY_MISSILE_LAUNCHER_II,
+    ModRack::High,
+    true,
+    &[SCOURGE_HEAVY_MISSILE],
+);
 pub(crate) const SCOURGE_FURY_HEAVY_MISSILE: TypeId = 2629;
 pub(crate) const MULTISPECTRUM_SHIELD_HARDENER_II: TypeId = 2281;
 pub(crate) const AFTERBURNER_10MN_II: TypeId = 12058;
@@ -1689,7 +1696,8 @@ pub(crate) fn slot_for_rack(rack: ModRack) -> Slot {
 const EFFECT_SKILLS: &[TypeId] = &[
     3318, 3319, 3320, 3321, 3330, 3413, 3424, 3425, 3426, 11207, 20315, 21071,
 ];
-pub(crate) const TANK_SKILLS: &[TypeId] = &[3392, 3394, 3419];
+pub(crate) const SHIELD_MANAGEMENT: TypeId = 3419;
+pub(crate) const TANK_SKILLS: &[TypeId] = &[3392, 3394, SHIELD_MANAGEMENT];
 pub(crate) const WARP_GRAPH_SKILLS: &[TypeId] = &[3449, 3455];
 pub(crate) const CAPACITOR_SKILLS: &[TypeId] = &[3417, 3418, 3451, 21059];
 #[cfg(feature = "mcp-preview")]

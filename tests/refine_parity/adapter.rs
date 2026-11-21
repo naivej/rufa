@@ -475,6 +475,7 @@ impl PreparedFit {
             fighter_squadrons: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,
+            subsystem_attributes: None,
         })
     }
 }
