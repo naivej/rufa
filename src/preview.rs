@@ -562,7 +562,7 @@ impl Preview {
     ) -> Result<PyfaPreferences, Issue> {
         self.profiles()?
             .get(request.profile)?
-            .inspect_pyfa_preferences(request.profile)
+            .inspect_pyfa_preferences(&request)
     }
 
     pub fn capture_fit(&self, request: CaptureFit) -> Result<CaptureResult, Issue> {

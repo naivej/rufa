@@ -67,6 +67,9 @@ const MAX_TEXT_BYTES: usize = 4096;
 #[serde(deny_unknown_fields)]
 pub struct InspectPyfaPreferences {
     pub profile: u64,
+    /// Include the General page's saved rack, tooltip, tab, Omega, charge and item-name choices.
+    #[serde(default)]
+    pub include_general_controls: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -96,6 +99,8 @@ pub struct PyfaPreferences {
     /// Saved radio choices from Pyfa's Market & Prices page, keyed by the Pyfa setting.
     pub market_meta_filters: BTreeMap<&'static str, Preference<MarketMetaChoice>>,
     pub fitting: FittingPreferences,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub general_controls: Option<GeneralFittingControls>,
     /// Price view components included in the total when this profile is loaded.
     pub price_includes: PriceIncludes,
     pub locale: Preference<String>,
@@ -104,6 +109,61 @@ pub struct PyfaPreferences {
     pub effective_eos_locale: String,
     /// Language Pyfa selects for game-data names, including its English fallback.
     pub pyfa_item_name_locale: &'static str,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct GeneralFittingControls {
+    pub separate_racks: Preference<bool>,
+    pub show_rack_labels: Preference<bool>,
+    /// Pyfa enables the Show Rack Labels checkbox when Separate Racks is checked.
+    pub rack_labels_enabled: bool,
+    pub compact_skills_tooltip: Preference<bool>,
+    pub show_fitting_tab_tooltips: Preference<bool>,
+    pub open_fits_in_new_tab: Preference<bool>,
+    pub show_ship_browser_tooltip: Preference<bool>,
+    pub show_omega_icons: Preference<bool>,
+    pub change_charges_in_matching_modules: Preference<bool>,
+    pub expand_mutated_item_names: Preference<bool>,
+}
+
+impl GeneralFittingControls {
+    fn read(map: &BTreeMap<String, Value>) -> Result<Self, Issue> {
+        let checkbox = |raw: &Value| match raw {
+            Value::Int(number) => Some(*number != 0),
+            _ => boolean(raw),
+        };
+        // Four wx controls receive the expression "setting or False" in Pyfa.
+        let fallback = |raw: &Value| match raw {
+            Value::None | Value::Float(0.0) => Some(false),
+            Value::String(text) if text.is_empty() => Some(false),
+            _ => checkbox(raw),
+        };
+        let separate_racks = value(map, FITTING, "rackSlots", true, fallback)?;
+        Ok(Self {
+            rack_labels_enabled: separate_racks.value,
+            separate_racks,
+            show_rack_labels: value(map, FITTING, "rackLabels", true, fallback)?,
+            compact_skills_tooltip: value(map, FITTING, "compactSkills", true, fallback)?,
+            show_fitting_tab_tooltips: value(map, FITTING, "showTooltip", true, fallback)?,
+            open_fits_in_new_tab: value(map, FITTING, "openFitInNew", false, checkbox)?,
+            show_ship_browser_tooltip: value(
+                map,
+                FITTING,
+                "showShipBrowserTooltip",
+                true,
+                checkbox,
+            )?,
+            show_omega_icons: value(map, FITTING, "showOmegaIcons", false, checkbox)?,
+            change_charges_in_matching_modules: value(
+                map,
+                FITTING,
+                "ammoChangeAll",
+                false,
+                checkbox,
+            )?,
+            expand_mutated_item_names: value(map, FITTING, "expandedMutantNames", false, checkbox)?,
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
@@ -273,7 +333,7 @@ fn spool_scale(raw: &Value) -> Option<f64> {
     }
 }
 
-fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
+fn read(request: &InspectPyfaPreferences, directory: &Path) -> Result<PyfaPreferences, Issue> {
     let mut files = BTreeMap::new();
     let mut settings = BTreeMap::new();
     for name in [
@@ -356,7 +416,7 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
         _ => "en",
     };
     Ok(PyfaPreferences {
-        profile,
+        profile: request.profile,
         source_state: "persisted",
         pyfa_defaults_release: "v2.70.0",
         files,
@@ -393,6 +453,10 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
             strict_skill_levels: value(eos, EOS, STRICT_SKILL_LEVELS, true, boolean)?,
             default_spool_scale: value(eos, EOS, DEFAULT_SPOOL_SCALE, 1.0, spool_scale)?,
         },
+        general_controls: request
+            .include_general_controls
+            .then(|| GeneralFittingControls::read(fitting))
+            .transpose()?,
         price_includes: PriceIncludes::parse(&settings[PRICES])?,
         locale,
         eos_locale,
@@ -402,10 +466,13 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
 }
 
 impl Attachment {
-    pub(super) fn inspect_pyfa_preferences(&self, profile: u64) -> Result<PyfaPreferences, Issue> {
+    pub(super) fn inspect_pyfa_preferences(
+        &self,
+        request: &InspectPyfaPreferences,
+    ) -> Result<PyfaPreferences, Issue> {
         let directory = self.directory_checked()?;
-        let first = read(profile, directory)?;
-        let second = read(profile, directory)?;
+        let first = read(request, directory)?;
+        let second = read(request, directory)?;
         self.directory_checked()?;
         if first != second {
             return Err(Issue::new(
