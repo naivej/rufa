@@ -162,6 +162,22 @@ pub struct FighterSquadron {
     pub signature_radius_m: f64,
 }
 
+/// Fitted ship speed and activation cycles from the same local evaluation.
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct PropulsionMetrics {
+    pub max_speed_m_per_s: f64,
+    pub modules: Vec<PropulsionModule>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct PropulsionModule {
+    pub type_id: TypeId,
+    pub slot_index: u32,
+    pub cycle_ms: f64,
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct Evaluation {
@@ -177,6 +193,8 @@ pub struct Evaluation {
     /// Effective local armor repair for the qualified Tempest comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_armor_repair_hp_per_s: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub propulsion: Option<Box<PropulsionMetrics>>,
     /// Ordered squadron state and mobility for the qualified Thanatos comparison.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fighter_squadrons: Vec<FighterSquadron>,
@@ -335,6 +353,7 @@ impl EvaluationEngine for Evaluator<'_> {
             fighter_squadrons: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,
+            propulsion: None,
         })
     }
 }

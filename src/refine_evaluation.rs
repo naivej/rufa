@@ -27,6 +27,8 @@ use crate::{
 #[derive(Clone, Copy)]
 enum CalculationRequest<'a> {
     Fitting,
+    #[cfg(feature = "mcp-preview")]
+    Propulsion,
     Tank,
     ShieldRepair {
         include_tank: bool,
@@ -397,6 +399,23 @@ impl RefineEvaluator {
             CalculationRequest::ShieldRepair { include_tank },
         )
         .map(CalculatedResults::fitting)
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_propulsion(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<Evaluation, EvaluationError> {
+        if !self.local || !crate::refine_propulsion::supports(fit) {
+            return Err(EvaluationError::new(
+                "unsupported_propulsion_fit",
+                "fit",
+                "Use a Kestrel with an active 1MN Afterburner I and online Improved Cloaking Device II in the first slots of their racks, with no other equipment.",
+            ));
+        }
+        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Propulsion)
+            .map(|result| result.fitting().0)
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -973,6 +992,10 @@ impl RefineEvaluator {
             ));
         }
         let shield_repair = matches!(request, CalculationRequest::ShieldRepair { .. });
+        #[cfg(feature = "mcp-preview")]
+        let propulsion = matches!(request, CalculationRequest::Propulsion);
+        #[cfg(not(feature = "mcp-preview"))]
+        let propulsion = false;
         let tempest_fitting = self.local
             && matches!(request, CalculationRequest::Fitting)
             && refine_data::supports_tempest_artillery_fit(fit);
@@ -1118,6 +1141,7 @@ impl RefineEvaluator {
             && !self.catalog_profile
             && !ewar_request
             && !ecm_damps
+            && !propulsion
             && let Some((index, module)) = fit.modules.iter().enumerate().find(|(_, module)| {
                 refine_data::is_scoped_local_module(module.type_id)
                     && !refine_data::supports_local_module(fit.ship_type_id, module.type_id)
@@ -1147,6 +1171,7 @@ impl RefineEvaluator {
         }
         let mixed = !ewar_request
             && !ecm_damps
+            && !propulsion
             && self.local
             && fit.modules.iter().any(|module| {
                 refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
@@ -1172,6 +1197,10 @@ impl RefineEvaluator {
             bare_skills.unwrap()
         };
         let mut extra_skills = BTreeSet::new();
+        #[cfg(feature = "mcp-preview")]
+        if propulsion {
+            extra_skills.extend(crate::refine_propulsion::SKILLS);
+        }
         if shield_repair && !fit.implants.is_empty() {
             extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
         }
@@ -1263,7 +1292,9 @@ impl RefineEvaluator {
                 "Drone damage comparison supports up to eight online Drone Damage Amplifier II modules",
             ));
         }
-        if self.local {
+        // Propulsion accepts a validated full saved pilot. Only skills in the
+        // prepared source can affect this assembly and its fitting requirements.
+        if self.local && !propulsion {
             for id in scenario.pilot.skill_levels.keys() {
                 if selected_skills.binary_search(id).is_err() && !extra_skills.contains(id) {
                     return Err(EvaluationError::new(
@@ -1624,6 +1655,13 @@ impl RefineEvaluator {
         .map(|(resource, _)| resource.issue().to_owned())
         .collect();
 
+        #[cfg(feature = "mcp-preview")]
+        let propulsion = propulsion
+            .then(|| crate::refine_propulsion::measure(&mut calculation))
+            .transpose()?
+            .map(Box::new);
+        #[cfg(not(feature = "mcp-preview"))]
+        let propulsion = None;
         let mut stats = calculation.stats();
         let effective_shield_repair_hp_per_s = shield_repair
             .then(|| {
@@ -1816,6 +1854,7 @@ impl RefineEvaluator {
                 fighter_squadrons,
                 effective_shield_repair_hp_per_s,
                 effective_armor_repair_hp_per_s,
+                propulsion,
             },
             tank,
         ))

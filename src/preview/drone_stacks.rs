@@ -6,21 +6,37 @@ use super::{Change, Issue, model::FittingLimit};
 
 pub(super) const DOMINIX: TypeId = 645;
 const DRONES: [TypeId; 2] = [refine_drones::HOBGOBLIN_I, 2488];
-const MAX_STACKS: usize = 64;
+pub(super) const MAX_STACKS: usize = 64;
 const MAX_DRONES: u64 = 256;
 
 pub(super) fn applies(fit: &Fit) -> bool {
     fit.ship_type_id == DOMINIX && !fit.drones.is_empty()
 }
 
+pub(super) fn is_bare_dominix(fit: &Fit) -> bool {
+    fit.ship_type_id == DOMINIX
+        && fit.modules.is_empty()
+        && fit.unsupported_equipment(false).is_none()
+}
+
 pub(super) fn validate(fit: &Fit) -> Result<(), Issue> {
+    validate_dominix(fit, false).map(|_| ())
+}
+
+pub(super) fn validate_bay(fit: &Fit) -> Result<u64, Issue> {
+    validate_dominix(fit, true)
+}
+
+fn validate_dominix(fit: &Fit, allow_empty: bool) -> Result<u64, Issue> {
     if fit.ship_type_id != DOMINIX {
         return Err(unsupported(
             "fit.ship_type_id",
             "Drone stack edits require a Dominix.",
         ));
     }
-    super::check_length("fit.drones", fit.drones.len(), MAX_STACKS)?;
+    if !allow_empty || !fit.drones.is_empty() {
+        super::check_length("fit.drones", fit.drones.len(), MAX_STACKS)?;
+    }
     for (empty, field) in [
         (fit.modules.is_empty(), "fit.modules"),
         (fit.cargo.is_empty(), "fit.cargo"),
@@ -52,13 +68,38 @@ pub(super) fn validate(fit: &Fit) -> Result<(), Issue> {
         }
         total += u64::from(stack.quantity);
     }
+    check_total(total, || "fit.drones".into())?;
+    Ok(total)
+}
+
+pub(super) fn check_total(total: u64, field: impl FnOnce() -> String) -> Result<(), Issue> {
     if total > MAX_DRONES {
-        return Err(unsupported(
-            "fit.drones",
-            "Supply at most 256 drones in total.",
-        ));
+        return Err(unsupported(field(), "Supply at most 256 drones in total."));
     }
     Ok(())
+}
+
+pub(super) fn stow(
+    fit: &mut Fit,
+    type_id: TypeId,
+    quantity: u32,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    if !DRONES.contains(&type_id) {
+        return Err(unsupported(
+            field("type_id"),
+            "Use Hobgoblin I (2454) or Warrior II (2488) in the Dominix drone bay.",
+        ));
+    }
+    let stack_index = fit.drones.len();
+    super::check_length(&field("type_id"), stack_index + 1, MAX_STACKS)?;
+    let stack = DroneStack {
+        type_id,
+        quantity,
+        active_quantity: 0,
+    };
+    fit.drones.push(stack.clone());
+    Ok(Change::DroneStow { stack_index, stack })
 }
 
 fn unsupported(field: impl Into<String>, detail: &str) -> Issue {
@@ -229,6 +270,26 @@ pub(super) fn bandwidth_issue(
         unit,
         stack_index: 0,
         type_id: stack.type_id,
+    }));
+    Some(issue)
+}
+
+pub(super) fn volume_issue(metrics: &Evaluation, field: String) -> Option<Issue> {
+    let values @ [required, available] = metrics.resources[&Resource::DroneBayM3];
+    if !crate::refine_resources::is_over_capacity(values) {
+        return None;
+    }
+    let unit = "m³";
+    let mut issue = Issue::new(
+        "drone_bay_exceeded",
+        field,
+        format!("Drones occupy {required} {unit} of the {available} {unit} drone bay."),
+        false,
+    );
+    issue.fitting_limit = Some(Box::new(FittingLimit::DroneBayM3 {
+        required,
+        available,
+        unit,
     }));
     Some(issue)
 }

@@ -368,7 +368,13 @@ For ancillary shield repair over time, register `describe_environment.fleet.anci
 
 ## Local fit comparisons
 
+To paste directly into a registered fit's bay, use `derive_fit` with `operation: "edit"` and `edits: {"bay_text":"Hobgoblin I x2\nWarrior II x1"}` for a drone-only Dominix (645). A qualified Thanatos (23911) accepts Firbolg I. Each recognized line appends a separate stowed row. Unknown item lines are reported as omissions. Drone rows preserve zero, and positive Firbolg quantities above six become six. Zero-quantity fighter rows reject the paste. Use at most 64 lines and 4,096 UTF-8 bytes.
+
+The Dominix accepts up to 64 stacks and 256 total drones. The Thanatos accepts up to four Firbolg I squadrons. If the Dominix paste introduces or increases a drone bay overage, the default edit policy rejects the batch and reports the required and available volume. Set `enforce_rufa_limits` to `false` to publish the child with the same warning.
+
 Use `evaluate_local_fits` to compare up to eight typed fits or eligible workspace revisions with explicit pilots. Supply a changed fit or pilot as another candidate. The results are in input order. Each result reports the pilot and either metrics or a typed issue. Referenced outcomes also echo their workspace and revision in `source`. Review each issue; other candidates can still complete.
+
+To compare effective Alpha and Omega clone skills, use `metrics: "propulsion"` with a Kestrel (602), an active 1MN Afterburner I (439) in medium slot 0, and an online Improved Cloaking Device II (11577) in high slot 0. Supply the fit inline or register it once with `derive_fit`, then use that revision with each complete `pilot` from `inspect_pyfa_character`. The result adds `metrics.propulsion` with `max_speed_m_per_s` and the fitted afterburner's `cycle_ms`, alongside missing skills and fitting diagnostics.
 
 ```json
 {"candidates":[{"fit":{"ship_type_id":602},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}

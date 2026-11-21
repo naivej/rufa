@@ -1,6 +1,6 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
-mod cargo_paste;
+mod addition_paste;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod catalog_prices;
@@ -407,6 +407,7 @@ impl Preview {
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
                     "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. On inline fits, use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. Keep reload off. ",
+                    "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
@@ -880,10 +881,17 @@ impl Preview {
                         module.slot_index.get_or_insert(0);
                     }
                     fit
+                } else if crate::refine_propulsion::supports(&fit) {
+                    let mut fit = *fit;
+                    for module in &mut fit.modules {
+                        module.slot_index = Some(0);
+                        module.state.get_or_insert(ModuleState::Active);
+                    }
+                    fit
                 } else if report::has_mwd(&fit) {
                     report::normalize_mwd(*fit)?
-                } else if drone_stacks::applies(&fit) {
-                    drone_stacks::validate(&fit)?;
+                } else if drone_stacks::applies(&fit) || drone_stacks::is_bare_dominix(&fit) {
+                    drone_stacks::validate_bay(&fit)?;
                     *fit
                 } else if fit.modules.len() > 2
                     && fit
@@ -967,25 +975,31 @@ impl Preview {
                 edits,
             } => match edits {
                 FitEdits::Typed(edits) => {
+                    check_length("edits", edits.len(), MAX_EDITS)?;
                     self.edit(workspace, base, enforce_rufa_limits, edits, cancellation)
                         .await
                 }
                 FitEdits::Cargo(input) => {
-                    let paste = cargo_paste::parse(&self.catalog, &input.cargo_text)?;
-                    let mut result = self
-                        .edit(
-                            workspace,
-                            base,
-                            enforce_rufa_limits,
-                            paste.edits,
-                            cancellation,
-                        )
-                        .await
-                        .map_err(|issue| cargo_paste::locate(issue, &paste.source_lines))?;
-                    if let DeriveResult::Edit { warnings, .. } = &mut result {
-                        warnings.extend(paste.omissions);
-                    }
-                    Ok(result)
+                    self.edit_paste(
+                        workspace,
+                        base,
+                        enforce_rufa_limits,
+                        &input.cargo_text,
+                        addition_paste::Pane::Cargo,
+                        cancellation,
+                    )
+                    .await
+                }
+                FitEdits::Bay(input) => {
+                    self.edit_paste(
+                        workspace,
+                        base,
+                        enforce_rufa_limits,
+                        &input.bay_text,
+                        addition_paste::Pane::Bay,
+                        cancellation,
+                    )
+                    .await
                 }
             },
             DeriveFit::Fork { workspace, base } => {
@@ -996,6 +1010,38 @@ impl Preview {
                 })
             }
         }
+    }
+
+    async fn edit_paste(
+        &self,
+        workspace: u64,
+        base: u64,
+        enforce_rufa_limits: bool,
+        text: &str,
+        pane: addition_paste::Pane,
+        cancellation: &CancellationToken,
+    ) -> Result<DeriveResult, Issue> {
+        let paste = addition_paste::parse(&self.catalog, text, pane)?;
+        let mut result = self
+            .edit(
+                workspace,
+                base,
+                enforce_rufa_limits,
+                paste.edits,
+                cancellation,
+            )
+            .await
+            .map_err(|mut issue| {
+                addition_paste::locate(&mut issue, &paste.source_lines, pane);
+                issue
+            })?;
+        if let DeriveResult::Edit { warnings, .. } = &mut result {
+            for warning in warnings.iter_mut() {
+                addition_paste::locate(warning, &paste.source_lines, pane);
+            }
+            warnings.extend(paste.omissions);
+        }
+        Ok(result)
     }
 
     async fn import(
@@ -1193,9 +1239,23 @@ impl Preview {
         edits: Vec<FitEdit>,
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
-        check_length("edits", edits.len(), MAX_EDITS)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
         let typed_thanatos = original.is_typed_thanatos();
+        let bay_paste = matches!(edits.first(), Some(FitEdit::StowBayStack { .. }));
+        if bay_paste && !matches!(original.source, RevisionSource::Typed) {
+            return Err(Issue::new(
+                "unsupported_bay_fit",
+                "edits.bay_text",
+                "Register a typed drone-only Dominix or qualified Thanatos before pasting bay stacks.",
+                false,
+            ));
+        }
+        let drone_paste = bay_paste && original.fit.ship_type_id == drone_stacks::DOMINIX;
+        let mut drones_in_bay = if drone_paste {
+            drone_stacks::validate_bay(&original.fit)?
+        } else {
+            0
+        };
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
@@ -1206,6 +1266,7 @@ impl Preview {
         let mut changes = Vec::with_capacity(edits.len());
         let mut warnings = Vec::new();
         let mut checked_hash = None;
+        let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
             if matches!(edit, FitEdit::AddFighter { .. }) && !typed_thanatos {
@@ -1220,6 +1281,7 @@ impl Preview {
                 && !matches!(
                     edit,
                     FitEdit::AddFighter { .. }
+                        | FitEdit::StowBayStack { .. }
                         | FitEdit::SetFighterActive { .. }
                         | FitEdit::SetFighterAbility { .. }
                         | FitEdit::SetFighterQuantity { .. }
@@ -1247,6 +1309,13 @@ impl Preview {
                 can_edit_heat,
                 &self.catalog,
             )?;
+            if let Change::DroneStow { stack, .. } = &change {
+                drones_in_bay += u64::from(stack.quantity);
+                drone_stacks::check_total(drones_in_bay, || format!("edits[{index}].quantity"))?;
+                if stack.quantity > 0 {
+                    last_drone_addition = Some(index);
+                }
+            }
             if fit.ship_type_id == refine_data::RIFTER {
                 match &change {
                     Change::Slot {
@@ -1332,6 +1401,21 @@ impl Preview {
             Some(hash) => hash,
             None => content_hash(fit.as_ref(), "fit")?.into(),
         };
+        if let Some(index) = last_drone_addition {
+            // A paste groups the stowed rows in one action. Its last positive
+            // addition introduces or increases any resulting bay overage.
+            let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
+            check_derive_cancellation(cancellation, "edits")?;
+            if let Some(issue) = drone_stacks::volume_issue(
+                fitting_metrics(&metrics),
+                format!("edits[{index}].quantity"),
+            ) {
+                if enforce_rufa_limits {
+                    return Err(issue);
+                }
+                warnings.push(issue);
+            }
+        }
         let tengu_racks = if let Some(racks) = original.tengu_racks {
             let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
             check_derive_cancellation(cancellation, "edits")?;
@@ -1749,6 +1833,26 @@ impl Preview {
                         "unsupported_graph_fit",
                         "fit.modules",
                         "Light Missile Launcher II is supported only by an EFT-imported Application Profile fit.",
+                        false,
+                    ),
+                });
+                continue;
+            }
+            if matches!(request.metrics, LocalFitMetrics::Propulsion)
+                && let Some(id) = pilot
+                    .skill_levels
+                    .keys()
+                    .find(|&&id| !self.skill_index.contains(id))
+                    .copied()
+            {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue: Issue::new(
+                        "unsupported_skill",
+                        format!("scenario.pilot.skill_levels.{id}"),
+                        format!("Skill {id} is outside the pinned Pyfa catalog"),
                         false,
                     ),
                 });
@@ -2460,37 +2564,40 @@ fn apply_edit(
         } => {
             return drone_stacks::set_active_quantity(fit, stack_index, active_quantity, field);
         }
-        FitEdit::AddFighter { type_id } => {
-            if type_id != refine_fighters::FIRBOLG_I {
-                return Err(Issue::new(
-                    "unsupported_fighter_edit",
-                    field("type_id"),
-                    "Use Firbolg I (23059) for this Thanatos comparison.",
+        FitEdit::StowBayStack { type_id, quantity } => {
+            return match fit.ship_type_id {
+                drone_stacks::DOMINIX => drone_stacks::stow(fit, type_id, quantity, field),
+                refine_fighters::THANATOS if quantity > 0 => append_firbolg(
+                    fit,
+                    type_id,
+                    quantity.min(refine_fighters::FIRBOLG_MAX_QUANTITY),
                     false,
-                ));
-            }
-            let stack_index = fit.fighters.len();
-            if stack_index >= refine_fighters::MAX_SQUADRONS {
-                return Err(Issue::new(
-                    "unsupported_fighter_edit",
+                    field,
+                ),
+                refine_fighters::THANATOS => Err(Issue::new(
+                    "unsupported_fighter_quantity",
+                    field("quantity"),
+                    "Pyfa keeps an empty squadron row at zero. The qualified fighter bay requires at least one fighter per row.",
+                    false,
+                )),
+                _ => Err(Issue::new(
+                    "unsupported_bay_fit",
                     field("edit"),
-                    "This Thanatos comparison supports up to four Firbolg I squadrons. Set an existing squadron's quantity to zero before adding another.",
+                    "Paste Hobgoblin I or Warrior II into a drone-only Dominix, or Firbolg I into a qualified Thanatos.",
                     false,
-                ));
-            }
-            let stack = crate::FighterStack {
-                type_id,
-                quantity: refine_fighters::FIRBOLG_MAX_QUANTITY,
-                active: refine_fighters::launched_squadrons(fit)
-                    < refine_fighters::THANATOS_LIGHT_SLOTS,
-                active_effect_ids: None,
+                )),
             };
-            fit.fighters.push(stack.clone());
-            return Ok(Change::Fighter {
-                stack_index,
-                before: None,
-                after: Some(stack),
-            });
+        }
+        FitEdit::AddFighter { type_id } => {
+            let active =
+                refine_fighters::launched_squadrons(fit) < refine_fighters::THANATOS_LIGHT_SLOTS;
+            return append_firbolg(
+                fit,
+                type_id,
+                refine_fighters::FIRBOLG_MAX_QUANTITY,
+                active,
+                field,
+            );
         }
         FitEdit::SetFighterActive { stack_index, .. }
         | FitEdit::SetFighterAbility { stack_index, .. }
@@ -2610,6 +2717,7 @@ fn apply_edit(
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }
         | FitEdit::AddFighter { .. }
+        | FitEdit::StowBayStack { .. }
         | FitEdit::SetFighterActive { .. }
         | FitEdit::SetFighterAbility { .. }
         | FitEdit::SetFighterQuantity { .. }
@@ -2655,6 +2763,44 @@ fn fighter_light_slots_issue(
         available,
     }));
     Some(issue)
+}
+
+fn append_firbolg(
+    fit: &mut Fit,
+    type_id: crate::TypeId,
+    quantity: u32,
+    active: bool,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    if type_id != refine_fighters::FIRBOLG_I {
+        return Err(Issue::new(
+            "unsupported_fighter_edit",
+            field("type_id"),
+            "Use Firbolg I (23059) for this Thanatos comparison.",
+            false,
+        ));
+    }
+    let stack_index = fit.fighters.len();
+    if stack_index >= refine_fighters::MAX_SQUADRONS {
+        return Err(Issue::new(
+            "unsupported_fighter_edit",
+            field("edit"),
+            "This Thanatos comparison supports up to four Firbolg I squadrons. Set an existing squadron's quantity to zero before adding another.",
+            false,
+        ));
+    }
+    let stack = crate::FighterStack {
+        type_id,
+        quantity,
+        active,
+        active_effect_ids: None,
+    };
+    fit.fighters.push(stack.clone());
+    Ok(Change::Fighter {
+        stack_index,
+        before: None,
+        after: Some(stack),
+    })
 }
 
 fn set_fighter_ability(
@@ -3061,7 +3207,7 @@ fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
                 Some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT)
             }
             refine_data::REPORT_MWD => Some(&refine_data::REPORT_MWD_SUPPORT),
-            refine_data::DRONE_DAMAGE_AMPLIFIER_II => {
+            refine_data::DRONE_DAMAGE_AMPLIFIER_II | crate::refine_propulsion::IMPROVED_CLOAK => {
                 refine_data::find_module(module.type_id, true)
             }
             _ => None,
