@@ -1,5 +1,5 @@
 //! Read-only enumeration and skill snapshots for committed Pyfa characters.
-use std::{collections::BTreeMap, fmt::Write, sync::Arc};
+use std::{collections::BTreeMap, sync::Arc};
 
 use rusqlite::{OptionalExtension, Row, params};
 use schemars::JsonSchema;
@@ -85,14 +85,28 @@ pub struct SavedCharacter {
     pub alpha_clone_id: Option<i64>,
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillTextSelection {
+    SuperCondensed,
+    #[serde(untagged)]
+    Include(bool),
+}
+
+impl Default for SkillTextSelection {
+    fn default() -> Self {
+        Self::Include(false)
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields, untagged)]
 pub enum InspectPyfaCharacter {
     Preset {
         preset: CharacterPreset,
-        /// Include the Pyfa editor's full, name-sorted skill text.
+        /// True returns full Pyfa text. Use "super_condensed" to omit implied skills.
         #[serde(default)]
-        include_skill_text: bool,
+        include_skill_text: SkillTextSelection,
         /// At most 64 skill type IDs.
         #[serde(default)]
         skill_type_ids: Vec<TypeId>,
@@ -100,9 +114,9 @@ pub enum InspectPyfaCharacter {
     Saved {
         profile: u64,
         character_id: i64,
-        /// Include the Pyfa editor's full, name-sorted skill text.
+        /// True returns full Pyfa text. Use "super_condensed" to omit implied skills.
         #[serde(default)]
-        include_skill_text: bool,
+        include_skill_text: SkillTextSelection,
         /// At most 64 skill type IDs.
         #[serde(default)]
         skill_type_ids: Vec<TypeId>,
@@ -117,7 +131,7 @@ pub struct PyfaCharacter {
     pub preset: Option<CharacterPreset>,
     /// Effective levels for import_skill_text and supported local evaluations.
     pub pilot: Pilot,
-    /// Pyfa's plain-text character export with one effective level per skill.
+    /// The requested text from Pyfa's character editor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_text: Option<String>,
     /// Whether the saved Alpha ID resolves to a cap table applied by Pyfa.
@@ -129,18 +143,21 @@ pub struct PyfaCharacter {
 }
 
 impl PyfaCharacter {
-    pub(super) fn add_skill_text(&mut self, catalog: &BrowseIndex) {
-        let mut text = String::new();
-        for skill in catalog.skills_by_name() {
-            let level = self
-                .pilot
-                .skill_levels
-                .get(&skill.type_id)
-                .copied()
-                .unwrap_or(self.pilot.default_skill_level);
-            writeln!(text, "{} {level}", skill.name).expect("writing to a String cannot fail");
-        }
-        self.skill_text = Some(text);
+    pub(super) fn add_skill_text(
+        &mut self,
+        selection: SkillTextSelection,
+        catalog: &BrowseIndex,
+        skills: &SkillTextIndex,
+    ) {
+        self.skill_text = match selection {
+            SkillTextSelection::Include(false) => None,
+            SkillTextSelection::Include(true) => {
+                Some(skills.editor_text(catalog, &self.pilot, false))
+            }
+            SkillTextSelection::SuperCondensed => {
+                Some(skills.editor_text(catalog, &self.pilot, true))
+            }
+        };
     }
 }
 

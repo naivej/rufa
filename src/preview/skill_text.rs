@@ -1,11 +1,14 @@
 //! Convert bounded Pyfa character-editor skill text to a local pilot.
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt::Write,
+};
 
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Issue, eft};
+use super::{Issue, catalog_browse::BrowseIndex, eft};
 use crate::{Pilot, TypeId, catalog::CatalogError};
 
 #[derive(Deserialize, JsonSchema)]
@@ -114,6 +117,44 @@ impl SkillTextIndex {
 
     pub(super) fn contains(&self, id: TypeId) -> bool {
         self.requirements.contains_key(&id)
+    }
+
+    pub(super) fn editor_text(
+        &self,
+        catalog: &BrowseIndex,
+        pilot: &Pilot,
+        condensed: bool,
+    ) -> String {
+        let mut implied = HashMap::<TypeId, u8>::new();
+        if condensed {
+            for skill in catalog
+                .skills_by_name()
+                .filter(|skill| current(pilot, skill.type_id) > 0)
+            {
+                if let Some(requirements) = self.requirements.get(&skill.type_id) {
+                    for &(id, level) in requirements {
+                        let highest = implied.entry(id).or_default();
+                        *highest = (*highest).max(level);
+                    }
+                }
+            }
+        }
+        let mut text = String::new();
+        for skill in catalog.skills_by_name() {
+            let level = current(pilot, skill.type_id);
+            if condensed {
+                if level <= implied.get(&skill.type_id).copied().unwrap_or_default() {
+                    continue;
+                }
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                write!(text, "{}\t{level}", skill.name).expect("writing to a String cannot fail");
+            } else {
+                writeln!(text, "{} {level}", skill.name).expect("writing to a String cannot fail");
+            }
+        }
+        text
     }
 
     pub(super) fn alpha_clone(&self, id: i64) -> Option<&HashMap<TypeId, u8>> {

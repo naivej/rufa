@@ -461,9 +461,7 @@ impl Preview {
                 )
             }
         };
-        if include_skill_text {
-            character.add_skill_text(&self.browse_index);
-        }
+        character.add_skill_text(include_skill_text, &self.browse_index, &self.skill_text);
         Ok(character)
     }
 
