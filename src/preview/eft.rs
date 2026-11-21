@@ -17,15 +17,35 @@ use crate::{
     CargoStack, Fit, Module, ModuleState, Slot, TypeId,
     catalog::CatalogError,
     refine_data::{
-        APPLICATION_T2_MODULES, DRAKE, HEAVY_MISSILE_LAUNCHER_II, KESTREL, MJOLNIR_ROCKET, MODULES,
-        MULTISPECTRUM_SHIELD_HARDENER_II, SCOURGE_FURY_HEAVY_MISSILE,
-        SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, drake_eft_module,
+        AFTERBURNER_10MN_II, APPLICATION_T2_MODULES, DRAKE, KESTREL, MJOLNIR_ROCKET, MODULES,
+        ModuleSupport, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, VULTURE, archived_eft_modules,
+        find_module, is_local_rig,
     },
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
-const EFT_HULLS: [TypeId; 2] = [KESTREL, DRAKE];
+pub(super) const ARCHIVED_HULLS: [TypeId; 2] = [DRAKE, VULTURE];
+const EFT_HULLS: [TypeId; 3] = [KESTREL, DRAKE, VULTURE];
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
+
+pub(super) fn archived_module_type_ids() -> impl Iterator<Item = TypeId> {
+    ARCHIVED_HULLS
+        .into_iter()
+        .flat_map(archived_eft_modules)
+        .copied()
+}
+
+pub(super) fn archived_module_support(hull: TypeId, id: TypeId) -> Option<&'static ModuleSupport> {
+    archived_eft_modules(hull)
+        .contains(&id)
+        .then(|| find_module(id, true))
+        .flatten()
+}
+
+pub(super) fn supports_rig(hull: TypeId, id: TypeId) -> bool {
+    (hull == KESTREL && id == SMALL_CORE_DEFENSE_FIELD_EXTENDER_I)
+        || (archived_eft_modules(hull).contains(&id) && is_local_rig(id))
+}
 
 // Combined Pyfa v2.70.0 service.conversions.all, verified by the file matrix pilot.
 static PORT_ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
@@ -113,18 +133,52 @@ struct ImportRack {
 }
 
 impl ImportRack {
-    fn normalize(&mut self, capacity: usize) -> EftRackObservation {
+    fn normalize(
+        &mut self,
+        capacity: usize,
+        enforce_afterburner_limit: bool,
+    ) -> Option<EftRackObservation> {
+        let over_width = self.slots.len() > capacity;
+        let active_afterburner = |module: &Module| {
+            module.type_id == AFTERBURNER_10MN_II && module.state == Some(ModuleState::Active)
+        };
+        let adjust_afterburners = enforce_afterburner_limit
+            && self
+                .slots
+                .iter()
+                .flatten()
+                .filter(|module| active_afterburner(module))
+                .nth(1)
+                .is_some();
+        if !over_width && !adjust_afterburners {
+            return None;
+        }
         let observe = |slots: &[Option<Module>]| {
             slots
                 .iter()
                 .map(|module| module.as_ref().map(super::module_view))
+                .chain(std::iter::repeat(None))
+                .take(capacity.max(slots.len()))
                 .collect()
         };
         let port = observe(&self.slots);
         // Pyfa fill counts fitted modules and dummies within the original rack.
         // Port's appended dummies carry a slot enum that fill skips by identity.
-        let extra_fitted = self.slots[capacity..].iter().flatten().count();
+        let extra_fitted = self.slots.iter().skip(capacity).flatten().count();
         self.remove_empty_slots(extra_fitted);
+        if adjust_afterburners {
+            // The last active afterburner retains its state when Pyfa loads the fit.
+            for module in self
+                .slots
+                .iter_mut()
+                .rev()
+                .flatten()
+                .filter(|module| active_afterburner(module))
+                .skip(1)
+            {
+                module.state = Some(ModuleState::Online);
+            }
+        }
         let first_load = observe(&self.slots);
 
         // Keep surviving physical dummies and fitted modules. The suffix
@@ -141,7 +195,7 @@ impl ImportRack {
                 module.slot_index = Some(index as u32);
             }
         }
-        EftRackObservation { port, first_load }
+        Some(EftRackObservation { port, first_load })
     }
 
     fn remove_empty_slots(&mut self, mut count: usize) {
@@ -184,7 +238,7 @@ fn load_compatible_charges(db: &Connection) -> Result<HashSet<(TypeId, TypeId)>,
         .iter()
         .chain(APPLICATION_T2_MODULES)
         .map(|module| module.id)
-        .chain([HEAVY_MISSILE_LAUNCHER_II])
+        .chain(archived_module_type_ids())
         .collect();
     let parameters = vec!["?"; modules.len()].join(", ");
     // Port tests the charge before fitting the module, using its unmodified
@@ -234,11 +288,15 @@ impl EftCatalog {
                 SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
                 MJOLNIR_ROCKET,
                 crate::refine_data::LARGE_SHIELD_EXTENDER_I,
-                DRAKE,
-                HEAVY_MISSILE_LAUNCHER_II,
-                MULTISPECTRUM_SHIELD_HARDENER_II,
-                SCOURGE_FURY_HEAVY_MISSILE,
             ])
+            .chain(ARCHIVED_HULLS)
+            .chain(archived_module_type_ids().flat_map(|id| {
+                std::iter::once(id).chain(
+                    find_module(id, true)
+                        .into_iter()
+                        .flat_map(|m| m.charges.iter().copied()),
+                )
+            }))
             .chain(super::purchase_plan::FACTION_BALLISTIC_CONTROLS)
             .chain([super::purchase_plan::SMALL_CALDARI_SYNCHRONIZER])
             .chain(
@@ -487,7 +545,7 @@ impl EftCatalog {
                     "unsupported_ship",
                     header_line,
                     format!(
-                        "Ship '{ship}' is outside the supported EFT preview. Use a Kestrel or a qualified Drake."
+                        "Ship '{ship}' is outside the supported Kestrel, Drake and Vulture EFT scope."
                     ),
                 ));
             }
@@ -579,11 +637,14 @@ impl EftCatalog {
                 && amount.chars().all(char::is_numeric)
                 && let Some(type_id) = self.type_id(port_type_name(base))
             {
-                if hull == DRAKE {
+                if hull != KESTREL {
                     return Err(issue(
                         "unsupported_item",
                         line_no,
-                        "The qualified Drake EFT carries fitted equipment only.",
+                        format!(
+                            "The qualified {} EFT carries fitted equipment only.",
+                            self.export_name(hull)
+                        ),
                     ));
                 }
                 if offline
@@ -650,8 +711,9 @@ impl EftCatalog {
             (Slot::Rig, rig),
         ] {
             let capacity = super::fleet::racks(hull)[slot as usize].1;
-            if rack.slots.len() > capacity {
-                rack_observations.insert(slot, rack.normalize(capacity));
+            if let Some(observation) = rack.normalize(capacity, hull == DRAKE && slot == Slot::Med)
+            {
+                rack_observations.insert(slot, observation);
             }
             modules.extend(rack.slots.into_iter().flatten());
         }
@@ -685,8 +747,8 @@ impl EftCatalog {
                 placement: Err(rejected),
             });
         }
-        let support = if hull == DRAKE {
-            drake_eft_module(type_id)
+        let support = if hull != KESTREL {
+            archived_module_support(hull, type_id)
         } else {
             MODULES
                 .iter()
@@ -695,11 +757,9 @@ impl EftCatalog {
         };
         let (slot, default_state, supported_charges) = match support {
             Some(support) => (support.slot(), support.default_state(), support.charges),
-            None if hull == KESTREL && type_id == SMALL_CORE_DEFENSE_FIELD_EXTENDER_I => {
-                (Slot::Rig, ModuleState::Online, &[][..])
-            }
+            None if supports_rig(hull, type_id) => (Slot::Rig, ModuleState::Online, &[][..]),
             None => {
-                let hull = if hull == DRAKE { "Drake" } else { "Kestrel" };
+                let hull = self.export_name(hull);
                 return Err(issue(
                     "unsupported_item",
                     line,
@@ -766,7 +826,7 @@ impl EftCatalog {
                         continue;
                     }
                 };
-                if placement.hull == DRAKE
+                if ARCHIVED_HULLS.contains(&placement.hull)
                     && let Some((kind, limit)) =
                         self.xml_files.hardpoint(placement.hull, admitted.type_id)
                 {
