@@ -1056,7 +1056,14 @@ impl ed::EveDataHandlerCore for Handler {
                 }
             }
         } else if !e.catalog_item_effects.is_empty() {
-            catalog::CatalogDogma::open_tengu().augment(&mut data, &e.catalog_item_effects);
+            let mut compact = catalog::CatalogDogma::open_tengu();
+            if e.catalog_item_effects
+                .iter()
+                .any(|&(type_id, _)| type_id == STANDARD_BLUE_PILL as i32)
+            {
+                compact.include_blue_pill();
+            }
+            compact.augment(&mut data, &e.catalog_item_effects);
         }
         if e.fleet {
             fleet_bursts::add_buffs(&mut data);
@@ -1326,6 +1333,10 @@ pub(crate) const MAGNATE_EFT_MODULES: &[TypeId] = &[
 ];
 pub(crate) const TEMPEST_EFT_MODULES: &[TypeId] = &[LARGE_ARMOR_REPAIRER_II, HOWITZER_ARTILLERY_II];
 pub(crate) const REMOTE_SHIELD_BOOSTER: TypeId = 3608;
+pub(crate) const STANDARD_BLUE_PILL: TypeId = 9950;
+// Target Navigation Prediction gives the charge's baseline velocity. Neurotoxin
+// Control modifies the selected penalties before they are applied.
+pub(crate) const BLUE_PILL_SKILLS: [TypeId; 2] = [20314, 25538];
 pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
 pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
 pub(crate) const REMOTE_CAPACITOR_TRANSMITTER: TypeId = 12102;
@@ -1793,6 +1804,7 @@ fn prepare_slice_inner(
     let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
     let crystal_repair = local && !catalog_profile && !vedmak_spool;
     let tengu_assembly = local && !catalog_profile && !vedmak_spool;
+    let booster_effects = cfg!(feature = "mcp-preview") && tengu_assembly;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
         .as_ref()
@@ -2035,6 +2047,10 @@ fn prepare_slice_inner(
     if tengu_assembly {
         ids.extend(crate::refine_tengu::SUBSYSTEMS.iter().map(|&(id, _)| id));
     }
+    if booster_effects {
+        ids.insert(STANDARD_BLUE_PILL);
+        ids.extend(BLUE_PILL_SKILLS);
+    }
     let mut export = GameData {
         items: Vec::new(),
         groups: Vec::new(),
@@ -2140,7 +2156,10 @@ fn prepare_slice_inner(
         export.item_attrs.extend(item_attrs);
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
-            if catalog_profile || tengu_assembly && crate::refine_tengu::uses_catalog_effects(id) {
+            if catalog_profile
+                || tengu_assembly && crate::refine_tengu::uses_catalog_effects(id)
+                || booster_effects && (id == STANDARD_BLUE_PILL || BLUE_PILL_SKILLS.contains(&id))
+            {
                 export.catalog_item_effects.push((item_row.0, effect));
             }
             if (effect == 10

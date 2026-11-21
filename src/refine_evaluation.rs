@@ -34,6 +34,8 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     Report(crate::refine_report::ReportOptions),
     #[cfg(feature = "mcp-preview")]
+    BoosterEffects,
+    #[cfg(feature = "mcp-preview")]
     Profiles(refine_core::stats::StatResistsLayer),
     Capacitor(Option<crate::CapacitorTrace>),
     Graph {
@@ -81,6 +83,8 @@ enum CalculatedResults {
     Fitting(Evaluation, Option<Box<crate::TankEvaluation>>),
     #[cfg(feature = "mcp-preview")]
     Report(Box<crate::refine_report::FitReport>),
+    #[cfg(feature = "mcp-preview")]
+    BoosterEffects(crate::refine_booster::BoosterEffectsEvaluation),
     #[cfg(feature = "mcp-preview")]
     Profiles(Box<crate::ProfileEvaluation>),
     Capacitor(crate::CapacitorEvaluation),
@@ -460,6 +464,37 @@ impl RefineEvaluator {
             ));
         }
         check_captured_fit(fit)
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_booster_effects(
+        &self,
+        fit: crate::refine_booster::CheckedBoosterFit<'_>,
+        scenario: &Scenario,
+    ) -> Result<crate::refine_booster::BoosterEffectsEvaluation, EvaluationError> {
+        if !self.local
+            || scenario.pilot.default_skill_level != 5
+            || !scenario.pilot.skill_levels.is_empty()
+            || scenario.factor_reload
+            || scenario.implant_source != ImplantSource::Fit
+            || scenario.system_security != SystemSecurity::Hisec
+            || scenario.damage_pattern != [25.0; 4]
+        {
+            return Err(EvaluationError::new(
+                "unsupported_booster_scenario",
+                "scenario",
+                "Use All 5, high security, fitted implants, uniform damage and Factor Reload off.",
+            ));
+        }
+        match self.evaluate_with_pilot(
+            fit.fit(),
+            scenario,
+            false,
+            CalculationRequest::BoosterEffects,
+        )? {
+            CalculatedResults::BoosterEffects(result) => Ok(result),
+            _ => unreachable!("requested booster effects"),
+        }
     }
 
     /// Evaluate a qualified capacitor schedule from full charge.
@@ -973,6 +1008,10 @@ impl RefineEvaluator {
             ));
         }
         let shield_repair = matches!(request, CalculationRequest::ShieldRepair { .. });
+        #[cfg(feature = "mcp-preview")]
+        let booster_effects = matches!(request, CalculationRequest::BoosterEffects);
+        #[cfg(not(feature = "mcp-preview"))]
+        let booster_effects = false;
         let tempest_fitting = self.local
             && matches!(request, CalculationRequest::Fitting)
             && refine_data::supports_tempest_artillery_fit(fit);
@@ -1019,11 +1058,13 @@ impl RefineEvaluator {
             }
             LocalTypeCatalog::check_stack_count(fit.fighters.len())?;
         }
-        if let Some(field) = if self.catalog_profile || qualified_fighter || shield_repair {
-            fit.unsupported_catalog_equipment(self.local)
-        } else {
-            fit.unsupported_equipment(self.local)
-        } {
+        if !booster_effects
+            && let Some(field) = if self.catalog_profile || qualified_fighter || shield_repair {
+                fit.unsupported_catalog_equipment(self.local)
+            } else {
+                fit.unsupported_equipment(self.local)
+            }
+        {
             return Err(EvaluationError::new(
                 "unsupported_equipment",
                 format!("fit.{field}"),
@@ -1197,7 +1238,7 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let need_capacitor_skills = need_capacitor_skills
             || matches!(request, CalculationRequest::SimulatedTimeline { .. });
-        if need_capacitor_skills {
+        if need_capacitor_skills || booster_effects {
             extra_skills.extend(refine_data::CAPACITOR_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
@@ -1233,8 +1274,11 @@ impl RefineEvaluator {
             | CalculationRequest::EcmBurstGraph { .. } => true,
             _ => false,
         };
-        if tank_skills || shield_repair {
+        if tank_skills || shield_repair || booster_effects {
             extra_skills.extend(refine_data::TANK_SKILLS);
+        }
+        if booster_effects {
+            extra_skills.extend(refine_data::BLUE_PILL_SKILLS);
         }
         let active_drones = refine_drones::collect_skills(
             fit,
@@ -1511,6 +1555,14 @@ impl RefineEvaluator {
             return crate::refine_report::measure(&mut calculation, options)
                 .map(Box::new)
                 .map(CalculatedResults::Report);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if booster_effects {
+            if let Some(booster) = fit.boosters.first() {
+                crate::refine_booster::install(&mut calculation, booster)?;
+            }
+            return crate::refine_booster::measure(&mut calculation, scenario.damage_pattern)
+                .map(CalculatedResults::BoosterEffects);
         }
         if let CalculationRequest::Capacitor(trace) = request {
             let capacitor =
