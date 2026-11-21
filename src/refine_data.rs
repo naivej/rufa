@@ -32,6 +32,8 @@ mod industry;
 mod mixed;
 #[path = "refine_scout.rs"]
 mod scout;
+#[path = "refine_tempest.rs"]
+pub(crate) mod tempest;
 #[path = "refine_weapon.rs"]
 mod weapon;
 
@@ -370,6 +372,7 @@ impl ed::EveDataHandlerCore for Handler {
                     _ if e.local => common::modifiers(effect.id)
                         .into_iter()
                         .chain(archived_missile::modifiers(effect.id))
+                        .chain(tempest::modifiers(effect.id))
                         .chain(haul::modifiers(effect.id))
                         .chain(industry::modifiers(effect.id))
                         .chain(scout::modifiers(effect.id))
@@ -834,6 +837,12 @@ impl ed::EveDataHandlerCore for Handler {
                     .into_iter()
                     .flatten(),
             )
+            .chain(
+                (e.local && e.catalog.is_none())
+                    .then(tempest::skill_effects)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(e.local.then(haul::hull_effects).into_iter().flatten())
             .chain(e.local.then(industry::skill_effects).into_iter().flatten())
         {
@@ -1273,6 +1282,10 @@ const FIRBOLG_EFFECTS: &[EffectTiming] = &[
 pub(crate) const KESTREL: TypeId = 602;
 pub(crate) const DRAKE: TypeId = 24698;
 pub(crate) const MAGNATE: TypeId = 29248;
+pub(crate) const TEMPEST: TypeId = 639;
+pub(crate) const LARGE_ARMOR_REPAIRER_II: TypeId = 3540;
+pub(crate) const HOWITZER_ARTILLERY_II: TypeId = 2961;
+pub(crate) const EMP_L: TypeId = 201;
 pub(crate) const COMPACT_5MN_MICROWARPDRIVE: TypeId = 5973;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_I: TypeId = 501;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_II: TypeId = 2410;
@@ -1300,6 +1313,7 @@ pub(crate) const MAGNATE_EFT_MODULES: &[TypeId] = &[
     2605,  // Nanofiber Internal Structure II
     COMPACT_5MN_MICROWARPDRIVE,
 ];
+pub(crate) const TEMPEST_EFT_MODULES: &[TypeId] = &[LARGE_ARMOR_REPAIRER_II, HOWITZER_ARTILLERY_II];
 pub(crate) const REMOTE_SHIELD_BOOSTER: TypeId = 3608;
 pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
 pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
@@ -1452,6 +1466,7 @@ pub(crate) fn archived_eft_modules(hull: TypeId) -> &'static [TypeId] {
         DRAKE => DRAKE_EFT_MODULES,
         VULTURE => VULTURE_EFT_MODULES,
         MAGNATE => MAGNATE_EFT_MODULES,
+        TEMPEST => TEMPEST_EFT_MODULES,
         _ => &[],
     }
 }
@@ -1478,6 +1493,7 @@ fn scoped_local_modules() -> impl Iterator<Item = &'static ModuleSupport> {
         .chain(haul::MODULES)
         .chain(industry::MODULES)
         .chain(scout::MODULES)
+        .chain(tempest::MODULES)
 }
 
 fn local_rigs() -> impl Iterator<Item = TypeId> {
@@ -1507,6 +1523,16 @@ pub(crate) fn supports_local_module(hull: TypeId, id: TypeId) -> bool {
         || haul::supports(hull, id)
         || industry::supports(hull, id)
         || scout::supports(hull, id)
+        || (hull == TEMPEST && id == LARGE_ARMOR_REPAIRER_II)
+}
+
+pub(crate) fn supports_tempest_artillery_fit(fit: &Fit) -> bool {
+    fit.ship_type_id == TEMPEST
+        && fit.unsupported_equipment(false).is_none()
+        && fit.modules.iter().all(|module| {
+            TEMPEST_EFT_MODULES.contains(&module.type_id)
+                && !matches!(module.state, Some(crate::ModuleState::Overheated))
+        })
 }
 
 pub(crate) fn supports_loss_family_pilot(fit: &Fit, pilot: &Pilot) -> bool {
@@ -1731,6 +1757,9 @@ fn prepare_slice_inner(
         mixed_skills.extend(EFFECT_SKILLS);
         collect_required_skills(&mut req, &mut requirements, mixed_ids, &mut mixed_skills)?;
         ids.extend(&mixed_skills);
+        if !catalog_profile {
+            ids.extend(tempest::EFFECT_SKILLS);
+        }
 
         ids.insert(refine_drones::DRONE_INTERFACING);
         // The pinned schema makes resultingTypeID non-null. SQLite can build
@@ -1979,6 +2008,7 @@ fn prepare_slice_inner(
                     .chain(haul::EFFECTS)
                     .chain(industry::EFFECTS)
                     .chain(scout::EFFECTS)
+                    .chain(tempest::EFFECTS.iter().filter(|_| !catalog_profile))
                     .filter(|_| local),
             )
     };
@@ -2042,6 +2072,7 @@ fn prepare_slice_inner(
                         || (local
                             && !catalog_profile
                             && effect == archived_missile::MISSILE_GUIDANCE_EFFECT)
+                        || (local && !catalog_profile && effect == tempest::ARMOR_REPAIR_EFFECT)
                         || DEFAULT_EFFECTS.contains(&effect)
                         || (local
                             && !catalog_profile

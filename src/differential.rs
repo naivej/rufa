@@ -212,7 +212,9 @@ fn run_refine(options: &Options) -> Result<(), String> {
             && !RefineEvaluator::METRIC_FIELDS.contains(&metric.as_str())
             && !matches!(
                 metric.as_str(),
-                RefineEvaluator::FIGHTER_SQUADRONS_METRIC | RefineEvaluator::SHIELD_REPAIR_METRIC
+                RefineEvaluator::FIGHTER_SQUADRONS_METRIC
+                    | RefineEvaluator::SHIELD_REPAIR_METRIC
+                    | RefineEvaluator::ARMOR_REPAIR_METRIC
             )
         {
             return Err(EvaluationError {
@@ -586,10 +588,14 @@ fn compare_case(
             }
             compare(
                 &format!("expected.{key}"),
-                if *key == "effective_shield_repair_hp_per_s" {
-                    expected.pointer("/effective_tank_hp_per_s/shieldRepair")
-                } else {
-                    expected.get(key)
+                match *key {
+                    "effective_shield_repair_hp_per_s" => {
+                        expected.pointer("/effective_tank_hp_per_s/shieldRepair")
+                    }
+                    "effective_armor_repair_hp_per_s" => {
+                        expected.pointer("/effective_tank_hp_per_s/armorRepair")
+                    }
+                    _ => expected.get(key),
                 },
                 actual.get(key),
                 &mut differences,
@@ -726,6 +732,7 @@ fn approximate(path: &str) -> bool {
         "expected.ehp.",
         "expected.paper_dps.",
         "expected.paper_volley_hp.",
+        "expected.effective_armor_repair_hp_per_s",
         "expected.resources.cpu_tf[",
         "expected.resources.powergrid_mw[",
         "expected.resources.calibration[",

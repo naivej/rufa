@@ -10,6 +10,12 @@ pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(572, ModRack::High, true, &[238]),
     ModuleSupport::new(1875, ModRack::High, true, &[210]),
     ModuleSupport::new(
+        super::HOWITZER_ARTILLERY_II,
+        ModRack::High,
+        true,
+        &[super::EMP_L],
+    ),
+    ModuleSupport::new(
         HEAVY_MISSILE_LAUNCHER_I,
         ModRack::High,
         true,
@@ -148,6 +154,7 @@ pub(super) fn supports(hull: TypeId, module: TypeId) -> bool {
             | (621, 1875) // Caracal, Rapid Light Missile Launcher I
             | (DRAKE, HEAVY_MISSILE_LAUNCHER_II)
             | (VULTURE, HEAVY_MISSILE_LAUNCHER_I)
+            | (super::TEMPEST, super::HOWITZER_ARTILLERY_II)
             | (615 | 617 | 16236 | 17703 | 72907 | 78333, 10678)
             | (4302 | 95629 | 95741, 572)
             | (73795, 499)
