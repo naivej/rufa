@@ -35,6 +35,8 @@ pub struct CatalogItem {
 pub struct CatalogItemDetails {
     #[serde(flatten)]
     pub item: CatalogItem,
+    /// Raw Pyfa catalog Meta Level. Null means the stored value is absent.
+    pub meta_level: Option<u8>,
     /// Raw translations from the pinned database.
     pub localized_names: LocalizedNames,
     /// English-locale Pyfa variation family for this type, sorted by type ID.
@@ -162,6 +164,10 @@ struct MarketOverrides {
     shown_group_ranges: Vec<(u32, u32)>,
 }
 
+// The verified catalog's stored levels range from 0 to 17. Keep missing
+// distinct from zero without widening the index used by Item Compare.
+const MISSING_META_LEVEL: u8 = u8::MAX;
+
 static MARKET: LazyLock<MarketOverrides> = LazyLock::new(|| {
     serde_json::from_str(include_str!("pyfa_market.json"))
         .expect("valid pinned Pyfa Market overrides")
@@ -195,7 +201,7 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 impl BrowseIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, COALESCE(t.metaLevel, 0) FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
+        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
                 CatalogItem {
@@ -216,7 +222,7 @@ impl BrowseIndex {
                     r.get(12)?,
                 ],
                 r.get::<_, Option<String>>(13)?,
-                r.get::<_, u8>(14)?,
+                r.get::<_, Option<u8>>(14)?,
             ))
         })?;
         let mut items = Vec::new();
@@ -263,7 +269,12 @@ impl BrowseIndex {
                 skills_by_name.push(items.len());
             }
             items.push(item);
-            meta_levels.push(meta_level);
+            if meta_level == Some(MISSING_META_LEVEL) {
+                return Err(CatalogError::Refine(
+                    "Catalog Meta Level uses the reserved missing value".into(),
+                ));
+            }
+            meta_levels.push(meta_level.unwrap_or(MISSING_META_LEVEL));
             localized_names.push(ranges);
         }
         skills_by_name.sort_unstable_by(|&left, &right| items[left].name.cmp(&items[right].name));
@@ -517,6 +528,7 @@ impl BrowseIndex {
                 };
                 CatalogItemDetails {
                     item: item.clone(),
+                    meta_level: self.meta_level(index),
                     localized_names,
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),
@@ -579,7 +591,12 @@ impl BrowseIndex {
 
     pub(super) fn item_compare_identity(&self, id: u32) -> (&CatalogItem, u8) {
         let index = self.index_of(id).expect("verified variation family member");
-        (&self.items[index], self.meta_levels[index])
+        (&self.items[index], self.meta_level(index).unwrap_or(0))
+    }
+
+    fn meta_level(&self, index: usize) -> Option<u8> {
+        let level = self.meta_levels[index];
+        (level != MISSING_META_LEVEL).then_some(level)
     }
 
     pub(super) fn saved_search_ship(&self, id: u32) -> Option<(Arc<str>, Arc<str>, bool)> {

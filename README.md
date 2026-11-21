@@ -24,6 +24,8 @@ Use `browse_market_groups` with `{}` to list Pyfa's English Market roots. Supply
 
 Use `inspect_catalog_item` with `{"type_id":12274,"compare_prices":{"profile":1}}` to read the Item Compare prices for an English variation family from your attached Pyfa profile. The default order follows a fresh Pyfa comparison. Choose `price_ascending` or `price_descending` in `compare_prices.order`. Blank prices sort as infinity in Pyfa. Each row reports the exact ISK value or null for a blank cell. The offline cache receipt distinguishes missing and zero rows and reports the validity of each stored quote.
 
+Exact item inspection also reports the stored `meta_level`. A missing catalog value is null and sorts as zero in a fresh Compare panel. The Meta Level dogma column can display a different value.
+
 To import one bounded Kestrel EFT Config per input, set `format` to `eft_cfg`:
 
 ```json
