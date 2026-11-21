@@ -20,10 +20,10 @@ use crate::{
     },
 };
 
-const FUZZWORK: &str = "fuzzwork market";
-const SERENITY: &str = "ceve-market.org (Serenity)";
-const TRANQUILITY: &str = "ceve-market.org (Tranquility)";
-const EVE_TYCOON: &str = "evetycoon";
+pub(super) const FUZZWORK: &str = "fuzzwork market";
+pub(super) const SERENITY: &str = "ceve-market.org (Serenity)";
+pub(super) const TRANQUILITY: &str = "ceve-market.org (Tranquility)";
+pub(super) const EVE_TYCOON: &str = "evetycoon";
 
 // Pyfa falls back to the first registered source and then stays on its server group.
 const PROVIDER_ORDER: [&str; 4] = [FUZZWORK, SERENITY, TRANQUILITY, EVE_TYCOON];
@@ -33,9 +33,9 @@ pub(in crate::preview) struct PriceProviderSettings {
     configured_provider: Preference<String>,
     configured_system: Preference<String>,
     /// Provider order for the configured provider's server. The first entry is the effective choice.
-    provider_order: Vec<&'static str>,
+    pub(super) provider_order: Vec<&'static str>,
     /// Pyfa passes this solar system ID to providers. Null means the saved name has no mapping.
-    system_id: Option<TypeId>,
+    pub(super) system_id: Option<TypeId>,
 }
 
 impl PriceProviderSettings {
@@ -114,7 +114,7 @@ pub(in crate::preview) struct PriceCache {
     /// The explicit validity period used for successful fetches.
     #[serde(skip_serializing_if = "Option::is_none")]
     validity_override_seconds: Option<f64>,
-    items: Vec<ObservedPrice>,
+    pub(super) items: Vec<ObservedPrice>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -124,24 +124,24 @@ enum ProviderAccess {
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-struct ObservedPrice {
-    type_id: TypeId,
+pub(super) struct ObservedPrice {
+    pub(super) type_id: TypeId,
     /// Null when there is no matching persisted row.
-    stored: Option<StoredPrice>,
+    pub(super) stored: Option<StoredPrice>,
     /// Inclusive expiration of Pyfa's success validity or retry window.
-    valid_through_unix_seconds: Option<f64>,
+    pub(super) valid_through_unix_seconds: Option<f64>,
     /// Pyfa considers this row valid at the observation time. Failure and timeout can be valid
     /// while Pyfa waits to retry, so use the stored status when judging the quote.
-    valid: bool,
+    pub(super) valid: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
-pub(super) struct StoredPrice {
+pub struct StoredPrice {
     status: CacheStatus,
     /// Pyfa updates this timestamp after each attempt, including failure and timeout.
     updated_at_unix_seconds: f64,
     /// Positive retained prices still contribute to Pyfa's displayed totals. Zero is unavailable.
-    unit_isk: f64,
+    pub unit_isk: f64,
 }
 
 #[derive(Serialize)]

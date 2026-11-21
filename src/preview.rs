@@ -114,6 +114,12 @@ pub use offline_mcp::{
 #[cfg(windows)]
 pub use offline_mcp::{RenameSavedFit, RenameSavedFitResult};
 pub use preferences::{InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode};
+#[cfg(windows)]
+#[doc(hidden)]
+pub use price::market::{
+    MarketNetwork, MarketPriceInputs, MarketPriceItem, MarketProvider, MarketQuotePurpose, Quote,
+    ResolveMarketQuotes, StoredPrice,
+};
 pub use price::{EstimateFitPrice, PriceEstimate};
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
