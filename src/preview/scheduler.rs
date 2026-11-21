@@ -145,7 +145,7 @@ impl MetricKey {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Key {
     Fit([u8; 32], ScenarioKey, MetricKey),
-    Report([u8; 32], PilotPreset, bool),
+    Report([u8; 32], ScenarioKey, bool),
     Fleet([u8; 32]),
     RemoteGraph([u8; 32]),
     RemoteTimeGraph([u8; 32]),
@@ -842,15 +842,24 @@ impl Scheduler {
         efs: bool,
         request: &CancellationToken,
     ) -> Result<Arc<crate::refine_report::FitReport>, Issue> {
-        let key = Key::Report(revision.content_hash, pilot, efs);
+        let (pilot, _) = revision.pilot(pilot, &ComparisonRequest::Fitting)?;
+        let key = Key::Report(revision.content_hash, pilot.key(), efs);
         let fit = revision.fit.clone();
-        let scenario = pilot
-            .known_scenario(SETTINGS)
-            .expect("validated report pilot");
         match self
             .schedule(key, request, move |_| {
+                let preset;
+                let (scenario, captured) = match &pilot {
+                    ScheduledPilot::Preset(pilot) => {
+                        preset = pilot.known_scenario(SETTINGS).expect("preset pilot");
+                        (&preset, false)
+                    }
+                    ScheduledPilot::Saved { scenario, .. } => (scenario.as_ref(), true),
+                    ScheduledPilot::Local { .. } => {
+                        unreachable!("a workspace report uses a preset or saved pilot")
+                    }
+                };
                 engine
-                    .evaluate_report(&fit, &scenario, efs)
+                    .evaluate_report(&fit, scenario, captured, efs)
                     .map(|report| Product::Report(Arc::from(report)))
             })
             .await?

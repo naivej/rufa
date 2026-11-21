@@ -128,9 +128,27 @@ impl RefineEvaluator {
         &self,
         fit: &Fit,
         scenario: &Scenario,
+        captured: bool,
         efs: bool,
     ) -> Result<Box<crate::refine_report::FitReport>, EvaluationError> {
-        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Report { efs })? {
+        let report_skills = self
+            .skills
+            .iter()
+            .copied()
+            .chain(refine_data::extra_report_skills());
+        if captured && !supported_captured_pilot(&scenario.pilot, report_skills, &[4, 5]) {
+            return Err(EvaluationError::new(
+                "unsupported_captured_pilot",
+                "pilot",
+                "Captured Stats cover default level 3 and Missile Launcher Operation at level 4 or 5. Set the other skills loaded by the Kestrel evaluator to level 3, or select all_0 or all_5.",
+            ));
+        }
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            captured,
+            CalculationRequest::Report { efs },
+        )? {
             CalculatedResults::Report(report) => Ok(report),
             _ => unreachable!("requested report"),
         }
@@ -1006,9 +1024,7 @@ impl RefineEvaluator {
         }
         #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::Report { .. }) {
-            extra_skills.extend(refine_data::REPORT_SKILLS);
-            extra_skills.extend(refine_data::CAPACITOR_SKILLS);
-            extra_skills.extend(refine_data::TANK_SKILLS);
+            extra_skills.extend(refine_data::extra_report_skills());
         }
         #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::LockGraph { .. }) {
