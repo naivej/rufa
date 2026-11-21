@@ -74,4 +74,44 @@ pub struct ProfileEvaluation {
     pub paper_volley_hp: Damage,
     pub dps_after_target_resists: Damage,
     pub volley_hp_after_target_resists: Damage,
+    /// Physical values of the evaluated fit, independently of the selected target profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ship_geometry: Option<ShipGeometry>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct ShipGeometry {
+    /// The fitted ship's maximum speed without a graph speed percentage.
+    pub max_speed_m_per_s: f64,
+    pub radius_m: f64,
+    pub signature_radius_m: f64,
+}
+
+#[cfg(feature = "mcp-preview")]
+impl ShipGeometry {
+    pub(crate) fn measure(fit: &mut refine_core::Fit<'_>) -> Result<Self, EvaluationError> {
+        use refine_core::ItemCommon;
+
+        let error = |field, detail: String| {
+            EvaluationError::new("ship_geometry_unavailable", field, detail)
+        };
+        let radius = fit
+            .get_ship()
+            .ok_or_else(|| error("fit.ship_type_id", "The evaluated fit has no ship.".into()))?
+            .get_attr(&crate::refine_data::aid(162))
+            .map_err(|cause| error("ship_geometry.radius_m", cause.to_string()))?;
+        let mut stats = fit.stats();
+        let max_speed = stats
+            .get_stat_speed()
+            .map_err(|cause| error("ship_geometry.max_speed_m_per_s", cause.to_string()))?;
+        let signature = stats
+            .get_stat_sig_radius()
+            .map_err(|cause| error("ship_geometry.signature_radius_m", cause.to_string()))?;
+        Ok(Self {
+            max_speed_m_per_s: max_speed.into_f64(),
+            radius_m: radius.modified.into_f64(),
+            signature_radius_m: signature.into_f64(),
+        })
+    }
 }

@@ -402,6 +402,9 @@ pub enum ComparisonRequest {
     Profiles {
         #[serde(default)]
         profiles: CombatProfileRequest,
+        /// Include the fitted ship's Damage Stats speed, radius and signature for qualified Kestrels.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_ship_geometry: bool,
     },
     Graph {
         graph: Box<crate::GraphRequest>,

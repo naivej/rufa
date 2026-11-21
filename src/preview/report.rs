@@ -100,7 +100,7 @@ fn module_support(type_id: crate::TypeId) -> Option<&'static refine_data::Module
     }
 }
 
-fn validate_fit(fit: &Fit) -> Result<(), Issue> {
+pub(super) fn validate_fit(fit: &Fit) -> Result<(), Issue> {
     let invalid = || {
         Issue::new(
             "unsupported_export_fit",

@@ -71,6 +71,7 @@ enum MetricKey {
     LocalShieldRepair,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
+    ProfilesWithShipGeometry(CombatProfileKey),
     Graph([u8; 32]),
     LockGraph([u8; 32]),
     EcmBurstGraph([u8; 32]),
@@ -91,12 +92,22 @@ impl MetricKey {
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
             }
-            ComparisonRequest::Profiles { profiles } => Self::Profiles(CombatProfileKey::new(
-                profiles
-                    .incoming_damage_weights
-                    .unwrap_or(super::combat_profiles::UNIFORM_DAMAGE),
-                profiles.target.unwrap_or_default(),
-            )),
+            ComparisonRequest::Profiles {
+                profiles,
+                include_ship_geometry,
+            } => {
+                let key = CombatProfileKey::new(
+                    profiles
+                        .incoming_damage_weights
+                        .unwrap_or(super::combat_profiles::UNIFORM_DAMAGE),
+                    profiles.target.unwrap_or_default(),
+                );
+                if *include_ship_geometry {
+                    Self::ProfilesWithShipGeometry(key)
+                } else {
+                    Self::Profiles(key)
+                }
+            }
             ComparisonRequest::Graph {
                 graph,
                 incoming_damage_weights,
@@ -313,7 +324,11 @@ impl Scheduler {
                         .evaluate_capacitor(fit, &scenario, trace)
                         .map(|value| Arc::new(ComparisonMetrics::Capacitor(value)));
                 }
-                if let ComparisonRequest::Profiles { profiles } = metrics {
+                if let ComparisonRequest::Profiles {
+                    profiles,
+                    include_ship_geometry,
+                } = metrics
+                {
                     let (mut scenario, captured) = match &pilot {
                         ScheduledPilot::Preset(pilot) => {
                             (pilot.known_scenario(SETTINGS).expect("preset pilot"), false)
@@ -332,6 +347,7 @@ impl Scheduler {
                             &scenario,
                             profiles.target.unwrap_or_default(),
                             captured,
+                            include_ship_geometry,
                         )
                         .map(|value| Arc::new(ComparisonMetrics::Profiles(Box::new(value))));
                 }

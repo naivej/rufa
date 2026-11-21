@@ -1690,6 +1690,8 @@ const EFFECT_SKILLS: &[TypeId] = &[
     3318, 3319, 3320, 3321, 3330, 3413, 3424, 3425, 3426, 11207, 20315, 21071,
 ];
 pub(crate) const TANK_SKILLS: &[TypeId] = &[3392, 3394, 3419];
+#[cfg(feature = "mcp-preview")]
+pub(crate) const PROPULSION_SPEED_SKILLS: &[TypeId] = &[3449, 3452];
 pub(crate) const WARP_GRAPH_SKILLS: &[TypeId] = &[3449, 3455];
 pub(crate) const CAPACITOR_SKILLS: &[TypeId] = &[3417, 3418, 3451, 21059];
 #[cfg(feature = "mcp-preview")]
