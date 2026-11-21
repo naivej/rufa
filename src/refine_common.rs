@@ -1,7 +1,8 @@
 //! Common module families, checked against Pyfa v2.70.0 and its FSD data.
 use super::{
     ACTIVE, EffectTiming, LARGE_SHIELD_EXTENDER_I, LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModRack,
-    ModuleSupport, ONLINE, OVERLOAD, PASSIVE, TARGET, TypeId, modifier,
+    ModuleSupport, ONLINE, OVERLOAD, PASSIVE, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, TARGET, TypeId,
+    modifier,
 };
 use refine_core::ed;
 
@@ -36,9 +37,18 @@ pub(super) const MODULES: &[ModuleSupport] = &[
 ];
 
 pub(super) const RIGS: &[TypeId] = &[
-    31370, 31372, 25948, 31374, // Capacitor Control Circuit I, small to capital
-    31153, 31155, 26058, 31157, // Low Friction Nozzle Joints I, small to capital
-    31788, 31790, 26088, 31792, // Core Defense Field Extender I, small to capital
+    31370,
+    31372,
+    25948,
+    31374, // Capacitor Control Circuit I, small to capital
+    31153,
+    31155,
+    26058,
+    31157, // Low Friction Nozzle Joints I, small to capital
+    SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
+    31790,
+    26088,
+    31792, // Core Defense Field Extender I, small to capital
 ];
 
 /// Hull and module pairs recorded in the pinned local fixtures.
@@ -134,7 +144,9 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
         ],
         31370 => &[583, 589, 602, 615, 617, 16236, 17703, 72907, 73795, 78333],
         31372 => &[621, 4302, 34590, 92282, 92283, 92284, 95629, 95741],
-        31788 => &[583, 589, 593, 602, 16236, 17703, 37456, 72907, 73795, 78333],
+        SMALL_CORE_DEFENSE_FIELD_EXTENDER_I => {
+            &[583, 589, 593, 602, 16236, 17703, 37456, 72907, 73795, 78333]
+        }
         _ => return false,
     };
     hulls.binary_search(&hull).is_ok()
