@@ -14,18 +14,18 @@ use super::{
     model::{EftRackObservation, EftRackObservations},
 };
 use crate::{
-    CargoStack, Fit, Module, ModuleState, Slot, TypeId,
+    CargoStack, DroneStack, Fit, Module, ModuleState, Slot, TypeId,
     catalog::CatalogError,
     refine_data::{
         AFTERBURNER_10MN_II, APPLICATION_T2_MODULES, COMPACT_5MN_MICROWARPDRIVE, DRAKE, KESTREL,
         MAGNATE, MJOLNIR_ROCKET, MODULES, ModuleSupport, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
-        TEMPEST, VULTURE, archived_eft_modules, find_module, is_local_rig,
+        TEMPEST, VEXOR, VULTURE, archived_eft_modules, find_module, is_local_rig,
     },
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
-pub(super) const ARCHIVED_HULLS: [TypeId; 4] = [DRAKE, VULTURE, MAGNATE, TEMPEST];
-const EFT_HULLS: [TypeId; 5] = [KESTREL, DRAKE, VULTURE, MAGNATE, TEMPEST];
+pub(super) const ARCHIVED_HULLS: [TypeId; 5] = [DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR];
+const EFT_HULLS: [TypeId; 6] = [KESTREL, DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR];
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
 
 pub(super) fn archived_module_type_ids() -> impl Iterator<Item = TypeId> {
@@ -49,6 +49,10 @@ pub(super) fn fitted_default_state(hull: TypeId, support: &ModuleSupport) -> Mod
     } else {
         support.default_state()
     }
+}
+
+fn uses_fitted_group_limits(hull: TypeId) -> bool {
+    matches!(hull, MAGNATE | VEXOR)
 }
 
 pub(super) fn supports_rig(hull: TypeId, id: TypeId) -> bool {
@@ -122,6 +126,30 @@ struct SectionModule<'a> {
     placement: Result<AdmittedModule<'a>, RejectedModule>,
 }
 
+enum SectionRow<'a> {
+    Stub,
+    Module(SectionModule<'a>),
+    Counted {
+        line: usize,
+        type_id: TypeId,
+        quantity: u32,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum Hold {
+    DroneBay,
+    Cargo,
+    Mixed,
+}
+
+struct CarriedRow {
+    line: usize,
+    type_id: TypeId,
+    quantity: u32,
+    hold: Hold,
+}
+
 struct AdmittedModule<'a> {
     type_id: TypeId,
     charge: Option<&'a str>,
@@ -134,6 +162,49 @@ struct ImportPlacement {
     racks: [ImportRack; 4],
     hardpoints_used: [usize; 2],
     groups_fitted: HashMap<u32, usize>,
+    has_drone_bay: bool,
+    carried: Vec<CarriedRow>,
+}
+
+impl ImportPlacement {
+    fn collect_carried(&mut self, fit: &mut Fit) -> Result<(), ImportIssue> {
+        for row in self.carried.drain(..) {
+            let in_bay = row.type_id == crate::refine_drones::HOBGOBLIN_I
+                && match row.hold {
+                    Hold::DroneBay => true,
+                    Hold::Cargo => false,
+                    Hold::Mixed => !self.has_drone_bay,
+                };
+            let count = if in_bay {
+                if let Some(stack) = fit.drones.iter_mut().find(|s| s.type_id == row.type_id) {
+                    &mut stack.quantity
+                } else {
+                    fit.drones.push(DroneStack {
+                        type_id: row.type_id,
+                        quantity: 0,
+                        active_quantity: 0,
+                    });
+                    &mut fit.drones.last_mut().unwrap().quantity
+                }
+            } else if let Some(stack) = fit.cargo.iter_mut().find(|s| s.type_id == row.type_id) {
+                &mut stack.quantity
+            } else {
+                fit.cargo.push(CargoStack {
+                    type_id: row.type_id,
+                    quantity: 0,
+                });
+                &mut fit.cargo.last_mut().unwrap().quantity
+            };
+            *count = count.checked_add(row.quantity).ok_or_else(|| {
+                issue(
+                    "invalid_quantity",
+                    row.line,
+                    "The total stack quantity must fit in a u32.",
+                )
+            })?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -370,8 +441,8 @@ impl EftCatalog {
         self.names.get(name).copied()
     }
 
-    pub(super) fn magnate_group_limit(&self, fit: &Fit, type_id: TypeId) -> Option<usize> {
-        if fit.ship_type_id != MAGNATE {
+    pub(super) fn fitted_group_limit(&self, fit: &Fit, type_id: TypeId) -> Option<usize> {
+        if !uses_fitted_group_limits(fit.ship_type_id) {
             return None;
         }
         let (group, limit) = self.fitting_restrictions.group_limit(type_id)?;
@@ -385,19 +456,20 @@ impl EftCatalog {
 
     pub(super) fn export(
         &self,
-        hull: TypeId,
+        fit: &Fit,
         admitted: &[(crate::Slot, &Module)],
         title: &str,
         loaded_charges: bool,
         cargo: &[CargoStack],
     ) -> String {
         let mut text = self.export_fitted_modules(
-            hull,
+            fit.ship_type_id,
             admitted,
             title,
             loaded_charges,
-            super::fleet::racks(hull),
+            super::fleet::racks(fit.ship_type_id),
         );
+        self.append_drones(&mut text, &fit.drones, true);
         self.append_cargo(&mut text, cargo, true);
         text
     }
@@ -424,11 +496,16 @@ impl EftCatalog {
             return text;
         }
         let mut text = self.export_fitted_modules(fit.ship_type_id, &[], title, true, &racks);
-        if !fit.drones.is_empty() {
+        self.append_drones(&mut text, &fit.drones, has_module_rows);
+        text
+    }
+
+    fn append_drones(&self, text: &mut String, drones: &[DroneStack], has_module_rows: bool) {
+        if !drones.is_empty() {
             if has_module_rows {
                 text.push_str("\n\n\n");
             }
-            for (i, stack) in fit.drones.iter().enumerate() {
+            for (i, stack) in drones.iter().enumerate() {
                 if i != 0 {
                     text.push('\n');
                 }
@@ -441,7 +518,6 @@ impl EftCatalog {
                 .unwrap();
             }
         }
-        text
     }
 
     fn append_cargo(&self, text: &mut String, cargo: &[CargoStack], has_module_rows: bool) {
@@ -575,7 +651,7 @@ impl EftCatalog {
                     "unsupported_ship",
                     header_line,
                     format!(
-                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture, Magnate and Tempest EFT scope."
+                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture, Magnate, Tempest and Vexor EFT scope."
                     ),
                 ));
             }
@@ -594,13 +670,19 @@ impl EftCatalog {
             racks: Default::default(),
             hardpoints_used: [0; 2],
             groups_fitted: HashMap::new(),
+            has_drone_bay: false,
+            carried: Vec::new(),
         };
         let mut cargo: Vec<CargoStack> = Vec::new();
         let mut application_line = None;
         let mut section = Vec::new();
         let mut section_has_cargo = false;
+        let mut section_has_lines = false;
         for (line_no, line) in lines.chain(std::iter::once((0, ""))) {
             if line.is_empty() {
+                if !std::mem::take(&mut section_has_lines) {
+                    continue;
+                }
                 application_line = application_line.or(self.flush_section(
                     &mut section,
                     &mut placement,
@@ -609,6 +691,7 @@ impl EftCatalog {
                 )?);
                 continue;
             }
+            section_has_lines = true;
             if line == "[]" {
                 continue;
             }
@@ -623,7 +706,7 @@ impl EftCatalog {
                 ));
             }
             if line.starts_with('[') && line.ends_with(']') {
-                section.push(None);
+                section.push(SectionRow::Stub);
                 continue;
             }
             if line.contains('[') || line.contains(']') {
@@ -668,6 +751,36 @@ impl EftCatalog {
                 && amount.chars().all(char::is_numeric)
                 && let Some(type_id) = self.type_id(port_type_name(base))
             {
+                if hull == VEXOR {
+                    if offline
+                        || charge.is_some()
+                        || !matches!(
+                            type_id,
+                            crate::refine_data::ANTIMATTER_CHARGE_M
+                                | crate::refine_drones::HOBGOBLIN_I
+                        )
+                        || !amount.bytes().all(|c| c.is_ascii_digit())
+                    {
+                        return Err(issue(
+                            "unsupported_item",
+                            line_no,
+                            "Use an ASCII quantity for Hobgoblin I or Antimatter Charge M.",
+                        ));
+                    }
+                    let quantity = amount.parse().map_err(|_| {
+                        issue(
+                            "invalid_quantity",
+                            line_no,
+                            "The stack quantity must fit in a u32.",
+                        )
+                    })?;
+                    section.push(SectionRow::Counted {
+                        line: line_no,
+                        type_id,
+                        quantity,
+                    });
+                    continue;
+                }
                 if hull != KESTREL {
                     return Err(issue(
                         "unsupported_item",
@@ -717,10 +830,10 @@ impl EftCatalog {
             }
             let Some(id) = self.type_id(port_type_name(name)) else {
                 issues.push(issue("unknown_item", line_no, format!("The pinned catalog has no item named '{name}'. Its slot is empty when the rack can be identified.")));
-                section.push(None);
+                section.push(SectionRow::Stub);
                 continue;
             };
-            section.push(Some(
+            section.push(SectionRow::Module(
                 self.section_module(hull, line_no, name, id, charge, offline)?,
             ));
         }
@@ -734,7 +847,7 @@ impl EftCatalog {
         issues.sort_by_key(|issue| issue.line);
         let mut rack_observations = EftRackObservations::new();
         let mut modules = Vec::new();
-        let [high, med, low, rig] = placement.racks;
+        let [high, med, low, rig] = std::mem::take(&mut placement.racks);
         for (slot, mut rack) in [
             (Slot::Low, low),
             (Slot::Med, med),
@@ -754,6 +867,12 @@ impl EftCatalog {
         }
         let mut fit = Fit::from_modules(hull, modules);
         fit.cargo = cargo;
+        placement.collect_carried(&mut fit)?;
+        if hull == VEXOR
+            && let Some((_, detail)) = crate::refine_data::vexor_eft_scope_issue(&fit)
+        {
+            return Err(issue("unsupported_fit_shape", header_line, detail));
+        }
         Ok(ImportedFit {
             title: title.into(),
             fit: Arc::new(fit),
@@ -825,21 +944,63 @@ impl EftCatalog {
 
     fn flush_section(
         &self,
-        section: &mut Vec<Option<SectionModule<'_>>>,
+        section: &mut Vec<SectionRow<'_>>,
         placement: &mut ImportPlacement,
         has_cargo: bool,
         issues: &mut Vec<ImportIssue>,
     ) -> Result<Option<usize>, ImportIssue> {
-        while section.last().is_some_and(Option::is_none) {
+        while matches!(section.last(), Some(SectionRow::Stub)) {
             section.pop();
         }
-        let mut types = section.iter().flatten().map(|row| row.slot);
+        let mut hold = Hold::Mixed;
+        let mut has_counted = false;
+        if placement.hull == VEXOR {
+            // An actual section can be empty after Pyfa trims its trailing
+            // placeholders. Its all-drone check still supplies a bay.
+            if section.iter().all(|entry| {
+                matches!(
+                    entry,
+                    SectionRow::Counted {
+                        type_id: crate::refine_drones::HOBGOBLIN_I,
+                        ..
+                    }
+                )
+            }) {
+                placement.has_drone_bay = true;
+                hold = Hold::DroneBay;
+            } else if section
+                .iter()
+                .all(|entry| matches!(entry, SectionRow::Counted { .. }))
+            {
+                hold = Hold::Cargo;
+            }
+            has_counted = section
+                .iter()
+                .any(|entry| matches!(entry, SectionRow::Counted { .. }));
+        }
+        let mut types = section.iter().filter_map(|entry| match entry {
+            SectionRow::Module(row) => Some(row.slot),
+            _ => None,
+        });
         let first = types.next();
         // Pyfa retains rack stubs only in a pure module section.
-        let stub_rack = first.filter(|&first| !has_cargo && types.all(|rack| rack == first));
+        let stub_rack =
+            first.filter(|&first| !has_cargo && !has_counted && types.all(|rack| rack == first));
         let mut application_line = None;
         for entry in section.drain(..) {
-            if let Some(row) = entry {
+            if let SectionRow::Counted {
+                line,
+                type_id,
+                quantity,
+            } = entry
+            {
+                placement.carried.push(CarriedRow {
+                    line,
+                    type_id,
+                    quantity,
+                    hold,
+                });
+            } else if let SectionRow::Module(row) = entry {
                 let rack_index = row.slot as usize;
                 let capacity = super::fleet::racks(placement.hull)[rack_index].1;
                 let rack = &mut placement.racks[rack_index];
@@ -862,7 +1023,7 @@ impl EftCatalog {
                         continue;
                     }
                 };
-                if placement.hull == MAGNATE
+                if uses_fitted_group_limits(placement.hull)
                     && let Some((group, limit)) =
                         self.fitting_restrictions.group_limit(admitted.type_id)
                     && placement.groups_fitted.get(&group).copied().unwrap_or(0) >= limit
@@ -899,7 +1060,7 @@ impl EftCatalog {
                 // An omitted module cannot supply a charge or change the import scope.
                 let charge_type_id = self.import_charge(row.line, row.name, &admitted, issues)?;
                 let type_id = admitted.type_id;
-                if placement.hull == MAGNATE
+                if uses_fitted_group_limits(placement.hull)
                     && let Some(group) = self.fitting_restrictions.group(type_id)
                 {
                     *placement.groups_fitted.entry(group).or_default() += 1;

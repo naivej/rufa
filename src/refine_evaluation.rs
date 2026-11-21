@@ -1103,6 +1103,17 @@ impl RefineEvaluator {
         }
         if self.local
             && !self.catalog_profile
+            && fit.ship_type_id == refine_data::VEXOR
+            && fit
+                .modules
+                .iter()
+                .any(|module| matches!(module.type_id, 12056 | refine_data::DUAL_150MM_RAILGUN_I))
+            && let Some((field, detail)) = refine_data::vexor_eft_scope_issue(fit)
+        {
+            return Err(EvaluationError::new("unsupported_fit_shape", field, detail));
+        }
+        if self.local
+            && !self.catalog_profile
             && !ewar_request
             && !ecm_damps
             && let Some((index, module)) = fit.modules.iter().enumerate().find(|(_, module)| {
@@ -1848,6 +1859,14 @@ fn accepts_local_fit_pilot(local: bool, fit: &Fit, pilot: &crate::Pilot) -> bool
     if !fit.drones.is_empty()
         && fit.modules.is_empty()
         && refine_drones::supports_active_drones(fit.ship_type_id)
+    {
+        return true;
+    }
+    if local
+        && fit.ship_type_id == refine_data::VEXOR
+        && pilot.default_skill_level == 0
+        && pilot.skill_levels.is_empty()
+        && refine_data::vexor_eft_scope_issue(fit).is_none()
     {
         return true;
     }

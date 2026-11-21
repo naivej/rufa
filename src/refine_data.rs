@@ -839,7 +839,7 @@ impl ed::EveDataHandlerCore for Handler {
             )
             .chain(
                 (e.local && e.catalog.is_none())
-                    .then(tempest::skill_effects)
+                    .then(|| tempest::skill_effects().chain(weapon::vexor_effects()))
                     .into_iter()
                     .flatten(),
             )
@@ -1287,6 +1287,15 @@ pub(crate) const LARGE_ARMOR_REPAIRER_II: TypeId = 3540;
 pub(crate) const HOWITZER_ARTILLERY_II: TypeId = 2961;
 pub(crate) const EMP_L: TypeId = 201;
 pub(crate) const COMPACT_5MN_MICROWARPDRIVE: TypeId = 5973;
+pub(crate) const VEXOR: TypeId = 626;
+pub(crate) const DUAL_150MM_RAILGUN_I: TypeId = 567;
+pub(crate) const ANTIMATTER_CHARGE_M: TypeId = 230;
+pub(crate) const VEXOR_RACKS: [(crate::Slot, usize); 4] = [
+    (crate::Slot::High, 4),
+    (crate::Slot::Med, 4),
+    (crate::Slot::Low, 5),
+    (crate::Slot::Rig, 3),
+];
 pub(crate) const HEAVY_MISSILE_LAUNCHER_I: TypeId = 501;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_II: TypeId = 2410;
 pub(crate) const SCOURGE_HEAVY_MISSILE: TypeId = 209;
@@ -1467,8 +1476,94 @@ pub(crate) fn archived_eft_modules(hull: TypeId) -> &'static [TypeId] {
         VULTURE => VULTURE_EFT_MODULES,
         MAGNATE => MAGNATE_EFT_MODULES,
         TEMPEST => TEMPEST_EFT_MODULES,
+        VEXOR => &[2046, 12056, DUAL_150MM_RAILGUN_I],
         _ => &[],
     }
+}
+
+pub(crate) fn vexor_eft_scope_issue(fit: &crate::Fit) -> Option<(&'static str, &'static str)> {
+    use crate::ModuleState::{Offline, Online, Overheated};
+    use crate::refine_drones::HOBGOBLIN_I;
+
+    if fit.ship_type_id != VEXOR {
+        return Some(("fit.ship_type_id", "Use a Vexor for this EFT workflow."));
+    }
+    if fit.mode_type_id.is_some() {
+        return Some(("fit.mode_type_id", "Vexor has no tactical mode."));
+    }
+    if fit.unsupported_equipment(true).is_some() {
+        return Some(("fit", "Use the Vexor's fitted modules, drones, and cargo."));
+    }
+    if !matches!(
+        fit.drones.as_slice(),
+        [] | [crate::DroneStack {
+            type_id: HOBGOBLIN_I,
+            ..
+        }]
+    ) {
+        return Some(("fit.drones", "Use one merged Hobgoblin I stack."));
+    }
+    if fit
+        .drones
+        .iter()
+        .any(|stack| stack.active_quantity > stack.quantity || stack.active_quantity > 5)
+    {
+        return Some((
+            "fit.drones",
+            "Deploy up to five Hobgoblin I from the carried stack.",
+        ));
+    }
+    if fit
+        .cargo
+        .iter()
+        .any(|stack| !matches!(stack.type_id, ANTIMATTER_CHARGE_M | HOBGOBLIN_I))
+    {
+        return Some((
+            "fit.cargo",
+            "Carried types are Antimatter Charge M and Hobgoblin I.",
+        ));
+    }
+    let mut used_racks = [false; 3];
+    for module in &fit.modules {
+        let (rack, charge_supported) = match module.type_id {
+            DUAL_150MM_RAILGUN_I => (
+                0,
+                module
+                    .charge_type_id
+                    .is_none_or(|charge| charge == ANTIMATTER_CHARGE_M),
+            ),
+            12056 => (1, module.charge_type_id.is_none()),
+            2046 => (2, module.charge_type_id.is_none()),
+            _ => {
+                return Some((
+                    "fit.modules",
+                    "Use Damage Control I, 10MN Afterburner I, and Dual 150mm Railgun I.",
+                ));
+            }
+        };
+        if std::mem::replace(&mut used_racks[rack], true) {
+            return Some((
+                "fit.modules",
+                "Use at most one of each qualified Vexor module.",
+            ));
+        }
+        if !charge_supported
+            || module.state == Some(Overheated)
+            || (module.type_id == 2046 && !matches!(module.state, None | Some(Offline | Online)))
+            || module
+                .slot_index
+                .is_some_and(|slot| slot as usize >= VEXOR_RACKS[rack].1)
+            || module.range_m.is_some()
+            || module.spool.is_some()
+            || module.mutation.is_some()
+        {
+            return Some((
+                "fit.modules",
+                "Use valid Vexor rack positions and module states. Antimatter Charge M is the qualified railgun charge.",
+            ));
+        }
+    }
+    None
 }
 
 pub(crate) fn is_mixed_module(hull: TypeId, id: TypeId) -> bool {

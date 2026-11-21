@@ -164,7 +164,11 @@ pub(super) fn set_active_quantity(
     active_quantity: u32,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
-    refine_drones::check_helios(fit)?;
+    if fit.ship_type_id != crate::refine_data::VEXOR {
+        refine_drones::check_helios(fit)?;
+    } else if let Some((name, detail)) = crate::refine_data::vexor_eft_scope_issue(fit) {
+        return Err(unsupported(name, detail));
+    }
     let before = get(&fit.drones, stack_index, field("stack_index"))?.clone();
     if active_quantity > before.quantity {
         return Err(Issue::new(
