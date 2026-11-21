@@ -10,7 +10,7 @@ use rmcp::{
 };
 use rufa::preview::{
     AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseSavedFits, CaptureFit,
-    CaptureResult, CatalogItem, CatalogPage, DeriveFit, DeriveResult, Environment,
+    CaptureResult, CatalogItemDetails, CatalogPage, DeriveFit, DeriveResult, Environment,
     EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
     FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
@@ -185,7 +185,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Browse raw pinned game data by case-insensitive literal English name substring. Supply at least 3 characters; optionally filter category_id, group_id and raw published flag. Results are ordered by type ID and paginated. This is not Pyfa market search: jargon, regex, market visibility overrides and localized names are not applied. Catalog presence does not imply fitting or evaluation support."
+        description = "Find types in the pinned English catalog. The default raw view matches a literal substring of at least three characters. For Pyfa's ship and structure search use view=ships. Space-separated words match in any order and * is a wildcard inside a word. Pyfa checks publication after the first 100 name matches. Results use type ID order. Optional category_id, group_id and published filters select raw fields within the result."
     )]
     fn browse_catalog(
         &self,
@@ -195,12 +195,12 @@ impl Server {
     }
 
     #[tool(
-        description = "Inspect one exact type_id in the pinned catalog for its group, category, publication, raw variation parent and raw French, Japanese, Korean, Russian and Chinese names. A null name means the database has no translation. variation_type_ids lists Pyfa's English-locale variation family in type ID order, including unpublished items and forced overrides. Drone and fighter families can use a shared group. Implant families can depend on the English name. Booster families depend on slot and market group. Catalog discovery and fitting support are checked independently. Unknown IDs are rejected."
+        description = "Inspect an exact type_id. Top-level fields give raw catalog data and translations. pyfa_market gives Pyfa’s English-locale group, category, meta group, variation parent, normal and debug publication, and market group under its displayed roots. A published ship can have a null market group. variation_type_ids lists the English-locale family in type ID order, including unpublished items. Catalog discovery and fitting support are checked independently."
     )]
     fn inspect_catalog_item(
         &self,
         Parameters(request): Parameters<InspectCatalogItem>,
-    ) -> Result<Json<CatalogItem>, Json<Issue>> {
+    ) -> Result<Json<CatalogItemDetails>, Json<Issue>> {
         self.preview
             .inspect_catalog_item(request)
             .map(Json)

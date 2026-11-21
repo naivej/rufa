@@ -51,7 +51,9 @@ use crate::{
     CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, Pilot,
     RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones, refine_fighters,
 };
-pub use catalog_browse::{BrowseCatalog, CatalogItem, CatalogPage, InspectCatalogItem};
+pub use catalog_browse::{
+    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, InspectCatalogItem,
+};
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};
 pub use fit_files::{FitFilesImport, ImportFitFiles};
@@ -206,7 +208,10 @@ impl Preview {
         self.skill_text.import(&self.catalog, request)
     }
 
-    pub fn inspect_catalog_item(&self, request: InspectCatalogItem) -> Result<CatalogItem, Issue> {
+    pub fn inspect_catalog_item(
+        &self,
+        request: InspectCatalogItem,
+    ) -> Result<CatalogItemDetails, Issue> {
         self.browse_index.inspect(request)
     }
 
