@@ -115,6 +115,8 @@ For XML export use the following request.
 {"workspace":1,"revision":2,"format":"xml"}
 ```
 
+For a saved Kestrel, call `capture_fit` and pass its workspace and revision to `export_fit` with `format` set to `eft` or `multi_buy`. Both formats also accept edits and forks of that capture. EFT preserves positions within each rack. MultiBuy counts each loaded magazine and any supported ammunition you add to the workspace cargo. Use `loaded_charges` and `include_cargo` to choose which ammunition to include. Saved notes appear in XML.
+
 For MultiBuy use the following request.
 
 ```json

@@ -207,27 +207,17 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     Ok((title.to_owned(), fit))
 }
 
-pub(super) fn validate<'a>(
+pub(super) fn validate_export<'a>(
     fit: &'a Fit,
     quantities: &HashMap<(TypeId, TypeId), u32>,
-    allow_cargo: bool,
+    format: super::ExportFormat,
+    saved_layout: bool,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
-    validate_equipment(fit, quantities, allow_cargo, false)
-}
-
-pub(super) fn validate_eft<'a>(
-    fit: &'a Fit,
-    quantities: &HashMap<(TypeId, TypeId), u32>,
-) -> Result<Vec<(Slot, &'a Module)>, Issue> {
-    validate_equipment(fit, quantities, true, true)
-}
-
-fn validate_equipment<'a>(
-    fit: &'a Fit,
-    quantities: &HashMap<(TypeId, TypeId), u32>,
-    allow_cargo: bool,
-    eft: bool,
-) -> Result<Vec<(Slot, &'a Module)>, Issue> {
+    let eft = matches!(format, super::ExportFormat::Eft);
+    let allow_cargo = !matches!(
+        format,
+        super::ExportFormat::Dna | super::ExportFormat::ChatLink
+    );
     let hull = fit.ship_type_id;
     let kestrel = hull == refine_data::KESTREL;
     let hull_name = match hull {
@@ -307,7 +297,9 @@ fn validate_equipment<'a>(
         let rank = super::ordinary_rack_order(slot);
         let capacity = racks[slot as usize].1;
         let position = (rank, index);
-        if index as usize >= capacity || previous.is_some_and(|last| last >= position) {
+        if index as usize >= capacity
+            || (!saved_layout && previous.is_some_and(|last| last >= position))
+        {
             return Err(unsupported(
                 format!("{field}.slot_index"),
                 format!(
@@ -344,6 +336,23 @@ fn validate_equipment<'a>(
             ));
         }
         admitted.push((slot, module));
+    }
+    // Pyfa's saved rows can interleave racks. EFT groups them by rack and
+    // sorted MultiBuy quantities are independent of their stored order.
+    if saved_layout {
+        let position = |(slot, module): &(Slot, &Module)| {
+            (super::ordinary_rack_order(*slot), module.slot_index)
+        };
+        admitted.sort_unstable_by_key(position);
+        if admitted
+            .windows(2)
+            .any(|pair| position(&pair[0]) == position(&pair[1]))
+        {
+            return Err(unsupported(
+                "fit.modules",
+                "Two modules occupy the same rack position.",
+            ));
+        }
     }
     Ok(admitted)
 }

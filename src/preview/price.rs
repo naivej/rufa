@@ -298,11 +298,16 @@ impl Preview {
                 "Use a created or imported ordinary Kestrel revision, or its edit or fork. To price a committed saved fit supply profile and fit_id.",
             ));
         }
-        let admitted =
-            dna::validate(&revision.fit, self.engine.dna_charges(), true).map_err(|mut err| {
-                err.code = "unsupported_price_fit";
-                err
-            })?;
+        let admitted = dna::validate_export(
+            &revision.fit,
+            self.engine.dna_charges(),
+            super::ExportFormat::MultiBuy,
+            false,
+        )
+        .map_err(|mut err| {
+            err.code = "unsupported_price_fit";
+            err
+        })?;
         let mut seen = HashSet::new();
         for (slot, module) in &admitted {
             if *slot != Slot::High && !seen.insert(module.type_id) {
