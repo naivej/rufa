@@ -331,7 +331,7 @@ def inspect_live_tabs(app):
     return dict(tab_fit_ids=tab_fit_ids, selected_index=selected_index, active_fit_id=active_fit_id)
 
 
-def inspect_live_history(app):
+def live_history(app):
     """Read the same fit command processor as the Pyfa menu without creating one."""
     from service.fit import Fit
 
@@ -345,8 +345,7 @@ def inspect_live_history(app):
     fit_id = frame.getActiveFit()
     processor = Fit.processors.get(fit_id) if fit_id is not None else None
     if processor is None:
-        return dict(active_fit_id=fit_id, can_undo=False, can_redo=False, command_count=0,
-                    current_index=None, undo_label=None, redo_label=None)
+        return fit_id, processor, (), None, None, None
 
     if not 0 <= processor.GetMaxCommands() <= 100:
         raise CaptureIssue("resource_limit", "history", "Inspect at most 100 active fit commands.")
@@ -362,19 +361,40 @@ def inspect_live_history(app):
             or (can_redo and redo_index >= count)):
         raise CaptureIssue("desktop_busy", "history", "The active command history is updating. Retry inspection.", True)
 
+    undo = current if can_undo else None
+    redo = commands[redo_index] if can_redo else None
+    return fit_id, processor, commands, current_index, undo, redo
+
+
+def history_target(command, direction, index, count):
+    target = getattr(command, "rufa_history_target", None)
+    return target(direction, index, count) if target is not None else None
+
+
+def inspect_live_history(app, steps_enabled=False):
+    fit_id, _, commands, index, undo, redo = live_history(app)
+
     def label(command, field):
         name = command.GetName()
         if len(name) > 512 or len(name.encode("utf-8")) > 512:
             raise CaptureIssue("resource_limit", field, "Inspect command names up to 512 UTF-8 bytes.")
         return name
 
-    return dict(active_fit_id=fit_id, can_undo=can_undo, can_redo=can_redo, command_count=count,
-                current_index=current_index, undo_label=label(current, "history.undo_label") if can_undo else None,
-                redo_label=label(commands[redo_index], "history.redo_label") if can_redo else None)
+    history = dict(active_fit_id=fit_id, can_undo=undo is not None, can_redo=redo is not None,
+                   command_count=len(commands), current_index=index,
+                   undo_label=label(undo, "history.undo_label") if undo is not None else None,
+                   redo_label=label(redo, "history.redo_label") if redo is not None else None)
+    if steps_enabled:
+        for direction, command in (("undo", undo), ("redo", redo)):
+            target = history_target(command, direction, index, len(commands))
+            if target is not None:
+                history[f"{direction}_target"] = dict(token=target, replacement_operation_id=command.rufa_operation_id)
+    return history
 
 
 def serve(reader, writer, wx, app, profile, verifier, library):
     """Serve one bounded request at a time and dispatch on the wx lane."""
+    history_steps = all(hasattr(library, f"rufa_live_v1_{name}") for name in ("resolve_history_step", "write_history_step"))
     def respond(request):
         frame = app.GetTopWindow()
         if request["method"] == "status":
@@ -410,6 +430,8 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 fields.update(("command", "open", "captured_source_revision", "captured_pilot_revision"))
             elif request.get("method") == "replace":
                 fields.update(("command", "expected_effective_revision", "captured"))
+            elif request.get("method") == "step_replacement_history":
+                fields.add("command")
             if (set(request) != fields or type(request["version"]) is not int or request["version"] != 1
                     or not isinstance(request["id"], str) or not 1 <= len(request["id"]) <= 128
                     or not isinstance(request["method"], str) or len(request["method"]) > 128):
@@ -419,15 +441,24 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 if (not isinstance(operation, str) or not 1 <= len(operation) <= 96
                         or not all(c.isascii() and (c.isalnum() or c in "-_") for c in operation)):
                     raise ValueError("Invalid operation ID")
-            if request["method"] in ("save","replace") and not isinstance(request["command"],dict):
+            writes = ("save", "replace", "step_replacement_history")
+            if request["method"] in writes and not isinstance(request["command"],dict):
                 raise ValueError("Invalid command")
             if request["method"] == "save" and type(request["open"]) is not bool:
                 raise ValueError("Invalid save")
-            if request["method"] in ("save","replace"):
+            if request["method"] in writes:
                 operation = request["command"].get("operation_id")
                 if (not isinstance(operation, str) or not 1 <= len(operation) <= 96
                         or not all(c.isascii() and (c.isalnum() or c in "-_") for c in operation)):
                     raise ValueError("Invalid operation ID")
+            if request["method"] == "step_replacement_history":
+                command = request["command"]
+                if (set(command) != {"profile_generation", "fit_id", "direction", "target", "expected_effective_revision", "operation_id"}
+                        or command["direction"] not in ("undo", "redo")
+                        or type(command["fit_id"]) is not int or not 0 < command["fit_id"] < 2**63
+                        or any(not isinstance(command[key], str) or len(command[key]) != 64
+                               for key in ("profile_generation", "target", "expected_effective_revision"))):
+                    raise ValueError("Invalid history step")
             if request["method"] == "replace":
                 captured = request["captured"]
                 keys = {"source_revision","pilot_revision","effective_revision"}
@@ -448,7 +479,7 @@ def serve(reader, writer, wx, app, profile, verifier, library):
         cancelled = threading.Event()
         result = {}
         registered = False
-        if request["method"] in ("save","replace"):
+        if request["method"] in writes:
             begun = native_call(library, library.rufa_live_v1_begin, operation.encode())
             if begun["status"] != "ok":
                 result["error"] = {"code":begun["code"], "field":begun["field"], "detail":begun["detail"], "retryable":begun["retryable"]}
@@ -469,10 +500,18 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history"])
+                    if history_steps:
+                        result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
                 elif request["method"] == "inspect_live_history":
                     result["history"] = inspect_live_history(app)
+                elif request["method"] == "inspect_history_targets" and history_steps:
+                    result["history"] = inspect_live_history(app, True)
+                elif request["method"] == "step_replacement_history":
+                    if not history_steps:
+                        raise CaptureIssue("desktop_unavailable", "history", "The native adapter cannot step Rufa replacement commands.")
+                    result["stepped"] = step_replacement_history(request["command"], app, wx, profile, library, cancelled)
                 elif request["method"] == "capture_active_fit":
                     import eos.db
                     with eos.db.sd_lock:
@@ -667,6 +706,54 @@ def restore_replacement_cache(session, service, fit, module, expected):
         raise
 
 
+def step_replacement_history(command, app, wx, profile, library, cancelled):
+    import eos.db
+
+    receipt = replacement_call(library, "resolve_history_step", command)
+    if receipt is not None:
+        return dict(receipt=receipt, replayed=True, cursor_moved=None, desktop_visibility="not_observed")
+
+    with eos.db.sd_lock, eos.db.saveddata_session.no_autoflush:
+        frame = check_replace_controls(app, wx, profile)
+        fit_id, processor, commands, index, undo, redo = live_history(app)
+        direction = command["direction"]
+        target = undo if direction == "undo" else redo
+        if (fit_id != command["fit_id"] or target is None
+                or history_target(target, direction, index, len(commands)) != command["target"]):
+            raise CaptureIssue("stale_history_target", "step.target",
+                               "Inspect the selected fit for a current Rufa replacement target.")
+        check_replacement_refresh(frame, profile, fit_id)
+        visible = capture_active_fit(app, wx, profile)
+        observation = inspect_replace(library, visible, False)
+        if observation["effective_revision"] != command["expected_effective_revision"]:
+            raise CaptureIssue("effective_conflict", "step.expected_effective_revision",
+                               "Capture the active fit again before stepping its command.")
+        if cancelled.is_set():
+            raise CaptureIssue("cancelled", "step.operation_id", "The history step was cancelled before commit.", True)
+        context = {"write": dict(command=command, original_replacement=target.rufa_operation_id,
+                                 observed_effective_revision=observation["effective_revision"])}
+        target.rufa_agent_step = context
+        try:
+            moved = bool(processor.Undo() if direction == "undo" else processor.Redo())
+        finally:
+            target.rufa_agent_step = None
+        if "error" in context:
+            raise context["error"]
+        if "receipt" not in context:
+            raise CaptureIssue("stale_history_target", "step.target", "Pyfa declined that command. Inspect the current history.")
+        replayed = context.get("replayed", False)
+        result = dict(receipt=context["receipt"], replayed=replayed,
+                      cursor_moved=None if replayed else moved, desktop_visibility="pending")
+        if replayed:
+            result["desktop_visibility"] = "not_observed"
+        elif "presentation_issue" in context or not moved:
+            result["desktop_visibility"] = "not_observed"
+            result["presentation_issue"] = context.get("presentation_issue") or dict(
+                code="desktop_mismatch", field="history", retryable=False,
+                detail="The step committed, but Pyfa did not confirm the command cursor. Inspect the selected history and capture the current fit.")
+        return result
+
+
 def replacement_undo(wx, app, profile, library, receipt):
     import eos.db
     from gui import globalEvents as GE
@@ -679,6 +766,68 @@ def replacement_undo(wx, app, profile, library, receipt):
         def __init__(self):
             super().__init__(True, "Replace first launcher charge")
             self.rufa_operation_id = receipt["operation_id"]
+            self.rufa_agent_step = None
+            self._history_nonce = os.urandom(32).hex()
+            self._history_steps = 0
+
+        def rufa_history_target(self, direction, index, count):
+            value = f"{self._history_nonce}:{self._history_steps}:{direction}:{index}:{count}"
+            return hashlib.sha256(value.encode("ascii")).hexdigest()
+
+        def apply_agent(self, context):
+            write = context["write"]
+            try:
+                result = replacement_call(library, "write_history_step", write)
+            except CaptureIssue as error:
+                if error.issue["code"] != "outcome_unknown":
+                    context["error"] = error
+                    return False
+                try:
+                    durable = replacement_call(library, "resolve_history_step", write["command"])
+                except Exception:
+                    durable = None
+                if durable is None:
+                    context["error"] = error
+                    return False
+                result = dict(receipt=durable, newly_committed=True)
+            except Exception:
+                context["error"] = CaptureIssue("outcome_unknown", "step.operation_id",
+                                                "Recover the durable history step before retrying.", True)
+                return False
+
+            durable = context["receipt"] = result["receipt"]
+            if not result["newly_committed"]:
+                context["replayed"] = True
+                return False
+            try:
+                if replacement_call(library, "replacement_revision", fit_id) != durable["saved_revision"]:
+                    raise CaptureIssue("saved_revision_changed", "presentation", "The saved fit changed after the history step committed.")
+                session, service = eos.db.saveddata_session, Fit.getInstance()
+                fit = service.getFit(fit_id, basic=True)
+                module = fit.modules[change["position"]]
+                expected = durable["history_step"]["charge"]["after_type_id"]
+                try:
+                    refresh_replacement_charge(session, service, fit, module, expected)
+                except Exception:
+                    restore_replacement_cache(session, service, fit, module, expected)
+                wx.PostEvent(app.GetTopWindow(), GE.FitChanged(fitIDs=(fit_id,)))
+            except Exception as error:
+                saved_changed = isinstance(error, CaptureIssue) and error.issue["code"] == "saved_revision_changed"
+                context["presentation_issue"] = dict(
+                    code="saved_revision_changed" if saved_changed else "presentation_pending",
+                    field="presentation", retryable=False,
+                    detail=("The saved fit changed after commit. Capture the current fit to inspect the newer state."
+                            if saved_changed else "The step committed, but Pyfa could not refresh the fit. Reselect it and capture the current view."))
+            return True
+
+        def step(self, old, new, expected_revision):
+            if self.rufa_agent_step is None:
+                applied = self.apply(old, new, expected_revision)
+            else:
+                applied = self.apply_agent(self.rufa_agent_step)
+            if applied:
+                self._history_steps += 1
+            return applied
 
         def apply(self, old, new, expected_revision):
             session = eos.db.saveddata_session
@@ -725,10 +874,10 @@ def replacement_undo(wx, app, profile, library, receipt):
                     return committed
 
         def Undo(self):
-            return self.apply(change["after_type_id"],change["before_type_id"],receipt["undo_revisions"][1])
+            return self.step(change["after_type_id"],change["before_type_id"],receipt["undo_revisions"][1])
 
         def Do(self):
-            return self.apply(change["before_type_id"],change["after_type_id"],receipt["undo_revisions"][0])
+            return self.step(change["before_type_id"],change["after_type_id"],receipt["undo_revisions"][0])
 
     return ReplaceCharge()
 
@@ -1205,6 +1354,11 @@ def main():
                      library.rufa_live_v1_replace, library.rufa_live_v1_replacement_revision):
         function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
         function.restype = ctypes.c_void_p
+    for name in ("resolve_history_step", "write_history_step"):
+        function = getattr(library, f"rufa_live_v1_{name}", None)
+        if function is not None:
+            function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
+            function.restype = ctypes.c_void_p
     for function in (library.rufa_live_v1_begin, library.rufa_live_v1_cancel, library.rufa_live_v1_end):
         function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
         function.restype = ctypes.c_void_p

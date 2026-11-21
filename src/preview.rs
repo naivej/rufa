@@ -86,7 +86,10 @@ pub use fleet::{
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
-pub use live_mcp::{InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs};
+pub use live_mcp::{
+    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, StepLiveHistory,
+    SteppedLiveHistory,
+};
 pub use market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
     MarketMember,
@@ -114,12 +117,19 @@ pub use offline_mcp::{
 #[cfg(windows)]
 pub use offline_mcp::{RenameSavedFit, RenameSavedFitResult};
 pub use preferences::{InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode};
+#[cfg(windows)]
+#[doc(hidden)]
+pub use price::market::{
+    MarketNetwork, MarketPriceInputs, MarketPriceItem, MarketProvider, MarketQuotePurpose, Quote,
+    ResolveMarketQuotes, StoredPrice,
+};
 pub use price::{EstimateFitPrice, PriceEstimate};
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
-    CoordinatedOfflineProfile, LiveReplacement, ManagedLiveProfile, ManagedWrite,
-    OfflineSaveCommand, OfflineSaveReceipt, ReplacementBase, inspect_profile_generation,
-    verify_live_install, verify_offline_save,
+    CoordinatedOfflineProfile, HistoryDirection, HistoryStep, HistoryStepReceipt,
+    LiveHistoryStepWrite, LiveReplacement, ManagedLiveProfile, ManagedWrite, OfflineSaveCommand,
+    OfflineSaveReceipt, ReplacementBase, inspect_profile_generation, verify_live_install,
+    verify_offline_save,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};
@@ -263,18 +273,26 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (type_id, rigs, compare, skill_info) = match request {
+        let (type_id, rigs, compare, skill_info, include_description) = match request {
             InspectCatalogItem::Id {
                 type_id,
                 replacement_rigs,
                 compare_prices,
                 skill_info,
-            } => (type_id, replacement_rigs, compare_prices, skill_info),
+                include_description,
+            } => (
+                type_id,
+                replacement_rigs,
+                compare_prices,
+                skill_info,
+                include_description,
+            ),
             InspectCatalogItem::Name {
                 name,
                 replacement_rigs,
                 compare_prices,
                 skill_info,
+                include_description,
             } => {
                 if name.len() > 256 {
                     return Err(Issue::new(
@@ -287,10 +305,18 @@ impl Preview {
                 let id = self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
                     Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
                 })?;
-                (id, replacement_rigs, compare_prices, skill_info)
+                (
+                    id,
+                    replacement_rigs,
+                    compare_prices,
+                    skill_info,
+                    include_description,
+                )
             }
         };
-        let mut details = self.browse_index.inspect(type_id, rigs.as_deref())?;
+        let mut details =
+            self.browse_index
+                .inspect(type_id, rigs.as_deref(), include_description)?;
         if let Some(request) = skill_info {
             details.skill_info = Some(self.skill_index.inspect(
                 type_id,

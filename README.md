@@ -24,6 +24,8 @@ Use `browse_market_groups` with `{}` to list Pyfa's English Market roots. Supply
 
 Use `inspect_catalog_item` with `{"type_id":12274,"compare_prices":{"profile":1}}` to read the Item Compare prices for an English variation family from your attached Pyfa profile. The default order follows a fresh Pyfa comparison. Choose `price_ascending` or `price_descending` in `compare_prices.order`. Blank prices sort as infinity in Pyfa. Each row reports the exact ISK value or null for a blank cell. The offline cache receipt distinguishes missing and zero rows and reports the validity of each stored quote.
 
+Add `"include_description":true` to an exact item lookup to read the English game description with its original line breaks and EVE markup. Items without a Description page omit the field.
+
 Add `"skill_info":{}` to `inspect_catalog_item` to read Pyfa's Requirements tree and the selected skill's direct Dependents. Each requirement row names its parent by zero-based row index, with null for direct requirements. Dependents are ordered by required level and English name, and are null for other item types. Pass the returned `next_offset` as `skill_info.dependent_offset` to continue. Set `dependent_limit` to 1–100 or omit it for 50.
 
 Exact item inspection also reports the stored `meta_level`. A missing catalog value is null and sorts as zero in a fresh Compare panel. The Meta Level dogma column can display a different value.
@@ -139,6 +141,12 @@ Use `export_saved_html` with an attached Pyfa profile to export its committed co
 ```
 
 Use `estimate_fit_price` to price a created or imported ordinary Kestrel with your own ISK quotes. It accepts EFT, DNA, EFT Config, XML and offline ESI JSON revisions, including file imports, edits and forks. The estimate uses the effective imported fit. For example, XML can move a fitted magazine into cargo, where its ammunition contributes to the cargo subtotal.
+
+On Windows, call `resolve_market_quotes` with an attached Pyfa profile and 1–32 distinct catalog type IDs. For example, use `{"profile":1,"type_ids":[602,499,210]}`. Use its `quotes` array for supported items in an estimate or purchase plan. The response includes the committed cache rows, each resolution, and the provider attempts. Positive retained quotes may still be available after a failed refresh. Zero provider prices and missing quotes return null. New quotes are returned in the response and the saved profile stays unchanged.
+
+An explicit resolve call may send item IDs to Fuzzwork at `market.fuzzwork.co.uk/aggregates/`, CEve Market at `www.ceve-market.org/api/marketstat` or `www.ceve-market.org/tqapi/marketstat`, and EveTycoon at `evetycoon.com/api/v1/market/stats`. All calls use direct HTTPS and stay on the configured Pyfa server group, with no redirects. Supported hubs are Jita, Amarr, Dodixie, Rens and Hek. Pyfa's global and price network switches both have to be enabled to fetch. The resolver accepts direct mode and automatic mode when it detects no system or environment proxy, and reports unsupported proxy settings before dispatch. It checks the saved network settings and attached database again before each GET.
+
+The default `purpose: "ordinary"` uses Pyfa's 24-hour success freshness and 30-second fetch deadline. Select `purpose: "replacement"` to resolve quotes for MultiBuy's two-hour freshness and 10-second deadline. A provider value outside the supported ISK range is reported as unrepresentable and yields a null quote for its item. For saved-only estimates, `quote_source: "pyfa_cache"` reads committed prices offline.
 
 ```json
 {"workspace":1,"revision":1,"quotes":[{"type_id":602,"unit_isk":1000000},{"type_id":499,"unit_isk":null}]}

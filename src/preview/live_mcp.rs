@@ -6,16 +6,17 @@ use std::{
 };
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CaptureLiveFit, CaptureResult, Issue, OfflineSaveReceipt, Preview, RecoverSaveReceipt,
-    Revision, RevisionSource, SaveFit, SaveResult, content_hash,
+    CaptureLiveFit, CaptureResult, HistoryStep, Issue, OfflineSaveReceipt, Preview,
+    RecoverSaveReceipt, Revision, RevisionSource, SaveFit, SaveResult, content_hash,
     live_client::{DesktopObservation, LiveClient},
     model::{LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings},
     offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
+    profile_storage::managed_save::validate_operation_id,
     profiles::Attachment,
 };
 use crate::{Fit, Module, ModuleState, Pilot, TypeId};
@@ -57,6 +58,7 @@ pub struct LiveDesktop {
     replace_enabled: bool,
     live_tab_inventory: bool,
     live_fit_history: bool,
+    history_step_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
 }
 
@@ -102,6 +104,60 @@ pub struct InspectLiveHistory {
     pub profile_generation: String,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StepLiveHistory {
+    pub profile: u64,
+    pub step: HistoryStep,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SteppedLiveHistory {
+    receipt: OfflineSaveReceipt,
+    replayed: bool,
+    desktop_visibility: DesktopVisibility,
+    /// Whether this request moved the wx cursor. Null when recovering an earlier receipt.
+    #[serde(deserialize_with = "Option::deserialize")]
+    cursor_moved: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "history_presentation_issue",
+        skip_serializing_if = "Option::is_none"
+    )]
+    presentation_issue: Option<Issue>,
+}
+
+fn history_presentation_issue<'de, D: Deserializer<'de>>(
+    input: D,
+) -> Result<Option<Issue>, D::Error> {
+    Option::<DesktopIssue>::deserialize(input)
+        .map(|issue| issue.map(|issue| issue.into_issue("presentation_pending")))
+}
+
+impl SteppedLiveHistory {
+    fn presentation_matches_outcome(&self) -> bool {
+        if self.replayed {
+            matches!(self.desktop_visibility, DesktopVisibility::NotObserved)
+                && self.cursor_moved.is_none()
+                && self.presentation_issue.is_none()
+        } else if self.presentation_issue.is_some() {
+            matches!(self.desktop_visibility, DesktopVisibility::NotObserved)
+                && self.cursor_moved.is_some()
+        } else {
+            matches!(self.desktop_visibility, DesktopVisibility::Pending)
+                && self.cursor_moved == Some(true)
+        }
+    }
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HistoryActionTarget {
+    token: String,
+    replacement_operation_id: String,
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct HistorySnapshot {
@@ -121,6 +177,12 @@ struct HistorySnapshot {
     /// The next undone command's exact name, or null when the action is unavailable.
     #[serde(deserialize_with = "Option::deserialize")]
     redo_label: Option<String>,
+    /// Opaque target for an eligible Rufa replacement Undo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    undo_target: Option<HistoryActionTarget>,
+    /// Opaque target for an eligible Rufa replacement Redo.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    redo_target: Option<HistoryActionTarget>,
 }
 
 impl HistorySnapshot {
@@ -138,6 +200,19 @@ impl HistorySnapshot {
             && (!self.can_redo || redo_index < self.command_count)
             && self.can_undo == self.undo_label.is_some()
             && self.can_redo == self.redo_label.is_some()
+            && (self.can_undo || self.undo_target.is_none())
+            && (self.can_redo || self.redo_target.is_none())
+            && [&self.undo_target, &self.redo_target]
+                .into_iter()
+                .flatten()
+                .all(|target| {
+                    validate_operation_id(&target.replacement_operation_id).is_ok()
+                        && target.token.len() == 64
+                        && target
+                            .token
+                            .bytes()
+                            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+                })
             && [&self.undo_label, &self.redo_label]
                 .into_iter()
                 .flatten()
@@ -160,6 +235,12 @@ struct HistoryReply {
     error: Option<DesktopIssue>,
 }
 
+#[derive(Deserialize)]
+struct HistoryStepReply {
+    stepped: Option<SteppedLiveHistory>,
+    error: Option<DesktopIssue>,
+}
+
 impl LiveDesktop {
     pub fn new(client: LiveClient) -> Self {
         Self {
@@ -170,6 +251,7 @@ impl LiveDesktop {
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
             live_fit_history: client.live_fit_history(),
+            history_step_enabled: client.history_step_enabled(),
             client: Arc::new(Mutex::new(client)),
         }
     }
@@ -193,6 +275,10 @@ impl LiveDesktop {
     }
     pub fn live_fit_history(&self) -> bool {
         self.live_fit_history
+    }
+
+    pub fn history_step_enabled(&self) -> bool {
+        self.history_step_enabled
     }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
@@ -487,6 +573,80 @@ impl LiveDesktop {
         })
     }
 
+    pub async fn step_history(
+        &self,
+        preview: &Preview,
+        request: StepLiveHistory,
+        cancellation: &CancellationToken,
+    ) -> Result<SteppedLiveHistory, Issue> {
+        request.step.validate()?;
+        let deadline = Instant::now() + SAVE_TIMEOUT;
+        let attachment = preview.profiles()?.get(request.profile)?;
+        let desktop = self.clone();
+        run_desktop_request(
+            deadline,
+            cancellation,
+            || Issue::new(
+                "outcome_unknown", "step.operation_id",
+                "The desktop history deadline expired. Recover the operation receipt before retrying.", true,
+            ),
+            |_| {
+                Issue::new(
+                    "outcome_unknown",
+                    "step.operation_id",
+                    "The history worker stopped. Recover the operation receipt.",
+                    true,
+                )
+            },
+            move |cancellation| {
+                let mut client = desktop.client.try_lock().map_err(|_| {
+                    Issue::new(
+                        "desktop_busy",
+                        "history",
+                        "A desktop request is active. Retry the same history step.",
+                        true,
+                    )
+                })?;
+                desktop.check(&attachment, &request.step.profile_generation)?;
+                let reply = client.step_history(
+                    &request.step,
+                    deadline.saturating_duration_since(Instant::now()),
+                    &cancellation,
+                )?;
+                desktop.check(&attachment, &request.step.profile_generation)?;
+                let unknown = || {
+                    Issue::new(
+                        "outcome_unknown",
+                        "step.operation_id",
+                        "The desktop returned an invalid history step reply. Recover the receipt.",
+                        true,
+                    )
+                };
+                let reply: HistoryStepReply =
+                    serde_json::from_value(reply).map_err(|_| unknown())?;
+                match (reply.stepped, reply.error) {
+                    (Some(stepped), None)
+                        if stepped.receipt.operation_id == request.step.operation_id
+                            && stepped.receipt.profile_generation
+                                == request.step.profile_generation
+                            && stepped.receipt.saved_fit_id == request.step.fit_id
+                            && stepped
+                                .receipt
+                                .history_step
+                                .as_ref()
+                                .is_some_and(|step| step.direction == request.step.direction)
+                            && stepped.presentation_matches_outcome() =>
+                    {
+                        Ok(stepped)
+                    }
+                    (None, Some(error)) => Err(error.into_issue("outcome_unknown")),
+                    _ => Err(unknown()),
+                }
+            },
+        )
+        .await
+    }
+
     pub async fn save(
         &self,
         preview: &Preview,
@@ -557,12 +717,17 @@ impl LiveDesktop {
         let apply = request.apply_to_desktop;
         let mut stored =
             Preview::recover_attached_receipt(attachment, request, cancellation).await?;
-        if apply && stored.receipt.deleted.is_some() {
+        if apply && (stored.receipt.deleted.is_some() || stored.receipt.history_step.is_some()) {
             stored.outcome = SaveOutcome::Partial;
+            let detail = if stored.receipt.history_step.is_some() {
+                "The history receipt records the committed step. Inspect the current fit and its history in Pyfa."
+            } else {
+                "Use browse_saved_fits to inspect the profile after deletion."
+            };
             stored.issues.push(Issue::new(
                 "desktop_presentation_unsupported",
                 "apply_to_desktop",
-                "Use browse_saved_fits to inspect the profile after deletion.",
+                detail,
                 false,
             ));
             return Ok(stored);
@@ -1127,6 +1292,9 @@ impl DesktopIssue {
             "effective_conflict" => "effective_conflict",
             "dependency_conflict" => "dependency_conflict",
             "invalid_effective_revision" => "invalid_effective_revision",
+            "invalid_history_target" => "invalid_history_target",
+            "stale_history_target" => "stale_history_target",
+            "unsupported_history_target" => "unsupported_history_target",
             "unsupported_pilot" => "unsupported_pilot",
             "unsupported_profile_schema" => "unsupported_profile_schema",
             "unsupported_profile_settings" => "unsupported_profile_settings",

@@ -249,6 +249,7 @@ impl CoordinatedOfflineProfile {
             copied_from: None,
             deleted: None,
             undo_revisions: None,
+            history_step: None,
             recovered_from: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;

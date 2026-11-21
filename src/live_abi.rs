@@ -5,7 +5,8 @@
 //! `rufa_live_v1_free`. The lease remains owned until process exit.
 
 use crate::preview::{
-    Issue, LiveReplacement, ManagedLiveProfile, OfflineSaveCommand, ReplacementBase,
+    HistoryStep, Issue, LiveHistoryStepWrite, LiveReplacement, ManagedLiveProfile,
+    OfflineSaveCommand, ReplacementBase,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -277,6 +278,23 @@ pub unsafe extern "C" fn rufa_live_v1_replace(p: *const u8, n: usize) -> *mut c_
                 &cancellation,
             )
         })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rufa_live_v1_resolve_history_step(p: *const u8, n: usize) -> *mut c_char {
+    invoke(|| {
+        let step: HistoryStep = unsafe { command(p, n) }?;
+        use_profile(|profile| profile.resolve_history_step(&step))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rufa_live_v1_write_history_step(p: *const u8, n: usize) -> *mut c_char {
+    invoke(|| {
+        let write: LiveHistoryStepWrite = unsafe { command(p, n) }?;
+        let cancellation = active_cancellation(&write.command.operation_id)?;
+        use_profile(|profile| profile.write_history_step(&write, &cancellation))
     })
 }
 

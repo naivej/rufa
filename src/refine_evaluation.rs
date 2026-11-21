@@ -1658,7 +1658,8 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let propulsion = propulsion
             .then(|| crate::refine_propulsion::measure(&mut calculation))
-            .transpose()?;
+            .transpose()?
+            .map(Box::new);
         #[cfg(not(feature = "mcp-preview"))]
         let propulsion = None;
         let mut stats = calculation.stats();

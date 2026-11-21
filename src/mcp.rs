@@ -30,13 +30,16 @@ use rufa::preview::{
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
     LiveHistory, LiveTabs, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
-    RecoverSaveReceipt, SaveFit, SaveResult, live_client::LiveClient,
+    RecoverSaveReceipt, ResolveMarketQuotes, SaveFit, SaveResult, StepLiveHistory,
+    SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 mod esi;
+#[cfg(windows)]
+mod market;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -49,6 +52,8 @@ struct Server {
     live: Option<LiveDesktop>,
     #[cfg(windows)]
     esi: Option<Result<Arc<esi::Esi>, Issue>>,
+    #[cfg(windows)]
+    market: Arc<market::MarketClient>,
 }
 
 #[cfg(windows)]
@@ -85,6 +90,7 @@ struct LiveDeployment {
     replace_active_fit: bool,
     live_tab_inventory: bool,
     live_fit_history: bool,
+    step_replacement_history: bool,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -272,7 +278,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply skill_info: {} for the displayed requirements tree and direct skill dependents. Requirement parent_index values are zero-based row positions, with null for direct requirements. A non-skill has null dependents. Dependents are ordered by required level and English name. Pass next_offset as skill_info.dependent_offset for the next page and use dependent_limit from 1 to 100 (default 50). Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer. Supply compare_prices: {\"profile\":1} to read Item Compare prices for the variation family offline. Rows contain names, IDs and numeric ISK or null for a blank Pyfa cell. Choose default, price_ascending or price_descending order. Blank prices sort as infinity. The price cache receipt distinguishes stored zero from a missing row and includes validity at the requested or current time.",
+        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. Set include_description=true for the English text shown by Pyfa's Description page, including original EVE markup. Items without that page omit description. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply skill_info: {} for the displayed requirements tree and direct skill dependents. Requirement parent_index values are zero-based row positions, with null for direct requirements. A non-skill has null dependents. Dependents are ordered by required level and English name. Pass next_offset as skill_info.dependent_offset for the next page and use dependent_limit from 1 to 100 (default 50). Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer. Supply compare_prices: {\"profile\":1} to read Item Compare prices for the variation family offline. Rows contain names, IDs and numeric ISK or null for a blank Pyfa cell. Choose default, price_ascending or price_descending order. Blank prices sort as infinity. The price cache receipt distinguishes stored zero from a missing row and includes validity at the requested or current time.",
         input_schema = object_schema::<InspectCatalogItem>()
     )]
     async fn inspect_catalog_item(
@@ -505,7 +511,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Show the registered desktop profile generation and capabilities for live tabs, fit command history, effective capture, temporary skills and active replacement. Attach the registered profile and reuse this generation for live requests."
+        description = "Show the registered desktop profile generation and capabilities for live tabs, fit command history, guarded replacement Undo and Redo, effective capture, temporary skills and active replacement. Attach the registered profile and reuse this generation for live requests."
     )]
     fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
         self.live
@@ -518,6 +524,7 @@ impl Server {
                     replace_active_fit: desktop.replace_enabled(),
                     live_tab_inventory: desktop.live_tab_inventory(),
                     live_fit_history: desktop.live_fit_history(),
+                    step_replacement_history: desktop.history_step_enabled(),
                 })
             })
             .ok_or_else(|| {
@@ -556,7 +563,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Read Undo and Redo availability for the selected fit in managed Pyfa, its current command index, and the exact command names available for the next Undo or Redo. Use the attached profile and profile_generation from describe_live_desktop when live_fit_history is true. A blank page has no active fit and an empty history."
+        description = "Read Undo and Redo availability, current command index and next command names for the selected fit in managed Pyfa. Use the attached profile and profile_generation when live_fit_history is true. An eligible Rufa Kestrel replacement has an undo_target or redo_target with its original replacement_operation_id and a token for step_live_history."
     )]
     async fn inspect_live_history(
         &self,
@@ -573,6 +580,30 @@ impl Server {
         })?;
         desktop
             .inspect_history(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Undo or redo one eligible first-launcher charge replacement on the active Kestrel when describe_live_desktop.step_replacement_history is true. Supply profile and step with profile_generation, fit_id, direction, target from the corresponding inspect_live_history target's token, expected_effective_revision from capture_live_fit, and a new operation_id. An exact retry returns the durable receipt. Recover a lost reply with recover_save_receipt. If presentation is unconfirmed, reselect and capture the current fit."
+    )]
+    async fn step_live_history(
+        &self,
+        Parameters(request): Parameters<StepLiveHistory>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SteppedLiveHistory>, Json<Issue>> {
+        let desktop = self.live.as_ref().ok_or_else(|| {
+            Json(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "Start MCP with the cooperating desktop registration.",
+                true,
+            ))
+        })?;
+        desktop
+            .step_history(&self.preview, request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)
@@ -785,6 +816,22 @@ For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\
     ) -> Result<Json<PriceEstimate>, Json<Issue>> {
         self.preview
             .estimate_fit_price(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Resolve prices for 1 to 32 distinct catalog type IDs using an attached Pyfa profile. This explicit request may send the missing or expired marketable type IDs to the selected Pyfa provider and same-server fallbacks. It uses the saved hub, honors disabled market access and requires a direct HTTPS connection. Providers are Fuzzwork, CEve Market Serenity and Tranquility, and EveTycoon. Select purpose ordinary for 24-hour success freshness and a 30-second fetch deadline. This is the default. Select purpose replacement for the two-hour freshness and 10-second deadline used by Pyfa MultiBuy. Fresh and positive retained prices can contribute to quotes. Missing, zero and unrepresentable prices produce null quotes. Reported attempts explain provider, scope and errors for partial results. Use quotes for supported items in estimate_fit_price or plan_saved_fit_purchase. The result leaves the profile and cache unchanged."
+    )]
+    async fn resolve_market_quotes(
+        &self,
+        Parameters(request): Parameters<ResolveMarketQuotes>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<market::MarketQuotes>, Json<Issue>> {
+        self.market
+            .resolve(self.preview.clone(), request, &context.ct)
+            .await
             .map(Json)
             .map_err(Json)
     }
@@ -1009,6 +1056,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             live,
             #[cfg(windows)]
             esi,
+            #[cfg(windows)]
+            market: Arc::new(market::MarketClient::default()),
         };
         let (input, output) = stdio();
         let transport = AsyncRwTransport::<RoleServer, _, _>::new(input, output)

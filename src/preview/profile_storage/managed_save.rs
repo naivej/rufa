@@ -37,6 +37,9 @@ pub(in crate::preview) use rename::{OfflineRename, RenameWrite};
 #[path = "managed_saved_fit.rs"]
 mod saved_fit;
 pub(in crate::preview) use saved_fit::{OfflineSavedFit, SavedFitWrite};
+#[path = "managed_history_step.rs"]
+mod history_step;
+pub use history_step::{HistoryDirection, HistoryStep, HistoryStepReceipt, LiveHistoryStepWrite};
 
 const LEASE_NAME: &str = "rufa-profile.lease";
 const MAX_NEW_TITLE_BYTES: usize = 128;
@@ -389,6 +392,8 @@ pub struct OfflineSaveReceipt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undo_revisions: Option<[String; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub history_step: Option<HistoryStepReceipt>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recovered_from: Option<String>,
 }
 
@@ -675,6 +680,7 @@ impl CoordinatedOfflineProfile {
             copied_from: None,
             deleted: None,
             undo_revisions: None,
+            history_step: None,
             recovered_from: Some(command.original_operation_id.clone()),
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
@@ -903,21 +909,6 @@ impl CoordinatedOfflineProfile {
         }
         let (before, after) =
             verify_candidate(&loaded.fit, &command.candidate, replacement.is_some())?;
-        let history_revision = |fit: &super::PersistedFit| -> Result<Option<String>, Issue> {
-            fit.undo_rows
-                .as_ref()
-                .map(|(raw_fit, raw_pilot)| {
-                    crate::preview::profiles::revisions_from_rows(
-                        command.source_fit_id,
-                        fit,
-                        &settings,
-                        raw_fit,
-                        raw_pilot,
-                    )
-                    .map(|pair| pair.0)
-                })
-                .transpose()
-        };
         let charge = if replacement.is_some() {
             if command.name != loaded.title {
                 return Err(problem(
@@ -930,7 +921,7 @@ impl CoordinatedOfflineProfile {
         } else {
             None
         };
-        let before_history = history_revision(&loaded)?;
+        let before_history = undo_fit_revision(command.source_fit_id, &loaded, &settings)?;
         let (backup_id, backup_attestation) = self.backup(
             &tx,
             BackupGuard::Existing {
@@ -964,7 +955,7 @@ impl CoordinatedOfflineProfile {
         }
         let (saved_revision, _) = saved_revisions(saved_fit_id, &written, &settings)?;
         let undo_history = before_history
-            .zip(history_revision(&written)?)
+            .zip(undo_fit_revision(saved_fit_id, &written, &settings)?)
             .map(|(before, after)| [before, after]);
         let receipt = OfflineSaveReceipt {
             operation_id: command.operation_id.clone(),
@@ -980,6 +971,7 @@ impl CoordinatedOfflineProfile {
             copied_from: None,
             deleted: None,
             undo_revisions: undo_history,
+            history_step: None,
             recovered_from: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
@@ -1821,6 +1813,20 @@ fn replacement_charge(
         before_type_id: before,
         after_type_id: after,
     })
+}
+
+fn undo_fit_revision(
+    fit_id: u64,
+    fit: &PersistedFit,
+    settings: &ProfileSettings,
+) -> Result<Option<String>, Issue> {
+    fit.undo_rows
+        .as_ref()
+        .map(|(raw_fit, raw_pilot)| {
+            crate::preview::profiles::revisions_from_rows(fit_id, fit, settings, raw_fit, raw_pilot)
+                .map(|(revision, _)| revision)
+        })
+        .transpose()
 }
 
 fn pyfa_modified_now(tx: &Connection) -> Result<String, Issue> {

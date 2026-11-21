@@ -119,7 +119,7 @@ pub enum SaveOutcome {
 pub enum Persistence {
     Committed,
 }
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopVisibility {
     NotObserved,

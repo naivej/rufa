@@ -194,7 +194,7 @@ pub struct Evaluation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_armor_repair_hp_per_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub propulsion: Option<PropulsionMetrics>,
+    pub propulsion: Option<Box<PropulsionMetrics>>,
     /// Ordered squadron state and mobility for the qualified Thanatos comparison.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fighter_squadrons: Vec<FighterSquadron>,

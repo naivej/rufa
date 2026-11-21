@@ -109,6 +109,7 @@ pub struct LiveClient {
     replace_enabled: bool,
     live_tab_inventory: bool,
     live_fit_history: bool,
+    history_step_enabled: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -304,6 +305,7 @@ impl LiveClient {
             replace_enabled: false,
             live_tab_inventory: false,
             live_fit_history: false,
+            history_step_enabled: false,
         };
         let hello = client.exchange(
             json!({"method":"hello"}),
@@ -326,6 +328,8 @@ impl LiveClient {
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
         client.live_fit_history = supports("inspect_live_history");
+        client.history_step_enabled =
+            supports("step_replacement_history") && supports("inspect_history_targets");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let status = client.exchange(
@@ -380,6 +384,30 @@ impl LiveClient {
         self.live_fit_history
     }
 
+    pub(super) fn history_step_enabled(&self) -> bool {
+        self.history_step_enabled
+    }
+
+    pub(super) fn step_history(
+        &mut self,
+        command: &super::HistoryStep,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        if !self.history_step_enabled {
+            return Err(problem(
+                "desktop_unavailable",
+                "The registered launcher cannot step a Rufa replacement command.",
+                false,
+            ));
+        }
+        self.exchange(
+            json!({"method": "step_replacement_history", "command": command}),
+            timeout,
+            cancellation,
+        )
+    }
+
     pub(super) fn inspect(
         &mut self,
         observation: DesktopObservation,
@@ -397,11 +425,13 @@ impl LiveClient {
                 false,
             ));
         }
-        self.exchange(
-            json!({"method": observation.method()}),
-            timeout,
-            cancellation,
-        )
+        let method =
+            if matches!(observation, DesktopObservation::History) && self.history_step_enabled {
+                "inspect_history_targets"
+            } else {
+                observation.method()
+            };
+        self.exchange(json!({"method": method}), timeout, cancellation)
     }
 
     pub(super) fn replace(
@@ -497,7 +527,7 @@ impl LiveClient {
                 "Tab inspection was cancelled.",
                 "The desktop did not finish tab inspection before the deadline.",
             )),
-            Some("inspect_live_history") => Some((
+            Some("inspect_live_history" | "inspect_history_targets") => Some((
                 "History inspection was cancelled.",
                 "The desktop did not finish history inspection before the deadline.",
             )),
@@ -722,6 +752,7 @@ mod tests {
             replace_enabled: false,
             live_tab_inventory: false,
             live_fit_history: false,
+            history_step_enabled: false,
         };
         let issue = client
             .exchange(
@@ -791,6 +822,7 @@ for line in sys.stdin.buffer:
             replace_enabled: false,
             live_tab_inventory: true,
             live_fit_history: true,
+            history_step_enabled: false,
         };
         let error = client
             .exchange(
@@ -861,6 +893,7 @@ for line in sys.stdin.buffer:
             replace_enabled: false,
             live_tab_inventory: false,
             live_fit_history: false,
+            history_step_enabled: false,
         };
         let cancelled = CancellationToken::new();
         cancelled.cancel();
