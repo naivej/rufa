@@ -761,6 +761,9 @@ impl Preview {
                 cargo_format.is_some()
             }
             RevisionSource::Esi(_) => supports_esi_origin,
+            RevisionSource::Saved(_) => {
+                matches!(request.format, ExportFormat::Eft | ExportFormat::MultiBuy)
+            }
             RevisionSource::Created => {
                 matches!(request.format, ExportFormat::Eft | ExportFormat::HtmlSafe)
             }
@@ -771,11 +774,11 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports, captured saved Kestrels and their edits and forks."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports. EFT, MultiBuy and XML support captured saved Kestrels and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
-                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks."
+                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports captured saved Kestrels."
                     )
                 } else {
                     "Export supports Kestrel EFT imports and their edits and forks only.".to_owned()
@@ -783,11 +786,12 @@ impl Preview {
                 false,
             ));
         }
-        let admitted = if matches!(request.format, ExportFormat::Eft) {
-            dna::validate_eft(&revision.fit, quantities)?
-        } else {
-            dna::validate(&revision.fit, quantities, cargo_format.is_some())?
-        };
+        let admitted = dna::validate_export(
+            &revision.fit,
+            quantities,
+            request.format,
+            matches!(revision.source, RevisionSource::Saved(_)),
+        )?;
         if let Some(format) = cargo_format
             && admitted
                 .iter()
