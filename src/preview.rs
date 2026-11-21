@@ -698,18 +698,16 @@ impl Preview {
             ));
         }
         let quantities = self.engine.dna_charges();
+        let saved_source = match &revision.source {
+            RevisionSource::Saved(saved) => Some(saved.as_ref()),
+            _ => None,
+        };
         let native_xml = match (request.format, &revision.source) {
             (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => {
                 Some((notes.as_ref(), None))
             }
             (ExportFormat::Xml, RevisionSource::Saved(saved)) => {
-                let notes = saved
-                    .notes
-                    .as_ref()
-                    .map_err(Clone::clone)?
-                    .as_deref()
-                    .unwrap_or("");
-                Some((notes, Some(&saved.module_positions)))
+                Some((saved.export_notes()?, Some(&saved.module_positions)))
             }
             _ => None,
         };
@@ -761,9 +759,10 @@ impl Preview {
                 cargo_format.is_some()
             }
             RevisionSource::Esi(_) => supports_esi_origin,
-            RevisionSource::Saved(_) => {
-                matches!(request.format, ExportFormat::Eft | ExportFormat::MultiBuy)
-            }
+            RevisionSource::Saved(_) => matches!(
+                request.format,
+                ExportFormat::Eft | ExportFormat::MultiBuy | ExportFormat::Esi
+            ),
             RevisionSource::Created => {
                 matches!(request.format, ExportFormat::Eft | ExportFormat::HtmlSafe)
             }
@@ -774,7 +773,7 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports. EFT, MultiBuy and XML support captured saved Kestrels and their edits and forks."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports. EFT, MultiBuy, XML and ESI support captured saved Kestrels and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
@@ -790,7 +789,7 @@ impl Preview {
             &revision.fit,
             quantities,
             request.format,
-            matches!(revision.source, RevisionSource::Saved(_)),
+            saved_source.map(|saved| &saved.module_positions),
         )?;
         if let Some(format) = cargo_format
             && admitted
@@ -847,7 +846,13 @@ impl Preview {
                 request.loaded_charges.unwrap_or(true),
                 optional_cargo,
             ),
-            ExportFormat::Esi => esi::export(&admitted, &revision.fit.cargo, &revision.title)?,
+            ExportFormat::Esi => {
+                let notes = match saved_source {
+                    Some(saved) => saved.export_notes()?,
+                    None => "",
+                };
+                esi::export(&admitted, &revision.fit.cargo, &revision.title, notes)?
+            }
             ExportFormat::HtmlSafe => report_html::render(
                 &revision.title,
                 &self.catalog.export(

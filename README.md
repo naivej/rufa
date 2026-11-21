@@ -115,6 +115,8 @@ For XML export use the following request.
 
 For a saved Kestrel, call `capture_fit` and pass its workspace and revision to `export_fit` with `format` set to `eft` or `multi_buy`. Both formats also accept edits and forks of that capture. EFT preserves positions within each rack. MultiBuy counts each loaded magazine and any supported ammunition you add to the workspace cargo. Use `loaded_charges` and `include_cargo` to choose which ammunition to include. Saved notes appear in XML.
 
+The same saved capture, edits and forks also support offline `esi` JSON. The JSON retains the physical item order and the captured notes up to Pyfa's 400-character description limit. It includes workspace cargo and omits loaded ammunition, as Pyfa's clipboard choice does. The existing ESI importer accepts documents with an empty description.
+
 For MultiBuy use the following request.
 
 ```json
@@ -127,7 +129,7 @@ For ESI export use the following request.
 {"workspace":1,"revision":2,"format":"esi"}
 ```
 
-ESI returns the JSON text produced by Pyfa v2.70.0's Fit → To Clipboard → ESI with its source clipboard flags false. It contains hull ID 602, an empty description, and a name truncated to its first 47 Unicode characters followed by `...` only when longer than 50 characters. Modules have quantity 1 and compact rack flags starting at 11, 19 and 27 for low, medium and high, respectively. Items appear in low, medium, high and then cargo order. Supported ammunition cargo remains in separate ordered stacks, including zero quantities. Module state and fitted charges are omitted, even when loaded. The JSON uses Python's ASCII escaping and spacing. Completely empty items, duplicate Damage Control I from EFT and unsupported equipment or origins are rejected. ESI accepts no options. This offline export does not access an account, network or OS clipboard.
+ESI returns the JSON text produced by Pyfa v2.70.0's Fit → To Clipboard → ESI with its source clipboard flags false. It contains hull ID 602 and a name truncated to its first 47 Unicode characters followed by `...` only when longer than 50 characters. Modules have quantity 1 and compact rack flags starting at 11, 19 and 27 for low, medium and high, respectively. Revisions from text imports use an empty description and list items from low, medium and high racks before cargo. Supported ammunition cargo remains in separate ordered stacks, including zero quantities. Module state and fitted charges are omitted, even when loaded. The JSON uses Python's ASCII escaping and spacing. Completely empty items, duplicate Damage Control I and unsupported equipment or origins are rejected. ESI accepts no options. This offline export does not access an account, network or OS clipboard.
 MultiBuy puts the hull first and then one canonical English item per line, sorted by Pyfa category, group and item name. It combines repeated modules and ammunition, including loaded and carried quantities, and includes offline modules. Quantity one has no suffix, while zero and other quantities use ` x0` and ` xN`. The text uses LF line endings with no terminal newline. It performs no market lookup. Duplicate Damage Control I from EFT is rejected because Pyfa drops extras during import. Other admitted repeated items are allowed.
 
 `loaded_charges` is a boolean that defaults to true for EFT and MultiBuy and is rejected for other formats. `include_cargo` is a boolean that defaults to true for EFT and MultiBuy and is rejected for other formats. Set either to false to omit that contribution.

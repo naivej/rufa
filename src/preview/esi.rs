@@ -12,6 +12,7 @@ pub(super) fn export(
     admitted: &[(Slot, &Module)],
     cargo: &[CargoStack],
     title: &str,
+    notes: &str,
 ) -> Result<String, Issue> {
     if admitted.is_empty() && cargo.is_empty() {
         return Err(Issue::new(
@@ -21,34 +22,12 @@ pub(super) fn export(
             false,
         ));
     }
-    let title = if title.chars().nth(50).is_some() {
-        let end = title
-            .char_indices()
-            .nth(47)
-            .expect("title exceeds 50 characters")
-            .0;
-        Cow::Owned(format!("{}...", &title[..end]))
-    } else {
-        Cow::Borrowed(title)
-    };
     let mut text = String::from("{\"name\": ");
-    // Match Python's default json.dumps spacing and ensure_ascii behavior.
-    let quoted = serde_json::to_string(title.as_ref()).expect("a string serializes to JSON");
-    for c in quoted.chars() {
-        if c < '\u{7f}' {
-            text.push(c);
-        } else {
-            for unit in c.encode_utf16(&mut [0; 2]) {
-                write!(text, "\\u{unit:04x}").expect("writing to String cannot fail");
-            }
-        }
-    }
-    write!(
-        text,
-        ", \"ship_type_id\": {KESTREL}, \"description\": \"\", \"items\": ["
-    )
-    .expect("writing to String cannot fail");
-
+    push_json_string(&mut text, &truncate(title, 50));
+    write!(text, ", \"ship_type_id\": {KESTREL}, \"description\": ")
+        .expect("writing to String cannot fail");
+    push_json_string(&mut text, &truncate(notes, 400));
+    text.push_str(", \"items\": [");
     let mut flags = FIRST_MODULE_FLAGS;
     let modules = admitted.iter().map(|(slot, module)| {
         let index = match slot {
@@ -76,4 +55,30 @@ pub(super) fn export(
     }
     text.push_str("]}");
     Ok(text)
+}
+
+fn truncate(value: &str, limit: usize) -> Cow<'_, str> {
+    if value.chars().nth(limit).is_none() {
+        return Cow::Borrowed(value);
+    }
+    let end = value
+        .char_indices()
+        .nth(limit - 3)
+        .expect("value exceeds the character limit")
+        .0;
+    Cow::Owned(format!("{}...", &value[..end]))
+}
+
+// Match Python's default json.dumps spacing and ensure_ascii behavior.
+fn push_json_string(text: &mut String, value: &str) {
+    let quoted = serde_json::to_string(value).expect("a string serializes to JSON");
+    for c in quoted.chars() {
+        if c < '\u{7f}' {
+            text.push(c);
+        } else {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                write!(text, "\\u{unit:04x}").expect("writing to String cannot fail");
+            }
+        }
+    }
 }
