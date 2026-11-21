@@ -462,6 +462,7 @@ pub enum ComparisonRequest {
     #[default]
     Fitting,
     BoosterEffects,
+    C5Pulsar,
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]
         trace: Option<CapacitorTrace>,
@@ -1174,6 +1175,7 @@ pub enum ComparisonMetrics {
     #[schemars(skip)]
     Mining(crate::refine_procurer::MiningMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
+    C5Pulsar(Box<crate::C5PulsarEvaluation>),
     Capacitor(CapacitorEvaluation),
     Profiles(Box<crate::ProfileEvaluation>),
     Graph(crate::GraphEvaluation),

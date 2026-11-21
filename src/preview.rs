@@ -1741,6 +1741,10 @@ impl Preview {
                     coverage: "The example All 5 Kestrel with no booster or one Standard Blue Pill Booster",
                     ..implementation()
                 },
+                ComparisonRequest::C5Pulsar => Implementation {
+                    coverage: "Class 5 Pulsar before and after on the example All 5 Kestrel",
+                    ..implementation()
+                },
                 ComparisonRequest::Capacitor { .. } => Implementation {
                     coverage: "Qualified Kestrel, Merlin, Vedmak and Raven capacitor schedules",
                     ..implementation()
@@ -1801,6 +1805,10 @@ impl Preview {
             workspace: request.workspace,
             settings: match &request.metrics {
                 ComparisonRequest::Fitting | ComparisonRequest::Profiles { .. } => SETTINGS,
+                ComparisonRequest::C5Pulsar => model::Settings {
+                    security: "wspace",
+                    ..LOCAL_SETTINGS
+                },
                 ComparisonRequest::Capacitor {
                     factor_reload,
                     spool,
@@ -2328,6 +2336,14 @@ impl Revision {
                 "unsupported_graph_fit",
                 "fit.modules",
                 "Light Missile Launcher II is supported only by an EFT-imported Application Profile fit.",
+                false,
+            ));
+        }
+        if matches!(&metrics, ComparisonRequest::C5Pulsar) && self.has_captured_context() {
+            return Err(Issue::new(
+                "unsupported_pulsar_revision",
+                "revision",
+                "Import or register the example Kestrel in a workspace.",
                 false,
             ));
         }
