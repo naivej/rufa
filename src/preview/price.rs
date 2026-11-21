@@ -1,21 +1,60 @@
 //! Read-only estimates from caller-supplied fixed prices.
 use std::collections::{HashMap, HashSet};
 
+use rusqlite::OptionalExtension;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Issue, Preview, RevisionSource, dna};
-use crate::{Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
+use super::{
+    Issue, KESTREL_RACKS, Preview, RevisionSource, content_hash, dna,
+    preferences::{Preference, PriceIncludes},
+    profile_storage::{check_schema, connect, db_error, read_cargo_rows, read_module_rows},
+    profiles::Attachment,
+};
+use crate::{CargoStack, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
+
+#[derive(Debug, JsonSchema)]
+#[schemars(untagged)]
+pub enum EstimateFitPrice {
+    Workspace(WorkspacePrice),
+    Saved(SavedPrice),
+}
+
+impl<'de> Deserialize<'de> for EstimateFitPrice {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("profile").is_some() || value.get("fit_id").is_some() {
+            serde_json::from_value(value).map(Self::Saved)
+        } else {
+            serde_json::from_value(value).map(Self::Workspace)
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub struct EstimateFitPrice {
+pub struct WorkspacePrice {
     pub workspace: u64,
     pub revision: u64,
     pub quotes: Vec<Quote>,
     /// Include cargo in the selected total; defaults to true.
     #[serde(default = "yes")]
     pub include_cargo: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SavedPrice {
+    pub profile: u64,
+    pub fit_id: u64,
+    pub quotes: Vec<Quote>,
+    /// Overrides the persisted Pyfa cargo switch for this estimate.
+    pub include_cargo: Option<bool>,
+    /// Overrides the persisted Pyfa drones and fighters switch for this estimate.
+    pub include_drones_and_fighters: Option<bool>,
+    /// Overrides the persisted Pyfa implants and boosters switch for this estimate.
+    pub include_implants_and_boosters: Option<bool>,
 }
 
 fn yes() -> bool {
@@ -41,10 +80,58 @@ fn nullable_price_schema(generator: &mut schemars::SchemaGenerator) -> schemars:
 }
 
 #[derive(Serialize, JsonSchema)]
-pub struct PriceEstimate {
+#[serde(untagged)]
+pub enum PriceEstimate {
+    Workspace(WorkspaceEstimate),
+    Saved(SavedEstimate),
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct WorkspaceEstimate {
     workspace: u64,
     revision: u64,
     include_cargo: bool,
+    #[serde(flatten)]
+    breakdown: PriceBreakdown,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedEstimate {
+    source: SavedPriceSource,
+    /// Source `request` indicates a component switch overridden for this estimate.
+    price_includes: PriceIncludes,
+    /// Groups with equipment whose prices are outside scope and were excluded from the total.
+    unpriced_excluded_components: Vec<UnpricedGroup>,
+    #[serde(flatten)]
+    breakdown: PriceBreakdown,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct SavedPriceSource {
+    profile: u64,
+    fit_id: u64,
+    source_state: &'static str,
+    /// SHA-256 of the committed pricing inputs and effective component switches.
+    snapshot_sha256: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum UnpricedGroup {
+    DronesAndFighters,
+    ImplantsAndBoosters,
+}
+
+#[derive(Serialize)]
+struct SavedPriceComponents {
+    modules: Vec<TypeId>,
+    cargo: Vec<CargoStack>,
+    drones_and_fighters: bool,
+    implants_and_boosters: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PriceBreakdown {
     ship: ComponentTotal,
     fittings: ComponentTotal,
     cargo: ComponentTotal,
@@ -89,43 +176,21 @@ fn supported(id: TypeId) -> bool {
 
 impl Preview {
     pub fn estimate_fit_price(&self, request: EstimateFitPrice) -> Result<PriceEstimate, Issue> {
-        if request.quotes.len() > MAX_CARGO_STACKS {
-            return Err(issue(
-                "resource_limit",
-                "quotes",
-                format!("Supply at most {MAX_CARGO_STACKS} quotes."),
-            ));
-        }
-        let mut quotes = HashMap::new();
-        for (index, quote) in request.quotes.iter().enumerate() {
-            if !supported(quote.type_id) {
-                return Err(issue(
-                    "unsupported_quote",
-                    format!("quotes[{index}].type_id"),
-                    format!(
-                        "Type {} is outside the supported price scope.",
-                        quote.type_id
-                    ),
-                ));
-            }
-            if quote
-                .unit_isk
-                .is_some_and(|price| !price.is_finite() || price < 0.0)
-            {
-                return Err(issue(
-                    "invalid_quote",
-                    format!("quotes[{index}].unit_isk"),
-                    "Use a finite nonnegative ISK price or null.",
-                ));
-            }
-            if quotes.insert(quote.type_id, quote.unit_isk).is_some() {
-                return Err(issue(
-                    "duplicate_quote",
-                    format!("quotes[{index}].type_id"),
-                    format!("Type {} has more than one quote.", quote.type_id),
-                ));
+        match request {
+            EstimateFitPrice::Workspace(request) => self
+                .estimate_workspace_price(request)
+                .map(PriceEstimate::Workspace),
+            EstimateFitPrice::Saved(request) => {
+                self.estimate_saved_price(request).map(PriceEstimate::Saved)
             }
         }
+    }
+
+    fn estimate_workspace_price(
+        &self,
+        request: WorkspacePrice,
+    ) -> Result<WorkspaceEstimate, Issue> {
+        let quotes = checked_quotes(&request.quotes)?;
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
@@ -143,7 +208,7 @@ impl Preview {
             return Err(issue(
                 "unsupported_price_origin",
                 "revision",
-                "Use a created or imported ordinary Kestrel revision, or one of its edits or forks.",
+                "Use a created or imported ordinary Kestrel revision, or its edit or fork. To price a committed saved fit supply profile and fit_id.",
             ));
         }
         let admitted =
@@ -164,96 +229,303 @@ impl Preview {
                 ));
             }
         }
-        if revision.fit.cargo.len() > MAX_CARGO_STACKS {
-            return Err(issue(
-                "resource_limit",
-                "fit.cargo",
-                format!("At most {MAX_CARGO_STACKS} cargo stacks are supported."),
-            ));
-        }
-        for stack in &revision.fit.cargo {
-            if !refine_data::MODULES
-                .iter()
-                .any(|m| m.charges.contains(&stack.type_id))
-            {
-                return Err(issue(
-                    "unsupported_price_fit",
-                    "fit.cargo",
-                    format!(
-                        "Cargo type {} is outside the supported price scope.",
-                        stack.type_id
-                    ),
-                ));
-            }
-        }
-        let mut lines = Vec::new();
-        let mut ship = ComponentTotal {
-            complete: true,
-            ..Default::default()
-        };
-        let mut fittings = ComponentTotal {
-            complete: true,
-            ..Default::default()
-        };
-        let mut cargo = ComponentTotal {
-            complete: true,
-            ..Default::default()
-        };
-        add(
-            &mut ship,
-            &mut lines,
+        let breakdown = price_breakdown(
+            admitted.into_iter().map(|(_, module)| module.type_id),
+            &revision.fit.cargo,
             &quotes,
-            Component::Ship,
-            refine_data::KESTREL,
-            1,
+            request.include_cargo,
         )?;
-        for (_, module) in admitted {
-            add(
-                &mut fittings,
-                &mut lines,
-                &quotes,
-                Component::Fittings,
-                module.type_id,
-                1,
-            )?;
-        }
-        for stack in &revision.fit.cargo {
-            add(
-                &mut cargo,
-                &mut lines,
-                &quotes,
-                Component::Cargo,
-                stack.type_id,
-                u64::from(stack.quantity),
-            )?;
-        }
-        let mut total = ComponentTotal {
-            complete: true,
-            ..Default::default()
-        };
-        for component in [&ship, &fittings]
-            .into_iter()
-            .chain(request.include_cargo.then_some(&cargo))
-        {
-            total.known_isk = checked_sum(total.known_isk, component.known_isk)?;
-            for &id in &component.missing_type_ids {
-                if !total.missing_type_ids.contains(&id) {
-                    total.missing_type_ids.push(id);
-                }
-            }
-        }
-        total.complete = total.missing_type_ids.is_empty();
-        Ok(PriceEstimate {
+        Ok(WorkspaceEstimate {
             workspace: request.workspace,
             revision: request.revision,
             include_cargo: request.include_cargo,
-            ship,
-            fittings,
-            cargo,
-            total,
-            lines,
+            breakdown,
         })
     }
+
+    fn estimate_saved_price(&self, request: SavedPrice) -> Result<SavedEstimate, Issue> {
+        let quotes = checked_quotes(&request.quotes)?;
+        let attachment = self.profiles()?.get(request.profile)?;
+        let (components, mut price_includes) = attachment.read_saved_price(request.fit_id)?;
+        apply_override(&mut price_includes.cargo, request.include_cargo);
+        apply_override(
+            &mut price_includes.drones_and_fighters,
+            request.include_drones_and_fighters,
+        );
+        apply_override(
+            &mut price_includes.implants_and_boosters,
+            request.include_implants_and_boosters,
+        );
+        let mut unpriced_excluded_components = Vec::new();
+        for (present, included, group, field, detail) in [
+            (
+                components.drones_and_fighters,
+                price_includes.drones_and_fighters.value,
+                UnpricedGroup::DronesAndFighters,
+                "include_drones_and_fighters",
+                "Pricing saved drones and fighters is outside this Kestrel scope. Set include_drones_and_fighters to false to exclude them.",
+            ),
+            (
+                components.implants_and_boosters,
+                price_includes.implants_and_boosters.value,
+                UnpricedGroup::ImplantsAndBoosters,
+                "include_implants_and_boosters",
+                "Pricing saved applied implants and boosters is outside this Kestrel scope. Set include_implants_and_boosters to false to exclude them.",
+            ),
+        ] {
+            if present {
+                if included {
+                    return Err(issue("unsupported_price_component", field, detail));
+                }
+                unpriced_excluded_components.push(group);
+            }
+        }
+        let snapshot_sha256 = format!(
+            "{:x}",
+            content_hash(&(&components, &price_includes), "fit_id")?
+        );
+        let breakdown = price_breakdown(
+            components.modules.into_iter(),
+            &components.cargo,
+            &quotes,
+            price_includes.cargo.value,
+        )?;
+        Ok(SavedEstimate {
+            source: SavedPriceSource {
+                profile: request.profile,
+                fit_id: request.fit_id,
+                source_state: "persisted",
+                snapshot_sha256,
+            },
+            price_includes,
+            unpriced_excluded_components,
+            breakdown,
+        })
+    }
+}
+
+impl Attachment {
+    fn read_saved_price(
+        &self,
+        fit_id: u64,
+    ) -> Result<(SavedPriceComponents, PriceIncludes), Issue> {
+        let fit_id = i64::try_from(fit_id).map_err(|_| {
+            issue(
+                "fit_not_found",
+                "fit_id",
+                "Fit ID is outside the SQLite integer range.",
+            )
+        })?;
+        let directory = self.directory_checked()?;
+        let before = PriceIncludes::read(directory)?;
+        let mut database = connect(directory)?;
+        let snapshot = database.transaction().map_err(db_error)?;
+        check_schema(&snapshot)?;
+        let (hull, drones_and_fighters, implants_and_boosters): (TypeId, bool, bool) = snapshot
+            .query_row(
+                "SELECT shipID,
+                    EXISTS(SELECT 1 FROM drones WHERE fitID = fits.ID
+                        AND coalesce(projected, 0) = 0 AND coalesce(amount, 1) <> 0)
+                    OR EXISTS(SELECT 1 FROM fighters WHERE fitID = fits.ID
+                        AND coalesce(projected, 0) = 0 AND coalesce(amount, 1) <> 0),
+                    EXISTS(SELECT 1 FROM boosters WHERE fitID = fits.ID)
+                    OR CASE implantLocation WHEN 1 THEN
+                        EXISTS(SELECT 1 FROM charImplants WHERE charID = fits.characterID)
+                    ELSE
+                        EXISTS(SELECT 1 FROM fitImplants WHERE fitID = fits.ID)
+                    END
+                FROM fits WHERE ID = ?1",
+                [fit_id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or_else(|| issue("fit_not_found", "fit_id", "The saved fit does not exist."))?;
+        if hull != refine_data::KESTREL {
+            return Err(issue(
+                "unsupported_price_fit",
+                "fit.ship_type_id",
+                "Use an ordinary saved Kestrel.",
+            ));
+        }
+        let modules = read_module_rows(
+            &snapshot,
+            fit_id,
+            &KESTREL_RACKS,
+            true,
+            true,
+            |module, charge| module.charges.contains(&charge),
+        )?
+        .modules
+        .into_iter()
+        .map(|module| module.type_id)
+        .collect();
+        let cargo = read_cargo_rows(&snapshot, fit_id)?;
+        snapshot.commit().map_err(db_error)?;
+        let after = PriceIncludes::read(directory)?;
+        self.directory_checked()?;
+        if before != after {
+            return Err(Issue::new(
+                "profile_busy",
+                "profile.settings",
+                "The persisted price settings changed during the estimate. Retry.",
+                true,
+            ));
+        }
+        Ok((
+            SavedPriceComponents {
+                modules,
+                cargo,
+                drones_and_fighters,
+                implants_and_boosters,
+            },
+            before.1,
+        ))
+    }
+}
+
+fn apply_override(setting: &mut Preference<bool>, value: Option<bool>) {
+    if let Some(value) = value {
+        *setting = Preference {
+            value,
+            source: "request",
+        };
+    }
+}
+
+fn checked_quotes(quotes: &[Quote]) -> Result<HashMap<TypeId, Option<f64>>, Issue> {
+    if quotes.len() > MAX_CARGO_STACKS {
+        return Err(issue(
+            "resource_limit",
+            "quotes",
+            format!("Supply at most {MAX_CARGO_STACKS} quotes."),
+        ));
+    }
+    let mut checked = HashMap::with_capacity(quotes.len());
+    for (index, quote) in quotes.iter().enumerate() {
+        if !supported(quote.type_id) {
+            return Err(issue(
+                "unsupported_quote",
+                format!("quotes[{index}].type_id"),
+                format!(
+                    "Type {} is outside the supported price scope.",
+                    quote.type_id
+                ),
+            ));
+        }
+        if quote
+            .unit_isk
+            .is_some_and(|price| !price.is_finite() || price < 0.0)
+        {
+            return Err(issue(
+                "invalid_quote",
+                format!("quotes[{index}].unit_isk"),
+                "Use a finite nonnegative ISK price or null.",
+            ));
+        }
+        if checked.insert(quote.type_id, quote.unit_isk).is_some() {
+            return Err(issue(
+                "duplicate_quote",
+                format!("quotes[{index}].type_id"),
+                format!("Type {} has more than one quote.", quote.type_id),
+            ));
+        }
+    }
+    Ok(checked)
+}
+
+fn price_breakdown(
+    modules: impl Iterator<Item = TypeId>,
+    stacks: &[CargoStack],
+    quotes: &HashMap<TypeId, Option<f64>>,
+    include_cargo: bool,
+) -> Result<PriceBreakdown, Issue> {
+    if stacks.len() > MAX_CARGO_STACKS {
+        return Err(issue(
+            "resource_limit",
+            "fit.cargo",
+            format!("At most {MAX_CARGO_STACKS} cargo stacks are supported."),
+        ));
+    }
+    for stack in stacks {
+        if !refine_data::MODULES
+            .iter()
+            .any(|m| m.charges.contains(&stack.type_id))
+        {
+            return Err(issue(
+                "unsupported_price_fit",
+                "fit.cargo",
+                format!(
+                    "Cargo type {} is outside the supported price scope.",
+                    stack.type_id
+                ),
+            ));
+        }
+    }
+    let mut lines = Vec::new();
+    let mut ship = ComponentTotal {
+        complete: true,
+        ..Default::default()
+    };
+    let mut fittings = ComponentTotal {
+        complete: true,
+        ..Default::default()
+    };
+    let mut cargo = ComponentTotal {
+        complete: true,
+        ..Default::default()
+    };
+    add(
+        &mut ship,
+        &mut lines,
+        quotes,
+        Component::Ship,
+        refine_data::KESTREL,
+        1,
+    )?;
+    for type_id in modules {
+        add(
+            &mut fittings,
+            &mut lines,
+            quotes,
+            Component::Fittings,
+            type_id,
+            1,
+        )?;
+    }
+    for stack in stacks {
+        add(
+            &mut cargo,
+            &mut lines,
+            quotes,
+            Component::Cargo,
+            stack.type_id,
+            u64::from(stack.quantity),
+        )?;
+    }
+    let mut total = ComponentTotal {
+        complete: true,
+        ..Default::default()
+    };
+    for component in [&ship, &fittings]
+        .into_iter()
+        .chain(include_cargo.then_some(&cargo))
+    {
+        total.known_isk = checked_sum(total.known_isk, component.known_isk)?;
+        for &id in &component.missing_type_ids {
+            if !total.missing_type_ids.contains(&id) {
+                total.missing_type_ids.push(id);
+            }
+        }
+    }
+    total.complete = total.missing_type_ids.is_empty();
+    Ok(PriceBreakdown {
+        ship,
+        fittings,
+        cargo,
+        total,
+        lines,
+    })
 }
 
 fn checked_sum(a: f64, b: f64) -> Result<f64, Issue> {

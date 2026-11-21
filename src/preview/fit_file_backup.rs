@@ -17,11 +17,11 @@ use super::{
     Issue, MAX_REVISIONS, Preview,
     fit_files::local_path,
     model::ExportedFitFile,
-    profile_storage::{check_schema, connect, db_error, read_module_rows},
+    profile_storage::{check_schema, connect, db_error, read_cargo_rows, read_module_rows},
     xml,
 };
 use crate::{
-    CargoStack, DroneStack, Fit, TypeId,
+    DroneStack, Fit, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{KESTREL, RIFTER},
 };
@@ -306,18 +306,7 @@ fn snapshot_fits(
         .map_err(annotate_issue)?;
         fit.modules = saved.modules;
         let rack_rows = saved.rack_rows;
-        let cargo: Vec<_> = db
-            .prepare("SELECT itemID, amount FROM cargo WHERE fitID = ?1 ORDER BY ID LIMIT ?2")
-            .map_err(db_error)?
-            .query_map([id, MAX_CARGO_STACKS as i64 + 1], |row| {
-                Ok(CargoStack {
-                    type_id: row.get(0)?,
-                    quantity: row.get(1)?,
-                })
-            })
-            .map_err(db_error)?
-            .collect::<Result<_, _>>()
-            .map_err(db_error)?;
+        let cargo = read_cargo_rows(db, id)?;
         if cargo.len() > MAX_CARGO_STACKS || (!is_backup && !cargo.is_empty() && hull != KESTREL) {
             return Err(annotate(
                 "The cargo exceeds the supported collection scope.",

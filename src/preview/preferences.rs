@@ -77,6 +77,21 @@ pub struct PriceIncludes {
     pub implants_and_boosters: Preference<bool>,
 }
 
+impl PriceIncludes {
+    fn parse(settings: &BTreeMap<String, Value>) -> Result<Self, Issue> {
+        Ok(Self {
+            cargo: value(settings, PRICES, "cargo", true, switch)?,
+            drones_and_fighters: value(settings, PRICES, "drones", true, switch)?,
+            implants_and_boosters: value(settings, PRICES, "character", false, switch)?,
+        })
+    }
+
+    pub(super) fn read(directory: &Path) -> Result<(Option<String>, Self), Issue> {
+        let (hash, settings) = read_primitive_settings(directory, PRICES, true)?;
+        Ok((hash, Self::parse(&settings)?))
+    }
+}
+
 fn value<T>(
     map: &BTreeMap<String, Value>,
     file: &str,
@@ -218,11 +233,7 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
             strict_skill_levels: value(eos, EOS, STRICT_SKILL_LEVELS, true, boolean)?,
             default_spool_scale: value(eos, EOS, DEFAULT_SPOOL_SCALE, 1.0, spool_scale)?,
         },
-        price_includes: PriceIncludes {
-            cargo: value(&settings[PRICES], PRICES, "cargo", true, switch)?,
-            drones_and_fighters: value(&settings[PRICES], PRICES, "drones", true, switch)?,
-            implants_and_boosters: value(&settings[PRICES], PRICES, "character", false, switch)?,
-        },
+        price_includes: PriceIncludes::parse(&settings[PRICES])?,
         locale,
         eos_locale,
         effective_eos_locale,

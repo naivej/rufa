@@ -122,7 +122,13 @@ Use `estimate_fit_price` to price a created or imported ordinary Kestrel with yo
 
 The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote. The scope covers caller-supplied prices and excludes market data, price freshness and optimization.
 
-To match a saved Pyfa profile's cargo choice, call `inspect_pyfa_preferences` and pass `price_includes.cargo.value` to `estimate_fit_price` as `include_cargo`. The inspector also reports the saved inclusion switches for drones and fighters, and for implants and boosters.
+For a committed saved Kestrel with ordinary fittings and ammunition cargo, use `profile` from `attach_profile` and `fit_id` from `browse_saved_fits`.
+
+```json
+{"profile":1,"fit_id":3,"quotes":[{"type_id":602,"unit_isk":1000000}]}
+```
+
+Saved estimates use the profile's persisted price switches and report which settings produced the total. Use `include_cargo`, `include_drones_and_fighters` or `include_implants_and_boosters` to override a switch for one estimate. Where a saved fit contains drones, fighters, applied implants or boosters, exclude the applicable group to price the hull, fittings and cargo. The response names excluded equipment groups and identifies the committed pricing inputs with a snapshot hash. To apply a profile's cargo choice to a workspace revision, use `inspect_pyfa_preferences.price_includes.cargo.value` as `include_cargo`.
 
 Call `inspect_pyfa_preferences` with the handle returned by `attach_profile` to read saved Pyfa v2.70.0 preferences. The `fitting` group reports global pilot and incoming damage choices, character implants for new fits, whether to factor reload time into calculations, strict skill levels and the default spool scale. Each value identifies its saved or default source. The capture and evaluation tools enforce their own supported setting scopes. `pyfa_item_name_locale` reports the language Pyfa selects for game-data names after resolving Auto and the English fallback.
 
