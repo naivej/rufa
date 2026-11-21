@@ -5,6 +5,7 @@ edition = "2024"
 description = "Agent native fitting tools for EVE Online"
 
 [features]
+default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
 mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup"]
 

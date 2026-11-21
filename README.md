@@ -13,7 +13,7 @@ Disclaimer: This project is **not** sponsored by the Minmatar Republic.
 Build the server with the pinned Rust toolchain.
 
 ```powershell
-cargo build --release --locked --features mcp-preview
+cargo build --release --locked
 ```
 
 Configure an MCP client to start `rufa mcp --eve-db PATH` over stdio. Set `PATH` to the Pyfa v2.70.0 Windows release `app/eve.db`. The server verifies the database when it starts. The preview uses official `rmcp` 3.10.0 and the production Refine evaluator.
@@ -447,7 +447,7 @@ Retry the same recovery request with the same operation ID. If opening was reque
 
 ## EVE account connection on Windows
 
-The opt-in stdio preview can connect one EVE character for read-only skills and saved fittings. Register a Rufa application with CCP and provide a JSON file containing its public client ID and the exact registered loopback callback. Replace both placeholders with the registered values.
+To connect an EVE character for read-only skills and saved fittings, register a Rufa application with CCP. Give Rufa a JSON file containing its public client ID and the exact registered loopback callback. Replace both placeholders with the registered values.
 
 ```json
 {"client_id":"<Rufa client ID>","redirect_uri":"http://127.0.0.1:<registered-port>/esi/callback"}
