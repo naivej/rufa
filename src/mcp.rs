@@ -268,7 +268,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Inspect selected persisted Pyfa v2.70.0 preferences for an attached Windows profile. Read HTML export, update notification, module-fill visibility, locale and price component switches. price_includes reports cargo, drones and fighters together, and implants and boosters together. Pass its cargo.value as include_cargo to estimate_fit_price to use the saved cargo choice. Each value identifies a persisted key or the Pyfa default. File hashes identify the snapshots. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa v2.70.0 preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. Pass cargo.value as include_cargo to estimate_fit_price. Other fields cover HTML export, update notification and module-fill visibility. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,

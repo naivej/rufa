@@ -122,6 +122,8 @@ The result reports known ship, fittings and cargo subtotals, the selected total,
 
 To match a saved Pyfa profile's cargo choice, call `inspect_pyfa_preferences` and pass `price_includes.cargo.value` to `estimate_fit_price` as `include_cargo`. The inspector also reports the saved inclusion switches for drones and fighters, and for implants and boosters.
 
+Call `inspect_pyfa_preferences` with the handle returned by `attach_profile` to read saved Pyfa v2.70.0 preferences. The `fitting` group reports global pilot and incoming damage choices, character implants for new fits, whether to factor reload time into calculations, strict skill levels and the default spool scale. Each value identifies its saved or default source. The capture and evaluation tools enforce their own supported setting scopes. `pyfa_item_name_locale` reports the language Pyfa selects for game-data names after resolving Auto and the English fallback.
+
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 
 ```json

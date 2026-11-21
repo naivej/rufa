@@ -16,8 +16,13 @@ use sha2::{Digest, Sha256};
 use super::model::Issue;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-const FITTING: &str = "pyfaServiceFittingOptions";
-const EOS: &str = "pyfaEOSSettings";
+pub(super) const FITTING: &str = "pyfaServiceFittingOptions";
+pub(super) const EOS: &str = "pyfaEOSSettings";
+pub(super) const GLOBAL_CHARACTER: &str = "useGlobalCharacter";
+pub(super) const GLOBAL_DAMAGE_PATTERN: &str = "useGlobalDamagePattern";
+pub(super) const FACTOR_RELOAD: &str = "useGlobalForceReload";
+pub(super) const STRICT_SKILL_LEVELS: &str = "strictSkillLevels";
+pub(super) const DEFAULT_SPOOL_SCALE: &str = "globalDefaultSpoolupPercentage";
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 pub(super) struct ProfileSettings {
@@ -55,35 +60,25 @@ impl ProfileSettings {
             maps.insert(name, map);
         }
         let fitting = &maps[FITTING];
-        for key in ["useGlobalCharacter", "useGlobalForceReload"] {
+        for key in [GLOBAL_CHARACTER, FACTOR_RELOAD] {
             require(fitting, FITTING, key, Value::Bool(false))?;
         }
-        let global_incoming_damage = match fitting.get("useGlobalDamagePattern") {
+        let global_incoming_damage = match fitting.get(GLOBAL_DAMAGE_PATTERN) {
             Some(&Value::Bool(true)) if include_profiles => true,
             _ => {
-                require(
-                    fitting,
-                    FITTING,
-                    "useGlobalDamagePattern",
-                    Value::Bool(false),
-                )?;
+                require(fitting, FITTING, GLOBAL_DAMAGE_PATTERN, Value::Bool(false))?;
                 false
             }
         };
         let eos = &maps[EOS];
-        require(eos, EOS, "strictSkillLevels", Value::Bool(true))?;
+        require(eos, EOS, STRICT_SKILL_LEVELS, Value::Bool(true))?;
         require(
             eos,
             EOS,
             "useStaticAdaptiveArmorHardener",
             Value::Bool(false),
         )?;
-        require(
-            eos,
-            EOS,
-            "globalDefaultSpoolupPercentage",
-            Value::Float(1.0),
-        )?;
+        require(eos, EOS, DEFAULT_SPOOL_SCALE, Value::Float(1.0))?;
         Ok(Self {
             files,
             provenance: "pyfa_2_70_0_persisted_settings",
@@ -204,8 +199,7 @@ fn require(
 ) -> Result<(), Issue> {
     if let Some(value) = map.get(key) {
         // Python treats numeric 1 and 1.0 alike for the spool setting.
-        let matches = *value == default
-            || (key == "globalDefaultSpoolupPercentage" && *value == Value::Int(1));
+        let matches = *value == default || (key == DEFAULT_SPOOL_SCALE && *value == Value::Int(1));
         if !matches {
             return Err(unsupported(
                 file,

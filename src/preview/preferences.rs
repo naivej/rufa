@@ -6,7 +6,10 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     model::Issue,
-    profile_settings::{Value, read_primitive_settings},
+    profile_settings::{
+        DEFAULT_SPOOL_SCALE, EOS, FACTOR_RELOAD, FITTING, GLOBAL_CHARACTER, GLOBAL_DAMAGE_PATTERN,
+        STRICT_SKILL_LEVELS, Value, read_primitive_settings,
+    },
     profiles::Attachment,
 };
 
@@ -42,12 +45,29 @@ pub struct PyfaPreferences {
     pub update_prerelease: Preference<bool>,
     pub update_version: Preference<Option<String>>,
     pub context_module_fill: Preference<bool>,
+    pub fitting: FittingPreferences,
     /// Price view components included in the total when this profile is loaded.
     pub price_includes: PriceIncludes,
     pub locale: Preference<String>,
     pub eos_locale: Preference<String>,
     /// Pyfa derives this from locale when eos_locale is `Auto`.
     pub effective_eos_locale: String,
+    /// Language Pyfa selects for game-data names, including its English fallback.
+    pub pyfa_item_name_locale: &'static str,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct FittingPreferences {
+    /// Opening a fit applies the active Pyfa pilot across fits.
+    pub use_global_character: Preference<bool>,
+    /// New fits select character implants by default.
+    pub use_character_implants_by_default: Preference<bool>,
+    /// Opening a fit applies the active Pyfa incoming damage pattern across fits.
+    pub use_global_damage_pattern: Preference<bool>,
+    pub factor_reload: Preference<bool>,
+    pub strict_skill_levels: Preference<bool>,
+    /// Fraction of full spool, from 0.0 to 1.0.
+    pub default_spool_scale: Preference<f64>,
 }
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
@@ -108,10 +128,19 @@ fn text(raw: &Value) -> Option<String> {
     }
 }
 
+fn spool_scale(raw: &Value) -> Option<f64> {
+    match raw {
+        Value::Int(0) => Some(0.0),
+        Value::Int(1) => Some(1.0),
+        Value::Float(value) if (0.0..=1.0).contains(value) => Some(*value),
+        _ => None,
+    }
+}
+
 fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
     let mut files = BTreeMap::new();
     let mut settings = BTreeMap::new();
-    for name in [HTML, UPDATE, CONTEXT, LOCALE, PRICES] {
+    for name in [HTML, UPDATE, CONTEXT, LOCALE, PRICES, FITTING, EOS] {
         let (hash, map) = read_primitive_settings(directory, name, true)?;
         files.insert(name.to_owned(), hash);
         settings.insert(name, map);
@@ -131,6 +160,8 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
     let html = &settings[HTML];
     let update = &settings[UPDATE];
     let context = &settings[CONTEXT];
+    let fitting = &settings[FITTING];
+    let eos = &settings[EOS];
     let locale = &settings[LOCALE];
     let locale = value(locale, LOCALE, "locale", "en_US".to_owned(), text)?;
     let eos_locale = value(
@@ -144,6 +175,14 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
         locale.value.split('_').next().unwrap_or("").to_owned()
     } else {
         eos_locale.value.clone()
+    };
+    let pyfa_item_name_locale = match effective_eos_locale.as_str() {
+        "fr" => "fr",
+        "ja" => "ja",
+        "ko" => "ko",
+        "ru" => "ru",
+        "zh" => "zh",
+        _ => "en",
     };
     Ok(PyfaPreferences {
         profile,
@@ -159,6 +198,26 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
             _ => None,
         })?,
         context_module_fill: value(context, CONTEXT, "moduleFill", true, switch)?,
+        fitting: FittingPreferences {
+            use_global_character: value(fitting, FITTING, GLOBAL_CHARACTER, false, boolean)?,
+            use_character_implants_by_default: value(
+                fitting,
+                FITTING,
+                "useCharacterImplantsByDefault",
+                true,
+                boolean,
+            )?,
+            use_global_damage_pattern: value(
+                fitting,
+                FITTING,
+                GLOBAL_DAMAGE_PATTERN,
+                false,
+                boolean,
+            )?,
+            factor_reload: value(fitting, FITTING, FACTOR_RELOAD, false, boolean)?,
+            strict_skill_levels: value(eos, EOS, STRICT_SKILL_LEVELS, true, boolean)?,
+            default_spool_scale: value(eos, EOS, DEFAULT_SPOOL_SCALE, 1.0, spool_scale)?,
+        },
         price_includes: PriceIncludes {
             cargo: value(&settings[PRICES], PRICES, "cargo", true, switch)?,
             drones_and_fighters: value(&settings[PRICES], PRICES, "drones", true, switch)?,
@@ -167,6 +226,7 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
         locale,
         eos_locale,
         effective_eos_locale,
+        pyfa_item_name_locale,
     })
 }
 
