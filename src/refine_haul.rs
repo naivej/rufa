@@ -179,7 +179,7 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
         6001 => hull == 605,
         12052 => matches!(hull, 12733 | 12745),
         3841 => matches!(hull, 653 | 12729 | 12733 | 12743),
-        2553 => matches!(hull, 653 | 12729 | 12745),
+        2553 => matches!(hull, 653 | super::DRAKE | 12729 | 12745),
         2539 => hull == 653,
         6005 => hull == 1944,
         31167 => matches!(hull, 92283 | 92284 | 34590),

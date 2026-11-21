@@ -1,5 +1,5 @@
 //! Shield Harmonizing and Shield Extension for the pinned Vulture fleet.
-use super::{attr_id, db_item_id, effect_id, modifier};
+use super::{DRAKE, Mod, VULTURE, attr_id, db_item_id, effect_id, modifier};
 use refine_core::ed;
 
 pub(crate) const ITEMS: &[u32] = &[22446, 43555, 42695, 42696, 21888];
@@ -49,8 +49,7 @@ pub(crate) fn add_buffs(data: &mut ed::EData) {
             Some(3350),
         )
     };
-    // Skill and ship modifiers from Phobos build 3682781 and the matching
-    // Pyfa handlers. Use an unpenalized hull bonus for shield resonance.
+    // Skill and ship modifiers from Phobos build 3682781 and the matching Pyfa handlers.
     for (effect, items, mods) in [
         (6733, &[43555][..], vec![]),
         (6737, &[42695, 42696], charge),
@@ -59,35 +58,48 @@ pub(crate) fn add_buffs(data: &mut ed::EData) {
         (5571, &[23950], vec![direct("shipID", 280, 1924, 0)]),
         (5573, &[22446], vec![burst_strength(1924)]),
         (1645, &[21888], vec![burst_strength(884)]),
-        (2451, &[23950], vec![direct("shipID", 280, 1000, 0)]),
-        (8073, &[22446], vec![direct("shipID", 1000, 263, 6)]),
-        (5287, &[33096], vec![direct("shipID", 280, 745, 0)]),
-        (5335, &[22446], vec![direct("shipID", 745, 271, 8)]),
-        (5336, &[22446], vec![direct("shipID", 745, 272, 8)]),
-        (5337, &[22446], vec![direct("shipID", 745, 273, 8)]),
-        (5338, &[22446], vec![direct("shipID", 745, 274, 8)]),
     ] {
-        let burst = effect == 6733;
-        data.effects.data.push(ed::EEffect {
-            id: effect_id(effect),
-            category_id: ed::EEffectCatId::from_i32(if burst { 1 } else { 0 }),
-            is_assistance: false,
-            is_offensive: false,
-            discharge_attr_id: burst.then(|| attr_id(6)),
-            duration_attr_id: burst.then(|| attr_id(73)),
-            range_attr_id: burst.then(|| attr_id(54)),
-            falloff_attr_id: None,
-            tracking_attr_id: None,
-            usage_chance_attr_id: None,
-            resist_attr_id: None,
-            mods,
+        add_effect(data, effect, items, mods);
+    }
+    add_hull_defense(data, &[VULTURE as i32]);
+}
+
+pub(super) fn add_ordinary_hull_defense(data: &mut ed::EData) {
+    add_hull_defense(data, &[DRAKE as i32, VULTURE as i32]);
+}
+
+fn add_hull_defense(data: &mut ed::EData, hulls: &[i32]) {
+    let direct = |source, target, op| modifier("ItemModifier", "shipID", source, target, op, None);
+    add_effect(data, 2451, &[23950], vec![direct(280, 1000, 0)]);
+    add_effect(data, 8073, &[VULTURE as i32], vec![direct(1000, 263, 6)]);
+    add_effect(data, 5287, &[33096], vec![direct(280, 745, 0)]);
+    // A hull resistance bonus applies without a stacking penalty.
+    for (effect, attribute) in (5335..=5338).zip(271..=274) {
+        add_effect(data, effect, hulls, vec![direct(745, attribute, 8)]);
+    }
+}
+
+fn add_effect(data: &mut ed::EData, effect: i32, items: &[i32], mods: Vec<Mod>) {
+    let burst = effect == 6733;
+    data.effects.data.push(ed::EEffect {
+        id: effect_id(effect),
+        category_id: ed::EEffectCatId::from_i32(if burst { 1 } else { 0 }),
+        is_assistance: false,
+        is_offensive: false,
+        discharge_attr_id: burst.then(|| attr_id(6)),
+        duration_attr_id: burst.then(|| attr_id(73)),
+        range_attr_id: burst.then(|| attr_id(54)),
+        falloff_attr_id: None,
+        tracking_attr_id: None,
+        usage_chance_attr_id: None,
+        resist_attr_id: None,
+        mods,
+    });
+    for &item in items {
+        data.item_effects.data.push(ed::EItemEffect {
+            item_id: db_item_id(item),
+            effect_id: effect_id(effect),
+            is_default: burst,
         });
-        for &item in items {
-            data.item_effects.data.push(ed::EItemEffect {
-                item_id: db_item_id(item),
-                effect_id: effect_id(effect),
-                is_default: burst,
-            });
-        }
     }
 }

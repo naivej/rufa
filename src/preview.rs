@@ -321,7 +321,7 @@ impl Preview {
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
-                    "Drake EFT revisions support Multispectrum Shield Hardener II (2281) and Heavy Missile Launcher II (2410) with Scourge Fury Heavy Missile (2629) at All 0 or All 5."
+                    "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Compare at All 0 or All 5."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
@@ -2355,7 +2355,7 @@ fn apply_edit(
                 ));
             }
             module.state = Some(state);
-            adjust_afterburners = module.type_id == AFTERBURNER_I && state == ModuleState::Active;
+            adjust_afterburners = is_afterburner(module.type_id) && state == ModuleState::Active;
         }
         FitEdit::UnloadCharge { .. } => module.charge_type_id = None,
         FitEdit::RemoveModule { .. } => {
@@ -2454,11 +2454,15 @@ fn set_fighter_ability(
     Ok(())
 }
 
+fn is_afterburner(type_id: crate::TypeId) -> bool {
+    matches!(type_id, AFTERBURNER_I | refine_data::AFTERBURNER_10MN_II)
+}
+
 fn enforce_afterburner_limit(fit: &mut Fit, selected: u32) -> Vec<AdjustedState> {
     // Pyfa retains the newly fitted or activated afterburner when the group reaches its active limit.
     let mut changes = Vec::new();
     for module in &mut fit.modules {
-        if module.type_id != AFTERBURNER_I {
+        if !is_afterburner(module.type_id) {
             continue;
         }
         let slot_index = module.slot_index.expect("qualified afterburner slot");
@@ -2525,7 +2529,7 @@ fn move_module(
     let source = &mut fit.modules[position];
     source.slot_index = Some(to_slot_index);
     let moved = module_view(source);
-    if matches!(fit.ship_type_id, refine_data::KESTREL | refine_data::DRAKE) {
+    if fit.ship_type_id == refine_data::KESTREL || eft::ARCHIVED_HULLS.contains(&fit.ship_type_id) {
         fit.modules.sort_by_key(ordinary_module_order);
     } else {
         fit.modules.sort_by_key(|m| (module_slot(m), m.slot_index));
@@ -2708,7 +2712,7 @@ fn install_ordinary_module(
     // Preserve the deterministic rack order shared by imports and exporters.
     fit.modules.push(module);
     fit.modules.sort_by_key(ordinary_module_order);
-    let adjusted_states = if type_id == AFTERBURNER_I {
+    let adjusted_states = if is_afterburner(type_id) {
         enforce_afterburner_limit(fit, slot_index)
     } else {
         Vec::new()
@@ -2774,7 +2778,11 @@ fn module_slot(module: &Module) -> Slot {
 
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
     fleet::module_support(module.type_id)
-        .or_else(|| refine_data::drake_eft_module(module.type_id))
+        .or_else(|| {
+            eft::ARCHIVED_HULLS
+                .into_iter()
+                .find_map(|hull| eft::archived_module_support(hull, module.type_id))
+        })
         .or_else(|| match module.type_id {
             refine_data::LARGE_SHIELD_EXTENDER_I => {
                 Some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT)
