@@ -28,7 +28,7 @@ const EVE_TYCOON: &str = "evetycoon";
 // Pyfa falls back to the first registered source and then stays on its server group.
 const PROVIDER_ORDER: [&str; 4] = [FUZZWORK, SERENITY, TRANQUILITY, EVE_TYCOON];
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub(in crate::preview) struct PriceProviderSettings {
     configured_provider: Preference<String>,
     configured_system: Preference<String>,
@@ -72,7 +72,7 @@ impl PriceProviderSettings {
     }
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum CacheStatus {
     Initialized,
@@ -104,7 +104,7 @@ impl CacheStatus {
     }
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub(in crate::preview) struct PriceCache {
     /// Always offline. This tool reads the cache and does not contact providers.
     provider_access: ProviderAccess,
@@ -117,13 +117,13 @@ pub(in crate::preview) struct PriceCache {
     items: Vec<ObservedPrice>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 enum ProviderAccess {
     Offline,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 struct ObservedPrice {
     type_id: TypeId,
     /// Null when there is no matching persisted row.
@@ -135,7 +135,7 @@ struct ObservedPrice {
     valid: bool,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 pub(super) struct StoredPrice {
     status: CacheStatus,
     /// Pyfa updates this timestamp after each attempt, including failure and timeout.

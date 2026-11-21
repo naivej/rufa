@@ -69,7 +69,7 @@ pub struct InspectPyfaPreferences {
     pub profile: u64,
 }
 
-#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Preference<T> {
     pub value: T,
     /// `persisted` means the key was present; `default` means it was absent.

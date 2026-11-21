@@ -270,15 +270,17 @@ impl Server {
     }
 
     #[tool(
-        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer.",
+        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer. Supply compare_prices: {\"profile\":1} to read Item Compare prices for the variation family offline. Rows contain names, IDs and numeric ISK or null for a blank Pyfa cell. Choose default, price_ascending or price_descending order. Blank prices sort as infinity. The price cache receipt distinguishes stored zero from a missing row and includes validity at the requested or current time.",
         input_schema = object_schema::<InspectCatalogItem>()
     )]
-    fn inspect_catalog_item(
+    async fn inspect_catalog_item(
         &self,
         Parameters(request): Parameters<InspectCatalogItem>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<CatalogItemDetails>, Json<Issue>> {
         self.preview
-            .inspect_catalog_item(request)
+            .inspect_catalog_item(request, context.ct)
+            .await
             .map(Json)
             .map_err(Json)
     }

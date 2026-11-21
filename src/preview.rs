@@ -3,6 +3,7 @@
 mod cargo_paste;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
+mod catalog_prices;
 mod characters;
 mod combat_profile_export;
 mod combat_profile_library;
@@ -62,6 +63,9 @@ use crate::{
 };
 pub use catalog_browse::{
     BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, InspectCatalogItem,
+};
+pub use catalog_prices::{
+    CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
 };
 pub use characters::{
     BrowseSavedCharacters, CharacterPreset, CharacterSkill, CharacterSkillSource,
@@ -250,18 +254,21 @@ impl Preview {
         self.skill_text.import(&self.catalog, request)
     }
 
-    pub fn inspect_catalog_item(
+    pub async fn inspect_catalog_item(
         &self,
         request: InspectCatalogItem,
+        cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (type_id, rigs) = match request {
+        let (type_id, rigs, compare) = match request {
             InspectCatalogItem::Id {
                 type_id,
                 replacement_rigs,
-            } => (type_id, replacement_rigs),
+                compare_prices,
+            } => (type_id, replacement_rigs, compare_prices),
             InspectCatalogItem::Name {
                 name,
                 replacement_rigs,
+                compare_prices,
             } => {
                 if name.len() > 256 {
                     return Err(Issue::new(
@@ -274,10 +281,17 @@ impl Preview {
                 let id = self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
                     Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
                 })?;
-                (id, replacement_rigs)
+                (id, replacement_rigs, compare_prices)
             }
         };
-        self.browse_index.inspect(type_id, rigs.as_deref())
+        let mut details = self.browse_index.inspect(type_id, rigs.as_deref())?;
+        if let Some(compare) = compare {
+            details.price_comparison = Some(Box::new(
+                self.compare_catalog_prices(&details.variation_type_ids, compare, cancellation)
+                    .await?,
+            ));
+        }
+        Ok(details)
     }
 
     pub fn describe(&self) -> Environment {
