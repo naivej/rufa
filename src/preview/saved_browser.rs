@@ -1,7 +1,14 @@
 //! Bounded, read-only access to saved fit headers. Capture support is independent.
-use super::{catalog_browse::BrowseIndex, model::Issue, profiles::Attachment};
+use super::{
+    Preview,
+    catalog_browse::{BrowseIndex, CatalogItem},
+    model::Issue,
+    profile_storage,
+    profiles::Attachment,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -27,7 +34,7 @@ pub struct SavedFit {
     pub name: Option<String>,
     pub name_oversize: bool,
     pub ship_type_id: Option<i64>,
-    /// Null when the pinned catalog has no ship or structure for this type.
+    /// Pinned catalog name for the saved type, when resolved by this view.
     pub ship_name: Option<String>,
     pub notes: Option<String>,
     pub notes_oversize: bool,
@@ -39,6 +46,49 @@ pub struct SavedFit {
 }
 
 #[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedFitTimeSource {
+    Modified,
+    Created,
+    Timestamp,
+}
+
+impl SavedFit {
+    pub(super) fn modified_source(&self) -> Option<SavedFitTimeSource> {
+        if self.modified.is_some() {
+            Some(SavedFitTimeSource::Modified)
+        } else if self.created.is_some() {
+            Some(SavedFitTimeSource::Created)
+        } else {
+            self.timestamp
+                .filter(|value| value.is_finite())
+                .map(|_| SavedFitTimeSource::Timestamp)
+        }
+    }
+
+    fn recent_modified_source(&self) -> Option<SavedFitTimeSource> {
+        let field = self.modified_source()?;
+        // The pinned Windows Pyfa's datetime.fromtimestamp rounds to microseconds
+        // and uses the Windows CRT's nonnegative, bounded seconds range.
+        if cfg!(windows)
+            && matches!(field, SavedFitTimeSource::Timestamp)
+            && self
+                .timestamp
+                .is_some_and(|time| !(-0.000_000_5..32_536_800_000.0).contains(&time))
+        {
+            return None;
+        }
+        Some(field)
+    }
+
+    fn catalog_type<'a>(&self, catalog: &'a BrowseIndex) -> Option<&'a CatalogItem> {
+        self.ship_type_id
+            .and_then(|id| u32::try_from(id).ok())
+            .and_then(|type_id| catalog.item(type_id))
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
 pub struct SavedFitPage {
     pub source_state: &'static str,
     pub items: Vec<SavedFit>,
@@ -47,6 +97,89 @@ pub struct SavedFitPage {
     pub scanned: usize,
     /// Scanned rows that might match text in an omitted name over 4096 UTF-8 bytes.
     pub unresolved_name_matches: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RecentSavedFits {
+    pub profile: u64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct RecentSavedFit {
+    #[serde(flatten)]
+    pub fit: SavedFit,
+    /// The stored date field used by Pyfa. Null when absent or unusable by the pinned Windows runtime.
+    pub modified_source: Option<SavedFitTimeSource>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct RecentSavedFitList {
+    pub source_state: &'static str,
+    /// At most 50 committed headers in Pyfa's raw modified and timestamp order.
+    pub items: Vec<RecentSavedFit>,
+    /// IDs of retained recent rows whose saved type cannot be resolved.
+    pub invalid_hull_fit_ids: Vec<i64>,
+}
+
+impl Preview {
+    pub async fn recent_saved_fits(
+        &self,
+        request: RecentSavedFits,
+        cancellation: CancellationToken,
+    ) -> Result<RecentSavedFitList, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        let headers = tokio::task::spawn_blocking(move || {
+            let ensure_active = || {
+                if cancellation.is_cancelled() {
+                    Err(Issue::new(
+                        "cancelled",
+                        "profile",
+                        "Reading recent saved fits was cancelled.",
+                        true,
+                    ))
+                } else {
+                    Ok(())
+                }
+            };
+            ensure_active()?;
+            let result = attachment.read_snapshot(|db| {
+                profile_storage::recent_saved_fit_headers(db, cancellation.clone())
+            });
+            ensure_active()?;
+            result
+        })
+        .await
+        .map_err(|_| {
+            Issue::new(
+                "read_failed",
+                "profile",
+                "The recent saved fits reader stopped.",
+                true,
+            )
+        })??;
+        let mut items = Vec::with_capacity(headers.len());
+        let mut invalid_hull_fit_ids = Vec::new();
+        for mut fit in headers {
+            // The recent service resolves the stored ID without requiring a hull category.
+            fit.ship_name = fit
+                .catalog_type(&self.browse_index)
+                .map(|item| item.name.to_string());
+            if fit.ship_name.is_none() {
+                invalid_hull_fit_ids.push(fit.fit_id);
+            }
+            let modified_source = fit.recent_modified_source();
+            items.push(RecentSavedFit {
+                fit,
+                modified_source,
+            });
+        }
+        Ok(RecentSavedFitList {
+            source_state: "persisted",
+            items,
+            invalid_hull_fit_ids,
+        })
+    }
 }
 
 impl Attachment {
@@ -97,9 +230,7 @@ impl Attachment {
                 return true;
             }
             row.ship_name = row
-                .ship_type_id
-                .and_then(|id| u32::try_from(id).ok())
-                .and_then(|type_id| catalog.item(type_id))
+                .catalog_type(catalog)
                 .filter(|item| matches!(item.category_id, 6 | 65))
                 .map(|item| item.name.to_string());
             let name = row.name.as_deref().unwrap_or("").to_lowercase();

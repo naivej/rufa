@@ -951,6 +951,34 @@ fn enforce_saved_fit_utf8_limit(value: &mut Option<String>, oversize: &mut bool)
     }
 }
 
+fn bounded_saved_fit_header(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<super::saved_browser::SavedFit> {
+    let mut fit = saved_fit_header(row)?;
+    enforce_saved_fit_utf8_limit(&mut fit.name, &mut fit.name_oversize);
+    enforce_saved_fit_utf8_limit(&mut fit.notes, &mut fit.notes_oversize);
+    Ok(fit)
+}
+
+pub(super) fn recent_saved_fit_headers(
+    db: &Connection,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> Result<Vec<super::saved_browser::SavedFit>, Issue> {
+    db.progress_handler(1000, Some(move || cancellation.is_cancelled()))
+        .map_err(db_error)?;
+    // The displayed fallback does not affect row admission or order.
+    let sql = format!(
+        "SELECT {SAVED_FIT_HEADER_COLUMNS} FROM fits
+         ORDER BY fits.modified DESC, fits.timestamp DESC LIMIT ?1"
+    );
+    let mut query = db.prepare(&sql).map_err(db_error)?;
+    query
+        .query_map((50, SAVED_FIT_TEXT_BYTES * 2), bounded_saved_fit_header)
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)
+}
+
 impl ProfileStorage {
     /// Read a bounded page of headers in one SQLite snapshot, including rows capture cannot load.
     pub(super) fn scan_saved_fit_headers(
@@ -1010,12 +1038,10 @@ impl ProfileStorage {
             // UTF-16 uses at most twice the UTF-8 byte count. A loose stored-byte
             // bound avoids dropping short ASCII titles before UTF-8 conversion.
             query
-                .query_map((pattern, SAVED_FIT_TEXT_BYTES * 2), |row| {
-                    let mut fit = saved_fit_header(row)?;
-                    enforce_saved_fit_utf8_limit(&mut fit.name, &mut fit.name_oversize);
-                    enforce_saved_fit_utf8_limit(&mut fit.notes, &mut fit.notes_oversize);
-                    Ok(fit)
-                })
+                .query_map(
+                    (pattern, SAVED_FIT_TEXT_BYTES * 2),
+                    bounded_saved_fit_header,
+                )
                 .map_err(db_error)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(db_error)?

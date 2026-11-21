@@ -16,9 +16,10 @@ use rufa::preview::{
     EvaluationResult, ExportFit, ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation,
     ImportFitFiles, ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences,
     Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
-    ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
-    RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup,
-    SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
+    RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
+    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, RetainFit, RetentionResult,
+    SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle,
+    SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
     BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, ExportCombatProfiles,
@@ -337,6 +338,21 @@ impl Server {
     ) -> Result<Json<SavedFitPage>, Json<Issue>> {
         self.preview
             .browse_saved_fits(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Read Pyfa's Recent Fits from one committed snapshot. Pass an attached profile, for example {\"profile\":1}. Returns up to 50 rows ordered by stored modified time and then legacy timestamp, both descending. modified_source identifies the field Pyfa displays, or null when unavailable. Titles and notes above 4096 UTF-8 bytes are omitted with a flag. Known type names follow Pyfa's Recent Fits lookup and unresolved types keep their rows. Use capture_fit to open a supported row as a workspace revision."
+    )]
+    async fn recent_saved_fits(
+        &self,
+        Parameters(request): Parameters<RecentSavedFits>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<RecentSavedFitList>, Json<Issue>> {
+        self.preview
+            .recent_saved_fits(request, context.ct)
+            .await
             .map(Json)
             .map_err(Json)
     }
