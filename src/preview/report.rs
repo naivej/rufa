@@ -11,23 +11,20 @@ use crate::{
 pub(super) fn validate(
     revision: &Revision,
     pilot: Option<PilotPreset>,
-    efs: bool,
 ) -> Result<PilotPreset, Issue> {
     let pilot = pilot.ok_or_else(|| {
         Issue::new(
             "missing_export_pilot",
             "pilot",
-            "Supply all_0 or all_5, or captured for Stats on an ordinary saved Kestrel.",
+            "Supply all_0 or all_5, or captured on an ordinary saved Kestrel.",
             false,
         )
     })?;
-    if pilot == PilotPreset::Captured
-        && (efs || !matches!(revision.source, RevisionSource::Saved(_)))
-    {
+    if pilot == PilotPreset::Captured && !matches!(revision.source, RevisionSource::Saved(_)) {
         return Err(Issue::new(
             "unsupported_export_pilot",
             "pilot",
-            "Use all_0 or all_5 for either format. A saved Kestrel also supports captured for Stats.",
+            "Use all_0 or all_5, or select an ordinary saved Kestrel to use its captured pilot.",
             false,
         ));
     }
@@ -63,7 +60,13 @@ pub(super) fn render(
     calculated: &FitReport,
 ) -> Result<String, Issue> {
     if let Some(body) = &calculated.efs {
-        return efs(body.clone(), &revision.fit, &revision.title, pilot, catalog);
+        let name = match (pilot, &revision.source) {
+            (PilotPreset::All0, _) => "All 0",
+            (PilotPreset::All5, _) => "All 5",
+            (PilotPreset::Captured, RevisionSource::Saved(source)) => &source.provenance.pilot_name,
+            _ => unreachable!("captured EFS requires a validated saved origin"),
+        };
+        return efs(body.clone(), &revision.fit, &revision.title, name, catalog);
     }
     Ok(stats(calculated, &revision.title))
 }
@@ -310,7 +313,7 @@ fn efs(
     mut body: Value,
     fit: &Fit,
     title: &str,
-    pilot: PilotPreset,
+    pilot_name: &str,
     catalog: &EftCatalog,
 ) -> Result<String, Issue> {
     let mut ids = Vec::new();
@@ -348,8 +351,12 @@ fn efs(
             *capacity - fitted,
         ));
     }
-    if pilot == PilotPreset::All0 {
-        names.extend([String::new(), "Character:".to_owned(), "All 0".to_owned()]);
+    if pilot_name != "All 5" {
+        names.extend([
+            String::new(),
+            "Character:".to_owned(),
+            pilot_name.to_owned(),
+        ]);
     }
     body["name"] = json!(format!("Kestrel: {title}"));
     body["modTypeIDs"] = json!(ids);

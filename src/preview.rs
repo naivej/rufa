@@ -27,6 +27,7 @@ mod price;
 mod profile_settings;
 mod profile_storage;
 mod profiles;
+mod purchase_plan;
 mod report;
 mod report_html;
 mod rifter_powergrid;
@@ -93,6 +94,7 @@ pub use profile_storage::managed_save::{
     verify_live_install, verify_offline_save,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
+pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
 pub use saved_browser::{BrowseSavedFits, SavedFitPage};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
@@ -424,7 +426,7 @@ impl Preview {
             .revision(request.workspace, request.revision, "revision")?;
         if matches!(request.format, ExportFormat::Stats | ExportFormat::Efs) {
             let efs = matches!(request.format, ExportFormat::Efs);
-            let pilot = report::validate(&revision, request.pilot, efs)?;
+            let pilot = report::validate(&revision, request.pilot)?;
             let metrics = self
                 .scheduler
                 .evaluate_report(self.engine.clone(), &revision, pilot, efs, cancellation)

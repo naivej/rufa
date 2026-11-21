@@ -307,6 +307,11 @@ impl ed::EveDataHandlerCore for Handler {
                 usage_chance_attr_id: None,
                 resist_attr_id: effect.resist.map(attr_id),
                 mods: match effect.id {
+                    // Pyfa scales the skill's bonus, then adds it to the character.
+                    213 => vec![modifier("ItemModifier", "itemID", 280, 311, 0, None)],
+                    214 => vec![modifier("ItemModifier", "charID", 311, 192, 2, None)],
+                    448 => vec![modifier("ItemModifier", "itemID", 280, 459, 0, None)],
+                    504 => vec![modifier("ItemModifier", "charID", 459, 458, 2, None)],
                     // Scale a drone skill's per-level value before Refine's
                     // native self-skill modifier (effect 1730) applies it.
                     146 => vec![modifier("ItemModifier", "itemID", 280, 292, 0, None)],
@@ -1145,6 +1150,10 @@ const ENERGY_NEUTRALIZER_EFFECT: EffectTiming = EffectTiming::new(6187, TARGET)
     .optimal(54)
     .falloff(2044);
 const FLEET_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(213, PASSIVE),
+    EffectTiming::new(214, PASSIVE),
+    EffectTiming::new(448, PASSIVE),
+    EffectTiming::new(504, PASSIVE),
     ENERGY_NEUTRALIZER_EFFECT,
     EffectTiming::new(6652, TARGET)
         .capacitor(6)
@@ -1491,6 +1500,8 @@ pub(crate) fn extra_report_skills() -> impl Iterator<Item = TypeId> {
 #[cfg(feature = "mcp-preview")]
 pub(crate) const REPORT_MWD: TypeId = 434;
 #[cfg(feature = "mcp-preview")]
+pub(crate) const EFS_CHARACTER_SKILLS: &[TypeId] = &[3429, 3430, 3437, 23566];
+#[cfg(feature = "mcp-preview")]
 pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =
     ModuleSupport::new(REPORT_MWD, ModRack::Mid, true, &[]);
 
@@ -1759,6 +1770,7 @@ fn prepare_slice_inner(
     #[cfg(feature = "mcp-preview")]
     if !local {
         ids.extend(REPORT_SKILLS);
+        ids.extend(EFS_CHARACTER_SKILLS);
         ids.extend(CAPACITOR_SKILLS);
         ids.insert(REPORT_MWD);
     }
@@ -1812,6 +1824,15 @@ fn prepare_slice_inner(
         // this limit, so supply only that minimal synthetic item and value.
         export.items.push((LOCAL_CHARACTER as i32, 1));
         export.item_attrs.push((LOCAL_CHARACTER as i32, 352, 0.0));
+    }
+    if fleet {
+        // Pyfa ship.extraAttributes supplies these character defaults. The
+        // matching game database has the skill bonuses but omits character 1373.
+        export.items.push((LOCAL_CHARACTER as i32, 1));
+        export.item_attrs.extend([
+            (LOCAL_CHARACTER as i32, 192, 2.0),
+            (LOCAL_CHARACTER as i32, 458, 20_000.0),
+        ]);
     }
     let mut item = db.prepare("SELECT typeID,groupID FROM invtypes WHERE typeID=?1")?;
     let mut attrs = db.prepare(

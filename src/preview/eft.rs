@@ -227,6 +227,8 @@ impl EftCatalog {
                 MJOLNIR_ROCKET,
                 crate::refine_data::LARGE_SHIELD_EXTENDER_I,
             ])
+            .chain(super::purchase_plan::FACTION_BALLISTIC_CONTROLS)
+            .chain([super::purchase_plan::SMALL_CALDARI_SYNCHRONIZER])
             .chain(
                 MODULES
                     .iter()

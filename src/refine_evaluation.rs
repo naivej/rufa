@@ -136,12 +136,13 @@ impl RefineEvaluator {
             .skills
             .iter()
             .copied()
-            .chain(refine_data::extra_report_skills());
+            .chain(refine_data::extra_report_skills())
+            .filter(|skill| !refine_data::EFS_CHARACTER_SKILLS.contains(skill));
         if captured && !supported_captured_pilot(&scenario.pilot, report_skills, &[4, 5]) {
             return Err(EvaluationError::new(
                 "unsupported_captured_pilot",
                 "pilot",
-                "Captured Stats cover default level 3 and Missile Launcher Operation at level 4 or 5. Set the other skills loaded by the Kestrel evaluator to level 3, or select all_0 or all_5.",
+                "Captured reports cover default level 3 and Missile Launcher Operation at level 4 or 5. Target management and drone control range skills use their captured levels. Set the remaining Kestrel report skills to level 3, or select all_0 or all_5.",
             ));
         }
         match self.evaluate_with_pilot(
@@ -1045,6 +1046,10 @@ impl RefineEvaluator {
             extra_skills.extend(refine_data::extra_report_skills());
         }
         #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::Report { efs: true }) {
+            extra_skills.extend(refine_data::EFS_CHARACTER_SKILLS);
+        }
+        #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::LockGraph { .. }) {
             extra_skills.insert(3431);
         }
@@ -1132,6 +1137,10 @@ impl RefineEvaluator {
         }
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
+        #[cfg(feature = "mcp-preview")]
+        if !self.local && matches!(request, CalculationRequest::Report { efs: true }) {
+            calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
+        }
         let mut fighter_ids = Vec::new();
         let mut missing_stowed_fighter = false;
         let mut empty_fighter_error = None;

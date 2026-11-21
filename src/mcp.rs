@@ -14,10 +14,11 @@ use rufa::preview::{
     EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
     FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
-    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult, Preview,
-    PriceEstimate, PyfaPreferences, ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation,
-    RemoteRepairTimeEvaluation, RetainFit, RetentionResult, SavedFitPage, SavedFitsBackup,
-    SavedHtmlReport, SearchHandle, SearchRequest, SearchStatus,
+    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult, PlanSavedFitPurchase,
+    Preview, PriceEstimate, PyfaPreferences, ReleaseResult, ReleaseWorkspace,
+    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, RetainFit, RetentionResult,
+    SavedFitPage, SavedFitPurchase, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest,
+    SearchStatus,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -535,7 +536,7 @@ For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\
     }
 
     #[tool(
-        description = "Export one effective workspace revision. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML also covers native XML-file revisions of ordinary Caracals, Rifters and Kestrels. It compacts racks and consolidates loaded charges into cargo. MultiBuy combines item quantities without market prices. The dna and chat_link formats omit module positions and states. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. Reports cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For a saved Kestrel, omit combat profiles when capturing. Stats also accepts pilot captured for default level 3, Missile Launcher Operation 4 or 5, and other skills loaded by the Kestrel evaluator at level 3. Reports use equal incoming damage weights and reload off. For a saved collection use backup_saved_fits or export_saved_html."
+        description = "Export one effective workspace revision. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML also covers native XML-file revisions of ordinary Caracals, Rifters and Kestrels. It compacts racks and consolidates loaded charges into cargo. MultiBuy combines item quantities without market prices. The dna and chat_link formats omit module positions and states. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. Reports cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For a saved Kestrel, omit combat profiles when capturing. Stats and EFS also accept pilot captured for default level 3 and Missile Launcher Operation 4 or 5. EFS uses the saved character name, targeting skills and drone control skills. Other skills loaded by the Kestrel report evaluator must be level 3. Reports use equal incoming damage weights and reload off. For a saved collection use backup_saved_fits or export_saved_html."
     )]
     async fn export_fit(
         &self,
@@ -567,7 +568,7 @@ For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\
     #[tool(
         input_schema = object_schema::<EstimateFitPrice>(),
         output_schema = object_schema::<PriceEstimate>(),
-        description = "Estimate an ordinary Kestrel from caller-supplied ISK quotes. For an in-memory revision supply workspace, revision and quotes. Supports EFT, DNA, EFT Config, XML and offline ESI JSON, including file imports, edits and forks. Cargo is included by default. For a committed saved fit use {\"profile\":1,\"fit_id\":3,\"quotes\":[{\"type_id\":602,\"unit_isk\":1000000}]}, with IDs from attach_profile and browse_saved_fits. A saved estimate applies Pyfa's persisted price switches or overrides in include_cargo, include_drones_and_fighters and include_implants_and_boosters. It returns the committed source, pricing snapshot hash and effective switches. Saved estimates cover hull, fittings and supported ammunition cargo. For nonempty drones/fighters or applied implants/boosters, exclude the group or receive unsupported_price_component. Excluded unpriced groups are named in the result. An omitted or null quote is unavailable. Zero is a known quote. Results include known subtotals, selected total, completeness, missing IDs and combined lines. Offline modules count. Ammunition counts when present in cargo. A zero-quantity stack needs no quote. Duplicate quotes, invalid prices, overflow and unsupported types or equipment produce a typed issue."
+        description = "Estimate an ordinary Kestrel with your own ISK quotes or a committed fit's Pyfa price cache. For an in-memory revision supply workspace, revision and quotes. Supports EFT, DNA, EFT Config, XML and offline ESI JSON, including file imports, edits and forks. Cargo is included by default. For a committed saved fit use {\"profile\":1,\"fit_id\":3,\"quotes\":[{\"type_id\":602,\"unit_isk\":1000000}]}, with IDs from attach_profile and browse_saved_fits. For the persisted Pyfa cache use {\"profile\":1,\"fit_id\":3,\"quote_source\":\"pyfa_cache\"}. Cache estimates report each stored timestamp, price, status and validity at the current or requested as_of_unix_seconds. Positive retained prices contribute to known subtotals. Missing rows and cached zero are unavailable. The configured provider order and solar system describe Pyfa's refresh preferences. Pyfa does not store which provider supplied a price. Cache access is offline and read-only. A saved estimate applies Pyfa's persisted price switches or overrides in include_cargo, include_drones_and_fighters and include_implants_and_boosters. It returns the committed source, pricing snapshot hash and effective switches. Saved estimates cover hull, fittings and supported ammunition cargo. For nonempty drones/fighters or applied implants/boosters, exclude the group or receive unsupported_price_component. Excluded unpriced groups are named in the result. An omitted or null caller quote is unavailable. Zero is a known caller quote. Results include known subtotals, selected total, completeness, missing IDs and combined lines. Offline modules count. Ammunition counts when present in cargo. A zero-quantity stack needs no quote. Duplicate quotes, invalid prices, overflow and unsupported types or equipment produce a typed issue."
     )]
     fn estimate_fit_price(
         &self,
@@ -575,6 +576,19 @@ For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\
     ) -> Result<Json<PriceEstimate>, Json<Issue>> {
         self.preview
             .estimate_fit_price(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Build a read-only optimized MultiBuy plan for a committed Kestrel by profile and fit_id, using caller quotes. Try {\"profile\":1,\"fit_id\":3,\"quotes\":[{\"type_id\":15681,\"unit_isk\":100},{\"type_id\":15683,\"unit_isk\":25}]}. Supports ordinary fittings and the faction Ballistic Control System family. A fitted Small Caldari Navy Synchronizer (96139) preserves Caldari Navy set membership. The original and proposed orders include canonical MultiBuy text and type quantities. Decisions expose eligible and tied alternatives. The pinned Pyfa tie order selects the first cheapest alternative, and a tie with the original keeps it. Zero, null and omitted quotes are unavailable for replacement. Set loaded_charges or include_cargo to false to omit that group. Both default to true. Ships with local drones or fighters and unsupported fitted or carried items are outside scope."
+    )]
+    fn plan_saved_fit_purchase(
+        &self,
+        Parameters(request): Parameters<PlanSavedFitPurchase>,
+    ) -> Result<Json<SavedFitPurchase>, Json<Issue>> {
+        self.preview
+            .plan_saved_fit_purchase(request)
             .map(Json)
             .map_err(Json)
     }

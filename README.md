@@ -104,7 +104,7 @@ MultiBuy puts the hull first and then one canonical English item per line, sorte
 
 The response identifies the workspace, revision and format and includes the export as `text`. Check the import response for dropped input. A partial import exports the effective revision. DNA and chat links omit module states and slot positions. Loaded offline modules still contribute charges to DNA, chat links, XML and MultiBuy when included. Plain DNA also omits the fit name. The interchange formats cover ordinary Kestrel equipment and imported or created revisions as described above.
 
-Use `html_safe` for a self-contained single-fit HTML report containing the escaped title and EFT, including fitted charges and supported cargo. Use `stats` for Pyfa's plain-text fit statistics or `efs` for EFS 0.06 simulation JSON. Select `all_0` or `all_5` for either report. Both return text for the caller to save. They cover a bare Kestrel, a Kestrel with one active Light Missile Launcher I in high slot 0, and the Kestrel in `describe_environment.capacitor.example_eft`. Load every launcher with Scourge Light Missile or unload every launcher. The afterburner and shield booster may be active or online. These shapes support created revisions, effective EFT, XML, EFT Config, ESI and DNA imports, ordinary saved-fit captures, and their edits and forks. For a saved fit, omit combat profiles when capturing. Stats also accepts `pilot` set to `captured` for a pilot with default level 3, Missile Launcher Operation level 4 or 5, and the other skills loaded by the Kestrel evaluator at level 3. To report the Microwarpdrive version, register the example with an active 5MN Microwarpdrive I (434) in medium slot 0.
+Use `html_safe` for a self-contained single-fit HTML report containing the escaped title and EFT, including fitted charges and supported cargo. Use `stats` for Pyfa's plain-text fit statistics or `efs` for EFS 0.06 simulation JSON. Select `all_0` or `all_5` for either report. Both return text for the caller to save. They cover a bare Kestrel, a Kestrel with one active Light Missile Launcher I in high slot 0, and the Kestrel in `describe_environment.capacitor.example_eft`. Load every launcher with Scourge Light Missile or unload every launcher. The afterburner and shield booster may be active or online. These shapes support created revisions, effective EFT, XML, EFT Config, ESI and DNA imports, ordinary saved-fit captures, and their edits and forks. For a saved fit, omit combat profiles when capturing. Both reports accept `pilot` set to `captured` for a pilot with default level 3 and Missile Launcher Operation level 4 or 5. EFS includes the saved character name and uses the Target Management and Drone Avionics skills, including their advanced versions. Other skills loaded by the Kestrel report evaluator must be level 3. To report the Microwarpdrive version, register the example with an active 5MN Microwarpdrive I (434) in medium slot 0.
 
 ```json
 {"workspace":1,"revision":2,"format":"stats","pilot":"all_5"}
@@ -122,7 +122,7 @@ Use `estimate_fit_price` to price a created or imported ordinary Kestrel with yo
 {"workspace":1,"revision":1,"quotes":[{"type_id":602,"unit_isk":1000000},{"type_id":499,"unit_isk":null}]}
 ```
 
-The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote. The scope covers caller-supplied prices and excludes market data, price freshness and optimization.
+The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known caller price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote.
 
 For a committed saved Kestrel with ordinary fittings and ammunition cargo, use `profile` from `attach_profile` and `fit_id` from `browse_saved_fits`.
 
@@ -131,6 +131,16 @@ For a committed saved Kestrel with ordinary fittings and ammunition cargo, use `
 ```
 
 Saved estimates use the profile's persisted price switches and report which settings produced the total. Use `include_cargo`, `include_drones_and_fighters` or `include_implants_and_boosters` to override a switch for one estimate. Where a saved fit contains drones, fighters, applied implants or boosters, exclude the applicable group to price the hull, fittings and cargo. The response names excluded equipment groups and identifies the committed pricing inputs with a snapshot hash. To apply a profile's cargo choice to a workspace revision, use `inspect_pyfa_preferences.price_includes.cargo.value` as `include_cargo`.
+
+To estimate from a committed fit's Pyfa cache, select it explicitly.
+
+```json
+{"profile":1,"fit_id":3,"quote_source":"pyfa_cache"}
+```
+
+The cache is read offline. Each item shows its stored value, status and last update time. Positive prices still contribute to Pyfa's displayed total after expiration or a failed refresh. A missing or zero cached price is unavailable. A failure can be valid during its retry window, so check the stored status when judging freshness. You can set `as_of_unix_seconds` to repeat the validity comparison at a specific time. The configured provider order and system describe the profile's refresh preferences. Pyfa stores no provider with a cache row.
+
+Use `plan_saved_fit_purchase` to compare original and optimized MultiBuy text for a committed Kestrel with faction Ballistic Control Systems. Supply the same saved fit IDs and fixed quotes. The proposal accounts for a fitted Small Caldari Navy Synchronizer and reports the eligible alternatives and any lowest-price tie. Missing, null and zero quotes are treated as unavailable when choosing a replacement. Loaded charges and cargo are included by default. The receipt includes the original order and the committed source of the proposal.
 
 Call `inspect_pyfa_preferences` with the handle returned by `attach_profile` to read saved Pyfa v2.70.0 preferences. The `fitting` group reports global pilot and incoming damage choices, character implants for new fits, whether to factor reload time into calculations, strict skill levels and the default spool scale. Each value identifies its saved or default source. The capture and evaluation tools enforce their own supported setting scopes. `pyfa_item_name_locale` reports the language Pyfa selects for game-data names after resolving Auto and the English fallback.
 
