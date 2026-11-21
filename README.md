@@ -463,4 +463,4 @@ Call `begin_esi_connection` and present its `sign_in_url` to the player. On the 
 
 After consent, use the returned `connection` with `read_esi_character` and choose `skills` or `fittings`. The requested scopes are `esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`. Skills include trained and active levels. Use trained levels for fit skill requirements. Tokens remain in memory for that Rufa process. `release_esi_connection` removes the local connection and its tokens. The player can revoke consent through EVE Online.
 
-Live qualification remains open: CCP reported an invalid scope after sign-in during authorized testing, and no callback or character data was received. Pyfa's own SSO connection is a separate workflow.
+A character with no saved fittings returns an empty list. To compare an existing fitting, select the character that owns it during sign-in.
