@@ -341,7 +341,7 @@ impl Preview {
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
-                    "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Compare at All 0 or All 5."
+                    "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
@@ -1109,7 +1109,7 @@ impl Preview {
                 index,
                 edit,
                 can_edit_heat,
-                &self.catalog.xml_files,
+                &self.catalog,
             )?;
             if fit.ship_type_id == refine_data::RIFTER {
                 match &change {
@@ -2207,7 +2207,7 @@ fn apply_edit(
     index: usize,
     edit: FitEdit,
     can_edit_heat: bool,
-    file_rules: &xml::FileRules,
+    catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let field = |name: &str| format!("edits[{index}].{name}");
     let (slot, slot_index) = match edit {
@@ -2323,9 +2323,7 @@ fn apply_edit(
     };
     let position = module_position(fit, slot, slot_index);
     if let FitEdit::InstallModule { type_id, .. } = edit {
-        return install_ordinary_module(
-            fit, slot, slot_index, position, type_id, field, file_rules,
-        );
+        return install_ordinary_module(fit, slot, slot_index, position, type_id, field, catalog);
     }
     let position = position.ok_or_else(|| {
         Issue::new(
@@ -2341,7 +2339,7 @@ fn apply_edit(
     let module = &mut fit.modules[position];
     let supported = (slot != Slot::Rig).then(|| supported_module(module));
     let before = module_view(module);
-    let mut adjust_afterburners = false;
+    let mut propulsion_group = None;
     match edit {
         FitEdit::SetCharge { charge_type_id, .. } => {
             if !supported.is_some_and(|supported| {
@@ -2379,7 +2377,9 @@ fn apply_edit(
                 ));
             }
             module.state = Some(state);
-            adjust_afterburners = is_afterburner(module.type_id) && state == ModuleState::Active;
+            if state == ModuleState::Active {
+                propulsion_group = active_propulsion_group(fit.ship_type_id, module.type_id);
+            }
         }
         FitEdit::UnloadCharge { .. } => module.charge_type_id = None,
         FitEdit::RemoveModule { .. } => {
@@ -2407,11 +2407,9 @@ fn apply_edit(
         }
     }
     let after = module_view(module);
-    let adjusted_states = if adjust_afterburners {
-        enforce_afterburner_limit(fit, slot_index)
-    } else {
-        Vec::new()
-    };
+    let adjusted_states = propulsion_group.map_or_else(Vec::new, |group| {
+        enforce_propulsion_limit(fit, slot_index, group)
+    });
     Ok(Change::Slot {
         slot,
         slot_index,
@@ -2478,18 +2476,39 @@ fn set_fighter_ability(
     Ok(())
 }
 
-fn is_afterburner(type_id: crate::TypeId) -> bool {
-    matches!(type_id, AFTERBURNER_I | refine_data::AFTERBURNER_10MN_II)
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ActivePropulsionGroup {
+    Afterburner,
+    Microwarpdrive,
 }
 
-fn enforce_afterburner_limit(fit: &mut Fit, selected: u32) -> Vec<AdjustedState> {
-    // Pyfa retains the newly fitted or activated afterburner when the group reaches its active limit.
+fn active_propulsion_group(
+    hull: crate::TypeId,
+    type_id: crate::TypeId,
+) -> Option<ActivePropulsionGroup> {
+    match type_id {
+        AFTERBURNER_I | refine_data::AFTERBURNER_10MN_II => {
+            Some(ActivePropulsionGroup::Afterburner)
+        }
+        refine_data::COMPACT_5MN_MICROWARPDRIVE if hull == refine_data::MAGNATE => {
+            Some(ActivePropulsionGroup::Microwarpdrive)
+        }
+        _ => None,
+    }
+}
+
+fn enforce_propulsion_limit(
+    fit: &mut Fit,
+    selected: u32,
+    group: ActivePropulsionGroup,
+) -> Vec<AdjustedState> {
+    // Pyfa leaves the newly fitted or activated module active.
     let mut changes = Vec::new();
     for module in &mut fit.modules {
-        if !is_afterburner(module.type_id) {
+        if active_propulsion_group(fit.ship_type_id, module.type_id) != Some(group) {
             continue;
         }
-        let slot_index = module.slot_index.expect("qualified afterburner slot");
+        let slot_index = module.slot_index.expect("qualified propulsion module slot");
         let before = module.state.unwrap_or(ModuleState::Active);
         if slot_index != selected && matches!(before, ModuleState::Active | ModuleState::Overheated)
         {
@@ -2654,14 +2673,16 @@ fn install_ordinary_module(
     occupied: Option<usize>,
     type_id: crate::TypeId,
     field: impl Fn(&str) -> String,
-    file_rules: &xml::FileRules,
+    catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let hull = fit.ship_type_id;
-    if hull != refine_data::KESTREL && refine_data::local_rocket_high_slots(hull).is_none() {
+    if !matches!(hull, refine_data::KESTREL | refine_data::MAGNATE)
+        && refine_data::local_rocket_high_slots(hull).is_none()
+    {
         return Err(Issue::new(
             "unsupported_ship",
             field("type_id"),
-            "Installation supports qualified Kestrel, Caracal and Rifter equipment.",
+            "Installation supports qualified Kestrel, Caracal, Rifter and Magnate equipment.",
             false,
         ));
     }
@@ -2702,11 +2723,19 @@ fn install_ordinary_module(
             false,
         ));
     }
-    if !file_rules.has_free_hardpoint(fit, type_id) {
+    if !catalog.xml_files.has_free_hardpoint(fit, type_id) {
         return Err(Issue::new(
             "hardpoint_limit",
             field("type_id"),
             "No matching hardpoint is free on this hull.",
+            false,
+        ));
+    }
+    if let Some(limit) = catalog.magnate_group_limit(fit, type_id) {
+        return Err(Issue::new(
+            "fitted_group_limit",
+            field("type_id"),
+            format!("The fit already has {limit} modules from this fitting group."),
             false,
         ));
     }
@@ -2726,7 +2755,7 @@ fn install_ordinary_module(
     let module = Module {
         type_id,
         slot_index: Some(slot_index),
-        state: Some(spec.default_state()),
+        state: Some(eft::fitted_default_state(hull, spec)),
         charge_type_id: None,
         range_m: None,
         spool: None,
@@ -2736,11 +2765,9 @@ fn install_ordinary_module(
     // Preserve the deterministic rack order shared by imports and exporters.
     fit.modules.push(module);
     fit.modules.sort_by_key(ordinary_module_order);
-    let adjusted_states = if is_afterburner(type_id) {
-        enforce_afterburner_limit(fit, slot_index)
-    } else {
-        Vec::new()
-    };
+    let adjusted_states = active_propulsion_group(hull, type_id).map_or_else(Vec::new, |group| {
+        enforce_propulsion_limit(fit, slot_index, group)
+    });
     Ok(Change::Slot {
         slot,
         slot_index,
@@ -2765,6 +2792,13 @@ fn ordinary_modules(
             _ => false,
         })
         .chain((hull == refine_data::RIFTER).then_some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT))
+        .chain(
+            (hull == refine_data::MAGNATE)
+                .then_some(refine_data::MAGNATE_EFT_MODULES)
+                .into_iter()
+                .flatten()
+                .filter_map(move |&id| eft::archived_module_support(hull, id)),
+        )
 }
 
 fn editing_charges(hull: crate::TypeId, spec: &refine_data::ModuleSupport) -> &[crate::TypeId] {
