@@ -17,7 +17,9 @@ use super::{
     Issue, MAX_REVISIONS, Preview,
     fit_files::local_path,
     model::ExportedFitFile,
-    profile_storage::{check_schema, connect, db_error, read_cargo_rows, read_module_rows},
+    profile_storage::{
+        SavedModuleAdmission, check_schema, connect, db_error, read_cargo_rows, read_module_rows,
+    },
     xml,
 };
 use crate::{
@@ -289,11 +291,16 @@ fn snapshot_fits(
             );
             issue
         };
+        let admission = if is_backup || hull == KESTREL {
+            SavedModuleAdmission::Ordinary
+        } else {
+            SavedModuleAdmission::EmptyOnly
+        };
         let saved = read_module_rows(
             db,
             id,
             shape.racks,
-            is_backup || hull == KESTREL,
+            admission,
             is_backup,
             |_, _, _| {},
             |module, charge| {

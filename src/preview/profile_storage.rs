@@ -731,7 +731,7 @@ fn read_modules(
         db,
         fit_id,
         &super::KESTREL_RACKS,
-        true,
+        SavedModuleAdmission::Ordinary,
         false,
         |rack, index, position| positions.0[rack][index] = position,
         |module, charge| module.charges.contains(&charge),
@@ -759,11 +759,17 @@ pub(super) struct SavedModuleRows {
     pub rack_rows: [usize; 4],
 }
 
+pub(super) enum SavedModuleAdmission {
+    EmptyOnly,
+    Ordinary,
+    WithPassiveItems(fn(TypeId) -> Option<Slot>),
+}
+
 pub(super) fn read_module_rows(
     db: &Connection,
     fit_id: i64,
     racks: &[(Slot, usize)],
-    allow_fitted: bool,
+    admission: SavedModuleAdmission,
     local_only: bool,
     mut record_position: impl FnMut(usize, usize, u8),
     supports_charge: impl Fn(&crate::refine_data::ModuleSupport, TypeId) -> bool,
@@ -819,7 +825,7 @@ pub(super) fn read_module_rows(
                 None,
             ),
             (Some(id), None) => {
-                if !allow_fitted {
+                if matches!(admission, SavedModuleAdmission::EmptyOnly) {
                     return Err(problem(
                         "unsupported_item",
                         "fit.modules",
@@ -833,14 +839,21 @@ pub(super) fn read_module_rows(
                         "A module type ID is invalid.",
                     )
                 })?;
-                let support = MODULES.iter().find(|m| m.id == id).ok_or_else(|| {
-                    problem(
-                        "unsupported_item",
-                        "fit.modules",
-                        format!("Module type {id} is outside the preview."),
-                    )
-                })?;
-                (support.slot(), Some(support))
+                let ordinary = MODULES.iter().find(|m| m.id == id);
+                let slot = ordinary
+                    .map(crate::refine_data::ModuleSupport::slot)
+                    .or_else(|| match admission {
+                        SavedModuleAdmission::WithPassiveItems(slot) => slot(id),
+                        _ => None,
+                    })
+                    .ok_or_else(|| {
+                        problem(
+                            "unsupported_item",
+                            "fit.modules",
+                            format!("Module type {id} is outside the preview."),
+                        )
+                    })?;
+                (slot, Some((id, ordinary)))
             }
             _ => {
                 return Err(problem(
@@ -861,7 +874,7 @@ pub(super) fn read_module_rows(
             ));
         }
         record_position(rack, index, (expected_position - 1) as u8);
-        if let Some(support) = supported {
+        if let Some((type_id, ordinary)) = supported {
             let charge = charge
                 .map(|id| {
                     TypeId::try_from(id).map_err(|_| {
@@ -873,7 +886,9 @@ pub(super) fn read_module_rows(
                     })
                 })
                 .transpose()?;
-            if charge.is_some_and(|id| !supports_charge(support, id)) {
+            if charge
+                .is_some_and(|id| !ordinary.is_some_and(|support| supports_charge(support, id)))
+            {
                 return Err(problem(
                     "unsupported_charge",
                     "fit.modules",
@@ -883,7 +898,9 @@ pub(super) fn read_module_rows(
             let state = match state {
                 Some(-1) => ModuleState::Offline,
                 Some(0) => ModuleState::Online,
-                Some(1) if support.has_active_state => ModuleState::Active,
+                Some(1) if ordinary.is_some_and(|support| support.has_active_state) => {
+                    ModuleState::Active
+                }
                 _ => {
                     return Err(problem(
                         "unsupported_module_state",
@@ -893,7 +910,7 @@ pub(super) fn read_module_rows(
                 }
             };
             modules.push(Module {
-                type_id: support.id,
+                type_id,
                 charge_type_id: charge,
                 slot_index: Some(index as u32),
                 state: Some(state),
