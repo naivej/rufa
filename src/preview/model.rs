@@ -147,8 +147,8 @@ pub enum DeriveFit {
         /// Set false to observe an audited Rufa limit as a warning. Pyfa restrictions still apply.
         #[serde(default = "default_enforce_rufa_limits")]
         enforce_rufa_limits: bool,
-        /// Apply these edits in order to one new revision.
-        edits: Vec<FitEdit>,
+        /// Apply typed edits in order, or paste ammunition cargo text into this revision.
+        edits: FitEdits,
     },
     /// Copy an immutable revision into a new, independent workspace.
     Fork {
@@ -237,6 +237,48 @@ pub struct ExportedFitFile {
     pub bytes: usize,
     /// SHA-256 of the published XML bytes.
     pub sha256: String,
+}
+
+#[derive(Debug, JsonSchema)]
+#[schemars(untagged)]
+pub enum FitEdits {
+    Typed(Vec<FitEdit>),
+    Cargo(CargoText),
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CargoText {
+    /// Pasted lines in Pyfa's "item xquantity" format for the hull's qualified ammunition.
+    pub cargo_text: String,
+}
+
+impl<'de> Deserialize<'de> for FitEdits {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{
+            MapAccess, SeqAccess, Visitor,
+            value::{MapAccessDeserializer, SeqAccessDeserializer},
+        };
+
+        // Dispatch by JSON shape so a malformed typed edit retains its specific diagnostic.
+        struct EditsVisitor;
+        impl<'de> Visitor<'de> for EditsVisitor {
+            type Value = FitEdits;
+
+            fn expecting(&self, context: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                context.write_str("an array of typed edits or an object with cargo_text")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
+                Vec::deserialize(SeqAccessDeserializer::new(seq)).map(FitEdits::Typed)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                CargoText::deserialize(MapAccessDeserializer::new(map)).map(FitEdits::Cargo)
+            }
+        }
+        deserializer.deserialize_any(EditsVisitor)
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

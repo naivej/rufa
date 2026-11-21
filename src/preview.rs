@@ -1,5 +1,6 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
+mod cargo_paste;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod characters;
@@ -90,7 +91,7 @@ pub use market_tree::{
 pub use model::CaptureLiveFit;
 use model::{
     AdjustedState, CapacitorEnvironment, Change, EftRackObservations, ExportFormat, FitEdit,
-    FittedModule, GraphEnvironment, Implementation, Imported, LOCAL_SETTINGS, Limits,
+    FitEdits, FittedModule, GraphEnvironment, Implementation, Imported, LOCAL_SETTINGS, Limits,
     LocalCandidate, LocalFittingEnvironment, LocalRevisionReference, LocalVariant, PilotPreset,
     RevisionOrigin, RevisionView, SETTINGS, Settings, SupportedModule, Variant,
 };
@@ -173,7 +174,11 @@ impl ImportFormat {
             ));
         }
         let first = eft::first_content_line(raw).unwrap_or_default();
-        let format = if eft_cfg::has_xml_declaration(first) {
+        Ok(Self::signature(first).unwrap_or(Self::Eft))
+    }
+
+    fn signature(first: &str) -> Option<Self> {
+        Some(if eft_cfg::has_xml_declaration(first) {
             Self::Xml
         } else if first.starts_with('{') {
             Self::Esi
@@ -186,9 +191,8 @@ impl ImportFormat {
         } else if dna::signature(first).is_some() {
             Self::Dna
         } else {
-            Self::Eft
-        };
-        Ok(format)
+            return None;
+        })
     }
 }
 
@@ -894,10 +898,29 @@ impl Preview {
                 base,
                 enforce_rufa_limits,
                 edits,
-            } => {
-                self.edit(workspace, base, enforce_rufa_limits, edits, cancellation)
-                    .await
-            }
+            } => match edits {
+                FitEdits::Typed(edits) => {
+                    self.edit(workspace, base, enforce_rufa_limits, edits, cancellation)
+                        .await
+                }
+                FitEdits::Cargo(input) => {
+                    let paste = cargo_paste::parse(&self.catalog, &input.cargo_text)?;
+                    let mut result = self
+                        .edit(
+                            workspace,
+                            base,
+                            enforce_rufa_limits,
+                            paste.edits,
+                            cancellation,
+                        )
+                        .await
+                        .map_err(|issue| cargo_paste::locate(issue, &paste.source_lines))?;
+                    if let DeriveResult::Edit { warnings, .. } = &mut result {
+                        warnings.extend(paste.omissions);
+                    }
+                    Ok(result)
+                }
+            },
             DeriveFit::Fork { workspace, base } => {
                 let (workspace, revision) = self.lock()?.fork(workspace, base)?;
                 Ok(DeriveResult::Fork {
@@ -3294,11 +3317,11 @@ mod tests {
                         workspace,
                         base,
                         enforce_rufa_limits: true,
-                        edits: vec![FitEdit::SetFighterAbility {
+                        edits: FitEdits::Typed(vec![FitEdit::SetFighterAbility {
                             stack_index: 0,
                             effect_id: refine_fighters::MISSILES as u32,
                             active: false,
-                        }],
+                        }]),
                     },
                     &cancel,
                 )
@@ -3364,10 +3387,10 @@ mod tests {
                         workspace,
                         base: fighter,
                         enforce_rufa_limits: false,
-                        edits: vec![FitEdit::RemoveModule {
+                        edits: FitEdits::Typed(vec![FitEdit::RemoveModule {
                             slot: Slot::Low,
                             slot_index: 5,
-                        }],
+                        }]),
                     },
                     &cancel,
                 )
@@ -3504,7 +3527,7 @@ mod tests {
             for request in [
                 DeriveFit::Edit {
                     workspace, base, enforce_rufa_limits: false,
-                    edits: vec![FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity: 1 }],
+                    edits: FitEdits::Typed(vec![FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity: 1 }]),
                 },
                 DeriveFit::Import {
                     workspace: Some(workspace), format: ImportFormat::EftCfg,
@@ -3599,7 +3622,7 @@ mod tests {
                 let DeriveResult::Edit { revision: child, warnings, .. } = preview.derive(
                     DeriveFit::Edit {
                         workspace, base: revision.id, enforce_rufa_limits: true,
-                        edits: vec![FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity }],
+                        edits: FitEdits::Typed(vec![FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity }]),
                     },
                     &cancellation,
                 ).await.unwrap() else { panic!("expected the permitted child"); };
