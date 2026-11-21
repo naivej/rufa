@@ -28,22 +28,24 @@ pub(super) fn validate(
             false,
         ));
     }
-    if !(matches!(
-        revision.source,
+    let supported_origin = match &revision.source {
         RevisionSource::Eft(_)
-            | RevisionSource::EftCfg(_)
-            | RevisionSource::EftCfgFile { .. }
-            | RevisionSource::Dna(_)
-            | RevisionSource::Xml(_)
-            | RevisionSource::XmlFile { .. }
-            | RevisionSource::Esi(_)
-            | RevisionSource::Created
-    ) || matches!(revision.source, RevisionSource::Typed) && has_mwd(&revision.fit))
-    {
+        | RevisionSource::EftCfg(_)
+        | RevisionSource::EftCfgFile { .. }
+        | RevisionSource::Dna(_)
+        | RevisionSource::Xml(_)
+        | RevisionSource::XmlFile { .. }
+        | RevisionSource::Esi(_)
+        | RevisionSource::Created => true,
+        RevisionSource::Saved(source) => source.provenance.combat_profiles.is_none(),
+        RevisionSource::Typed => has_mwd(&revision.fit),
+        _ => false,
+    };
+    if !supported_origin {
         return Err(Issue::new(
             "unsupported_export_origin",
             "revision",
-            "Stats and EFS support qualified created or imported Kestrels and the typed Microwarpdrive example.",
+            "Use a qualified created, imported or saved Kestrel, or the typed Microwarpdrive example. Saved reports use an ordinary capture without combat profiles.",
             false,
         ));
     }
