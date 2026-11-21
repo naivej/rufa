@@ -592,6 +592,7 @@ mod tests {
                     paper_dps: crate::Damage::default(),
                     paper_volley_hp: crate::Damage::default(),
                     fighter_squadrons: Vec::new(),
+                    effective_shield_repair_hp_per_s: None,
                 })))
             });
             let preview = Arc::new(preview);

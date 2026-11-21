@@ -408,9 +408,20 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
+    /// Request fitting metrics alone or add effective local shield repair for qualified Kestrels.
+    #[serde(default)]
+    pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
     #[serde(default)]
     pub factor_reload: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalFitMetrics {
+    #[default]
+    Fitting,
+    ShieldRepair,
 }
 
 #[derive(Debug, JsonSchema)]

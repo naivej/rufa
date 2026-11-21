@@ -473,6 +473,7 @@ impl PreparedFit {
             paper_dps: damage_entry(damage.dps)?,
             paper_volley_hp: damage_entry(damage.volley)?,
             fighter_squadrons: Vec::new(),
+            effective_shield_repair_hp_per_s: None,
         })
     }
 }

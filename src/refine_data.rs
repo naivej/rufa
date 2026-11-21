@@ -310,6 +310,25 @@ impl ed::EveDataHandlerCore for Handler {
                 mods: match effect.id {
                     // Pyfa scales the skill's bonus, then adds it to the character.
                     213 => vec![modifier("ItemModifier", "itemID", 280, 311, 0, None)],
+                    // shieldBoostAmplifierPassive affects modules that require Shield Operation.
+                    1395 => vec![modifier(
+                        "LocationRequiredSkillModifier",
+                        "shipID",
+                        548,
+                        68,
+                        6,
+                        Some(3416),
+                    )],
+                    1397 => {
+                        // setBonusGuristas multiplies shieldBoostMultiplier on Cyber implant items.
+                        let mut set_bonus =
+                            modifier("LocationGroupModifier", "charID", 838, 548, 0, None);
+                        set_bonus.args.push(ed::EEffectModArg {
+                            name: "groupID".into(),
+                            value: ed::EPrimitive::Int(300),
+                        });
+                        vec![set_bonus]
+                    }
                     214 => vec![modifier("ItemModifier", "charID", 311, 192, 2, None)],
                     448 => vec![modifier("ItemModifier", "itemID", 280, 459, 0, None)],
                     504 => vec![modifier("ItemModifier", "charID", 459, 458, 2, None)],
@@ -1202,6 +1221,10 @@ const EWAR_DAMP_EFFECTS: &[EffectTiming] = &[
         .optimal(54)
         .falloff(2044),
 ];
+const CRYSTAL_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(1395, PASSIVE),
+    EffectTiming::new(1397, PASSIVE),
+];
 const LOCAL_EFFECTS: &[EffectTiming] = &[
     ENERGY_NEUTRALIZER_EFFECT,
     EffectTiming::new(10, TARGET)
@@ -1241,6 +1264,8 @@ pub(crate) const DRAKE: TypeId = 24698;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_II: TypeId = 2410;
 pub(crate) const SCOURGE_FURY_HEAVY_MISSILE: TypeId = 2629;
 pub(crate) const MULTISPECTRUM_SHIELD_HARDENER_II: TypeId = 2281;
+pub(crate) const HIGH_GRADE_CRYSTALS: [TypeId; 6] = [20121, 20157, 20158, 20159, 20160, 20161];
+pub(crate) const CRYSTAL_PREREQUISITES: [TypeId; 2] = [3402, 3411]; // Science and Cybernetics.
 pub(crate) const BASILISK: TypeId = 11985;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const VULTURE: TypeId = 22446;
@@ -1614,6 +1639,7 @@ fn prepare_slice_inner(
 ) -> Result<PreparedLocal, CatalogError> {
     let catalog_profile = catalog_types.is_some();
     let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
+    let crystal_repair = local && !catalog_profile && !vedmak_spool;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
         .as_ref()
@@ -1845,6 +1871,11 @@ fn prepare_slice_inner(
     if vedmak_spool {
         ids.extend([47870, 47871]);
     }
+    if crystal_repair {
+        // Crystal prerequisites are installed only for a requested fit with implants.
+        ids.extend(HIGH_GRADE_CRYSTALS);
+        ids.extend(CRYSTAL_PREREQUISITES);
+    }
     let mut export = GameData {
         items: Vec::new(),
         groups: Vec::new(),
@@ -1906,6 +1937,7 @@ fn prepare_slice_inner(
                     .filter(|_| fleet || local && !catalog_profile),
             )
             .chain(fleet.then_some(&DRONE_AMPLIFIER_EFFECT))
+            .chain(CRYSTAL_EFFECTS.iter().filter(|_| crystal_repair))
             .chain(
                 LOCAL_EFFECTS
                     .iter()

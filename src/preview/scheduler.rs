@@ -9,7 +9,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::fleet::{FleetMetrics, RemoteRepairGraphValues, RemoteRepairTimeValues};
 use super::model::{
-    ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, PilotPreset, SETTINGS,
+    ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, LocalFitMetrics, PilotPreset,
+    SETTINGS,
 };
 use crate::{EvaluationEngine, EvaluationError, Fit, RefineEvaluator, Scenario};
 
@@ -31,6 +32,7 @@ pub(super) enum ScheduledPilot {
     Local {
         scenario: Arc<Scenario>,
         scenario_hash: [u8; 32],
+        metrics: LocalFitMetrics,
     },
     Saved {
         scenario: Arc<Scenario>,
@@ -66,6 +68,7 @@ impl CombatProfileKey {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum MetricKey {
     Fitting,
+    LocalShieldRepair,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
     Graph([u8; 32]),
@@ -698,9 +701,14 @@ impl Scheduler {
                     ScheduledPilot::Saved { scenario, .. } => {
                         engine.evaluate_captured(fit, &scenario)
                     }
-                    ScheduledPilot::Local { scenario, .. } => {
-                        local_evaluator()?.evaluate(fit, &scenario)
-                    }
+                    ScheduledPilot::Local {
+                        scenario, metrics, ..
+                    } => match metrics {
+                        LocalFitMetrics::Fitting => local_evaluator()?.evaluate(fit, &scenario),
+                        LocalFitMetrics::ShieldRepair => local_evaluator()?
+                            .evaluate_shield_repair(fit, &scenario, false)
+                            .map(|(evaluation, _)| evaluation),
+                    },
                 };
                 result.map(|value| Arc::new(ComparisonMetrics::Fitting(value)))
             },
@@ -788,7 +796,14 @@ impl Scheduler {
         metrics: ComparisonRequest,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        let key = Key::Fit(content_key, pilot.key(), MetricKey::new(&metrics)?);
+        let metric_key = match &pilot {
+            ScheduledPilot::Local {
+                metrics: LocalFitMetrics::ShieldRepair,
+                ..
+            } => MetricKey::LocalShieldRepair,
+            _ => MetricKey::new(&metrics)?,
+        };
+        let key = Key::Fit(content_key, pilot.key(), metric_key);
         if let ComparisonRequest::Graph { graph, .. } = &metrics
             && graph.simulated
         {
@@ -1189,6 +1204,7 @@ mod tests {
             paper_dps: Damage::default(),
             paper_volley_hp: Damage::default(),
             fighter_squadrons: Vec::new(),
+            effective_shield_repair_hp_per_s: None,
         }))
     }
     fn runtime() -> tokio::runtime::Runtime {
