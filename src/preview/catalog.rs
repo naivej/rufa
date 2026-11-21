@@ -11,6 +11,7 @@ use super::market_tree::{
 use super::ship_groups::ShipGroups;
 use super::{
     Issue,
+    catalog_prices::{CatalogPriceComparison, CompareCatalogPrices},
     replacements::{MarketReplacements, ReplacementIndex},
 };
 use crate::catalog::CatalogError;
@@ -43,6 +44,9 @@ pub struct CatalogItemDetails {
     /// Present when replacement_rigs was supplied.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub replacements: Option<MarketReplacements>,
+    /// Present when compare_prices was supplied for an attached profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub price_comparison: Option<Box<CatalogPriceComparison>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -109,25 +113,30 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optionally supply replacement_rigs."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optionally supply replacement_rigs or compare_prices."
 )]
 pub enum InspectCatalogItem {
     Id {
         type_id: u32,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
+        /// Read the variation family's prices from an attached Pyfa profile.
+        compare_prices: Option<CompareCatalogPrices>,
     },
     Name {
         /// Exact case-sensitive English name or Pyfa legacy name, up to 256 UTF-8 bytes.
         name: String,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
+        /// Read the variation family's prices from an attached Pyfa profile.
+        compare_prices: Option<CompareCatalogPrices>,
     },
 }
 
 pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
+    meta_levels: Box<[u8]>,
     ship_indices: Vec<usize>,
     skills_by_name: Box<[usize]>,
     replacements: ReplacementIndex,
@@ -186,7 +195,7 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 impl BrowseIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
+        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, COALESCE(t.metaLevel, 0) FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
                 CatalogItem {
@@ -207,9 +216,11 @@ impl BrowseIndex {
                     r.get(12)?,
                 ],
                 r.get::<_, Option<String>>(13)?,
+                r.get::<_, u8>(14)?,
             ))
         })?;
         let mut items = Vec::new();
+        let mut meta_levels = Vec::new();
         let mut ship_indices = Vec::new();
         let mut skills_by_name = Vec::new();
         let mut localized_names = Vec::new();
@@ -217,7 +228,7 @@ impl BrowseIndex {
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut replacement_rows = Vec::new();
         for row in rows {
-            let (item, names, replacements) = row?;
+            let (item, names, replacements, meta_level) = row?;
             if let Some(text) = replacements.filter(|text| !text.is_empty()) {
                 replacement_rows.push((item.type_id, text));
             }
@@ -252,6 +263,7 @@ impl BrowseIndex {
                 skills_by_name.push(items.len());
             }
             items.push(item);
+            meta_levels.push(meta_level);
             localized_names.push(ranges);
         }
         skills_by_name.sort_unstable_by(|&left, &right| items[left].name.cmp(&items[right].name));
@@ -293,6 +305,7 @@ impl BrowseIndex {
         Ok(Self {
             items,
             folded_names,
+            meta_levels: meta_levels.into_boxed_slice(),
             ship_indices,
             skills_by_name: skills_by_name.into_boxed_slice(),
             ship_groups,
@@ -507,6 +520,7 @@ impl BrowseIndex {
                     localized_names,
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),
+                    price_comparison: None,
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
                             type_ids: Vec::new(),
@@ -554,10 +568,18 @@ impl BrowseIndex {
     }
 
     pub(super) fn item(&self, id: u32) -> Option<&CatalogItem> {
+        self.index_of(id).map(|i| &self.items[i])
+    }
+
+    fn index_of(&self, id: u32) -> Option<usize> {
         self.items
             .binary_search_by_key(&id, |item| item.type_id)
             .ok()
-            .map(|i| &self.items[i])
+    }
+
+    pub(super) fn item_compare_identity(&self, id: u32) -> (&CatalogItem, u8) {
+        let index = self.index_of(id).expect("verified variation family member");
+        (&self.items[index], self.meta_levels[index])
     }
 
     pub(super) fn saved_search_ship(&self, id: u32) -> Option<(Arc<str>, Arc<str>, bool)> {

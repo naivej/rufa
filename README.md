@@ -22,6 +22,8 @@ Call `describe_environment` first for the supported equipment, metrics, settings
 
 Use `browse_market_groups` with `{}` to list Pyfa's English Market roots. Supply a returned `market_group_id` to expand its available children. Use `browse_market_items` with the same ID to list items. It includes eligible variations by default. Set `include_variations` to false for direct and forced members, or pass `meta_group_ids` to select effective meta groups. Use 0 for items without a meta group. Pass `next_after_type_id` as `after_type_id` with the same filters to continue. Item type IDs can be passed to `inspect_catalog_item`.
 
+Use `inspect_catalog_item` with `{"type_id":12274,"compare_prices":{"profile":1}}` to read the Item Compare prices for an English variation family from your attached Pyfa profile. The default order follows a fresh Pyfa comparison. Choose `price_ascending` or `price_descending` in `compare_prices.order`. Blank prices sort as infinity in Pyfa. Each row reports the exact ISK value or null for a blank cell. The offline cache receipt distinguishes missing and zero rows and reports the validity of each stored quote.
+
 To import one bounded Kestrel EFT Config per input, set `format` to `eft_cfg`:
 
 ```json
