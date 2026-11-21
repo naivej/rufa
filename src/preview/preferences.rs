@@ -93,6 +93,8 @@ pub struct PyfaPreferences {
     pub stat_view_modes: BTreeMap<&'static str, Preference<StatViewMode>>,
     /// View class names requested by Pyfa’s stats pane when it starts with these settings.
     pub requested_stat_views: Vec<String>,
+    /// Saved radio choices from Pyfa's Market & Prices page, keyed by the Pyfa setting.
+    pub market_meta_filters: BTreeMap<&'static str, Preference<MarketMetaChoice>>,
     pub fitting: FittingPreferences,
     /// Price view components included in the total when this profile is loaded.
     pub price_includes: PriceIncludes,
@@ -123,6 +125,77 @@ pub struct PriceIncludes {
     pub cargo: Preference<bool>,
     pub drones_and_fighters: Preference<bool>,
     pub implants_and_boosters: Preference<bool>,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct MarketMetaChoice {
+    /// Zero-based selection in the pinned Pyfa preference control.
+    pub selection: usize,
+    /// English text shown for this selection.
+    pub label: &'static str,
+}
+
+fn market_meta_filters(
+    settings: &BTreeMap<String, Value>,
+) -> Result<BTreeMap<&'static str, Preference<MarketMetaChoice>>, Issue> {
+    const KEEP: &str = "No changes to meta buttons";
+    const ALL: &str = "Enable all meta buttons";
+    let controls: [(&str, usize, &[&str]); 4] = [
+        (
+            "marketMGSearchMode",
+            0,
+            &[
+                KEEP,
+                "Enable all meta buttons for a duration of search / recents",
+                ALL,
+            ],
+        ),
+        ("marketMGMarketSelectMode", 0, &[KEEP, ALL]),
+        (
+            "marketMGEmptyMode",
+            1,
+            &[
+                KEEP,
+                "Enable leftmost available meta button",
+                "Enable all available meta buttons",
+            ],
+        ),
+        (
+            "marketMGJumpMode",
+            0,
+            &[
+                KEEP,
+                "Enable item's meta button",
+                "Enable item's meta button, disable others",
+                ALL,
+            ],
+        ),
+    ];
+    controls
+        .into_iter()
+        .map(|(key, default, labels)| {
+            let choice = |selection| {
+                labels
+                    .get(selection)
+                    .map(|&label| MarketMetaChoice { selection, label })
+            };
+            let selected = value(
+                settings,
+                PRICES,
+                key,
+                MarketMetaChoice {
+                    selection: default,
+                    label: labels[default],
+                },
+                |raw| match raw {
+                    Value::Int(n) => choice(usize::try_from(*n).ok()?),
+                    Value::Bool(on) => choice(usize::from(*on)),
+                    _ => None,
+                },
+            )?;
+            Ok((key, selected))
+        })
+        .collect()
 }
 
 impl PriceIncludes {
@@ -299,6 +372,7 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
         context_actions,
         stat_view_modes,
         requested_stat_views,
+        market_meta_filters: market_meta_filters(&settings[PRICES])?,
         fitting: FittingPreferences {
             use_global_character: value(fitting, FITTING, GLOBAL_CHARACTER, false, boolean)?,
             use_character_implants_by_default: value(

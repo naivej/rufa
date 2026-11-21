@@ -551,6 +551,32 @@ fn notes_size_issue(size: String) -> Issue {
     )
 }
 
+pub(super) fn combat_weights(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<[f64; 4]> {
+    Ok([
+        row.get(start)?,
+        row.get(start + 1)?,
+        row.get(start + 2)?,
+        row.get(start + 3)?,
+    ])
+}
+
+pub(super) fn combat_target(
+    row: &rusqlite::Row<'_>,
+    start: usize,
+) -> rusqlite::Result<crate::TargetProfile> {
+    Ok(crate::TargetProfile {
+        resistances: combat_weights(row, start)?,
+        speed_m_per_s: row.get::<_, Option<f64>>(start + 4)?.unwrap_or_default(),
+        signature_radius_m: row
+            .get::<_, Option<f64>>(start + 5)?
+            .filter(|&value| value != -1.0 && value != f64::INFINITY),
+        radius_m: row.get::<_, Option<f64>>(start + 6)?.unwrap_or_default(),
+        hp: row
+            .get::<_, Option<f64>>(start + 7)?
+            .filter(|&value| value != -1.0 && value != f64::INFINITY),
+    })
+}
+
 fn read_combat_profiles(
     db: &Connection,
     damage: Option<i64>,
@@ -558,14 +584,11 @@ fn read_combat_profiles(
     target: Option<i64>,
     builtin_target_id: Option<i64>,
 ) -> Result<SavedCombatProfiles, Issue> {
-    fn weights(row: &rusqlite::Row<'_>) -> rusqlite::Result<[f64; 4]> {
-        Ok([row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?])
-    }
     let mut incoming_damage_weights = builtin_damage.and_then(builtin_incoming);
     if let Some(id) = damage
         && let Some(custom) = db.query_row(
             "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount FROM damagePatterns WHERE ID=?1",
-            [id], weights,
+            [id], |row| combat_weights(row, 0),
         ).optional().map_err(db_error)?
     {
         incoming_damage_weights = Some(custom);
@@ -574,13 +597,7 @@ fn read_combat_profiles(
     if let Some(id) = target
         && let Some(custom) = db.query_row(
             "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount, maxVelocity, signatureRadius, radius, hp FROM targetResists WHERE ID=?1",
-            [id], |row| Ok(crate::TargetProfile {
-                resistances: weights(row)?,
-                speed_m_per_s: row.get::<_, Option<f64>>(4)?.unwrap_or_default(),
-                signature_radius_m: row.get::<_, Option<f64>>(5)?.filter(|&value| value != -1.0),
-                radius_m: row.get::<_, Option<f64>>(6)?.unwrap_or_default(),
-                hp: row.get::<_, Option<f64>>(7)?.filter(|&value| value != -1.0),
-            }),
+            [id], |row| combat_target(row, 0),
         ).optional().map_err(db_error)?
     {
         target_profile = Some(custom);

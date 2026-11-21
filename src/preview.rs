@@ -3,6 +3,7 @@
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod characters;
+mod combat_profile_library;
 mod combat_profiles;
 mod dna;
 mod drone_stacks;
@@ -19,6 +20,7 @@ mod fleet;
 pub mod live_client;
 #[cfg(windows)]
 mod live_mcp;
+mod market_tree;
 mod model;
 mod multi_buy;
 #[cfg(windows)]
@@ -62,6 +64,9 @@ pub use characters::{
     BrowseSavedCharacters, CharacterPreset, CharacterSkill, CharacterSkillSource,
     InspectPyfaCharacter, PyfaCharacter, SavedCharacter, SavedCharacterPage,
 };
+pub use combat_profile_library::{
+    BrowseCombatProfiles, CombatProfileEntry, CombatProfileKind, CombatProfilePage,
+};
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};
 pub use fit_files::{FitFilesImport, ImportFitFiles};
@@ -74,6 +79,10 @@ pub use fleet::{
 pub use live_mcp::LiveDesktop;
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
+pub use market_tree::{
+    BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
+    MarketMember,
+};
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
 use model::{
@@ -96,7 +105,7 @@ pub use offline_mcp::{
 };
 #[cfg(windows)]
 pub use offline_mcp::{RenameSavedFit, RenameSavedFitResult};
-pub use preferences::{InspectPyfaPreferences, PyfaPreferences, StatViewMode};
+pub use preferences::{InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode};
 pub use price::{EstimateFitPrice, PriceEstimate};
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
@@ -218,6 +227,17 @@ impl Preview {
 
     pub fn browse_ship_groups(&self, request: BrowseShipGroups) -> Result<ShipGroupPage, Issue> {
         self.browse_index.ship_groups.browse(request)
+    }
+
+    pub fn browse_market_groups(
+        &self,
+        request: BrowseMarketGroups,
+    ) -> Result<MarketGroupPage, Issue> {
+        self.browse_index.browse_market_groups(request)
+    }
+
+    pub fn browse_market_items(&self, request: BrowseMarketItems) -> Result<MarketItemPage, Issue> {
+        self.browse_index.browse_market_items(request)
     }
 
     pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {

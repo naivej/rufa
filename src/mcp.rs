@@ -9,19 +9,20 @@ use rmcp::{
     transport::{async_rw::AsyncRwTransport, stdio},
 };
 use rufa::preview::{
-    AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseSavedFits, BrowseShipGroups,
-    CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage, DeriveFit, DeriveResult,
-    Environment, EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits,
-    EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit,
-    ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation, ImportFitFiles,
-    ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue,
-    LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
+    AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseCombatProfiles,
+    BrowseSavedFits, BrowseShipGroups, CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage,
+    CombatProfilePage, DeriveFit, DeriveResult, Environment, EstimateFitPrice, EvaluateFits,
+    EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph,
+    EvaluationResult, ExportFit, ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation,
+    ImportFitFiles, ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences,
+    Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
     ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
     RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup,
     SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
-    BrowseSavedCharacters, InspectPyfaCharacter, PyfaCharacter, SavedCharacterPage,
+    BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, InspectPyfaCharacter,
+    MarketGroupPage, MarketItemPage, PyfaCharacter, SavedCharacterPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -211,6 +212,45 @@ impl Server {
     }
 
     #[tool(
+        description = "List Pyfa incoming damage patterns or target profiles and their fitting values. Try {\"kind\":\"damage_patterns\"} for built-ins. Supply an attached profile handle for saved custom entries. Pass a returned next_after_id to continue. Use values in evaluate_fits metrics.profiles for a qualified fit. Row issues explain unavailable data or values a comparison rejects."
+    )]
+    fn browse_combat_profiles(
+        &self,
+        Parameters(request): Parameters<BrowseCombatProfiles>,
+    ) -> Result<Json<CombatProfilePage>, Json<Issue>> {
+        self.preview
+            .browse_combat_profiles(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Browse the English Pyfa Market tree. Send {} for its stock roots or supply a returned market_group_id for its available children. Groups are ordered by ID. has_types reports Pyfa's check for a group with items, and declared_has_types gives the original database flag. Use browse_market_items to list member types."
+    )]
+    fn browse_market_groups(
+        &self,
+        Parameters(request): Parameters<BrowseMarketGroups>,
+    ) -> Result<Json<MarketGroupPage>, Json<Issue>> {
+        self.preview
+            .browse_market_groups(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "List member types of a visible English Pyfa Market group by market_group_id. By default the list includes eligible variations and uses normal publication rules. Set include_variations false for direct and forced members, or debug true for Pyfa's debug publication. Pass meta_group_ids to keep only those effective meta IDs, including 0 for no meta group. Items are ordered by type ID. Pass next_after_type_id back with the same filters to continue. Use inspect_catalog_item for item details."
+    )]
+    fn browse_market_items(
+        &self,
+        Parameters(request): Parameters<BrowseMarketItems>,
+    ) -> Result<Json<MarketItemPage>, Json<Issue>> {
+        self.preview
+            .browse_market_items(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
         description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer.",
         input_schema = object_schema::<InspectCatalogItem>()
     )]
@@ -326,7 +366,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Inspect persisted Pyfa v2.70.0 preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa v2.70.0 preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,

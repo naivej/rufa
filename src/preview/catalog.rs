@@ -4,6 +4,10 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use super::market_tree::{
+    BrowseMarketGroups, BrowseMarketItems, MarketGroupPage, MarketItemPage, MarketMember,
+    MarketTree,
+};
 use super::ship_groups::ShipGroups;
 use super::{
     Issue,
@@ -127,6 +131,7 @@ pub(super) struct BrowseIndex {
     ship_indices: Vec<usize>,
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
+    market_tree: MarketTree,
     localized_names: Vec<[(u32, u32); 5]>,
     localized_text: String,
     variation_edges: Vec<(u32, u32)>,
@@ -142,6 +147,8 @@ struct MarketOverrides {
     debug_publication: BTreeMap<u32, bool>,
     market_groups: BTreeMap<u32, u32>,
     meta_and_parent: BTreeMap<u32, (u32, u32)>,
+    market_roots: Vec<u32>,
+    market_group_validity: BTreeMap<u32, bool>,
     shown_group_ranges: Vec<(u32, u32)>,
 }
 
@@ -262,6 +269,13 @@ impl BrowseIndex {
         let booster_slots = slot_query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        let market_tree = MarketTree::load(
+            db,
+            &items,
+            &MARKET.market_roots,
+            &MARKET.market_group_validity,
+            &MARKET.market_groups,
+        )?;
         let ship_groups = ShipGroups::load(
             db,
             ship_indices
@@ -275,6 +289,7 @@ impl BrowseIndex {
             folded_names,
             ship_indices,
             ship_groups,
+            market_tree,
             replacements: ReplacementIndex::load(db, replacement_rows)?,
             localized_names,
             localized_text,
@@ -371,6 +386,88 @@ impl BrowseCatalog {
 }
 
 impl BrowseIndex {
+    pub(super) fn browse_market_groups(
+        &self,
+        request: BrowseMarketGroups,
+    ) -> Result<MarketGroupPage, Issue> {
+        self.market_tree.browse(request)
+    }
+
+    pub(super) fn browse_market_items(
+        &self,
+        request: BrowseMarketItems,
+    ) -> Result<MarketItemPage, Issue> {
+        if !(1..=100).contains(&request.limit) {
+            return Err(Issue::new(
+                "invalid_page",
+                "limit",
+                "Use a limit from 1 to 100.",
+                false,
+            ));
+        }
+        if request
+            .meta_group_ids
+            .as_ref()
+            .is_some_and(|ids| ids.len() > 32)
+        {
+            return Err(Issue::new(
+                "resource_limit",
+                "meta_group_ids",
+                "Supply at most 32 meta group IDs.",
+                false,
+            ));
+        }
+        let group = self.market_tree.group(request.market_group_id)?;
+        if request.after_type_id == Some(u32::MAX)
+            || request.meta_group_ids.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Ok(MarketItemPage {
+                items: Vec::new(),
+                next_after_type_id: None,
+            });
+        }
+        let ids = if request.include_variations {
+            group
+                .expanded_members
+                .get_or_init(|| self.market_members(&group.direct_members))
+        } else {
+            &group.direct_members
+        };
+        let start = request
+            .after_type_id
+            .map_or(0, |after| ids.partition_point(|&id| id <= after));
+        let mut items = Vec::new();
+        let mut next_after_type_id = None;
+        for &type_id in &ids[start..] {
+            let item = self
+                .item(type_id)
+                .expect("market members use verified catalog IDs");
+            let meta_group_id = effective_meta_group(item).unwrap_or(0);
+            if !market_publication(item, request.debug)
+                || request
+                    .meta_group_ids
+                    .as_ref()
+                    .is_some_and(|groups| !groups.contains(&meta_group_id))
+            {
+                continue;
+            }
+            if items.len() == request.limit {
+                next_after_type_id = items.last().map(|member: &MarketMember| member.type_id);
+                break;
+            }
+            items.push(MarketMember {
+                type_id,
+                name: item.name.clone(),
+                meta_group_id,
+                direct_member: group.direct_members.binary_search(&type_id).is_ok(),
+            });
+        }
+        Ok(MarketItemPage {
+            items,
+            next_after_type_id,
+        })
+    }
+
     pub(super) fn inspect(
         &self,
         type_id: u32,
@@ -460,103 +557,196 @@ impl BrowseIndex {
         Some((item.name.clone(), group, market_publication(item, false)))
     }
 
-    fn variation_family(&self, item: &CatalogItem) -> Vec<u32> {
-        let parent = effective_parent(item)
-            .and_then(|id| self.item(id))
-            .unwrap_or(item);
-        let first = self
-            .variation_edges
-            .partition_point(|&(id, _)| id < parent.type_id);
-        let last = self
-            .variation_edges
-            .partition_point(|&(id, _)| id <= parent.type_id);
-        // EOS falls back to the parent's group only when it found no database children.
-        let mut family: Vec<u32> = if first == last {
-            self.variation_groups
-                .get(&parent.group_id)
-                .cloned()
-                .unwrap_or_default()
-        } else {
-            self.variation_edges[first..last]
+    fn variation_candidates(&self, parents: &[&CatalogItem]) -> Vec<u32> {
+        let mut candidates = Vec::new();
+        for parent in parents {
+            let first = self
+                .variation_edges
+                .partition_point(|&(id, _)| id < parent.type_id);
+            let last = self
+                .variation_edges
+                .partition_point(|&(id, _)| id <= parent.type_id);
+            candidates.extend(
+                self.variation_edges[first..last]
+                    .iter()
+                    .map(|&(_, child)| child),
+            );
+        }
+        // EOS only uses the group fallback when the entire direct-edge query is empty.
+        if candidates.is_empty() {
+            let groups: std::collections::BTreeSet<_> = parents
                 .iter()
-                .map(|&(_, child)| child)
-                .collect()
-        };
-        if item.group_id == 303 {
-            let slot = self.booster_slots.get(&item.type_id);
-            family.retain(|id| {
-                self.booster_slots.get(id) == slot
-                    && self.item(*id).is_some_and(|candidate| {
-                        candidate.market_group_id.is_none()
-                            || candidate.market_group_id == item.market_group_id
-                    })
-            });
-        } else if item.category_id == 20
-            && let Some(fragment) = IMPLANT_NAME_FRAGMENTS
-                .iter()
-                .find(|fragment| item.name.contains(fragment.as_str()))
-        {
-            let stem = item.name.replace(fragment.as_str(), "");
-            let matches: Vec<_> = family
-                .iter()
-                .copied()
-                .filter(|&id| {
-                    self.item(id)
-                        .is_some_and(|candidate| candidate.name.contains(&stem))
+                .filter_map(|item| {
+                    matches!(item.category_id, 18 | 20 | 87).then_some(item.group_id)
                 })
                 .collect();
-            if !matches.is_empty() {
-                family = matches;
+            for group in groups {
+                if let Some(ids) = self.variation_groups.get(&group) {
+                    candidates.extend(ids);
+                }
             }
         }
-        // Pyfa keeps the parent and forced variations independently of the filters.
-        family.push(parent.type_id);
-        family.extend(
+        candidates
+    }
+
+    fn add_forced_variations(&self, ids: &mut Vec<u32>, parents: &[&CatalogItem]) {
+        ids.extend(
             MARKET
                 .meta_and_parent
                 .iter()
                 .filter_map(|(&child, &(_, forced_parent))| {
-                    (parent.type_id == forced_parent).then_some(child)
+                    parents
+                        .iter()
+                        .any(|parent| parent.type_id == forced_parent)
+                        .then_some(child)
                 }),
         );
+    }
+
+    fn market_members(&self, direct: &[u32]) -> Vec<u32> {
+        if direct.is_empty() {
+            return Vec::new();
+        }
+        let parents: Vec<_> = direct
+            .iter()
+            .filter_map(|&id| self.item(id))
+            .filter(|item| {
+                effective_parent(item)
+                    .and_then(|id| self.item(id))
+                    .is_none()
+            })
+            .collect();
+        let mut variants = self.variation_candidates(&parents);
+        // The pinned Pyfa batch uses one implant stem. Different hash seeds
+        // produce the same final visible membership under the stock roots.
+        if let Some(stem) = parents.iter().filter_map(|item| implant_stem(item)).max() {
+            self.trim_implant_variations(&mut variants, &stem);
+        }
+        if let Some(first) = parents
+            .first()
+            .filter(|_| parents.iter().all(|item| item.group_id == 303))
+        {
+            // The pinned booster groups each have one explicit slot. Cerebral
+            // Accelerators also has forced slot-four rows; its observed batch
+            // expansion uses the explicit slot-ten members.
+            let explicit = parents
+                .iter()
+                .find(|item| item.market_group_id.is_some_and(|id| id != 0))
+                .unwrap_or(first);
+            self.trim_booster_variations(&mut variants, explicit.type_id, explicit.market_group_id);
+        }
+        self.add_forced_variations(&mut variants, &parents);
+        variants.retain(|id| {
+            self.item(*id)
+                .is_some_and(|item| explicit_shown_market_group(item).is_none())
+        });
+        variants.extend_from_slice(direct);
+        variants.sort_unstable();
+        variants.dedup();
+        variants
+    }
+
+    fn trim_booster_variations(
+        &self,
+        ids: &mut Vec<u32>,
+        slot_type: u32,
+        allowed_group: Option<u32>,
+    ) {
+        let slot = self.booster_slots.get(&slot_type);
+        ids.retain(|id| {
+            self.booster_slots.get(id) == slot
+                && self.item(*id).is_some_and(|item| {
+                    item.market_group_id.is_none() || item.market_group_id == allowed_group
+                })
+        });
+    }
+
+    fn trim_implant_variations(&self, ids: &mut Vec<u32>, stem: &str) {
+        let matches: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| self.item(id).is_some_and(|item| item.name.contains(stem)))
+            .collect();
+        if !matches.is_empty() {
+            *ids = matches;
+        }
+    }
+
+    fn variation_family(&self, item: &CatalogItem) -> Vec<u32> {
+        let parent = effective_parent(item)
+            .and_then(|id| self.item(id))
+            .unwrap_or(item);
+        let mut family = self.variation_candidates(&[parent]);
+        if item.group_id == 303 {
+            self.trim_booster_variations(&mut family, item.type_id, item.market_group_id);
+        } else if let Some(stem) = implant_stem(item) {
+            self.trim_implant_variations(&mut family, &stem);
+        }
+        // Pyfa keeps the parent and forced variations independently of the filters.
+        family.push(parent.type_id);
+        self.add_forced_variations(&mut family, &[parent]);
         family.sort_unstable();
         family.dedup();
         family
     }
 
     fn market_item(&self, item: &CatalogItem) -> PyfaMarketItem {
-        let id = item.type_id;
         let (group_id, category_id) = effective_group(item);
         let variation_parent_type_id = effective_parent(item);
-        let market_group_id = MARKET
-            .market_groups
-            .get(&id)
-            .copied()
-            .or(item.market_group_id)
+        let market_group_id = explicit_market_group(item)
             .or_else(|| self.item(variation_parent_type_id?)?.market_group_id)
-            .filter(|id| {
-                let index = MARKET
-                    .shown_group_ranges
-                    .partition_point(|&(_, last)| last < *id);
-                MARKET
-                    .shown_group_ranges
-                    .get(index)
-                    .is_some_and(|&(first, _)| first <= *id)
-            });
+            .filter(|id| market_group_is_shown(*id));
         PyfaMarketItem {
             published: market_publication(item, false),
             published_in_debug: market_publication(item, true),
             group_id,
             category_id,
             market_group_id,
-            meta_group_id: MARKET
-                .meta_and_parent
-                .get(&id)
-                .map(|pair| pair.0)
-                .or(item.meta_group_id),
+            meta_group_id: effective_meta_group(item),
             variation_parent_type_id,
         }
     }
+}
+
+fn implant_stem(item: &CatalogItem) -> Option<String> {
+    if item.category_id == 20 && item.group_id != 303 {
+        let fragment = IMPLANT_NAME_FRAGMENTS
+            .iter()
+            .find(|fragment| item.name.contains(fragment.as_str()))?;
+        Some(item.name.replace(fragment.as_str(), ""))
+    } else {
+        None
+    }
+}
+
+fn explicit_market_group(item: &CatalogItem) -> Option<u32> {
+    MARKET
+        .market_groups
+        .get(&item.type_id)
+        .copied()
+        .or(item.market_group_id)
+}
+
+fn explicit_shown_market_group(item: &CatalogItem) -> Option<u32> {
+    explicit_market_group(item).filter(|&id| market_group_is_shown(id))
+}
+
+fn market_group_is_shown(id: u32) -> bool {
+    let index = MARKET
+        .shown_group_ranges
+        .partition_point(|&(_, last)| last < id);
+    MARKET
+        .shown_group_ranges
+        .get(index)
+        .is_some_and(|&(first, _)| first <= id)
+}
+
+fn effective_meta_group(item: &CatalogItem) -> Option<u32> {
+    MARKET
+        .meta_and_parent
+        .get(&item.type_id)
+        .map(|pair| pair.0)
+        .or(item.meta_group_id)
 }
 
 fn effective_group(item: &CatalogItem) -> (i64, u32) {
