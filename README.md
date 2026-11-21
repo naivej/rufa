@@ -493,6 +493,16 @@ Each operation creates an independent fit named after the source with ` copy` ap
 
 Copy accepts source names up to 128 UTF-8 bytes and preserves the full suffix, so the copied name can reach 133 bytes. To duplicate a longer copy, first use `rename_saved_fit` to shorten its name to 128 bytes or fewer. Rename and delete accept existing names through 133 bytes.
 
+### Edit notes on a saved fit
+
+Close the managed desktop and use `edit_saved_fit_notes` on the registered offline profile. Select an independent saved Kestrel and supply the generation and revisions from `prepare_offline_save` and `capture_fit`.
+
+```json
+{"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"notes-example-1","notes":"Keep Scourge in the first launcher.\nCheck the shield booster."}
+```
+
+Use text up to 64 KiB in UTF-8, `""` for empty text, or `null` for a SQL NULL note. A changed note advances the saved revision and returns the protected backup and durable receipt. An identical value returns `unchanged`. Retry identical requests with the same operation ID or call `recover_save_receipt` after a lost reply. Read the current notes with `capture_fit`.
+
 ### Delete and restore a saved fit
 
 Use `delete_saved_fit` with the same selection and revision fields as `copy_saved_fit` and a unique operation ID. The qualified fit and its 13 module rows are removed after Rufa verifies a protected backup. The receipt records the deleted fit ID, name and saved revision. Recover the receipt after a lost reply. Its current verification reports whether the deleted graph is still absent.
@@ -509,7 +519,7 @@ Call `save_fit` with `mode: replace`, the candidate workspace and revision, the 
 {"mode":"replace","profile":1,"profile_generation":"<generation>","workspace":1,"revision":2,"source_fit_id":1,"expected_source_revision":"<save_base saved_fit_revision>","expected_pilot_revision":"<save_base pilot_revision>","expected_effective_revision":"<capture effective_revision>","operation_id":"replace-example-1","open_after_save":false}
 ```
 
-For a deleted qualified fit, close the managed desktop and register the profile for offline access. `recover_deleted_fit` uses the original attested save receipt and its protected pre-write backup. The supported fit and pilot are local and have no account owner. The pilot has default skill level 3 and Missile Launcher Operation at level 4. Recovery requires free fit and module IDs and matching pilot, settings and dependencies. It preserves unrelated current fits and records a new receipt. Older receipts without backup attestation cannot authorize this recovery. The server registers one managed profile or desktop at a time.
+For a deleted qualified fit, close the managed desktop and register the profile for offline access. `recover_deleted_fit` uses an attested delete, create or replacement receipt and its protected pre-write backup. The supported fit and pilot are local and have no account owner. The pilot has default skill level 3 and Missile Launcher Operation at level 4. Recovery requires free fit and module IDs and matching pilot, settings and dependencies. It preserves unrelated current fits and records a new receipt. Older receipts without backup attestation cannot authorize this recovery. The server registers one managed profile or desktop at a time.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","original_operation_id":"save-example-1","operation_id":"restore-example-1","open_after_save":true}

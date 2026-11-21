@@ -717,10 +717,16 @@ impl LiveDesktop {
         let apply = request.apply_to_desktop;
         let mut stored =
             Preview::recover_attached_receipt(attachment, request, cancellation).await?;
-        if apply && (stored.receipt.deleted.is_some() || stored.receipt.history_step.is_some()) {
+        if apply
+            && (stored.receipt.deleted.is_some()
+                || stored.receipt.history_step.is_some()
+                || stored.receipt.notes_edited)
+        {
             stored.outcome = SaveOutcome::Partial;
             let detail = if stored.receipt.history_step.is_some() {
                 "The history receipt records the committed step. Inspect the current fit and its history in Pyfa."
+            } else if stored.receipt.notes_edited {
+                "The receipt records the committed notes edit. Use capture_fit to inspect the current saved notes."
             } else {
                 "Use browse_saved_fits to inspect the profile after deletion."
             };

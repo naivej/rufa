@@ -497,6 +497,22 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
+        description = "Edit notes for the independent saved Kestrel in the registered offline Pyfa profile. Send profile, fit_id, profile_generation from prepare_offline_save, expected_source_revision and expected_pilot_revision from capture_fit, a new operation_id and explicit notes. Send up to 64 KiB of UTF-8 text, an empty string for empty notes, or null for a SQL NULL note. The edit updates Pyfa's modified time and returns the protected preimage and durable receipt. A matching note returns unchanged without a backup or receipt. Retry identical inputs with the same operation_id or use recover_save_receipt after losing a reply. Read current notes with capture_fit. Close the managed desktop before the edit."
+    )]
+    async fn edit_saved_fit_notes(
+        &self,
+        Parameters(request): Parameters<rufa::preview::EditSavedFitNotes>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<rufa::preview::EditSavedFitNotesResult>, Json<Issue>> {
+        self.preview
+            .edit_saved_fit_notes(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
         description = "Prepare offline saving for the attached profile registered by the server operator at startup. Supply profile only. The operator must ensure every Pyfa launch and migration for this profile uses the same lease. The returned profile_generation is fixed at startup; paths and coordination are not chosen by MCP callers."
     )]
     fn prepare_offline_save(
@@ -673,7 +689,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Recover the deleted qualified Kestrel preimage from a prior attested save receipt in the registered offline profile. Supply the attached profile, matching profile_generation, original_operation_id, a fresh operation_id and explicit open_after_save. Rejects existing IDs, changed pilot or settings, unattested backups and conflicts. Retry identical inputs with the same operation_id. Recovery preserves unrelated fits and returns its durable receipt. With open_after_save true, presentation is pending; after a managed desktop restart use recover_save_receipt with apply_to_desktop true."
+        description = "Recover the deleted qualified Kestrel preimage from an attested delete, create or replacement receipt in the registered offline profile. Supply the attached profile, matching profile_generation, original_operation_id, a fresh operation_id and explicit open_after_save. Rejects existing IDs, changed pilot or settings, unattested backups and conflicts. Retry identical inputs with the same operation_id. Recovery preserves unrelated fits and returns its durable receipt. With open_after_save true, presentation is pending; after a managed desktop restart use recover_save_receipt with apply_to_desktop true."
     )]
     async fn recover_deleted_fit(
         &self,

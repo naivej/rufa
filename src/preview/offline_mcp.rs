@@ -3,9 +3,10 @@ use super::{
     Issue, Preview, RevisionSource,
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
-        CoordinatedOfflineProfile, OfflineRename, OfflineSaveCommand, OfflineSaveReceipt,
-        OfflineSavedFit, RenameWrite, SavedFitWrite, SelectiveRestoreCommand, read_offline_receipt,
-        validate_effective_revision, validate_operation_id, verify_offline_save,
+        CoordinatedOfflineProfile, MetadataWrite, OfflineEditNotes, OfflineRename,
+        OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, SavedFitWrite,
+        SelectiveRestoreCommand, read_offline_receipt, validate_effective_revision,
+        validate_operation_id, verify_offline_save,
     },
 };
 use schemars::JsonSchema;
@@ -37,6 +38,14 @@ pub struct RenameSavedFit {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct EditSavedFitNotes {
+    pub profile: u64,
+    #[serde(flatten)]
+    pub command: OfflineEditNotes,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct CopySavedFit {
     pub profile: u64,
     #[serde(flatten)]
@@ -55,6 +64,23 @@ pub enum RenameSavedFitResult {
     Renamed {
         save: Box<SaveResult>,
     },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum EditSavedFitNotesResult {
+    Unchanged {
+        saved_fit_id: u64,
+        saved_revision: String,
+    },
+    Edited {
+        save: Box<SaveResult>,
+    },
+}
+
+enum VerifiedMetadataWrite {
+    Unchanged { saved_revision: String },
+    Committed(Box<SaveResult>),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -281,7 +307,63 @@ impl Preview {
         request: RenameSavedFit,
         cancellation: &CancellationToken,
     ) -> Result<RenameSavedFitResult, Issue> {
-        let attachment = self.profiles()?.get(request.profile)?;
+        let saved_fit_id = request.command.fit_id;
+        match self
+            .write_fit_metadata(
+                request.profile,
+                cancellation,
+                move |coordinator, cancellation| coordinator.rename(&request.command, cancellation),
+            )
+            .await?
+        {
+            VerifiedMetadataWrite::Unchanged { saved_revision } => {
+                Ok(RenameSavedFitResult::Unchanged {
+                    saved_fit_id,
+                    saved_revision,
+                })
+            }
+            VerifiedMetadataWrite::Committed(save) => Ok(RenameSavedFitResult::Renamed { save }),
+        }
+    }
+
+    pub async fn edit_saved_fit_notes(
+        &self,
+        request: EditSavedFitNotes,
+        cancellation: &CancellationToken,
+    ) -> Result<EditSavedFitNotesResult, Issue> {
+        let saved_fit_id = request.command.fit_id;
+        match self
+            .write_fit_metadata(
+                request.profile,
+                cancellation,
+                move |coordinator, cancellation| {
+                    coordinator.edit_notes(&request.command, cancellation)
+                },
+            )
+            .await?
+        {
+            VerifiedMetadataWrite::Unchanged { saved_revision } => {
+                Ok(EditSavedFitNotesResult::Unchanged {
+                    saved_fit_id,
+                    saved_revision,
+                })
+            }
+            VerifiedMetadataWrite::Committed(save) => Ok(EditSavedFitNotesResult::Edited { save }),
+        }
+    }
+
+    async fn write_fit_metadata(
+        &self,
+        profile: u64,
+        cancellation: &CancellationToken,
+        write: impl FnOnce(
+            &CoordinatedOfflineProfile,
+            &CancellationToken,
+        ) -> Result<MetadataWrite, Issue>
+        + Send
+        + 'static,
+    ) -> Result<VerifiedMetadataWrite, Issue> {
+        let attachment = self.profiles()?.get(profile)?;
         let coordinator = self
             .offline_registration_for(&attachment)?
             .coordinator
@@ -289,15 +371,12 @@ impl Preview {
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {
             let directory = attachment.directory_checked()?;
-            match coordinator.rename(&request.command, &cancellation)? {
-                RenameWrite::Unchanged { saved_revision } => {
+            match write(&coordinator, &cancellation)? {
+                MetadataWrite::Unchanged { saved_revision } => {
                     attachment.directory_checked()?;
-                    Ok(RenameSavedFitResult::Unchanged {
-                        saved_fit_id: request.command.fit_id,
-                        saved_revision,
-                    })
+                    Ok(VerifiedMetadataWrite::Unchanged { saved_revision })
                 }
-                RenameWrite::Committed(receipt) => {
+                MetadataWrite::Committed(receipt) => {
                     let verification = verify_offline_save(directory, &receipt.operation_id)
                         .and_then(|observed| {
                             if observed != *receipt {
@@ -310,9 +389,9 @@ impl Preview {
                             }
                             attachment.directory_checked().map(|_| ())
                         });
-                    Ok(RenameSavedFitResult::Renamed {
-                        save: Box::new(SaveResult::from_disk(*receipt, verification)),
-                    })
+                    Ok(VerifiedMetadataWrite::Committed(Box::new(
+                        SaveResult::from_disk(*receipt, verification),
+                    )))
                 }
             }
         })
@@ -574,17 +653,28 @@ impl Preview {
         let mut result = Self::recover_attached_receipt(attachment, request, cancellation).await?;
         if apply {
             result.outcome = SaveOutcome::Partial;
-            let detail = if result.receipt.deleted.is_some() {
-                "Use browse_saved_fits to inspect the profile after deletion."
+            let (code, detail, retryable) = if result.receipt.notes_edited {
+                (
+                    "desktop_presentation_unsupported",
+                    "Use capture_fit to inspect the current saved notes.",
+                    false,
+                )
+            } else if result.receipt.deleted.is_some() {
+                (
+                    "desktop_unavailable",
+                    "Use browse_saved_fits to inspect the profile after deletion.",
+                    true,
+                )
             } else {
-                "The receipt was recovered. Start with the registered desktop to present it."
+                (
+                    "desktop_unavailable",
+                    "The receipt was recovered. Start with the registered desktop to present it.",
+                    true,
+                )
             };
-            result.issues.push(Issue::new(
-                "desktop_unavailable",
-                "apply_to_desktop",
-                detail,
-                true,
-            ));
+            result
+                .issues
+                .push(Issue::new(code, "apply_to_desktop", detail, retryable));
         }
         Ok(result)
     }

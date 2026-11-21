@@ -258,6 +258,7 @@ impl ManagedLiveProfile {
             open_after_save: false,
             replacement: None,
             renamed: None,
+            notes_edited: false,
             copied_from: None,
             deleted: None,
             undo_revisions: None,

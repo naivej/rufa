@@ -115,7 +115,9 @@ pub use offline_mcp::{
     RecoverSaveReceipt, SaveFit, SaveResult,
 };
 #[cfg(windows)]
-pub use offline_mcp::{RenameSavedFit, RenameSavedFitResult};
+pub use offline_mcp::{
+    EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
+};
 pub use preferences::{InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode};
 #[cfg(windows)]
 #[doc(hidden)]
