@@ -503,16 +503,18 @@ impl Preview {
         &self,
         request: InspectPyfaCharacter,
     ) -> Result<PyfaCharacter, Issue> {
-        let (mut character, include_skill_text) = match request {
+        let (mut character, include_skill_text, fit_requirements) = match request {
             InspectPyfaCharacter::Preset {
                 preset,
                 skill_type_ids,
                 include_skill_text,
+                fit_requirements,
             } => {
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
                 (
                     characters::preset_character(preset, None, skills),
                     include_skill_text,
+                    fit_requirements,
                 )
             }
             InspectPyfaCharacter::Saved {
@@ -520,16 +522,31 @@ impl Preview {
                 character_id,
                 skill_type_ids,
                 include_skill_text,
+                fit_requirements,
             } => {
                 let attachment = self.profiles()?.get(profile)?;
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
                 (
                     attachment.inspect_saved_character(character_id, skills, &self.skill_index)?,
                     include_skill_text,
+                    fit_requirements,
                 )
             }
         };
         character.add_skill_text(include_skill_text, &self.browse_index, &self.skill_index);
+        if let Some(request) = fit_requirements {
+            let revision = self.lock()?.revision(
+                request.workspace,
+                request.revision,
+                "fit_requirements.revision",
+            )?;
+            character.fit_requirements = Some(self.skill_index.fit_training(
+                &self.browse_index,
+                &character.pilot,
+                &revision,
+                request,
+            )?);
+        }
         Ok(character)
     }
 

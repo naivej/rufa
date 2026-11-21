@@ -1,4 +1,7 @@
 //! Shared Pyfa skill relationships for character editing and Item Stats.
+mod training;
+pub use training::{FitTraining, FitTrainingRequest};
+
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
