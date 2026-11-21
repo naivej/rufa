@@ -732,6 +732,7 @@ fn approximate(path: &str) -> bool {
         "expected.ehp.",
         "expected.paper_dps.",
         "expected.paper_volley_hp.",
+        "expected.effective_shield_repair_hp_per_s",
         "expected.effective_armor_repair_hp_per_s",
         "expected.resources.cpu_tf[",
         "expected.resources.powergrid_mw[",
@@ -805,6 +806,31 @@ mod tests {
                         && difference.ends_with("found <missing>")
                 }),
                 "{differences:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn compares_shield_repair_with_the_recorded_numeric_tolerances() {
+        let field = "effective_shield_repair_hp_per_s";
+        let cases = [
+            (25.936357371264965, 25.93635737126497, true),
+            (0.001, 0.001 + 5e-9, true),
+            (0.001, 0.001 + 2e-8, false),
+            (25.0, 25.0 + 2e-8, true),
+            (25.0, 25.0 + 4e-8, false),
+        ];
+        for (recorded, observed, matched) in cases {
+            let expected = json!({
+                "status": "calculated",
+                "effective_tank_hp_per_s": {"shieldRepair": recorded},
+            });
+            let actual = json!({"status": "calculated", field: observed});
+            let differences = compare_case(&expected, &actual, &[field], None, false);
+            assert_eq!(
+                differences.is_empty(),
+                matched,
+                "{recorded} vs {observed}: {differences:?}"
             );
         }
     }
