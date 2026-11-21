@@ -38,6 +38,10 @@ pub enum FittingLimit {
         required: f64,
         available: f64,
     },
+    PowergridMw {
+        required: f64,
+        available: f64,
+    },
 }
 
 #[cfg(windows)]

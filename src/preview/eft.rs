@@ -111,7 +111,11 @@ impl EftCatalog {
         let mut export_items = Vec::new();
         for id in super::xml::FILE_HULLS
             .into_iter()
-            .chain([super::xml::HOBGOBLIN_I, MJOLNIR_ROCKET])
+            .chain([
+                super::xml::HOBGOBLIN_I,
+                MJOLNIR_ROCKET,
+                crate::refine_data::LARGE_SHIELD_EXTENDER_I,
+            ])
             .chain(
                 MODULES
                     .iter()

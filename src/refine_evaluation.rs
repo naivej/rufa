@@ -929,6 +929,16 @@ impl RefineEvaluator {
         }
         if self.local
             && !self.catalog_profile
+            && let Some(detail) = refine_data::rifter_extender_scope_issue(fit, false)
+        {
+            return Err(EvaluationError::new(
+                "unsupported_fit_shape",
+                "fit.modules",
+                detail,
+            ));
+        }
+        if self.local
+            && !self.catalog_profile
             && !ewar_request
             && !ecm_damps
             && let Some((index, module)) = fit.modules.iter().enumerate().find(|(_, module)| {
