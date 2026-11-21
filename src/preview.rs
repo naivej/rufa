@@ -86,7 +86,10 @@ pub use fleet::{
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
-pub use live_mcp::{InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs};
+pub use live_mcp::{
+    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, StepLiveHistory,
+    SteppedLiveHistory,
+};
 pub use market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
     MarketMember,
@@ -117,9 +120,10 @@ pub use preferences::{InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences,
 pub use price::{EstimateFitPrice, PriceEstimate};
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
-    CoordinatedOfflineProfile, LiveReplacement, ManagedLiveProfile, ManagedWrite,
-    OfflineSaveCommand, OfflineSaveReceipt, ReplacementBase, inspect_profile_generation,
-    verify_live_install, verify_offline_save,
+    CoordinatedOfflineProfile, HistoryDirection, HistoryStep, HistoryStepReceipt,
+    LiveHistoryStepWrite, LiveReplacement, ManagedLiveProfile, ManagedWrite, OfflineSaveCommand,
+    OfflineSaveReceipt, ReplacementBase, inspect_profile_generation, verify_live_install,
+    verify_offline_save,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};

@@ -30,7 +30,8 @@ use rufa::preview::{
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
     LiveHistory, LiveTabs, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
-    RecoverSaveReceipt, SaveFit, SaveResult, live_client::LiveClient,
+    RecoverSaveReceipt, SaveFit, SaveResult, StepLiveHistory, SteppedLiveHistory,
+    live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -85,6 +86,7 @@ struct LiveDeployment {
     replace_active_fit: bool,
     live_tab_inventory: bool,
     live_fit_history: bool,
+    step_replacement_history: bool,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -505,7 +507,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Show the registered desktop profile generation and capabilities for live tabs, fit command history, effective capture, temporary skills and active replacement. Attach the registered profile and reuse this generation for live requests."
+        description = "Show the registered desktop profile generation and capabilities for live tabs, fit command history, guarded replacement Undo and Redo, effective capture, temporary skills and active replacement. Attach the registered profile and reuse this generation for live requests."
     )]
     fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
         self.live
@@ -518,6 +520,7 @@ impl Server {
                     replace_active_fit: desktop.replace_enabled(),
                     live_tab_inventory: desktop.live_tab_inventory(),
                     live_fit_history: desktop.live_fit_history(),
+                    step_replacement_history: desktop.history_step_enabled(),
                 })
             })
             .ok_or_else(|| {
@@ -556,7 +559,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Read Undo and Redo availability for the selected fit in managed Pyfa, its current command index, and the exact command names available for the next Undo or Redo. Use the attached profile and profile_generation from describe_live_desktop when live_fit_history is true. A blank page has no active fit and an empty history."
+        description = "Read Undo and Redo availability, current command index and next command names for the selected fit in managed Pyfa. Use the attached profile and profile_generation when live_fit_history is true. An eligible Rufa Kestrel replacement has an undo_target or redo_target with its original replacement_operation_id and a token for step_live_history."
     )]
     async fn inspect_live_history(
         &self,
@@ -573,6 +576,30 @@ impl Server {
         })?;
         desktop
             .inspect_history(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Undo or redo one eligible first-launcher charge replacement on the active Kestrel when describe_live_desktop.step_replacement_history is true. Supply profile and step with profile_generation, fit_id, direction, target from the corresponding inspect_live_history target's token, expected_effective_revision from capture_live_fit, and a new operation_id. An exact retry returns the durable receipt. Recover a lost reply with recover_save_receipt. If presentation is unconfirmed, reselect and capture the current fit."
+    )]
+    async fn step_live_history(
+        &self,
+        Parameters(request): Parameters<StepLiveHistory>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SteppedLiveHistory>, Json<Issue>> {
+        let desktop = self.live.as_ref().ok_or_else(|| {
+            Json(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "Start MCP with the cooperating desktop registration.",
+                true,
+            ))
+        })?;
+        desktop
+            .step_history(&self.preview, request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

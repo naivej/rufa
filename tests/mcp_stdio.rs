@@ -364,6 +364,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "describe_live_desktop",
                     "inspect_live_tabs",
                     "inspect_live_history",
+                    "step_live_history",
                     "prepare_offline_save",
                     "recover_deleted_fit",
                     "recover_save_receipt",
