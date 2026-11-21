@@ -28,6 +28,7 @@ mod profile_storage;
 mod profiles;
 mod report;
 mod report_html;
+mod rifter_powergrid;
 mod saved_browser;
 mod scheduler;
 mod search;
@@ -269,7 +270,8 @@ impl Preview {
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
-                    "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
+                    "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
+                    "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
@@ -828,17 +830,28 @@ impl Preview {
     ) -> Result<CompletedImport, Issue> {
         let (revision, issues) = parsed?;
         let mut diagnostics = Vec::new();
-        if drone_stacks::observed_stack(&revision.fit).is_some() {
+        let has_observed_drones = drone_stacks::observed_stack(&revision.fit).is_some();
+        let overgrid_extender = rifter_powergrid::has_online_large_extender(&revision.fit);
+        if has_observed_drones || overgrid_extender {
             let evaluation = self
                 .all_five_fitting(&revision.fit, revision.content_hash, cancellation)
                 .await;
             check_derive_cancellation(cancellation, field)?;
             match evaluation {
-                Ok(metrics) => diagnostics.extend(drone_stacks::bandwidth_issue(
-                    &revision.fit,
-                    fitting_metrics(&metrics),
-                    || format!("{field}.fit.drones[0].active_quantity"),
-                )),
+                Ok(metrics) => {
+                    let metrics = fitting_metrics(&metrics);
+                    if has_observed_drones {
+                        diagnostics.extend(drone_stacks::bandwidth_issue(
+                            &revision.fit,
+                            metrics,
+                            || format!("{field}.fit.drones[0].active_quantity"),
+                        ));
+                    } else {
+                        diagnostics.extend(rifter_powergrid::issue(metrics, || {
+                            format!("{field}.fit.modules")
+                        }));
+                    }
+                }
                 Err(mut issue) => {
                     issue.field = format!("{field}.{}", issue.field);
                     diagnostics.push(issue);
@@ -905,6 +918,7 @@ impl Preview {
         let typed_thanatos = original.is_typed_thanatos();
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
+        let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
         let mut changes = Vec::with_capacity(edits.len());
@@ -951,6 +965,35 @@ impl Preview {
                 can_edit_heat,
                 &self.catalog.xml_files,
             )?;
+            if fit.ship_type_id == refine_data::RIFTER {
+                match &change {
+                    Change::Slot {
+                        before: None,
+                        after: Some(module),
+                        ..
+                    } if module.type_id == refine_data::SMALL_SHIELD_EXTENDER_I => {
+                        authored_rifter_small_extender = true;
+                    }
+                    Change::Slot {
+                        before: Some(module),
+                        after: None,
+                        ..
+                    } if module.type_id == refine_data::SMALL_SHIELD_EXTENDER_I => {
+                        authored_rifter_small_extender = false;
+                    }
+                    _ => (),
+                }
+            }
+            if let Some(detail) =
+                refine_data::rifter_extender_scope_issue(&fit, authored_rifter_small_extender)
+            {
+                return Err(Issue::new(
+                    "unsupported_fit_shape",
+                    format!("edits[{index}]"),
+                    detail,
+                    false,
+                ));
+            }
             if let Some(requested) = clamped_quantity {
                 let maximum = refine_fighters::FIRBOLG_MAX_QUANTITY;
                 warnings.push(Issue::new(
@@ -970,7 +1013,8 @@ impl Preview {
             } if !before.active && after.active)
                 && refine_fighters::launched_squadrons(&fit)
                     > refine_fighters::THANATOS_LIGHT_SLOTS;
-            if drone_launch || fighter_overage {
+            let extender_online = rifter_powergrid::is_online_transition(&fit, &change);
+            if drone_launch || fighter_overage || extender_online {
                 let fit_hash = content_hash(fit.as_ref(), "fit")?.into();
                 let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
                 check_derive_cancellation(cancellation, "edits")?;
@@ -979,8 +1023,10 @@ impl Preview {
                     drone_stacks::bandwidth_issue(&fit, metrics, || {
                         format!("edits[{index}].active_quantity")
                     })
-                } else {
+                } else if fighter_overage {
                     fighter_light_slots_issue(&fit, metrics, || format!("edits[{index}].active"))
+                } else {
+                    rifter_powergrid::issue(metrics, || format!("edits[{index}].state"))
                 };
                 if let Some(issue) = issue {
                     if enforce_rufa_limits {
@@ -1002,6 +1048,7 @@ impl Preview {
             source: original.source.clone(),
             fit,
             content_hash: fit_hash,
+            authored_rifter_small_extender,
         };
         let mut workspaces = self.lock()?;
         check_derive_cancellation(cancellation, "edits")?;
@@ -1373,6 +1420,7 @@ impl Preview {
                     .chain(fighter_light_slots_issue(&fit, metrics, || {
                         "fit.fighters".into()
                     }))
+                    .chain(rifter_powergrid::diagnostic(&fit, metrics))
                     .collect();
                     LocalVariant::Complete {
                         index,
@@ -1513,6 +1561,7 @@ impl Workspaces {
             source: original.source.clone(),
             fit: original.fit.clone(),
             content_hash: original.content_hash,
+            authored_rifter_small_extender: original.authored_rifter_small_extender,
         };
         let destination = self.select(None)?;
         // A newly allocated workspace has room for its first revision.
@@ -1577,6 +1626,8 @@ struct Revision {
     source: RevisionSource,
     fit: Arc<Fit>,
     content_hash: [u8; 32],
+    // An imported small extender keeps its earlier editing scope until it is replaced.
+    authored_rifter_small_extender: bool,
 }
 
 #[derive(Clone)]
@@ -1777,6 +1828,7 @@ impl Revision {
             source,
             fit,
             content_hash,
+            authored_rifter_small_extender: false,
         })
     }
 
@@ -2475,11 +2527,18 @@ fn install_ordinary_module(
 fn ordinary_modules(
     hull: crate::TypeId,
 ) -> impl Iterator<Item = &'static refine_data::ModuleSupport> {
-    refine_data::MODULES.iter().filter(move |spec| match hull {
-        refine_data::KESTREL => true,
-        refine_data::CARACAL | refine_data::RIFTER => spec.id == refine_data::ROCKET_LAUNCHER_I,
-        _ => false,
-    })
+    refine_data::MODULES
+        .iter()
+        .filter(move |spec| match hull {
+            refine_data::KESTREL => true,
+            refine_data::CARACAL => spec.id == refine_data::ROCKET_LAUNCHER_I,
+            refine_data::RIFTER => matches!(
+                spec.id,
+                refine_data::ROCKET_LAUNCHER_I | refine_data::SMALL_SHIELD_EXTENDER_I
+            ),
+            _ => false,
+        })
+        .chain((hull == refine_data::RIFTER).then_some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT))
 }
 
 fn editing_charges(hull: crate::TypeId, spec: &refine_data::ModuleSupport) -> &[crate::TypeId] {
@@ -2504,6 +2563,9 @@ fn module_view(module: &Module, support: &refine_data::ModuleSupport) -> FittedM
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
     fleet::module_support(module.type_id)
         .or_else(|| match module.type_id {
+            refine_data::LARGE_SHIELD_EXTENDER_I => {
+                Some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT)
+            }
             refine_data::REPORT_MWD => Some(&refine_data::REPORT_MWD_SUPPORT),
             refine_data::DRONE_DAMAGE_AMPLIFIER_II => {
                 refine_data::find_module(module.type_id, true)

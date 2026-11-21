@@ -3,17 +3,17 @@
 //! Section and stub handling follows Pyfa v2.70.0 `service/port/eft.py`.
 //! The qualified slice accepts the supported Kestrel equipment.
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fmt::Write,
     sync::{Arc, LazyLock, Mutex},
 };
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 use crate::{
     CargoStack, Fit, Module, ModuleState, TypeId,
     catalog::CatalogError,
-    refine_data::{APPLICATION_T2_MODULES, KESTREL, MJOLNIR_ROCKET, MODULES},
+    refine_data::{APPLICATION_T2_MODULES, KESTREL, MJOLNIR_ROCKET, MODULES, ModuleSupport},
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
@@ -66,6 +66,7 @@ pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
     names: HashMap<Arc<str>, TypeId>,
+    compatible_charges: HashSet<(TypeId, TypeId)>,
     export_items: HashMap<TypeId, ExportItem>,
     pub(super) xml_files: super::xml::FileRules,
     cache: Mutex<VecDeque<(Arc<str>, CachedImport)>>,
@@ -74,6 +75,14 @@ pub(super) struct EftCatalog {
 struct ExportItem {
     name: String,
     multi_buy_order: usize,
+}
+
+struct SectionModule<'a> {
+    line: usize,
+    name: &'a str,
+    charge: Option<&'a str>,
+    support: &'static ModuleSupport,
+    state: ModuleState,
 }
 
 pub(super) struct ImportedFit {
@@ -97,6 +106,41 @@ fn issue(code: &'static str, line: usize, detail: impl Into<String>) -> ImportIs
     }
 }
 
+fn load_compatible_charges(db: &Connection) -> Result<HashSet<(TypeId, TypeId)>, CatalogError> {
+    let modules: Vec<_> = MODULES
+        .iter()
+        .chain(APPLICATION_T2_MODULES)
+        .map(|module| module.id)
+        .collect();
+    let parameters = vec!["?"; modules.len()].join(", ");
+    // Port tests the charge before fitting the module, using its unmodified
+    // capacity, charge size and charge groups. Read the matches once at startup.
+    let mut query = db.prepare(&format!(
+        "SELECT module_group.typeID, charge.typeID
+         FROM dgmtypeattribs AS module_group
+         JOIN dgmattribs AS group_attribute ON group_attribute.attributeID = module_group.attributeID
+         JOIN invtypes AS charge ON charge.groupID = module_group.value
+         LEFT JOIN dgmtypeattribs AS module_capacity
+           ON module_capacity.typeID = module_group.typeID AND module_capacity.attributeID = 38
+         LEFT JOIN dgmtypeattribs AS charge_volume
+           ON charge_volume.typeID = charge.typeID AND charge_volume.attributeID = 161
+         LEFT JOIN dgmtypeattribs AS module_size
+           ON module_size.typeID = module_group.typeID AND module_size.attributeID = 128
+         LEFT JOIN dgmtypeattribs AS charge_size
+           ON charge_size.typeID = charge.typeID AND charge_size.attributeID = 128
+         WHERE module_group.typeID IN ({parameters})
+           AND group_attribute.attributeName IN ('chargeGroup0', 'chargeGroup1', 'chargeGroup2', 'chargeGroup3', 'chargeGroup4')
+           AND module_group.value > 0
+           AND (module_capacity.value IS NULL OR charge_volume.value IS NULL OR charge_volume.value <= module_capacity.value)
+           AND (COALESCE(module_size.value, 0) <= 0 OR module_size.value = charge_size.value)"
+    ))?;
+    Ok(query
+        .query_map(params_from_iter(modules), |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
 impl EftCatalog {
     pub(super) fn from_verified(
         db: &Connection,
@@ -111,7 +155,11 @@ impl EftCatalog {
         let mut export_items = Vec::new();
         for id in super::xml::FILE_HULLS
             .into_iter()
-            .chain([super::xml::HOBGOBLIN_I, MJOLNIR_ROCKET])
+            .chain([
+                super::xml::HOBGOBLIN_I,
+                MJOLNIR_ROCKET,
+                crate::refine_data::LARGE_SHIELD_EXTENDER_I,
+            ])
             .chain(
                 MODULES
                     .iter()
@@ -146,6 +194,7 @@ impl EftCatalog {
         }
         Ok(Self {
             names: by_name,
+            compatible_charges: load_compatible_charges(db)?,
             export_items,
             xml_files: super::xml::FileRules::load(db)?,
             cache: Mutex::new(VecDeque::new()),
@@ -370,15 +419,16 @@ impl EftCatalog {
         let mut racks: [Vec<Option<Module>>; 3] = Default::default();
         let mut cargo: Vec<CargoStack> = Vec::new();
         let mut application_line = None;
-        let mut section: Vec<Option<(usize, Module)>> = Vec::new();
+        let mut section = Vec::new();
         let mut section_has_cargo = false;
         for (line_no, line) in lines.chain(std::iter::once((0, ""))) {
             if line.is_empty() {
-                flush_section(
+                application_line = application_line.or(self.flush_section(
                     &mut section,
                     &mut racks,
                     std::mem::take(&mut section_has_cargo),
-                )?;
+                    &mut issues,
+                )?);
                 continue;
             }
             if line == "[]" {
@@ -493,52 +543,18 @@ impl EftCatalog {
                     format!("Item '{name}' is outside the supported preview equipment."),
                 ));
             };
-            if APPLICATION_T2_MODULES.iter().any(|module| module.id == id) {
-                application_line.get_or_insert(line_no);
-            }
-            let charge_type_id = match charge {
-                None => None,
-                Some(charge_name) => {
-                    let charge_name = charge_name.trim_matches(is_pyfa_whitespace);
-                    match self.names.get(charge_name) {
-                        None => {
-                            issues.push(issue(
-                            "unknown_charge",
-                            line_no,
-                            format!("The pinned catalog has no charge named '{charge_name}'. The charge was omitted."),
-                        ));
-                            None
-                        }
-                        Some(id) if support.charges.contains(id) => Some(*id),
-                        Some(_) => {
-                            return Err(issue(
-                                "unsupported_charge",
-                                line_no,
-                                format!(
-                                    "Charge '{charge_name}' for '{name}' is outside the supported preview."
-                                ),
-                            ));
-                        }
-                    }
-                }
-            };
             let state = if offline {
                 ModuleState::Offline
             } else {
                 support.default_state()
             };
-            section.push(Some((
-                line_no,
-                Module {
-                    type_id: id,
-                    charge_type_id,
-                    slot_index: None,
-                    state: Some(state),
-                    range_m: None,
-                    spool: None,
-                    mutation: None,
-                },
-            )));
+            section.push(Some(SectionModule {
+                line: line_no,
+                name,
+                charge,
+                support,
+                state,
+            }));
         }
         if let Some(line_no) = application_line.filter(|_| !cargo.is_empty()) {
             return Err(issue(
@@ -547,6 +563,7 @@ impl EftCatalog {
                 "EFT ammunition cargo is supported with ordinary Kestrel equipment. Remove the Application Profile launcher or the cargo.",
             ));
         }
+        issues.sort_by_key(|issue| issue.line);
         let modules = racks
             .into_iter()
             .rev()
@@ -560,50 +577,106 @@ impl EftCatalog {
             issues,
         })
     }
-}
 
-fn rack_index(id: TypeId) -> usize {
-    MODULES
-        .iter()
-        .chain(APPLICATION_T2_MODULES)
-        .find(|m| m.id == id)
-        .expect("supported module")
-        .slot() as usize
-}
-
-fn flush_section(
-    section: &mut Vec<Option<(usize, Module)>>,
-    racks: &mut [Vec<Option<Module>>; 3],
-    has_cargo: bool,
-) -> Result<(), ImportIssue> {
-    while section.last().is_some_and(Option::is_none) {
-        section.pop();
-    }
-    let mut types = section.iter().flatten().map(|(_, m)| rack_index(m.type_id));
-    let first = types.next();
-    // Pyfa retains rack stubs only in a pure module section.
-    let same_rack = !has_cargo && first.is_some() && types.all(|rack| Some(rack) == first);
-    for entry in section.drain(..) {
-        match entry {
-            None if same_rack => racks[first.unwrap()].push(None),
-            Some((line, mut module)) => {
-                let rack = rack_index(module.type_id);
+    fn flush_section(
+        &self,
+        section: &mut Vec<Option<SectionModule<'_>>>,
+        racks: &mut [Vec<Option<Module>>; 3],
+        has_cargo: bool,
+        issues: &mut Vec<ImportIssue>,
+    ) -> Result<Option<usize>, ImportIssue> {
+        while section.last().is_some_and(Option::is_none) {
+            section.pop();
+        }
+        let mut types = section.iter().flatten().map(|row| row.support.slot());
+        let first = types.next();
+        // Pyfa retains rack stubs only in a pure module section.
+        let stub_rack = first.filter(|&first| !has_cargo && types.all(|rack| rack == first));
+        let mut application_line = None;
+        for entry in section.drain(..) {
+            if let Some(row) = entry {
+                let rack = row.support.slot() as usize;
                 let index = racks[rack].len();
                 let capacity = super::KESTREL_RACKS[rack].1;
                 if index >= capacity {
-                    return Err(issue(
-                        "unsupported_slot",
-                        line,
-                        "This rack exceeds the Kestrel slot count. Remove excess equipment.",
+                    if racks[rack][..capacity].iter().any(Option::is_none) {
+                        return Err(issue(
+                            "unsupported_slot",
+                            row.line,
+                            "Empty slots place a fitted module beyond the supported Kestrel rack positions.",
+                        ));
+                    }
+                    issues.push(issue(
+                        "rack_full",
+                        row.line,
+                        format!(
+                            "The rack already has {capacity} fitted modules. '{}' was omitted.",
+                            row.name
+                        ),
                     ));
+                    continue;
                 }
-                module.slot_index = Some(index as u32);
-                racks[rack].push(Some(module));
+                // An omitted module cannot supply a charge or change the import scope.
+                let charge_type_id = self.import_charge(&row, issues)?;
+                let type_id = row.support.id;
+                if APPLICATION_T2_MODULES
+                    .iter()
+                    .any(|module| module.id == type_id)
+                {
+                    application_line.get_or_insert(row.line);
+                }
+                racks[rack].push(Some(Module {
+                    type_id,
+                    charge_type_id,
+                    slot_index: Some(index as u32),
+                    state: Some(row.state),
+                    range_m: None,
+                    spool: None,
+                    mutation: None,
+                }));
+            } else if let Some(rack) = stub_rack {
+                racks[rack as usize].push(None);
             }
-            None => {}
         }
+        Ok(application_line)
     }
-    Ok(())
+
+    fn import_charge(
+        &self,
+        row: &SectionModule<'_>,
+        issues: &mut Vec<ImportIssue>,
+    ) -> Result<Option<TypeId>, ImportIssue> {
+        let Some(charge_name) = row.charge.map(|name| name.trim_matches(is_pyfa_whitespace)) else {
+            return Ok(None);
+        };
+        let SectionModule {
+            line,
+            name,
+            support,
+            ..
+        } = *row;
+        match self.names.get(charge_name) {
+            None => issues.push(issue(
+                "unknown_charge",
+                line,
+                format!("The pinned catalog has no charge named '{charge_name}'. The charge was omitted."),
+            )),
+            Some(&charge) if support.charges.contains(&charge) => return Ok(Some(charge)),
+            Some(&charge) if self.compatible_charges.contains(&(support.id, charge)) => {
+                return Err(issue(
+                    "unsupported_charge",
+                    line,
+                    format!("Charge '{charge_name}' fits '{name}' and is outside the supported preview."),
+                ));
+            }
+            Some(_) => issues.push(issue(
+                "incompatible_charge",
+                line,
+                format!("Charge '{charge_name}' is incompatible with '{name}'. The module was imported unloaded."),
+            )),
+        }
+        Ok(None)
+    }
 }
 
 #[cfg(test)]
@@ -613,6 +686,7 @@ mod tests {
     fn catalog() -> EftCatalog {
         EftCatalog {
             export_items: HashMap::new(),
+            compatible_charges: HashSet::new(),
             xml_files: Default::default(),
             names: [
                 ("Kestrel", KESTREL),

@@ -1233,6 +1233,10 @@ pub(crate) const CARACAL: TypeId = 621;
 pub(crate) const CARACAL_HIGH_SLOTS: u32 = 5;
 pub(crate) const RIFTER: TypeId = 587;
 pub(crate) const RIFTER_HIGH_SLOTS: u32 = 3;
+pub(crate) const SMALL_SHIELD_EXTENDER_I: TypeId = 377;
+pub(crate) const LARGE_SHIELD_EXTENDER_I: TypeId = 3839;
+pub(crate) const LARGE_SHIELD_EXTENDER_SUPPORT: ModuleSupport =
+    ModuleSupport::new(LARGE_SHIELD_EXTENDER_I, ModRack::Mid, false, &[]);
 pub(crate) const ROCKET_LAUNCHER_I: TypeId = 10629;
 pub(crate) const MJOLNIR_ROCKET: TypeId = 2512;
 pub(crate) const SCOURGE_ROCKET: TypeId = 266;
@@ -1240,6 +1244,42 @@ pub(crate) const DRONE_DAMAGE_AMPLIFIER_II: TypeId = 4405;
 pub(crate) const LOCAL_LIGHT_CHARGES: &[TypeId] =
     &[210, 211, 212, 213, 27353, 27371, 27375, 27387, 32463];
 pub(crate) const LOCAL_CHARACTER: TypeId = 1373;
+
+pub(crate) fn is_rifter_shield_extender(id: TypeId) -> bool {
+    matches!(id, SMALL_SHIELD_EXTENDER_I | LARGE_SHIELD_EXTENDER_I)
+}
+
+pub(crate) fn supports_rifter_extender_fit(fit: &Fit) -> bool {
+    fit.ship_type_id == RIFTER
+        && fit.cargo.is_empty()
+        && fit.drones.is_empty()
+        && fit.fighters.is_empty()
+        && fit.implants.is_empty()
+        && fit.boosters.is_empty()
+        && fit.mode_type_id.is_none()
+        && match fit.modules.as_slice() {
+            [module] => is_rifter_shield_extender(module.type_id),
+            [first, second] => {
+                first.type_id != second.type_id
+                    && is_rifter_shield_extender(first.type_id)
+                    && is_rifter_shield_extender(second.type_id)
+            }
+            _ => false,
+        }
+}
+
+pub(crate) fn rifter_extender_scope_issue(
+    fit: &Fit,
+    constrain_small_extender: bool,
+) -> Option<&'static str> {
+    (fit.ship_type_id == RIFTER
+        && fit.modules.iter().any(|module| {
+            module.type_id == LARGE_SHIELD_EXTENDER_I
+                || (constrain_small_extender && module.type_id == SMALL_SHIELD_EXTENDER_I)
+        })
+        && !supports_rifter_extender_fit(fit))
+    .then_some("Use a Small Shield Extender I, a Large Shield Extender I, or one of each on an otherwise empty Rifter.")
+}
 
 pub(crate) fn local_rocket_high_slots(hull: TypeId) -> Option<u32> {
     match hull {
@@ -1266,7 +1306,7 @@ pub(crate) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(ROCKET_LAUNCHER_I, ModRack::High, true, &[SCOURGE_ROCKET]),
     ModuleSupport::new(399, ModRack::Mid, true, &[]),
     ModuleSupport::new(439, ModRack::Mid, true, &[]),
-    ModuleSupport::new(377, ModRack::Mid, false, &[]),
+    ModuleSupport::new(SMALL_SHIELD_EXTENDER_I, ModRack::Mid, false, &[]),
     ModuleSupport::new(1195, ModRack::Mid, false, &[]),
     ModuleSupport::new(2046, ModRack::Low, false, &[]),
     ModuleSupport::new(12274, ModRack::Low, false, &[]),

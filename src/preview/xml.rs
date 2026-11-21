@@ -425,14 +425,19 @@ fn import_fitting(
             ));
             continue;
         }
-        let spec = refine_data::find_module(id, false).ok_or_else(|| {
-            issue(
-                "unsupported_item",
-                format!(
-                    "'{name}' resolves to type {id}, outside the supported ordinary XML modules."
-                ),
-            )
-        })?;
+        let spec = refine_data::find_module(id, false)
+            .or_else(|| {
+                (from_file && hull == RIFTER && id == refine_data::LARGE_SHIELD_EXTENDER_I)
+                    .then_some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT)
+            })
+            .ok_or_else(|| {
+                issue(
+                    "unsupported_item",
+                    format!(
+                        "'{name}' resolves to type {id}, outside the supported ordinary XML modules."
+                    ),
+                )
+            })?;
         if let Some(omission) =
             append_imported_module(&mut racks, capacities, spec, &field, name, None, false)
         {
@@ -454,6 +459,14 @@ fn import_fitting(
     let mut fit = Fit::from_modules(hull, racks.into_iter().rev().flatten().collect());
     fit.cargo = cargo;
     fit.drones = drones;
+    if let Some(detail) = refine_data::rifter_extender_scope_issue(&fit, false) {
+        return Err(Issue::new(
+            "unsupported_fit_shape",
+            format!("{input}.fit.modules"),
+            detail,
+            false,
+        ));
+    }
     Ok(ParsedFitting {
         title,
         notes: import_notes(notes),

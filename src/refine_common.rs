@@ -1,7 +1,7 @@
 //! Common module families, checked against Pyfa v2.70.0 and its FSD data.
 use super::{
-    ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE, TARGET, TypeId,
-    modifier,
+    ACTIVE, EffectTiming, LARGE_SHIELD_EXTENDER_I, LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModRack,
+    ModuleSupport, ONLINE, OVERLOAD, PASSIVE, TARGET, TypeId, modifier,
 };
 use refine_core::ed;
 
@@ -22,17 +22,17 @@ pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(21096, ModRack::High, true, &[]), // Cynosural Field Generator I
     ModuleSupport::new(2048, ModRack::Low, false, &[]), // Damage Control II
     ModuleSupport::new(3829, ModRack::Mid, false, &[]), // Medium Shield Extender I
-    ModuleSupport::new(3839, ModRack::Mid, false, &[]), // Large Shield Extender I
-    ModuleSupport::new(578, ModRack::Mid, true, &[]),   // Multispectrum Shield Hardener I
-    ModuleSupport::new(2281, ModRack::Mid, true, &[]),  // Multispectrum Shield Hardener II
+    LARGE_SHIELD_EXTENDER_SUPPORT,
+    ModuleSupport::new(578, ModRack::Mid, true, &[]), // Multispectrum Shield Hardener I
+    ModuleSupport::new(2281, ModRack::Mid, true, &[]), // Multispectrum Shield Hardener II
     ModuleSupport::new(11295, ModRack::Low, false, &[]), // 200mm Steel Plates I
     ModuleSupport::new(11297, ModRack::Low, false, &[]), // 400mm Steel Plates I
     ModuleSupport::new(11279, ModRack::Low, false, &[]), // 1600mm Steel Plates I
-    ModuleSupport::new(5973, ModRack::Mid, true, &[]),  // 5MN Y-T8 Compact Microwarpdrive
-    ModuleSupport::new(5975, ModRack::Mid, true, &[]),  // 50MN Cold-Gas Enduring Microwarpdrive
+    ModuleSupport::new(5973, ModRack::Mid, true, &[]), // 5MN Y-T8 Compact Microwarpdrive
+    ModuleSupport::new(5975, ModRack::Mid, true, &[]), // 50MN Cold-Gas Enduring Microwarpdrive
     ModuleSupport::new(12058, ModRack::Mid, true, &[]), // 10MN Afterburner II
-    ModuleSupport::new(448, ModRack::Mid, true, &[]),   // Warp Scrambler II
-    ModuleSupport::new(3244, ModRack::Mid, true, &[]),  // Warp Disruptor II
+    ModuleSupport::new(448, ModRack::Mid, true, &[]), // Warp Scrambler II
+    ModuleSupport::new(3244, ModRack::Mid, true, &[]), // Warp Disruptor II
 ];
 
 pub(super) const RIGS: &[TypeId] = &[
@@ -91,8 +91,8 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
             621, 649, 652, 654, 657, 1944, 4302, 4363, 4388, 12745, 16231, 32811, 34590, 92282,
             92283, 92284, 95629, 95741,
         ],
-        3839 => &[
-            3514, 12745, 22852, 23757, 23911, 23913, 23915, 23917, 23919, 24483, 24698, 34328,
+        LARGE_SHIELD_EXTENDER_I => &[
+            587, 3514, 12745, 22852, 23757, 23911, 23913, 23915, 23917, 23919, 24483, 24698, 34328,
             42125, 81040, 92822, 92823, 92824, 92825,
         ],
         11279 | 12066 => &[
