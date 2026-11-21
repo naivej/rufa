@@ -1272,6 +1272,8 @@ const FIRBOLG_EFFECTS: &[EffectTiming] = &[
 ];
 pub(crate) const KESTREL: TypeId = 602;
 pub(crate) const DRAKE: TypeId = 24698;
+pub(crate) const MAGNATE: TypeId = 29248;
+pub(crate) const COMPACT_5MN_MICROWARPDRIVE: TypeId = 5973;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_I: TypeId = 501;
 pub(crate) const HEAVY_MISSILE_LAUNCHER_II: TypeId = 2410;
 pub(crate) const SCOURGE_HEAVY_MISSILE: TypeId = 209;
@@ -1292,6 +1294,12 @@ pub(crate) const DRAKE_EFT_MODULES: &[TypeId] = &[
     archived_missile::MEDIUM_THERMAL_SHIELD_REINFORCER_II,
 ];
 pub(crate) const VULTURE_EFT_MODULES: &[TypeId] = &[HEAVY_MISSILE_LAUNCHER_I];
+pub(crate) const MAGNATE_EFT_MODULES: &[TypeId] = &[
+    10998, // Warp Core Stabilizer I
+    11640, // Warp Core Stabilizer II
+    2605,  // Nanofiber Internal Structure II
+    COMPACT_5MN_MICROWARPDRIVE,
+];
 pub(crate) const REMOTE_SHIELD_BOOSTER: TypeId = 3608;
 pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
 pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
@@ -1443,6 +1451,7 @@ pub(crate) fn archived_eft_modules(hull: TypeId) -> &'static [TypeId] {
     match hull {
         DRAKE => DRAKE_EFT_MODULES,
         VULTURE => VULTURE_EFT_MODULES,
+        MAGNATE => MAGNATE_EFT_MODULES,
         _ => &[],
     }
 }

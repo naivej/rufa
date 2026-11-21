@@ -160,11 +160,12 @@ fn validate_equipment<'a>(
     let hull_name = match hull {
         refine_data::DRAKE => "Drake",
         refine_data::VULTURE => "Vulture",
+        refine_data::MAGNATE => "Magnate",
         _ => "Kestrel",
     };
     if !(kestrel || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
         let scope = if eft {
-            "Kestrel, Drake and Vulture"
+            "Kestrel, Drake, Vulture and Magnate"
         } else {
             "Kestrel"
         };

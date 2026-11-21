@@ -1,6 +1,6 @@
 //! Common module families, checked against Pyfa v2.70.0 and its FSD data.
 use super::{
-    ACTIVE, AFTERBURNER_10MN_II, EffectTiming, LARGE_SHIELD_EXTENDER_I,
+    ACTIVE, AFTERBURNER_10MN_II, COMPACT_5MN_MICROWARPDRIVE, EffectTiming, LARGE_SHIELD_EXTENDER_I,
     LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE,
     SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, TARGET, TypeId, modifier,
 };
@@ -29,7 +29,7 @@ pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(11295, ModRack::Low, false, &[]), // 200mm Steel Plates I
     ModuleSupport::new(11297, ModRack::Low, false, &[]), // 400mm Steel Plates I
     ModuleSupport::new(11279, ModRack::Low, false, &[]), // 1600mm Steel Plates I
-    ModuleSupport::new(5973, ModRack::Mid, true, &[]), // 5MN Y-T8 Compact Microwarpdrive
+    ModuleSupport::new(COMPACT_5MN_MICROWARPDRIVE, ModRack::Mid, true, &[]),
     ModuleSupport::new(5975, ModRack::Mid, true, &[]), // 50MN Cold-Gas Enduring Microwarpdrive
     ModuleSupport::new(AFTERBURNER_10MN_II, ModRack::Mid, true, &[]),
     ModuleSupport::new(448, ModRack::Mid, true, &[]), // Warp Scrambler II
@@ -87,7 +87,17 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
         2048 => &[602, 621, 656, 3514, 12733, 19744, 24698, 42685],
         2281 => &[602, 621, 649, 651, 3514, 12729, 12743, 24698, 78367],
         2605 => &[
-            593, 621, 2863, 11196, 11387, 19744, 20189, 28844, 28848, 37456,
+            593,
+            621,
+            2863,
+            11196,
+            11387,
+            19744,
+            20189,
+            28844,
+            28848,
+            super::MAGNATE,
+            37456,
         ],
         3829 | 11297 => &[
             621, 649, 652, 657, 1944, 4302, 4363, 4388, 32811, 34590, 92282, 92283, 92284, 95629,
@@ -109,7 +119,7 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
             3514, 22852, 23757, 23911, 23913, 23915, 23917, 23919, 24483, 24698, 34328, 42125,
             81040, 92822, 92823, 92824, 92825,
         ],
-        5973 => &[593, 602, 607, 11196, 17812, 37456],
+        COMPACT_5MN_MICROWARPDRIVE => &[593, 602, 607, 11196, 17812, super::MAGNATE, 37456],
         5975 => &[621, 12729, 12735, 12745, 12753],
         AFTERBURNER_10MN_II => &[621, 654, 12733, super::DRAKE, 34590],
         11295 => &[

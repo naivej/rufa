@@ -160,7 +160,7 @@ impl Preview {
                     charge_type_id,
                 },
                 false,
-                &self.catalog.xml_files,
+                &self.catalog,
             )?;
             let revision = Revision::new(
                 None,

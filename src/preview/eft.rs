@@ -17,15 +17,15 @@ use crate::{
     CargoStack, Fit, Module, ModuleState, Slot, TypeId,
     catalog::CatalogError,
     refine_data::{
-        AFTERBURNER_10MN_II, APPLICATION_T2_MODULES, DRAKE, KESTREL, MJOLNIR_ROCKET, MODULES,
-        ModuleSupport, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, VULTURE, archived_eft_modules,
-        find_module, is_local_rig,
+        AFTERBURNER_10MN_II, APPLICATION_T2_MODULES, COMPACT_5MN_MICROWARPDRIVE, DRAKE, KESTREL,
+        MAGNATE, MJOLNIR_ROCKET, MODULES, ModuleSupport, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
+        VULTURE, archived_eft_modules, find_module, is_local_rig,
     },
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
-pub(super) const ARCHIVED_HULLS: [TypeId; 2] = [DRAKE, VULTURE];
-const EFT_HULLS: [TypeId; 3] = [KESTREL, DRAKE, VULTURE];
+pub(super) const ARCHIVED_HULLS: [TypeId; 3] = [DRAKE, VULTURE, MAGNATE];
+const EFT_HULLS: [TypeId; 4] = [KESTREL, DRAKE, VULTURE, MAGNATE];
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
 
 pub(super) fn archived_module_type_ids() -> impl Iterator<Item = TypeId> {
@@ -40,6 +40,15 @@ pub(super) fn archived_module_support(hull: TypeId, id: TypeId) -> Option<&'stat
         .contains(&id)
         .then(|| find_module(id, true))
         .flatten()
+}
+
+pub(super) fn fitted_default_state(hull: TypeId, support: &ModuleSupport) -> ModuleState {
+    // Pyfa's Port and Add Module command use activeStateLimit for these modules.
+    if hull == MAGNATE && matches!(support.id, 10998 | 11640) {
+        ModuleState::Online
+    } else {
+        support.default_state()
+    }
 }
 
 pub(super) fn supports_rig(hull: TypeId, id: TypeId) -> bool {
@@ -124,6 +133,7 @@ struct ImportPlacement {
     hull: TypeId,
     racks: [ImportRack; 4],
     hardpoints_used: [usize; 2],
+    groups_fitted: HashMap<u32, usize>,
 }
 
 #[derive(Default)]
@@ -133,24 +143,31 @@ struct ImportRack {
 }
 
 impl ImportRack {
+    fn leave_empty_on_refusal(&mut self, capacity: usize) {
+        // Port leaves the original physical dummy in place for a refused row.
+        if self.slots.len() < capacity {
+            self.slots.push(None);
+        }
+    }
+
     fn normalize(
         &mut self,
         capacity: usize,
-        enforce_afterburner_limit: bool,
+        limited_active_type: Option<TypeId>,
     ) -> Option<EftRackObservation> {
         let over_width = self.slots.len() > capacity;
-        let active_afterburner = |module: &Module| {
-            module.type_id == AFTERBURNER_10MN_II && module.state == Some(ModuleState::Active)
+        let active_limited_module = |module: &Module| {
+            Some(module.type_id) == limited_active_type && module.state == Some(ModuleState::Active)
         };
-        let adjust_afterburners = enforce_afterburner_limit
+        let adjust_active_states = limited_active_type.is_some()
             && self
                 .slots
                 .iter()
                 .flatten()
-                .filter(|module| active_afterburner(module))
+                .filter(|module| active_limited_module(module))
                 .nth(1)
                 .is_some();
-        if !over_width && !adjust_afterburners {
+        if !over_width && !adjust_active_states {
             return None;
         }
         let observe = |slots: &[Option<Module>]| {
@@ -166,14 +183,14 @@ impl ImportRack {
         // Port's appended dummies carry a slot enum that fill skips by identity.
         let extra_fitted = self.slots.iter().skip(capacity).flatten().count();
         self.remove_empty_slots(extra_fitted);
-        if adjust_afterburners {
-            // The last active afterburner retains its state when Pyfa loads the fit.
+        if adjust_active_states {
+            // The last active instance retains its state when Pyfa loads the fit.
             for module in self
                 .slots
                 .iter_mut()
                 .rev()
                 .flatten()
-                .filter(|module| active_afterburner(module))
+                .filter(|module| active_limited_module(module))
                 .skip(1)
             {
                 module.state = Some(ModuleState::Online);
@@ -351,6 +368,19 @@ impl EftCatalog {
 
     pub(super) fn type_id(&self, name: &str) -> Option<TypeId> {
         self.names.get(name).copied()
+    }
+
+    pub(super) fn magnate_group_limit(&self, fit: &Fit, type_id: TypeId) -> Option<usize> {
+        if fit.ship_type_id != MAGNATE {
+            return None;
+        }
+        let (group, limit) = self.fitting_restrictions.group_limit(type_id)?;
+        (fit.modules
+            .iter()
+            .filter(|module| self.fitting_restrictions.group(module.type_id) == Some(group))
+            .count()
+            >= limit)
+            .then_some(limit)
     }
 
     pub(super) fn export(
@@ -545,7 +575,7 @@ impl EftCatalog {
                     "unsupported_ship",
                     header_line,
                     format!(
-                        "Ship '{ship}' is outside the supported Kestrel, Drake and Vulture EFT scope."
+                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture and Magnate EFT scope."
                     ),
                 ));
             }
@@ -563,6 +593,7 @@ impl EftCatalog {
             hull,
             racks: Default::default(),
             hardpoints_used: [0; 2],
+            groups_fitted: HashMap::new(),
         };
         let mut cargo: Vec<CargoStack> = Vec::new();
         let mut application_line = None;
@@ -711,8 +742,12 @@ impl EftCatalog {
             (Slot::Rig, rig),
         ] {
             let capacity = super::fleet::racks(hull)[slot as usize].1;
-            if let Some(observation) = rack.normalize(capacity, hull == DRAKE && slot == Slot::Med)
-            {
+            let limited_active_type = match (hull, slot) {
+                (DRAKE, Slot::Med) => Some(AFTERBURNER_10MN_II),
+                (MAGNATE, Slot::Med) => Some(COMPACT_5MN_MICROWARPDRIVE),
+                _ => None,
+            };
+            if let Some(observation) = rack.normalize(capacity, limited_active_type) {
                 rack_observations.insert(slot, observation);
             }
             modules.extend(rack.slots.into_iter().flatten());
@@ -756,7 +791,11 @@ impl EftCatalog {
                 .find(|support| support.id == type_id)
         };
         let (slot, default_state, supported_charges) = match support {
-            Some(support) => (support.slot(), support.default_state(), support.charges),
+            Some(support) => (
+                support.slot(),
+                fitted_default_state(hull, support),
+                support.charges,
+            ),
             None if supports_rig(hull, type_id) => (Slot::Rig, ModuleState::Online, &[][..]),
             None => {
                 let hull = self.export_name(hull);
@@ -819,13 +858,26 @@ impl EftCatalog {
                     Ok(admitted) => admitted,
                     Err(rejected) => {
                         issues.push(issue(rejected.code, row.line, rejected.detail));
-                        // Port leaves the original physical dummy in place for a refused row.
-                        if rack.slots.len() < capacity {
-                            rack.slots.push(None);
-                        }
+                        rack.leave_empty_on_refusal(capacity);
                         continue;
                     }
                 };
+                if placement.hull == MAGNATE
+                    && let Some((group, limit)) =
+                        self.fitting_restrictions.group_limit(admitted.type_id)
+                    && placement.groups_fitted.get(&group).copied().unwrap_or(0) >= limit
+                {
+                    issues.push(issue(
+                        "fitted_group_limit",
+                        row.line,
+                        format!(
+                            "'{}' was omitted because the fit already has {limit} modules from its fitting group.",
+                            row.name
+                        ),
+                    ));
+                    rack.leave_empty_on_refusal(capacity);
+                    continue;
+                }
                 if ARCHIVED_HULLS.contains(&placement.hull)
                     && let Some((kind, limit)) =
                         self.xml_files.hardpoint(placement.hull, admitted.type_id)
@@ -839,9 +891,7 @@ impl EftCatalog {
                                 row.name
                             ),
                         ));
-                        if rack.slots.len() < capacity {
-                            rack.slots.push(None);
-                        }
+                        rack.leave_empty_on_refusal(capacity);
                         continue;
                     }
                     placement.hardpoints_used[kind] += 1;
@@ -849,6 +899,11 @@ impl EftCatalog {
                 // An omitted module cannot supply a charge or change the import scope.
                 let charge_type_id = self.import_charge(row.line, row.name, &admitted, issues)?;
                 let type_id = admitted.type_id;
+                if placement.hull == MAGNATE
+                    && let Some(group) = self.fitting_restrictions.group(type_id)
+                {
+                    *placement.groups_fitted.entry(group).or_default() += 1;
+                }
                 if APPLICATION_T2_MODULES
                     .iter()
                     .any(|module| module.id == type_id)

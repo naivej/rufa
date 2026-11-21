@@ -67,6 +67,8 @@ The Drake EFT scope covers Multispectrum Shield Hardener II and Heavy Missile La
 
 Earlier Drake fits can retain the Missile Guidance Computer II with its range script, 10MN Afterburner II, power relay, EM shield amplifier and medium thermal shield rig. Vulture EFT can retain a Heavy Missile Launcher I with Scourge Heavy Missile after omitting obsolete warfare equipment. The ordered issues identify omissions and EFT export preserves the remaining items and their slots.
 
+Magnate EFT retains one Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. A duplicate stabilizer leaves its slot empty, including when the first stabilizer is offline. Edits enforce the same fitting rule in both modes. Evaluate at All 0 or All 5.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json
