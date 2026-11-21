@@ -60,6 +60,11 @@ impl CatalogDogma {
             .expect("valid pinned catalog metadata")
     }
 
+    pub(super) fn open_tengu() -> Self {
+        serde_json::from_str(include_str!("catalog_tengu_dogma.json"))
+            .expect("valid pinned Tengu catalog metadata")
+    }
+
     pub(super) fn stackable(&self, id: i32) -> Option<bool> {
         self.stackable.get(&id).copied()
     }
