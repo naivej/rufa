@@ -1165,7 +1165,7 @@ impl Preview {
                         None,
                         None,
                     ),
-                    Some(input) => match input.pilot(pilot, &request.metrics) {
+                    Some(input) => match input.pilot(pilot, Some(&request.metrics)) {
                         Ok((scheduled, saved_revision)) => {
                             match input.resolve_profiles(request.metrics.clone()) {
                                 Ok((requested, profiles)) => (
@@ -1924,8 +1924,12 @@ impl Revision {
     fn pilot(
         &self,
         pilot: PilotPreset,
-        metrics: &ComparisonRequest,
+        comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if pilot != PilotPreset::Captured || !matches!(comparison, Some(ComparisonRequest::Fitting))
+        {
+            self.require_saved_reload_off()?;
+        }
         if pilot != PilotPreset::Captured {
             return Ok((ScheduledPilot::Preset(pilot), None));
         }
@@ -1947,7 +1951,7 @@ impl Revision {
                 false,
             ));
         };
-        if matches!(metrics, ComparisonRequest::MissileGraph { .. }) {
+        if matches!(comparison, Some(ComparisonRequest::MissileGraph { .. })) {
             if !source.all_five {
                 return Err(Issue::new(
                     "unsupported_graph_pilot",
@@ -1968,6 +1972,20 @@ impl Revision {
             },
             Some(source.provenance.pilot_revision.clone()),
         ))
+    }
+
+    fn require_saved_reload_off(&self) -> Result<(), Issue> {
+        if let RevisionSource::Saved(source) = &self.source
+            && source.scenario.factor_reload
+        {
+            return Err(Issue::new(
+                "unsupported_reload",
+                "revision",
+                "Use evaluate_fits with fitting metrics and the captured pilot for a saved fit with Factor Reload. For this action, disable Factor Reload in Pyfa and capture again.",
+                false,
+            ));
+        }
+        Ok(())
     }
 }
 

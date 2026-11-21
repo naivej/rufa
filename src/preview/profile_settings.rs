@@ -46,12 +46,21 @@ pub(super) enum Value {
     String(String),
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum CaptureSettings {
+    Fit,
+    CombatProfiles,
+}
+
 impl ProfileSettings {
     pub(super) fn read(save_dir: &Path) -> Result<Self, Issue> {
-        Self::read_for_capture(save_dir, false)
+        Self::read_for_capture(save_dir, None)
     }
 
-    pub(super) fn read_for_capture(save_dir: &Path, include_profiles: bool) -> Result<Self, Issue> {
+    pub(super) fn read_for_capture(
+        save_dir: &Path,
+        capture: Option<CaptureSettings>,
+    ) -> Result<Self, Issue> {
         let mut files = BTreeMap::new();
         let mut maps = BTreeMap::new();
         for name in [FITTING, EOS] {
@@ -60,11 +69,26 @@ impl ProfileSettings {
             maps.insert(name, map);
         }
         let fitting = &maps[FITTING];
-        for key in [GLOBAL_CHARACTER, FACTOR_RELOAD] {
-            require(fitting, FITTING, key, Value::Bool(false))?;
-        }
+        require(fitting, FITTING, GLOBAL_CHARACTER, Value::Bool(false))?;
+        let factor_reload = match fitting.get(FACTOR_RELOAD) {
+            Some(Value::Bool(true)) if matches!(capture, Some(CaptureSettings::Fit)) => true,
+            Some(Value::Bool(true)) => {
+                return Err(unsupported(
+                    FITTING,
+                    "For a saved fit with Factor Reload, use capture_fit without combat_profiles, then evaluate_fits with fitting metrics and the captured pilot. This action requires Factor Reload off.",
+                ));
+            }
+            _ => {
+                require(fitting, FITTING, FACTOR_RELOAD, Value::Bool(false))?;
+                false
+            }
+        };
         let global_incoming_damage = match fitting.get(GLOBAL_DAMAGE_PATTERN) {
-            Some(&Value::Bool(true)) if include_profiles => true,
+            Some(&Value::Bool(true))
+                if matches!(capture, Some(CaptureSettings::CombatProfiles)) =>
+            {
+                true
+            }
             _ => {
                 require(fitting, FITTING, GLOBAL_DAMAGE_PATTERN, Value::Bool(false))?;
                 false
@@ -83,7 +107,7 @@ impl ProfileSettings {
             files,
             provenance: "pyfa_2_70_0_persisted_settings",
             strict_skill_levels: true,
-            factor_reload: false,
+            factor_reload,
             global_incoming_damage,
             default_spool_percent: 100,
         })

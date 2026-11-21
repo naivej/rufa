@@ -842,7 +842,7 @@ impl Scheduler {
         efs: bool,
         request: &CancellationToken,
     ) -> Result<Arc<crate::refine_report::FitReport>, Issue> {
-        let (pilot, _) = revision.pilot(pilot, &ComparisonRequest::Fitting)?;
+        let (pilot, _) = revision.pilot(pilot, None)?;
         let key = Key::Report(revision.content_hash, pilot.key(), efs);
         let fit = revision.fit.clone();
         match self
