@@ -29,14 +29,17 @@ enum CalculationRequest<'a> {
     Fitting,
     Tank,
     #[cfg(feature = "mcp-preview")]
-    Report {
-        efs: bool,
-    },
+    Report(crate::refine_report::ReportOptions),
     #[cfg(feature = "mcp-preview")]
     Profiles(refine_core::stats::StatResistsLayer),
     Capacitor(Option<crate::CapacitorTrace>),
     Graph {
         request: &'a crate::GraphRequest,
+        is_cancelled: &'a dyn Fn() -> bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    FighterRangeGraph {
+        request: &'a crate::FighterRangeGraphRequest,
         is_cancelled: &'a dyn Fn() -> bool,
     },
     #[cfg(feature = "mcp-preview")]
@@ -79,6 +82,8 @@ enum CalculatedResults {
     Profiles(Box<crate::ProfileEvaluation>),
     Capacitor(crate::CapacitorEvaluation),
     Graph(crate::GraphEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    FighterRangeGraph(crate::FighterRangeGraphEvaluation),
     #[cfg(feature = "mcp-preview")]
     LockGraph(crate::LockGraphEvaluation),
     #[cfg(feature = "mcp-preview")]
@@ -130,7 +135,7 @@ impl RefineEvaluator {
         fit: &Fit,
         scenario: &Scenario,
         captured: bool,
-        efs: bool,
+        options: crate::refine_report::ReportOptions,
     ) -> Result<Box<crate::refine_report::FitReport>, EvaluationError> {
         let report_skills = self
             .skills
@@ -149,7 +154,7 @@ impl RefineEvaluator {
             fit,
             scenario,
             captured,
-            CalculationRequest::Report { efs },
+            CalculationRequest::Report(options),
         )? {
             CalculatedResults::Report(report) => Ok(report),
             _ => unreachable!("requested report"),
@@ -194,7 +199,7 @@ impl RefineEvaluator {
             catalog_profile: false,
             bare_skills: HashMap::new(),
             drone_skills: HashMap::new(),
-            fighter_skills: Vec::new(),
+            fighter_skills: prepared.fighter_skills,
             ordinary_drone_hulls: HashSet::new(),
             mixed_skills: Vec::new(),
             local_types: None,
@@ -208,10 +213,11 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
-    pub(crate) fn fleet_engine(&self) -> (SolOwned, &[TypeId]) {
+    pub(crate) fn fleet_engine(&self) -> (SolOwned, &[TypeId], &[TypeId]) {
         (
             SolOwned::new_with_pyfa_compatibility(&self.source),
             &self.fleet_skills,
+            &self.fighter_skills,
         )
     }
 
@@ -770,6 +776,29 @@ impl RefineEvaluator {
         }
     }
 
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_fighter_range_graph(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &crate::FighterRangeGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::FighterRangeGraphEvaluation, EvaluationError> {
+        request.validate()?;
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::FighterRangeGraph {
+                request,
+                is_cancelled,
+            },
+        )? {
+            CalculatedResults::FighterRangeGraph(result) => Ok(result),
+            _ => unreachable!("requested Fighter Range graph"),
+        }
+    }
+
     fn evaluate_with_pilot(
         &self,
         fit: &Fit,
@@ -780,7 +809,9 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let ewar_request = matches!(request, CalculationRequest::EwarGraph { .. });
         #[cfg(feature = "mcp-preview")]
-        let report_request = matches!(request, CalculationRequest::Report { .. });
+        let report_request = matches!(request, CalculationRequest::Report(_));
+        #[cfg(not(feature = "mcp-preview"))]
+        let report_request = false;
         #[cfg(feature = "mcp-preview")]
         let ecm_damps = matches!(request, CalculationRequest::EcmBurstGraph { .. })
             && fit.modules.iter().any(|m| m.type_id == 1969);
@@ -796,18 +827,41 @@ impl RefineEvaluator {
                 "the qualified paper damage uses reload off",
             ));
         }
-        let default_level = check_scenario(scenario, captured, self.local)?;
+        #[cfg(feature = "mcp-preview")]
+        let fighter_range_graph = matches!(request, CalculationRequest::FighterRangeGraph { .. });
+        #[cfg(not(feature = "mcp-preview"))]
+        let fighter_range_graph = false;
+        let allow_hisec =
+            self.local || (report_request && scenario.implant_source == ImplantSource::Fit);
+        let default_level = check_scenario(scenario, captured, self.local, allow_hisec)?;
         let thanatos_fitting = self.local
-            && matches!(request, CalculationRequest::Fitting)
+            && (matches!(request, CalculationRequest::Fitting) || fighter_range_graph)
             && fit.ship_type_id == refine_fighters::THANATOS;
-        let (fighter_shape_issue, fighter_scenario_issue) = if thanatos_fitting {
-            (
-                refine_fighters::fit_shape_issue(fit),
-                refine_fighters::fitting_scenario_issue(scenario),
-            )
-        } else {
-            (None, None)
-        };
+        let (fighter_shape_issue, fighter_scenario_issue) =
+            if thanatos_fitting || fighter_range_graph {
+                (
+                    refine_fighters::fit_shape_issue(fit),
+                    refine_fighters::fitting_scenario_issue(scenario),
+                )
+            } else {
+                (None, None)
+            };
+        if fighter_range_graph {
+            if let Some((field, detail)) = &fighter_shape_issue {
+                return Err(EvaluationError::new(
+                    "unsupported_graph_fit",
+                    field,
+                    *detail,
+                ));
+            }
+            if let Some((field, detail)) = fighter_scenario_issue {
+                return Err(EvaluationError::new(
+                    "unsupported_graph_pilot",
+                    field,
+                    detail,
+                ));
+            }
+        }
         let qualified_thanatos =
             thanatos_fitting && fighter_shape_issue.is_none() && fighter_scenario_issue.is_none();
         let qualified_fighter = qualified_thanatos && !fit.fighters.is_empty();
@@ -1039,6 +1093,9 @@ impl RefineEvaluator {
         if qualified_fighter {
             extra_skills.extend(&self.fighter_skills);
         }
+        if fighter_range_graph {
+            extra_skills.insert(3428);
+        }
         let need_capacitor_skills = matches!(
             request,
             CalculationRequest::Capacitor(_) | CalculationRequest::Graph { .. }
@@ -1050,11 +1107,11 @@ impl RefineEvaluator {
             extra_skills.extend(refine_data::CAPACITOR_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::Report { .. }) {
+        if matches!(request, CalculationRequest::Report(_)) {
             extra_skills.extend(refine_data::extra_report_skills());
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::Report { efs: true }) {
+        if matches!(request, CalculationRequest::Report(options) if options.efs) {
             extra_skills.extend(refine_data::EFS_CHARACTER_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
@@ -1128,13 +1185,13 @@ impl RefineEvaluator {
             Some(types) => types.cargo_used(&fit.cargo)?,
             None => 0.0,
         };
-        let mut sol = if self.catalog_profile || fighter_reload {
+        let mut sol = if self.catalog_profile || fighter_reload || fighter_range_graph {
             SolOwned::new_with_pyfa_compatibility(&self.source)
         } else {
             SolOwned::new_with_pyfa_fitting_rounding(&self.source)
         };
         sol.set_sec_zone(match scenario.system_security {
-            SystemSecurity::Hisec if self.local => SecZone::HiSec(SecZoneCorruption::None),
+            SystemSecurity::Hisec if allow_hisec => SecZone::HiSec(SecZoneCorruption::None),
             _ => SecZone::NullSec,
         });
         if matches!(request, CalculationRequest::Graph { request, .. } if request.series.uses_incoming_damage())
@@ -1146,7 +1203,7 @@ impl RefineEvaluator {
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         #[cfg(feature = "mcp-preview")]
-        if !self.local && matches!(request, CalculationRequest::Report { efs: true }) {
+        if !self.local && matches!(request, CalculationRequest::Report(options) if options.efs) {
             calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
         }
         let mut fighter_ids = Vec::new();
@@ -1351,8 +1408,8 @@ impl RefineEvaluator {
             ));
         }
         #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::Report { efs } = request {
-            return crate::refine_report::measure(&mut calculation, scenario, efs)
+        if let CalculationRequest::Report(options) = request {
+            return crate::refine_report::measure(&mut calculation, options)
                 .map(Box::new)
                 .map(CalculatedResults::Report);
         }
@@ -1360,6 +1417,23 @@ impl RefineEvaluator {
             let capacitor =
                 crate::refine_scenario::measure(&mut calculation, scenario.factor_reload, trace)?;
             return Ok(CalculatedResults::Capacitor(capacitor));
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::FighterRangeGraph {
+            request,
+            is_cancelled,
+        } = request
+        {
+            let source = calculation.get_fit_id();
+            return crate::refine_fighter_damage::measure_range(
+                &mut sol,
+                fit,
+                &source,
+                &fighter_ids,
+                request,
+                is_cancelled,
+            )
+            .map(CalculatedResults::FighterRangeGraph);
         }
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::SimulatedTimeline {
@@ -1788,6 +1862,7 @@ fn check_scenario(
     scenario: &Scenario,
     captured: bool,
     local: bool,
+    allow_hisec: bool,
 ) -> Result<SkillLevel, EvaluationError> {
     if local {
         for (&id, &level) in &scenario.pilot.skill_levels {
@@ -1829,11 +1904,11 @@ fn check_scenario(
         ),
         (
             scenario.system_security != SystemSecurity::Nullsec
-                && !(local && scenario.system_security == SystemSecurity::Hisec),
+                && !(allow_hisec && scenario.system_security == SystemSecurity::Hisec),
             "unsupported_system_security",
             "system_security",
-            if local {
-                "The local comparison supports hisec and nullsec"
+            if allow_hisec {
+                "The qualified comparison supports hisec and nullsec"
             } else {
                 "the qualified comparison uses nullsec"
             },
@@ -2195,6 +2270,9 @@ pub(crate) fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage,
         total: em + thermal + kinetic + explosive + damage.breacher.absolute_max.into_f64(),
     })
 }
+
+#[cfg(test)]
+mod fighter_damage_tests;
 
 #[cfg(test)]
 mod helios_bandwidth_tests;

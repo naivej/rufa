@@ -47,6 +47,7 @@ pub(super) struct PersistedFit {
     pub(super) title: String,
     pub(super) notes: Result<Option<String>, Issue>,
     pub(super) fit: Fit,
+    pub(super) module_positions: SavedModulePositions,
     pub(super) pilot: Pilot,
     pub(super) pilot_id: u64,
     pub(super) pilot_name: String,
@@ -503,7 +504,7 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
     }
     drop(rows);
     drop(query);
-    let modules = read_modules(db, id)?;
+    let (modules, module_positions) = read_modules(db, id)?;
     let combat_profiles = if include_profiles {
         Some(read_combat_profiles(
             db,
@@ -520,6 +521,7 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
         title,
         notes,
         fit: Fit::from_modules(KESTREL, modules),
+        module_positions,
         pilot: Pilot {
             default_skill_level: default,
             skill_levels: skills,
@@ -657,16 +659,35 @@ fn level(value: Option<i64>, field: &str) -> Result<u8, Issue> {
     Ok(value as u8)
 }
 
-pub(super) fn read_modules(db: &Connection, fit_id: i64) -> Result<Vec<Module>, Issue> {
-    read_module_rows(
+// Each captured Kestrel rack has at most four positions. Pyfa fills missing rows
+// after the stored layout, in low-to-high rack order, when it opens the fit.
+pub(super) struct SavedModulePositions([[u8; 4]; 4]);
+
+impl SavedModulePositions {
+    pub(super) fn export_order(&self, slot: Slot, index: u32) -> (u8, u8, u32) {
+        (
+            self.0[slot as usize][index as usize],
+            super::ordinary_rack_order(slot),
+            index,
+        )
+    }
+}
+
+fn read_modules(
+    db: &Connection,
+    fit_id: i64,
+) -> Result<(Vec<Module>, SavedModulePositions), Issue> {
+    let mut positions = SavedModulePositions([[u8::MAX; 4]; 4]);
+    let saved = read_module_rows(
         db,
         fit_id,
         &super::KESTREL_RACKS,
         true,
         false,
+        |rack, index, position| positions.0[rack][index] = position,
         |module, charge| module.charges.contains(&charge),
-    )
-    .map(|saved| saved.modules)
+    )?;
+    Ok((saved.modules, positions))
 }
 
 /// Read at most one row beyond the supported cargo limit so the caller can reject truncation.
@@ -695,6 +716,7 @@ pub(super) fn read_module_rows(
     racks: &[(Slot, usize)],
     allow_fitted: bool,
     local_only: bool,
+    mut record_position: impl FnMut(usize, usize, u8),
     supports_charge: impl Fn(&crate::refine_data::ModuleSupport, TypeId) -> bool,
 ) -> Result<SavedModuleRows, Issue> {
     let mut query = db.prepare("SELECT itemID, baseItemID, mutaplasmidID, dummySlot, chargeID, state, projected, position, spoolType, spoolAmount, projectionRange FROM modules WHERE fitID=?1 AND (NOT ?2 OR coalesce(projected, 0) = 0) ORDER BY position, ID LIMIT 101").map_err(db_error)?;
@@ -789,6 +811,7 @@ pub(super) fn read_module_rows(
                 "A rack exceeds the supported hull's slot count.",
             ));
         }
+        record_position(rack, index, (expected_position - 1) as u8);
         if let Some(support) = supported {
             let charge = charge
                 .map(|id| {

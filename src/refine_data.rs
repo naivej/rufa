@@ -243,7 +243,8 @@ impl ed::EveDataHandlerCore for Handler {
                                         | "shieldKineticDamageResonance"
                                         | "shieldExplosiveDamageResonance"
                                 ))
-                                || (e.local && FIGHTER_DAMAGE_MULTIPLIERS.contains(&attr.id)))
+                                || ((e.local || e.fleet)
+                                    && FIGHTER_DAMAGE_MULTIPLIERS.contains(&attr.id)))
                         }),
                 min_attr_id: attr.min.map(attr_id),
                 max_attr_id: attr.max.map(attr_id),
@@ -659,6 +660,17 @@ impl ed::EveDataHandlerCore for Handler {
             .then_some([(6570, 24613, 2340, vec![bonus(2340, 2055)])])
             .into_iter()
             .flatten();
+        // Pyfa Effect6663 applies Drone Interfacing to both owned drones and fighters.
+        let drone_interfacing = (e.local || e.fleet).then(|| {
+            (
+                6663,
+                refine_drones::DRONE_INTERFACING as i32,
+                292,
+                std::iter::once(owner_skill(292, 64, 8, 3436))
+                    .chain(fighter_damage(292, 8))
+                    .collect(),
+            )
+        });
         let drone_effects = e
             .local
             .then(|| {
@@ -666,14 +678,6 @@ impl ed::EveDataHandlerCore for Handler {
                 // selector used by fitted modules does not match them.
                 let drone_damage = |source| owner_skill(source, 64, 8, 3436);
                 [
-                    (
-                        6663,
-                        3442,
-                        292,
-                        std::iter::once(drone_damage(292))
-                            .chain(fighter_damage(292, 8))
-                            .collect(),
-                    ),
                     (2187, 645, 0, vec![drone_damage(561)]),
                     (2188, 626, 0, vec![drone_damage(658)]),
                     (
@@ -692,7 +696,7 @@ impl ed::EveDataHandlerCore for Handler {
             })
             .into_iter()
             .flatten();
-        let fighter_effects = e.local.then(|| {
+        let fighter_effects = (e.local || e.fleet).then(|| {
             // Pyfa applies the Fighters and Gallente Carrier percentages without
             // stacking penalties. The Gallente Carrier level scales a ship attribute.
             [
@@ -764,10 +768,11 @@ impl ed::EveDataHandlerCore for Handler {
             .chain(local_fitting_skills)
             .chain(report_skills)
             .chain(bare_effects)
+            .chain(drone_interfacing)
             .chain(drone_effects)
             .chain(fighter_effects.into_iter().flatten())
             .chain(
-                (e.local && e.catalog.is_none())
+                (e.fleet || e.local && e.catalog.is_none())
                     .then_some([
                         // Pyfa applies Drone Navigation to drones and fighters, and
                         // the Light Fighters bonus to fighters requiring that skill.
@@ -790,7 +795,7 @@ impl ed::EveDataHandlerCore for Handler {
                     .into_iter()
                     .flatten(),
             )
-            .chain((e.local && e.catalog.is_none()).then(|| {
+            .chain((e.fleet || e.local && e.catalog.is_none()).then(|| {
                 (
                     6585,
                     24313,
@@ -1011,7 +1016,7 @@ impl ed::EveDataHandlerCore for Handler {
         if e.fleet {
             fleet_bursts::add_buffs(&mut data);
         }
-        if e.local {
+        if e.local || e.fleet {
             refine_fighters::add_abilities(&mut data);
         }
         Ok(data)
@@ -1211,8 +1216,9 @@ const LOCAL_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(3175, OVERLOAD),
     EffectTiming::new(3201, OVERLOAD),
     // Pyfa's Drone Damage Amplifier effect runs while the module is online.
-    EffectTiming::new(6556, ONLINE),
+    DRONE_AMPLIFIER_EFFECT,
 ];
+const DRONE_AMPLIFIER_EFFECT: EffectTiming = EffectTiming::new(6556, ONLINE);
 // Pyfa v2.70.0 supplies distinct timing attributes for each Firbolg ability.
 const FIRBOLG_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(refine_fighters::MISSILES, TARGET)
@@ -1755,6 +1761,22 @@ fn prepare_slice_inner(
         )?;
         ids.extend(fleet_ids);
         ids.extend(&fleet_skills);
+
+        let fighter_ids = vec![
+            refine_fighters::THANATOS,
+            refine_fighters::FIRBOLG_I,
+            DRONE_DAMAGE_AMPLIFIER_II,
+        ];
+        ids.extend(&fighter_ids);
+        collect_required_skills(
+            &mut req,
+            &mut requirements,
+            fighter_ids,
+            &mut fighter_skills,
+        )?;
+        fighter_skills.insert(DRONE_NAVIGATION_SKILL);
+        fighter_skills.retain(|skill| !fleet_skills.contains(skill));
+        ids.extend(&fighter_skills);
     }
     if let Some(types) = catalog_types {
         for (id, category) in types.identities() {
@@ -1854,7 +1876,12 @@ fn prepare_slice_inner(
                     .iter()
                     .filter(|_| local && !catalog_profile),
             )
-            .chain(FIRBOLG_EFFECTS.iter().filter(|_| local && !catalog_profile))
+            .chain(
+                FIRBOLG_EFFECTS
+                    .iter()
+                    .filter(|_| fleet || local && !catalog_profile),
+            )
+            .chain(fleet.then_some(&DRONE_AMPLIFIER_EFFECT))
             .chain(
                 LOCAL_EFFECTS
                     .iter()

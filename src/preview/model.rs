@@ -198,7 +198,7 @@ pub struct ExportFit {
     /// For XML only. Write to a new absolute local path. Append .xml when the name has no dot.
     /// Omit to receive text. Cancellation before publication leaves no new file.
     pub path: Option<PathBuf>,
-    /// Required for Stats and EFS. Select all_0 or all_5.
+    /// Required for Stats and EFS. Select all_0, all_5 or the captured pilot on a supported saved Kestrel.
     #[serde(default)]
     pub pilot: Option<PilotPreset>,
     /// Include fitted charges in EFT or MultiBuy output. Defaults to true.
@@ -383,6 +383,9 @@ pub enum ComparisonRequest {
     },
     MissileGraph {
         missile_graph: Box<crate::MissileGraphRequest>,
+    },
+    FighterRangeGraph {
+        fighter_range_graph: Box<crate::FighterRangeGraphRequest>,
     },
     MissileTimeGraph {
         missile_time_graph: Box<crate::MissileTimeGraphRequest>,
@@ -599,6 +602,7 @@ pub struct GraphEnvironment {
     pub warp_time_coverage: &'static str,
     pub ewar_coverage: &'static str,
     pub missile_graph_coverage: &'static str,
+    pub fighter_range_graph_coverage: &'static str,
     pub missile_time_graph_coverage: &'static str,
     pub spool_time_graph_coverage: &'static str,
     pub application_profile_coverage: &'static str,
@@ -1022,6 +1026,7 @@ pub enum ComparisonMetrics {
     WarpGraph(crate::WarpGraphEvaluation),
     EwarGraph(crate::EwarGraphEvaluation),
     MissileGraph(crate::MissileGraphEvaluation),
+    FighterRangeGraph(crate::FighterRangeGraphEvaluation),
     MissileTimeGraph(crate::MissileTimeGraphEvaluation),
     SpoolTimeGraph(crate::SpoolTimeEvaluation),
     ApplicationProfile(crate::ApplicationProfileEvaluation),

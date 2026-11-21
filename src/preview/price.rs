@@ -435,6 +435,7 @@ impl Attachment {
             &KESTREL_RACKS,
             true,
             true,
+            |_, _, _| {},
             |module, charge| module.charges.contains(&charge),
         )?
         .modules

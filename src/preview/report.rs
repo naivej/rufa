@@ -36,8 +36,8 @@ pub(super) fn validate(
         | RevisionSource::Xml(_)
         | RevisionSource::XmlFile { .. }
         | RevisionSource::Esi(_)
-        | RevisionSource::Created => true,
-        RevisionSource::Saved(source) => source.provenance.combat_profiles.is_none(),
+        | RevisionSource::Created
+        | RevisionSource::Saved(_) => true,
         RevisionSource::Typed => has_mwd(&revision.fit),
         _ => false,
     };
@@ -45,7 +45,7 @@ pub(super) fn validate(
         return Err(Issue::new(
             "unsupported_export_origin",
             "revision",
-            "Use a qualified created, imported or saved Kestrel, or the typed Microwarpdrive example. Saved reports use an ordinary capture without combat profiles.",
+            "Use a qualified created, imported or saved Kestrel, or the typed Microwarpdrive example.",
             false,
         ));
     }
