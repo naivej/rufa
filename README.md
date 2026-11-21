@@ -65,6 +65,8 @@ Kestrel EFT supports Small Core Defense Field Extender I (31788) and skips known
 
 The Drake EFT scope covers Multispectrum Shield Hardener II and Heavy Missile Launcher II with Scourge Fury Heavy Missile. Pyfa’s single alias lookup resolves the April 2020 name Adaptive Invulnerability Shield Hardener II. A seventh launcher in a seven-slot rack produces a hardpoint omission and leaves that slot empty. Compare the imported revision with `evaluate_local_fits` at All 0 or All 5. Use `export_fit` with `format` set to `eft` for the current equipment names.
 
+Earlier Drake fits can retain the Missile Guidance Computer II with its range script, 10MN Afterburner II, power relay, EM shield amplifier and medium thermal shield rig. Vulture EFT can retain a Heavy Missile Launcher I with Scourge Heavy Missile after omitting obsolete warfare equipment. The ordered issues identify omissions and EFT export preserves the remaining items and their slots.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json
@@ -145,6 +147,8 @@ The cache is read offline. Each item shows its stored value, status and last upd
 Use `plan_saved_fit_purchase` to compare original and optimized MultiBuy text for a committed Kestrel with faction Ballistic Control Systems. Supply the same saved fit IDs and fixed quotes. The proposal accounts for a fitted Small Caldari Navy Synchronizer and reports the eligible alternatives and any lowest-price tie. Missing, null and zero quotes are treated as unavailable when choosing a replacement. Loaded charges and cargo are included by default. The receipt includes the original order and the committed source of the proposal.
 
 Call `inspect_pyfa_preferences` with the handle returned by `attach_profile` to read saved Pyfa v2.70.0 preferences. The `fitting` group reports global pilot and incoming damage choices, character implants for new fits, whether to factor reload time into calculations, strict skill levels and the default spool scale. Each value identifies its saved or default source. The capture and evaluation tools enforce their own supported setting scopes. `pyfa_item_name_locale` reports the language Pyfa selects for game-data names after resolving Auto and the English fallback.
+
+Use `browse_saved_characters` to find committed pilots in an attached profile. Pass the returned `next_after_id` as `after_id` to continue by character ID. Duplicate saved names have separate IDs. Call `inspect_pyfa_character` with `profile` and `character_id`, or with `{"preset":"all_0"}` or `{"preset":"all_5"}` on its own. The returned `pilot` is ready to use as `base` for `import_skill_text` and as the `pilot` for a supported `evaluate_local_fits` candidate. Request up to 64 `skill_type_ids` for their English names, effective levels and provenance. Saved null levels count as zero. The result applies recognized Alpha clone limits and reports stale skill IDs. Character implants, security status and unsaved editor changes remain separate.
 
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 

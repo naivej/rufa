@@ -795,7 +795,8 @@ pub enum Imported {
 
 pub type EftRackObservations = BTreeMap<Slot, EftRackObservation>;
 
-/// Observations of an over-width EFT rack. Edit the physical revision rack.
+/// Pyfa Port and first-load observations where slots or module states need separate reporting.
+/// Edit the physical revision rack.
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct EftRackObservation {
     /// Pyfa Port's returned rack, including empty rows.

@@ -16,6 +16,49 @@ use super::{
 const HTML: &str = "pyfaServiceHTMLExportSettings";
 const UPDATE: &str = "pyfaServiceUpdateSettings";
 const CONTEXT: &str = "pyfaContextMenuSettings";
+const STAT_VIEWS: &str = "pyfaServiceStatViewSettings";
+const CONTEXT_ACTIONS: [&str; 8] = [
+    "ammoPattern",
+    "changeAffectingSkills",
+    "metaSwap",
+    "project",
+    "moduleFill",
+    "spoolup",
+    "additionsCopyPaste",
+    "cargoFill",
+];
+// The nine entries are the views requested by the pinned StatsPane, in order.
+const STAT_PANE: [(&str, StatViewMode); 9] = [
+    ("resources", StatViewMode::Full),
+    ("resistances", StatViewMode::Full),
+    ("recharge", StatViewMode::Full),
+    ("firepower", StatViewMode::Full),
+    ("outgoing", StatViewMode::Full),
+    ("capacitor", StatViewMode::Full),
+    ("targetingMisc", StatViewMode::Minimal),
+    ("bombing", StatViewMode::Hidden),
+    ("price", StatViewMode::Full),
+];
+
+#[derive(Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum StatViewMode {
+    Hidden,
+    Minimal,
+    Full,
+}
+
+impl StatViewMode {
+    fn parse(raw: &Value) -> Option<Self> {
+        match raw {
+            Value::Int(0) | Value::Bool(false) => Some(Self::Hidden),
+            Value::Int(1) | Value::Bool(true) => Some(Self::Minimal),
+            Value::Int(2) => Some(Self::Full),
+            _ => None,
+        }
+    }
+}
+
 const LOCALE: &str = "localeSettings";
 const PRICES: &str = "pyfaPriceMenuSettings";
 const MAX_TEXT_BYTES: usize = 4096;
@@ -45,6 +88,11 @@ pub struct PyfaPreferences {
     pub update_prerelease: Preference<bool>,
     pub update_version: Preference<Option<String>>,
     pub context_module_fill: Preference<bool>,
+    /// Visibility settings for the eight built-in context actions, keyed by Pyfa preference name.
+    pub context_actions: BTreeMap<&'static str, Preference<bool>>,
+    pub stat_view_modes: BTreeMap<&'static str, Preference<StatViewMode>>,
+    /// View class names requested by Pyfa’s stats pane when it starts with these settings.
+    pub requested_stat_views: Vec<String>,
     pub fitting: FittingPreferences,
     /// Price view components included in the total when this profile is loaded.
     pub price_includes: PriceIncludes,
@@ -155,7 +203,9 @@ fn spool_scale(raw: &Value) -> Option<f64> {
 fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
     let mut files = BTreeMap::new();
     let mut settings = BTreeMap::new();
-    for name in [HTML, UPDATE, CONTEXT, LOCALE, PRICES, FITTING, EOS] {
+    for name in [
+        HTML, UPDATE, CONTEXT, LOCALE, PRICES, FITTING, EOS, STAT_VIEWS,
+    ] {
         let (hash, map) = read_primitive_settings(directory, name, true)?;
         files.insert(name.to_owned(), hash);
         settings.insert(name, map);
@@ -174,7 +224,40 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
         .to_owned();
     let html = &settings[HTML];
     let update = &settings[UPDATE];
-    let context = &settings[CONTEXT];
+    let context_actions = CONTEXT_ACTIONS
+        .into_iter()
+        .map(|key| Ok((key, value(&settings[CONTEXT], CONTEXT, key, true, switch)?)))
+        .collect::<Result<BTreeMap<_, _>, Issue>>()?;
+    let mut stat_view_modes = BTreeMap::new();
+    let mut requested_stat_views = Vec::new();
+    for (key, default) in STAT_PANE {
+        let mode = value(
+            &settings[STAT_VIEWS],
+            STAT_VIEWS,
+            key,
+            default,
+            StatViewMode::parse,
+        )?;
+        match mode.value {
+            StatViewMode::Full => requested_stat_views.push(format!("{key}ViewFull")),
+            StatViewMode::Minimal => requested_stat_views.push(format!("{key}ViewMinimal")),
+            StatViewMode::Hidden => {}
+        }
+        stat_view_modes.insert(key, mode);
+    }
+    // The service also stores these two options for views absent from the pane.
+    for key in ["miningyield", "drones"] {
+        stat_view_modes.insert(
+            key,
+            value(
+                &settings[STAT_VIEWS],
+                STAT_VIEWS,
+                key,
+                StatViewMode::Full,
+                StatViewMode::parse,
+            )?,
+        );
+    }
     let fitting = &settings[FITTING];
     let eos = &settings[EOS];
     let locale = &settings[LOCALE];
@@ -212,7 +295,10 @@ fn read(profile: u64, directory: &Path) -> Result<PyfaPreferences, Issue> {
             Value::String(value) if value.len() <= MAX_TEXT_BYTES => Some(Some(value.clone())),
             _ => None,
         })?,
-        context_module_fill: value(context, CONTEXT, "moduleFill", true, switch)?,
+        context_module_fill: context_actions["moduleFill"].clone(),
+        context_actions,
+        stat_view_modes,
+        requested_stat_views,
         fitting: FittingPreferences {
             use_global_character: value(fitting, FITTING, GLOBAL_CHARACTER, false, boolean)?,
             use_character_implants_by_default: value(

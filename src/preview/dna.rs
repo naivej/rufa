@@ -155,10 +155,19 @@ fn validate_equipment<'a>(
     allow_cargo: bool,
     eft: bool,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
-    let drake = eft && fit.ship_type_id == refine_data::DRAKE;
-    let hull_name = if drake { "Drake" } else { "Kestrel" };
-    if fit.ship_type_id != refine_data::KESTREL && !drake {
-        let scope = if eft { "Kestrel and Drake" } else { "Kestrel" };
+    let hull = fit.ship_type_id;
+    let kestrel = hull == refine_data::KESTREL;
+    let hull_name = match hull {
+        refine_data::DRAKE => "Drake",
+        refine_data::VULTURE => "Vulture",
+        _ => "Kestrel",
+    };
+    if !(kestrel || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
+        let scope = if eft {
+            "Kestrel, Drake and Vulture"
+        } else {
+            "Kestrel"
+        };
         return Err(unsupported(
             "fit.ship_type_id",
             format!(
@@ -168,7 +177,7 @@ fn validate_equipment<'a>(
         ));
     }
     if let Some(field) = fit.unsupported_equipment(false)
-        && !(allow_cargo && !drake && field == "cargo")
+        && !(allow_cargo && kestrel && field == "cargo")
     {
         return Err(unsupported(
             format!("fit.{field}"),
@@ -188,15 +197,12 @@ fn validate_equipment<'a>(
     let mut previous = None;
     for (module_index, module) in fit.modules.iter().enumerate() {
         let field = format!("fit.modules[{module_index}]");
-        let support = if drake {
-            refine_data::drake_eft_module(module.type_id)
-        } else {
+        let support = if kestrel {
             refine_data::find_module(module.type_id, false)
+        } else {
+            super::eft::archived_module_support(hull, module.type_id)
         };
-        let slot = if eft
-            && !drake
-            && module.type_id == refine_data::SMALL_CORE_DEFENSE_FIELD_EXTENDER_I
-        {
+        let slot = if eft && super::eft::supports_rig(hull, module.type_id) {
             Slot::Rig
         } else {
             support
@@ -242,10 +248,10 @@ fn validate_equipment<'a>(
         }
         previous = Some(position);
         if let Some(charge) = module.charge_type_id
-            && !(if drake {
-                support.is_some_and(|spec| spec.charges.contains(&charge))
-            } else {
+            && !(if kestrel {
                 quantities.contains_key(&(module.type_id, charge))
+            } else {
+                support.is_some_and(|spec| spec.charges.contains(&charge))
             })
         {
             return Err(unsupported(

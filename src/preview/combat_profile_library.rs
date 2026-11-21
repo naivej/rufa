@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Issue, Preview,
     combat_profiles::{CombatProfileRequest, SavedCombatProfiles, builtins},
-    profile_storage::{check_schema, combat_target, combat_weights, connect, db_error},
+    profile_storage::{combat_target, combat_weights, db_error},
     profiles::Attachment,
 };
 use crate::TargetProfile;
@@ -153,9 +153,6 @@ impl Attachment {
         &self,
         request: &BrowseCombatProfiles,
     ) -> Result<Vec<CombatProfileEntry>, Issue> {
-        let mut db = connect(self.directory_checked()?)?;
-        let snapshot = db.transaction().map_err(db_error)?;
-        check_schema(&snapshot)?;
         let (table, columns) = match request.kind {
             CombatProfileKind::DamagePatterns => ("damagePatterns", ""),
             CombatProfileKind::Targets => (
@@ -172,7 +169,7 @@ impl Attachment {
         let sql = format!("SELECT ID, CASE WHEN octet_length(name) <= 8192 THEN name END,
             coalesce(octet_length(name) > 8192, 0), emAmount, thermalAmount, kineticAmount, explosiveAmount
             {columns} FROM {table} {after} ORDER BY ID LIMIT ?1");
-        let entries = {
+        self.read_snapshot(|snapshot| {
             let mut query = snapshot.prepare(&sql).map_err(db_error)?;
             let mut params = vec![(request.limit + 1) as i64];
             params.extend(request.after_id);
@@ -228,10 +225,7 @@ impl Attachment {
                     issues,
                 });
             }
-            entries
-        };
-        snapshot.commit().map_err(db_error)?;
-        self.directory_checked()?;
-        Ok(entries)
+            Ok(entries)
+        })
     }
 }
