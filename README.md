@@ -61,6 +61,8 @@ A batch accepts up to eight inputs of 8,192 UTF-8 bytes each. Each requires a na
 
 Review the ordered issues on a partial Kestrel EFT import. Unknown or incompatible charges leave their modules unloaded, and a full rack omits later modules. Compatible unsupported ammunition on a retained module rejects the input. When empty rows extend a rack beyond its physical capacity, the import also returns its observed Pyfa `port` and `first_load` rows under `eft_rack_observations`. Use `revision.racks` for edits and fitting calculations.
 
+Kestrel EFT supports Small Core Defense Field Extender I (31788) and skips known equipment with a mismatched rig size or a hull restriction. An omission can leave a physical slot empty. Use `evaluate_local_fits` with All 5 to compare the resulting rigged revision. EFT export preserves the fitted rig and its slot.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json
@@ -71,7 +73,7 @@ Use `export_fit` to return text for an effective ordinary Kestrel revision, incl
 
 EFT includes offline markers and materialized empty low, medium, high and rig slots. Its actual cargo stacks are sorted stably by Pyfa category, group and item name; duplicate stacks and zero or one quantities remain separate. Three LF characters separate cargo from the preceding section, and the text has no terminal LF. EFT and XML allow repeated supported non-Damage Control modules within rack capacity and reject duplicate Damage Control I from EFT. An exported EFT may exceed import limits. Reimport requires a nonblank title, allows 32 lines and 4,096 UTF-8 bytes, and aggregates repeated cargo types with a u32 limit. XML writes occupied low, medium and high slots in compact rack order. It aggregates fitted charge capacities, including charges on offline modules, followed by actual supported ammunition cargo into one row per type in first-encounter order, including zero quantities. Aggregation uses exact u64 quantities; an exported total can exceed the single-stack u32 limit accepted by XML import. It omits slot gaps and module states, escapes the title and rejects invalid XML characters. Use `backup_saved_fits` for the supported saved collection. EFT import rejects bracketed numeric mutation references, including non-ASCII numeric characters.
 
-XML also exports ordinary Caracal, Rifter and Kestrel revisions from `import_fit_files`, including edits and forks. It preserves the effective notes within Pyfa's 400-character limit, published cargo and drone stack quantities. Pass `path` with an absolute local filename to write the XML bytes to a new file. A filename without a dot receives `.xml`. The response then contains `file` with the path, byte count and SHA-256. An existing destination produces an error. Use `import_fit_files` to inspect the file for omissions before restoring it in Pyfa.
+XML also exports ordinary Caracal, Rifter and Kestrel revisions from `import_fit_files`, and saved Kestrels from `capture_fit`, including edits and forks. A captured Kestrel retains its saved notes and module order even when the Pyfa profile changes. Pyfa limits exported notes to 400 characters. XML-file imports also preserve published cargo and drone stack quantities. Pass `path` with an absolute local filename to write the XML bytes to a new file. A filename without a dot receives `.xml`. The response then contains `file` with the path, byte count and SHA-256. An existing destination produces an error. Use `import_fit_files` to inspect the file for omissions before restoring it in Pyfa.
 
 ```json
 {"workspace":1,"revision":2,"format":"chat_link"}
@@ -120,7 +122,7 @@ Use `estimate_fit_price` to price a created or imported ordinary Kestrel with yo
 {"workspace":1,"revision":1,"quotes":[{"type_id":602,"unit_isk":1000000},{"type_id":499,"unit_isk":null}]}
 ```
 
-The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote. The scope covers caller-supplied prices and excludes market data, price freshness and optimization.
+The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known caller price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote.
 
 For a committed saved Kestrel with ordinary fittings and ammunition cargo, use `profile` from `attach_profile` and `fit_id` from `browse_saved_fits`.
 
@@ -129,6 +131,16 @@ For a committed saved Kestrel with ordinary fittings and ammunition cargo, use `
 ```
 
 Saved estimates use the profile's persisted price switches and report which settings produced the total. Use `include_cargo`, `include_drones_and_fighters` or `include_implants_and_boosters` to override a switch for one estimate. Where a saved fit contains drones, fighters, applied implants or boosters, exclude the applicable group to price the hull, fittings and cargo. The response names excluded equipment groups and identifies the committed pricing inputs with a snapshot hash. To apply a profile's cargo choice to a workspace revision, use `inspect_pyfa_preferences.price_includes.cargo.value` as `include_cargo`.
+
+To estimate from a committed fit's Pyfa cache, select it explicitly.
+
+```json
+{"profile":1,"fit_id":3,"quote_source":"pyfa_cache"}
+```
+
+The cache is read offline. Each item shows its stored value, status and last update time. Positive prices still contribute to Pyfa's displayed total after expiration or a failed refresh. A missing or zero cached price is unavailable. A failure can be valid during its retry window, so check the stored status when judging freshness. You can set `as_of_unix_seconds` to repeat the validity comparison at a specific time. The configured provider order and system describe the profile's refresh preferences. Pyfa stores no provider with a cache row.
+
+Use `plan_saved_fit_purchase` to compare original and optimized MultiBuy text for a committed Kestrel with faction Ballistic Control Systems. Supply the same saved fit IDs and fixed quotes. The proposal accounts for a fitted Small Caldari Navy Synchronizer and reports the eligible alternatives and any lowest-price tie. Missing, null and zero quotes are treated as unavailable when choosing a replacement. Loaded charges and cargo are included by default. The receipt includes the original order and the committed source of the proposal.
 
 Call `inspect_pyfa_preferences` with the handle returned by `attach_profile` to read saved Pyfa v2.70.0 preferences. The `fitting` group reports global pilot and incoming damage choices, character implants for new fits, whether to factor reload time into calculations, strict skill levels and the default spool scale. Each value identifies its saved or default source. The capture and evaluation tools enforce their own supported setting scopes. `pyfa_item_name_locale` reports the language Pyfa selects for game-data names after resolving Auto and the English fallback.
 

@@ -12,6 +12,7 @@ mod esi_import;
 mod ewar;
 mod fit_file_backup;
 mod fit_files;
+mod fitting_restrictions;
 mod fleet;
 #[cfg(windows)]
 pub mod live_client;
@@ -26,6 +27,7 @@ mod price;
 mod profile_settings;
 mod profile_storage;
 mod profiles;
+mod purchase_plan;
 mod report;
 mod report_html;
 mod rifter_powergrid;
@@ -92,6 +94,7 @@ pub use profile_storage::managed_save::{
     verify_live_install, verify_offline_save,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
+pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
 pub use saved_browser::{BrowseSavedFits, SavedFitPage};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
@@ -467,18 +470,36 @@ impl Preview {
         revision: &Revision,
     ) -> Result<String, Issue> {
         let quantities = self.engine.dna_charges();
-        if matches!(request.format, ExportFormat::Xml)
-            && let RevisionSource::XmlFile { notes, .. } = &revision.source
-        {
+        let native_xml = match (request.format, &revision.source) {
+            (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => {
+                Some((notes.as_ref(), None))
+            }
+            (ExportFormat::Xml, RevisionSource::Saved(saved)) => {
+                let notes = saved
+                    .notes
+                    .as_ref()
+                    .map_err(Clone::clone)?
+                    .as_deref()
+                    .unwrap_or("");
+                Some((notes, Some(&saved.module_positions)))
+            }
+            _ => None,
+        };
+        if let Some((notes, saved_positions)) = native_xml {
             let fit = &revision.fit;
             let mut admitted: Vec<_> = fit
                 .modules
                 .iter()
-                .map(|module| (supported_module(module).slot(), module))
+                .map(|module| (module_slot(module), module))
                 .collect();
-            // Moving a module may change storage order. Pyfa compacts the native low-to-high layout.
+            // Pyfa compacts each rack while visiting the fit's physical slots in list order.
             admitted.sort_unstable_by_key(|(slot, module)| {
-                (ordinary_rack_order(*slot), module.slot_index)
+                let index = module
+                    .slot_index
+                    .expect("workspace module has a rack position");
+                saved_positions.map_or((0, ordinary_rack_order(*slot), index), |positions| {
+                    positions.export_order(*slot, index)
+                })
             });
             return xml::export(
                 &self.catalog,
@@ -522,7 +543,7 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML file imports and their edits and forks."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports, captured saved Kestrels and their edits and forks."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
@@ -534,7 +555,11 @@ impl Preview {
                 false,
             ));
         }
-        let admitted = dna::validate(&revision.fit, quantities, cargo_format.is_some())?;
+        let admitted = if matches!(request.format, ExportFormat::Eft) {
+            dna::validate_eft(&revision.fit, quantities)?
+        } else {
+            dna::validate(&revision.fit, quantities, cargo_format.is_some())?
+        };
         if let Some(format) = cargo_format
             && admitted
                 .iter()
@@ -1862,10 +1887,9 @@ impl Revision {
             .map(|&(rack, capacity)| (rack, vec![None; capacity]))
             .collect();
         for module in &self.fit.modules {
-            let supported = supported_module(module);
-            let rack = racks.get_mut(&supported.slot()).expect("supported rack");
+            let rack = racks.get_mut(&module_slot(module)).expect("supported rack");
             rack[module.slot_index.expect("imported rack position") as usize] =
-                Some(module_view(module, supported));
+                Some(module_view(module));
         }
         let (notes, notes_issue) = match &self.source {
             RevisionSource::XmlFile { notes, .. } => (Some(notes.to_string()), None),
@@ -2147,12 +2171,14 @@ fn apply_edit(
         return move_module(fit, position, slot, slot_index, to_slot_index, field);
     }
     let module = &mut fit.modules[position];
-    let supported = supported_module(module);
-    let before = module_view(module, supported);
+    let supported = (slot != Slot::Rig).then(|| supported_module(module));
+    let before = module_view(module);
     let mut adjust_afterburners = false;
     match edit {
         FitEdit::SetCharge { charge_type_id, .. } => {
-            if !editing_charges(fit.ship_type_id, supported).contains(&charge_type_id) {
+            if !supported.is_some_and(|supported| {
+                editing_charges(fit.ship_type_id, supported).contains(&charge_type_id)
+            }) {
                 return Err(Issue::new(
                     "unsupported_charge",
                     field("charge_type_id"),
@@ -2174,7 +2200,8 @@ fn apply_edit(
                 ));
             }
             if (state == ModuleState::Overheated && !(can_edit_heat && module.type_id == 499))
-                || (state == ModuleState::Active && !supported.has_active_state)
+                || (state == ModuleState::Active
+                    && !supported.is_some_and(|supported| supported.has_active_state))
             {
                 return Err(Issue::new(
                     "unsupported_module_state",
@@ -2211,7 +2238,7 @@ fn apply_edit(
             unreachable!("edits handled before existing-slot edits")
         }
     }
-    let after = module_view(module, supported);
+    let after = module_view(module);
     let adjusted_states = if adjust_afterburners {
         enforce_afterburner_limit(fit, slot_index)
     } else {
@@ -2307,9 +2334,9 @@ fn enforce_afterburner_limit(fit: &mut Fit, selected: u32) -> Vec<AdjustedState>
 }
 
 fn module_position(fit: &Fit, slot: Slot, slot_index: u32) -> Option<usize> {
-    fit.modules.iter().position(|module| {
-        module.slot_index == Some(slot_index) && supported_module(module).slot() == slot
-    })
+    fit.modules
+        .iter()
+        .position(|module| module.slot_index == Some(slot_index) && module_slot(module) == slot)
 }
 
 fn ordinary_rack_order(slot: Slot) -> u8 {
@@ -2323,10 +2350,7 @@ fn ordinary_rack_order(slot: Slot) -> u8 {
 }
 
 fn ordinary_module_order(module: &Module) -> (u8, Option<u32>) {
-    (
-        ordinary_rack_order(supported_module(module).slot()),
-        module.slot_index,
-    )
+    (ordinary_rack_order(module_slot(module)), module.slot_index)
 }
 
 fn move_module(
@@ -2352,16 +2376,15 @@ fn move_module(
     let swapped = module_position(fit, slot, to_slot_index).map(|other| {
         let target = &mut fit.modules[other];
         target.slot_index = Some(slot_index);
-        module_view(target, supported_module(target))
+        module_view(target)
     });
     let source = &mut fit.modules[position];
     source.slot_index = Some(to_slot_index);
-    let moved = module_view(source, supported_module(source));
+    let moved = module_view(source);
     if fit.ship_type_id == refine_data::KESTREL {
         fit.modules.sort_by_key(ordinary_module_order);
     } else {
-        fit.modules
-            .sort_by_key(|m| (supported_module(m).slot(), m.slot_index));
+        fit.modules.sort_by_key(|m| (module_slot(m), m.slot_index));
     }
     Ok(Change::Move {
         slot,
@@ -2537,7 +2560,7 @@ fn install_ordinary_module(
         spool: None,
         mutation: None,
     };
-    let after = module_view(&module, spec);
+    let after = module_view(&module);
     // Preserve the deterministic rack order shared by imports and exporters.
     fit.modules.push(module);
     fit.modules.sort_by_key(ordinary_module_order);
@@ -2582,12 +2605,26 @@ fn editing_charges(hull: crate::TypeId, spec: &refine_data::ModuleSupport) -> &[
     }
 }
 
-fn module_view(module: &Module, support: &refine_data::ModuleSupport) -> FittedModule {
+fn module_view(module: &Module) -> FittedModule {
     FittedModule {
         type_id: module.type_id,
         charge_type_id: module.charge_type_id,
-        state: module.state.unwrap_or_else(|| support.default_state()),
+        state: module.state.unwrap_or_else(|| {
+            if refine_data::is_local_rig(module.type_id) {
+                ModuleState::Online
+            } else {
+                supported_module(module).default_state()
+            }
+        }),
         spool: module.spool,
+    }
+}
+
+fn module_slot(module: &Module) -> Slot {
+    if refine_data::is_local_rig(module.type_id) {
+        Slot::Rig
+    } else {
+        supported_module(module).slot()
     }
 }
 

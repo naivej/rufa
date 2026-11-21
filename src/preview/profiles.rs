@@ -7,7 +7,7 @@ use super::{
     content_hash,
     model::{Issue, SETTINGS, SavedProvenance},
     profile_settings::ProfileSettings,
-    profile_storage::{PersistedFit, ProfileStorage},
+    profile_storage::{PersistedFit, ProfileStorage, SavedModulePositions},
 };
 use crate::{Fit, Scenario};
 
@@ -72,6 +72,7 @@ pub(super) struct Captured {
 }
 
 pub(super) struct SavedSource {
+    pub module_positions: SavedModulePositions,
     pub all_five: bool,
     pub notes: Result<Option<String>, Issue>,
     pub provenance: SavedProvenance,
@@ -159,6 +160,7 @@ impl Attachment {
             title: loaded.title,
             fit: loaded.fit,
             origin: Arc::new(SavedSource {
+                module_positions: loaded.module_positions,
                 all_five: loaded.pilot.default_skill_level == 5
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),
                 notes: loaded.notes,
