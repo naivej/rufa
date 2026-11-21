@@ -208,7 +208,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items.",
+        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer.",
         input_schema = object_schema::<InspectCatalogItem>()
     )]
     fn inspect_catalog_item(
