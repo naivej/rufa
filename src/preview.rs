@@ -23,6 +23,8 @@ mod fleet;
 pub mod live_client;
 #[cfg(windows)]
 mod live_mcp;
+#[cfg(windows)]
+mod market_recent;
 mod market_tree;
 mod model;
 mod multi_buy;
@@ -90,6 +92,8 @@ pub use live_mcp::{
     InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, StepLiveHistory,
     SteppedLiveHistory,
 };
+#[cfg(windows)]
+pub use market_recent::{BrowseRecentMarketItems, RecentMarketItems};
 pub use market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
     MarketMember,

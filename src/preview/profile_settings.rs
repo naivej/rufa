@@ -16,6 +16,12 @@ use sha2::{Digest, Sha256};
 use super::model::Issue;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
+#[cfg(windows)]
+const MAX_RECENT_MARKET_BYTES: u64 = 4096;
+const MAX_RECENT_MARKET_ITEMS: usize = 64;
+const RECENT_MARKET_LIMIT: &str = "recent items exceed the 64-entry limit";
+#[cfg(windows)]
+const RECENT_MARKET: &str = "pyfaMarketRecentlyUsedModules";
 pub(super) const FITTING: &str = "pyfaServiceFittingOptions";
 pub(super) const EOS: &str = "pyfaEOSSettings";
 pub(super) const GLOBAL_CHARACTER: &str = "useGlobalCharacter";
@@ -44,6 +50,7 @@ pub(super) enum Value {
     Int(i64),
     Float(f64),
     String(String),
+    IntegerList(Vec<i64>),
 }
 
 #[derive(Clone, Copy)]
@@ -120,12 +127,48 @@ pub(super) fn read_primitive_settings(
     name: &str,
     allow_single_pair: bool,
 ) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
-    let bytes = read_primitive_bytes(save_dir, name, allow_single_pair)?;
+    let bytes = read_settings_bytes(save_dir, name, allow_single_pair, MAX_FILE_BYTES)?;
     let map = match &bytes {
         Some(bytes) => decode(bytes, allow_single_pair).map_err(|why| unsupported(name, why))?,
         None => BTreeMap::new(),
     };
     Ok((settings_hash(bytes.as_deref()), map))
+}
+
+#[cfg(windows)]
+pub(super) fn read_recent_market_settings(
+    save_dir: &Path,
+) -> Result<(Option<String>, Option<Vec<i64>>), Issue> {
+    let bytes = read_settings_bytes(save_dir, RECENT_MARKET, true, MAX_RECENT_MARKET_BYTES)?;
+    let ids = match &bytes {
+        Some(bytes) => {
+            let mut settings =
+                decode_settings(bytes, true, Some(RECENT_MARKET)).map_err(|why| {
+                    if why == RECENT_MARKET_LIMIT {
+                        Issue::new(
+                            "resource_limit",
+                            format!("settings/{RECENT_MARKET}"),
+                            why,
+                            false,
+                        )
+                    } else {
+                        unsupported(RECENT_MARKET, why)
+                    }
+                })?;
+            match settings.remove(RECENT_MARKET) {
+                Some(Value::IntegerList(ids)) => Some(ids),
+                None => None,
+                _ => {
+                    return Err(unsupported(
+                        RECENT_MARKET,
+                        "recent items must be an integer list",
+                    ));
+                }
+            }
+        }
+        None => None,
+    };
+    Ok((settings_hash(bytes.as_deref()), ids))
 }
 
 /// Revalidate a settings file already decoded for the operation.
@@ -134,7 +177,7 @@ pub(super) fn primitive_settings_hash(
     save_dir: &Path,
     name: &str,
 ) -> Result<Option<String>, Issue> {
-    let bytes = read_primitive_bytes(save_dir, name, true)?;
+    let bytes = read_settings_bytes(save_dir, name, true, MAX_FILE_BYTES)?;
     Ok(settings_hash(bytes.as_deref()))
 }
 
@@ -142,10 +185,11 @@ fn settings_hash(bytes: Option<&[u8]>) -> Option<String> {
     bytes.map(|value| format!("{:x}", Sha256::digest(value)))
 }
 
-fn read_primitive_bytes(
+fn read_settings_bytes(
     save_dir: &Path,
     name: &str,
     require_containment: bool,
+    max_bytes: u64,
 ) -> Result<Option<Vec<u8>>, Issue> {
     let path = save_dir.join("settings").join(name);
     if require_containment {
@@ -167,10 +211,10 @@ fn read_primitive_bytes(
                 verify_containment(&file, &path, save_dir, name)?;
             }
             let mut bytes = Vec::new();
-            file.take(MAX_FILE_BYTES + 1)
+            file.take(max_bytes + 1)
                 .read_to_end(&mut bytes)
                 .map_err(|e| io_issue(name, e))?;
-            if bytes.len() as u64 > MAX_FILE_BYTES {
+            if bytes.len() as u64 > max_bytes {
                 return Err(unsupported(name, "settings file exceeds the size limit"));
             }
             Ok(Some(bytes))
@@ -268,10 +312,18 @@ fn io_issue(file: &str, error: io::Error) -> Issue {
     )
 }
 
-// Only a flat string-keyed dictionary and primitive values are accepted. This
-// is deliberately not a pickle virtual machine: object construction, memo
-// references, nested collections and all other opcodes are rejected.
+// Accept a flat string-keyed dictionary with primitive values or one designated
+// integer-list entry. Object construction, memo references and nested
+// collections are rejected.
 fn decode(bytes: &[u8], allow_single_pair: bool) -> Result<BTreeMap<String, Value>, &'static str> {
+    decode_settings(bytes, allow_single_pair, None)
+}
+
+fn decode_settings(
+    bytes: &[u8],
+    allow_single_pair: bool,
+    integer_list_key: Option<&str>,
+) -> Result<BTreeMap<String, Value>, &'static str> {
     // Python emits an unframed protocol-5 encoding for an empty dictionary.
     if allow_single_pair && (bytes == b"\x80\x05}\x94." || bytes == b"\x80\x05}.") {
         return Ok(BTreeMap::new());
@@ -303,7 +355,7 @@ fn decode(bytes: &[u8], allow_single_pair: bool) -> Result<BTreeMap<String, Valu
                 Value::String(s) => s,
                 _ => return Err("settings key is not a string"),
             };
-            let value = p.value()?;
+            let value = p.setting_value(&key, integer_list_key)?;
             if p.byte()? != b's' || p.byte()? != b'.' || p.pos != bytes.len() {
                 return Err("trailing or unsupported pickle data");
             }
@@ -320,7 +372,7 @@ fn decode(bytes: &[u8], allow_single_pair: bool) -> Result<BTreeMap<String, Valu
             Value::String(s) => s,
             _ => return Err("settings key is not a string"),
         };
-        let value = p.value()?;
+        let value = p.setting_value(&key, integer_list_key)?;
         if map.insert(key, value).is_some() {
             return Err("duplicate settings key");
         }
@@ -353,6 +405,64 @@ impl<'a> Parser<'a> {
             self.pos += 1;
         }
     }
+    fn setting_value(
+        &mut self,
+        key: &str,
+        integer_list_key: Option<&str>,
+    ) -> Result<Value, &'static str> {
+        if integer_list_key == Some(key) {
+            return self.integer_list().map(Value::IntegerList);
+        }
+        self.value()
+    }
+
+    fn integer_list(&mut self) -> Result<Vec<i64>, &'static str> {
+        if self.byte()? != b']' {
+            return Err("recent items must be an integer list");
+        }
+        self.memo();
+        let mut ids = Vec::new();
+        if self.peek()? == b'(' {
+            self.pos += 1;
+            while self.peek()? != b'e' {
+                if ids.len() == MAX_RECENT_MARKET_ITEMS {
+                    return Err(RECENT_MARKET_LIMIT);
+                }
+                ids.push(self.integer()?);
+            }
+            self.pos += 1;
+        } else if matches!(self.peek()?, b'K' | b'M' | b'J' | 0x8a) {
+            ids.push(self.integer()?);
+            if self.byte()? != b'a' {
+                return Err("invalid recent item append");
+            }
+        }
+        Ok(ids)
+    }
+
+    fn integer(&mut self) -> Result<i64, &'static str> {
+        if self.peek()? != 0x8a {
+            return match self.value()? {
+                Value::Int(id) => Ok(id),
+                _ => Err("recent item ID is not an integer"),
+            };
+        }
+        self.pos += 1;
+        let size = self.byte()? as usize;
+        if size > 8 {
+            return Err("recent item ID exceeds the signed integer range");
+        }
+        let bytes = self.take(size)?;
+        let fill = if bytes.last().is_some_and(|last| last & 0x80 != 0) {
+            0xff
+        } else {
+            0
+        };
+        let mut extended = [fill; 8];
+        extended[..size].copy_from_slice(bytes);
+        Ok(i64::from_le_bytes(extended))
+    }
+
     fn value(&mut self) -> Result<Value, &'static str> {
         let value = match self.byte()? {
             b'N' => Value::None,

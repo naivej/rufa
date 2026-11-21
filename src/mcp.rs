@@ -277,6 +277,20 @@ impl Server {
             .map_err(Json)
     }
 
+    #[cfg(windows)]
+    #[tool(
+        description = "Read the saved Recently Used Market items with {\"profile\":1}. Supports settings up to 4 KiB and 64 item IDs. Entries preserve the saved order and duplicates, with English catalog records or null for unresolved IDs. Both Pyfa position arrays use zero-based positions in entries. They show the visits on a fresh Pyfa service read and the items left in its memory afterward. This call is read-only."
+    )]
+    fn browse_recent_market_items(
+        &self,
+        Parameters(request): Parameters<rufa::preview::BrowseRecentMarketItems>,
+    ) -> Result<Json<rufa::preview::RecentMarketItems>, Json<Issue>> {
+        self.preview
+            .browse_recent_market_items(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
     #[tool(
         description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. Set include_description=true for the English text shown by Pyfa's Description page, including original EVE markup. Set include_traits=true for the English bonuses on the Traits page. Each requested field is present when the item has that page. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply skill_info: {} for the displayed requirements tree and direct skill dependents. Requirement parent_index values are zero-based row positions, with null for direct requirements. A non-skill has null dependents. Dependents are ordered by required level and English name. Pass next_offset as skill_info.dependent_offset for the next page and use dependent_limit from 1 to 100 (default 50). Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer. Supply compare_prices: {\"profile\":1} to read Item Compare prices for the variation family offline. Rows contain names, IDs and numeric ISK or null for a blank Pyfa cell. Choose default, price_ascending or price_descending order. Blank prices sort as infinity. The price cache receipt distinguishes stored zero from a missing row and includes validity at the requested or current time.",
         input_schema = object_schema::<InspectCatalogItem>()

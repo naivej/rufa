@@ -358,6 +358,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             ];
             if cfg!(windows) {
                 expected.extend([
+                    "browse_recent_market_items",
                     "capture_live_fit",
                     "copy_saved_fit",
                     "delete_saved_fit",
