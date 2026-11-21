@@ -7,14 +7,98 @@ use std::{
 use super::Issue;
 use crate::{CargoStack, Fit, Module, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
-/// Import only the qualified standard Kestrel DNA subset.
+pub(super) enum Signature<'a> {
+    Standard,
+    Alternate(&'a str),
+}
+
+/// Port checks standard DNA and fitting links before searching for an alternate payload.
+pub(super) fn signature(line: &str) -> Option<Signature<'_>> {
+    if standard_dna_suffix(line).is_some()
+        || line.match_indices("<url=fitting:").any(|(start, prefix)| {
+            standard_dna_suffix(&line[start + prefix.len()..])
+                .and_then(|suffix| suffix.strip_prefix('>'))
+                .and_then(|suffix| suffix.split_once("</url>"))
+                .is_some_and(|(name, _)| !name.is_empty() && !name.contains(['<', '>']))
+        })
+    {
+        return Some(Signature::Standard);
+    }
+    line.match_indices("DNA:").find_map(|(start, prefix)| {
+        let data = &line[start + prefix.len()..];
+        // Keep non-ASCII numerals in the token. The integer parser rejects the
+        // whole value instead of importing a truncated ASCII prefix.
+        let mut tail = after_alternate_digits(data)?;
+        while let Some(rest) = tail.strip_prefix(':').and_then(after_alternate_digits) {
+            tail = rest
+                .strip_prefix('*')
+                .and_then(after_alternate_digits)
+                .unwrap_or(rest);
+        }
+        Some(Signature::Alternate(&data[..data.len() - tail.len()]))
+    })
+}
+
+fn standard_dna_suffix(line: &str) -> Option<&str> {
+    let mut tail = after_decimal_prefix(line)?;
+    while let Some(rest) = tail.strip_prefix(':') {
+        if let Some(suffix) = rest.strip_prefix(':') {
+            return Some(suffix);
+        }
+        let quantity = after_decimal_prefix(rest)?.strip_prefix(';')?;
+        tail = after_decimal_prefix(quantity)?;
+    }
+    None
+}
+
+fn after_decimal_prefix(text: &str) -> Option<&str> {
+    after_digits(text, |c| c.is_ascii_digit())
+}
+
+fn after_alternate_digits(text: &str) -> Option<&str> {
+    after_digits(text, is_pyfa_decimal)
+}
+
+// Python 3.12's Unicode 15.0 decimal digits (Nd) occur in groups of ten.
+// The alternate DNA pilot checks each group against the pinned Python runtime.
+fn is_pyfa_decimal(c: char) -> bool {
+    if c.is_ascii() {
+        return c.is_ascii_digit();
+    }
+    const ZEROES: &[u32] = &[
+        0x660, 0x6f0, 0x7c0, 0x966, 0x9e6, 0xa66, 0xae6, 0xb66, 0xbe6, 0xc66, 0xce6, 0xd66, 0xde6,
+        0xe50, 0xed0, 0xf20, 0x1040, 0x1090, 0x17e0, 0x1810, 0x1946, 0x19d0, 0x1a80, 0x1a90,
+        0x1b50, 0x1bb0, 0x1c40, 0x1c50, 0xa620, 0xa8d0, 0xa900, 0xa9d0, 0xa9f0, 0xaa50, 0xabf0,
+        0xff10, 0x104a0, 0x10d30, 0x11066, 0x110f0, 0x11136, 0x111d0, 0x112f0, 0x11450, 0x114d0,
+        0x11650, 0x116c0, 0x11730, 0x118e0, 0x11950, 0x11c50, 0x11d50, 0x11da0, 0x11f50, 0x16a60,
+        0x16ac0, 0x16b50, 0x1d7ce, 0x1d7d8, 0x1d7e2, 0x1d7ec, 0x1d7f6, 0x1e140, 0x1e2f0, 0x1e4f0,
+        0x1e950, 0x1fbf0,
+    ];
+    let code = u32::from(c);
+    let preceding = ZEROES.partition_point(|zero| *zero <= code);
+    preceding > 0 && code - ZEROES[preceding - 1] < 10
+}
+
+fn after_digits(text: &str, digit: fn(char) -> bool) -> Option<&str> {
+    let tail = text.trim_start_matches(digit);
+    (tail.len() < text.len()).then_some(tail)
+}
+
 pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     let text = raw.trim();
     let invalid = |detail: &str| Issue::new("invalid_dna", "text", detail, false);
-    if text.is_empty() || super::eft::lines(text).nth(1).is_some() {
+    let first = super::eft::first_content_line(text).unwrap_or_default();
+    let alternate = match signature(first) {
+        Some(Signature::Alternate(data)) => Some(data),
+        _ => None,
+    };
+    if alternate.is_none() && (text.is_empty() || super::eft::lines(text).nth(1).is_some()) {
         return Err(invalid("DNA must be a nonempty single line."));
     }
-    let (dna, title) = if let Some(rest) = text.strip_prefix("<url=fitting:") {
+    let default_title = "Kestrel - DNA Imported";
+    let (body, title) = if let Some(data) = alternate {
+        (data, default_title)
+    } else if let Some(rest) = text.strip_prefix("<url=fitting:") {
         let (dna, title) = rest
             .split_once('>')
             .ok_or_else(|| invalid("Malformed fitting link."))?;
@@ -26,13 +110,18 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
                 "A fitting link needs a nonempty title without angle brackets.",
             ));
         }
-        (dna, title.to_owned())
+        (
+            dna.strip_suffix("::")
+                .ok_or_else(|| invalid("DNA must end in ::."))?,
+            title,
+        )
     } else {
-        (text, "Kestrel - DNA Imported".to_owned())
+        (
+            text.strip_suffix("::")
+                .ok_or_else(|| invalid("DNA must end in ::."))?,
+            default_title,
+        )
     };
-    let body = dna
-        .strip_suffix("::")
-        .ok_or_else(|| invalid("DNA must end in ::."))?;
     let mut parts = body.split(':');
     let number = |s: &str| -> Result<u32, Issue> {
         if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
@@ -56,9 +145,13 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     let mut cargo = Vec::new();
     let mut seen = HashSet::new();
     for part in parts {
-        let (id, quantity) = part.split_once(';').ok_or_else(|| {
-            invalid("Each DNA item needs an ID and quantity separated by a semicolon.")
-        })?;
+        let (id, quantity) = if alternate.is_some() {
+            part.split_once('*').unwrap_or((part, "1"))
+        } else {
+            part.split_once(';').ok_or_else(|| {
+                invalid("Each DNA item needs an ID and quantity separated by a semicolon.")
+            })?
+        };
         let id = number(id)?;
         let quantity = number(quantity)?;
         if let Some(spec) = refine_data::MODULES.iter().find(|spec| spec.id == id) {
@@ -131,7 +224,7 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     }
     let mut fit = Fit::from_modules(hull, racks.into_iter().rev().flatten().collect());
     fit.cargo = cargo;
-    Ok((title, fit))
+    Ok((title.to_owned(), fit))
 }
 
 pub(super) fn validate<'a>(

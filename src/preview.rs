@@ -177,7 +177,7 @@ impl ImportFormat {
                 .is_some_and(|(heading, _)| heading.contains(','))
         {
             Self::Eft
-        } else if fit_files::looks_like_dna(first) {
+        } else if dna::signature(first).is_some() {
             Self::Dna
         } else {
             Self::Eft
