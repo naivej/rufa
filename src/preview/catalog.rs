@@ -5,8 +5,8 @@ use std::{
 };
 
 use super::market_tree::{
-    BrowseMarketGroups, BrowseMarketItems, MarketGroupPage, MarketItemPage, MarketMember,
-    MarketTree,
+    BrowseMarketGroups, BrowseMarketItems, MarketGroupPage, MarketItemColumns, MarketItemPage,
+    MarketMember, MarketTree, market_item_columns,
 };
 use super::ship_groups::ShipGroups;
 use super::{
@@ -59,6 +59,9 @@ pub struct CatalogItemDetails {
     /// Present when skill_info was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_info: Option<CatalogSkillInfo>,
+    /// Present when include_item_columns was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_columns: Option<MarketItemColumns>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -125,7 +128,7 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are include_description, include_traits, replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are include_description, include_traits, include_item_columns, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
@@ -136,6 +139,9 @@ pub enum InspectCatalogItem {
         /// Include the English bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
+        /// Include the Omega indicator, item icon ID, base powergrid and base CPU.
+        #[serde(default)]
+        include_item_columns: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -152,6 +158,9 @@ pub enum InspectCatalogItem {
         /// Include the English bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
+        /// Include the Omega indicator, item icon ID, base powergrid and base CPU.
+        #[serde(default)]
+        include_item_columns: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -172,6 +181,7 @@ pub(super) struct BrowseIndex {
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,
+    market_icon_ids: Box<[u16]>,
     localized_names: Vec<[(u32, u32); 5]>,
     localized_text: String,
     variation_edges: Vec<(u32, u32)>,
@@ -230,7 +240,7 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 impl BrowseIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.typeDescription FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
+        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.typeDescription, t.iconID FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
                 CatalogItem {
@@ -253,11 +263,13 @@ impl BrowseIndex {
                 r.get::<_, Option<String>>(13)?,
                 r.get::<_, Option<u8>>(14)?,
                 r.get::<_, Option<String>>(15)?,
+                r.get::<_, Option<u16>>(16)?,
             ))
         })?;
         let mut items = Vec::new();
         let mut meta_levels = Vec::new();
         let mut descriptions = Vec::new();
+        let mut icon_ids = Vec::new();
         let mut unique_descriptions = HashSet::<Arc<str>>::new();
         let mut ship_indices = Vec::new();
         let mut skills_by_name = Vec::new();
@@ -267,7 +279,7 @@ impl BrowseIndex {
         let mut replacement_rows = Vec::new();
         let mut command_burst_ids = Vec::new();
         for row in rows {
-            let (item, names, replacements, meta_level, description) = row?;
+            let (item, names, replacements, meta_level, description, icon_id) = row?;
             // Variations often share the entire description. Keep its text once in the verified catalog.
             descriptions.push(description.filter(|text| !text.is_empty()).map(|text| {
                 if let Some(shared) = unique_descriptions.get(text.as_str()) {
@@ -315,6 +327,7 @@ impl BrowseIndex {
                 skills_by_name.push(items.len());
             }
             items.push(item);
+            icon_ids.push(icon_id.unwrap_or(0));
             if meta_level == Some(MISSING_META_LEVEL) {
                 return Err(CatalogError::Refine(
                     "Catalog Meta Level uses the reserved missing value".into(),
@@ -381,6 +394,7 @@ impl BrowseIndex {
             skills_by_name: skills_by_name.into_boxed_slice(),
             ship_groups,
             market_tree,
+            market_icon_ids: icon_ids.into_boxed_slice(),
             replacements: ReplacementIndex::load(db, replacement_rows)?,
             localized_names,
             localized_text,
@@ -539,9 +553,10 @@ impl BrowseIndex {
         let mut items = Vec::new();
         let mut next_after_type_id = None;
         for &type_id in &ids[start..] {
-            let item = self
-                .item(type_id)
+            let index = self
+                .index_of(type_id)
                 .expect("market members use verified catalog IDs");
+            let item = &self.items[index];
             let meta_group_id = effective_meta_group(item).unwrap_or(0);
             if !market_publication(item, request.debug)
                 || request
@@ -560,6 +575,9 @@ impl BrowseIndex {
                 name: item.name.clone(),
                 meta_group_id,
                 direct_member: group.direct_members.binary_search(&type_id).is_ok(),
+                item_columns: request
+                    .include_item_columns
+                    .then(|| market_item_columns(type_id, self.market_icon_ids[index])),
             });
         }
         Ok(MarketItemPage {
@@ -574,6 +592,7 @@ impl BrowseIndex {
         rig_ids: Option<&[u32]>,
         include_description: bool,
         include_traits: bool,
+        include_item_columns: bool,
     ) -> Result<CatalogItemDetails, Issue> {
         let fitted_sets = rig_ids
             .map(|ids| self.replacements.fitted_sets(ids))
@@ -611,6 +630,8 @@ impl BrowseIndex {
                     pyfa_market: self.market_item(item),
                     price_comparison: None,
                     skill_info: None,
+                    item_columns: include_item_columns
+                        .then(|| market_item_columns(type_id, self.market_icon_ids[index])),
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
                             type_ids: Vec::new(),

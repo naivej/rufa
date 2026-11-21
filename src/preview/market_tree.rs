@@ -1,7 +1,7 @@
 //! The reachable English Market tree from the verified EVE catalog.
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, OnceLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use rusqlite::Connection;
@@ -46,6 +46,9 @@ pub struct BrowseMarketItems {
     /// Use Pyfa's debug publication overrides.
     #[serde(default)]
     pub debug: bool,
+    /// Include the Omega indicator, item icon ID, base powergrid and base CPU.
+    #[serde(default)]
+    pub include_item_columns: bool,
     /// Selected effective meta IDs. Zero matches types without a meta group.
     /// Omit for every meta group. Supply at most 32 IDs.
     pub meta_group_ids: Option<Vec<u32>>,
@@ -77,6 +80,51 @@ pub struct MarketMember {
     pub meta_group_id: u32,
     /// True when Pyfa includes this item without variation expansion.
     pub direct_member: bool,
+    /// Present when include_item_columns was requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item_columns: Option<MarketItemColumns>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct MarketItemColumns {
+    /// Whether Pyfa has an Omega indicator for this item.
+    pub omega_required: bool,
+    /// EVE icon ID requested by Base Icon. Null means the column requests no icon.
+    pub icon_id: Option<u16>,
+    /// Unmodified module powergrid requirement in MW, or null if absent.
+    pub powergrid_mw: Option<f64>,
+    /// Unmodified module CPU requirement in tf, or null if absent.
+    pub cpu_tf: Option<f64>,
+}
+
+#[derive(Deserialize)]
+struct MarketItemAttributes {
+    powergrid: Box<[(TypeId, f64)]>,
+    cpu: Box<[(TypeId, f64)]>,
+    omega: Box<[TypeId]>,
+}
+
+// The pinned database's type/attribute index leads with type ID. Keep the
+// three sorted sparse columns available without a startup scan of dogma.
+static ITEM_ATTRIBUTES: LazyLock<MarketItemAttributes> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("pyfa_market_item_attributes.json"))
+        .expect("valid pinned Pyfa Market item attributes")
+});
+
+pub(super) fn market_item_columns(type_id: TypeId, icon_id: u16) -> MarketItemColumns {
+    let attributes = &*ITEM_ATTRIBUTES;
+    let read = |values: &[(TypeId, f64)]| {
+        values
+            .binary_search_by_key(&type_id, |&(id, _)| id)
+            .ok()
+            .map(|index| values[index].1)
+    };
+    MarketItemColumns {
+        omega_required: attributes.omega.binary_search(&type_id).is_ok(),
+        icon_id: (icon_id != 0).then_some(icon_id),
+        powergrid_mw: read(&attributes.powergrid),
+        cpu_tf: read(&attributes.cpu),
+    }
 }
 
 pub(super) struct MarketTree {

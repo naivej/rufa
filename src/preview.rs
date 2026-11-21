@@ -95,8 +95,8 @@ pub use live_mcp::{
 #[cfg(windows)]
 pub use market_recent::{BrowseRecentMarketItems, RecentMarketItems};
 pub use market_tree::{
-    BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
-    MarketMember,
+    BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemColumns,
+    MarketItemPage, MarketMember,
 };
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
@@ -279,7 +279,8 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (type_id, rigs, compare, skill_info, description, traits) = match request {
+        let (type_id, rigs, compare, skill_info, description, traits, item_columns) = match request
+        {
             InspectCatalogItem::Id {
                 type_id,
                 replacement_rigs,
@@ -287,6 +288,7 @@ impl Preview {
                 skill_info,
                 include_description,
                 include_traits,
+                include_item_columns,
             } => (
                 type_id,
                 replacement_rigs,
@@ -294,6 +296,7 @@ impl Preview {
                 skill_info,
                 include_description,
                 include_traits,
+                include_item_columns,
             ),
             InspectCatalogItem::Name {
                 name,
@@ -302,6 +305,7 @@ impl Preview {
                 skill_info,
                 include_description,
                 include_traits,
+                include_item_columns,
             } => {
                 if name.len() > 256 {
                     return Err(Issue::new(
@@ -321,12 +325,17 @@ impl Preview {
                     skill_info,
                     include_description,
                     include_traits,
+                    include_item_columns,
                 )
             }
         };
-        let mut details =
-            self.browse_index
-                .inspect(type_id, rigs.as_deref(), description, traits)?;
+        let mut details = self.browse_index.inspect(
+            type_id,
+            rigs.as_deref(),
+            description,
+            traits,
+            item_columns,
+        )?;
         if let Some(request) = skill_info {
             details.skill_info = Some(self.skill_index.inspect(
                 type_id,
