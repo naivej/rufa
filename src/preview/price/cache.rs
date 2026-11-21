@@ -94,10 +94,10 @@ impl CacheStatus {
         }
     }
 
-    fn validity_seconds(&self) -> Option<f64> {
+    fn validity_seconds(&self, validity_override_seconds: Option<f64>) -> Option<f64> {
         match self {
             Self::Initialized | Self::NotSupported => None,
-            Self::FetchSuccess => Some(86_400.0),
+            Self::FetchSuccess => Some(validity_override_seconds.unwrap_or(86_400.0)),
             Self::FetchFail => Some(14_400.0),
             Self::FetchTimeout => Some(900.0),
         }
@@ -111,6 +111,9 @@ pub(super) struct PriceCache {
     providers: PriceProviderSettings,
     /// Time used for all validity comparisons.
     as_of_unix_seconds: f64,
+    /// The requested validity period for successful fetches.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    validity_override_seconds: Option<f64>,
     items: Vec<ObservedPrice>,
 }
 
@@ -202,30 +205,45 @@ impl CacheSnapshot {
         })
     }
 
-    pub(super) fn observe(self, as_of_unix_seconds: f64) -> PriceCache {
-        PriceCache {
+    pub(super) fn observe(
+        self,
+        as_of_unix_seconds: f64,
+        validity_override_seconds: Option<f64>,
+    ) -> Result<PriceCache, Issue> {
+        let items = self
+            .items
+            .into_iter()
+            .map(|(type_id, stored)| {
+                let valid_through_unix_seconds = stored.as_ref().and_then(|row| {
+                    row.status
+                        .validity_seconds(validity_override_seconds)
+                        .map(|seconds| row.updated_at_unix_seconds + seconds)
+                });
+                if valid_through_unix_seconds.is_some_and(|until| !until.is_finite()) {
+                    return Err(issue(
+                        "invalid_price_validity",
+                        "validity_override_seconds",
+                        format!(
+                            "Use a duration that gives type {type_id} a finite cache expiration."
+                        ),
+                    ));
+                }
+                Ok(ObservedPrice {
+                    type_id,
+                    stored,
+                    valid_through_unix_seconds,
+                    valid: valid_through_unix_seconds
+                        .is_some_and(|until| as_of_unix_seconds <= until),
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(PriceCache {
             provider_access: ProviderAccess::Offline,
             providers: self.providers,
             as_of_unix_seconds,
-            items: self
-                .items
-                .into_iter()
-                .map(|(type_id, stored)| {
-                    let valid_through_unix_seconds = stored.as_ref().and_then(|row| {
-                        row.status
-                            .validity_seconds()
-                            .map(|seconds| row.updated_at_unix_seconds + seconds)
-                    });
-                    ObservedPrice {
-                        type_id,
-                        stored,
-                        valid_through_unix_seconds,
-                        valid: valid_through_unix_seconds
-                            .is_some_and(|until| as_of_unix_seconds <= until),
-                    }
-                })
-                .collect(),
-        }
+            validity_override_seconds,
+            items,
+        })
     }
 }
 

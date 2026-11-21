@@ -21,11 +21,12 @@ use crate::{
         MAGNATE, MJOLNIR_ROCKET, MODULES, ModuleSupport, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
         TEMPEST, VEXOR, VULTURE, archived_eft_modules, find_module, is_local_rig,
     },
+    refine_tengu::{MAX_SUBSYSTEM_POSITIONS, SUBSYSTEM_CAPACITY, TENGU, subsystem_kind},
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
 pub(super) const ARCHIVED_HULLS: [TypeId; 5] = [DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR];
-const EFT_HULLS: [TypeId; 6] = [KESTREL, DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR];
+const EFT_HULLS: [TypeId; 7] = [KESTREL, DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR, TENGU];
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
 
 pub(super) fn archived_module_type_ids() -> impl Iterator<Item = TypeId> {
@@ -159,7 +160,7 @@ struct AdmittedModule<'a> {
 
 struct ImportPlacement {
     hull: TypeId,
-    racks: [ImportRack; 4],
+    racks: [ImportRack; 5],
     hardpoints_used: [usize; 2],
     groups_fitted: HashMap<u32, usize>,
     has_drone_bay: bool,
@@ -304,6 +305,7 @@ pub(super) struct ImportedFit {
     pub(super) fit: Arc<Fit>,
     pub(super) issues: Vec<ImportIssue>,
     pub(super) rack_observations: Option<Arc<EftRackObservations>>,
+    pub(super) tengu_subsystem_width: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -378,6 +380,8 @@ impl EftCatalog {
                 crate::refine_data::LARGE_SHIELD_EXTENDER_I,
             ])
             .chain(ARCHIVED_HULLS)
+            .chain(std::iter::once(TENGU))
+            .chain(crate::refine_tengu::SUBSYSTEMS.iter().map(|&(id, _)| id))
             .chain(archived_module_type_ids().flat_map(|id| {
                 std::iter::once(id).chain(
                     find_module(id, true)
@@ -543,7 +547,7 @@ impl EftCatalog {
         }
     }
 
-    fn export_fitted_modules(
+    pub(super) fn export_fitted_modules(
         &self,
         hull: TypeId,
         admitted: &[(crate::Slot, &Module)],
@@ -562,7 +566,7 @@ impl EftCatalog {
                 crate::Slot::Med => "Med",
                 crate::Slot::High => "High",
                 crate::Slot::Rig => "Rig",
-                _ => unreachable!("Kestrel rack"),
+                crate::Slot::Subsystem => "Subsystem",
             };
             let mut rows = Vec::with_capacity(capacity);
             for index in 0..capacity {
@@ -651,7 +655,7 @@ impl EftCatalog {
                     "unsupported_ship",
                     header_line,
                     format!(
-                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture, Magnate, Tempest and Vexor EFT scope."
+                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture, Magnate, Tempest, Vexor and Tengu EFT scope."
                     ),
                 ));
             }
@@ -847,7 +851,7 @@ impl EftCatalog {
         issues.sort_by_key(|issue| issue.line);
         let mut rack_observations = EftRackObservations::new();
         let mut modules = Vec::new();
-        let [high, med, low, rig] = std::mem::take(&mut placement.racks);
+        let [high, med, low, rig, subsystem] = std::mem::take(&mut placement.racks);
         for (slot, mut rack) in [
             (Slot::Low, low),
             (Slot::Med, med),
@@ -865,6 +869,21 @@ impl EftCatalog {
             }
             modules.extend(rack.slots.into_iter().flatten());
         }
+        let tengu_subsystem_width = if hull == TENGU {
+            // Port's subsystem dummies keep their enum type while fill counts the integer slot.
+            let width = SUBSYSTEM_CAPACITY + subsystem.slots.len() - subsystem.fitted;
+            if width > MAX_SUBSYSTEM_POSITIONS as usize {
+                return Err(issue(
+                    "unsupported_subsystem_layout",
+                    1,
+                    "The archived Tengu scope supports up to three subsystem gaps.",
+                ));
+            }
+            modules.extend(subsystem.slots.into_iter().flatten());
+            Some(width)
+        } else {
+            None
+        };
         let mut fit = Fit::from_modules(hull, modules);
         fit.cargo = cargo;
         placement.collect_carried(&mut fit)?;
@@ -878,6 +897,7 @@ impl EftCatalog {
             fit: Arc::new(fit),
             issues,
             rack_observations: (!rack_observations.is_empty()).then(|| Arc::new(rack_observations)),
+            tengu_subsystem_width,
         })
     }
 
@@ -890,6 +910,13 @@ impl EftCatalog {
         charge: Option<&'a str>,
         offline: bool,
     ) -> Result<SectionModule<'a>, ImportIssue> {
+        if hull == TENGU && (subsystem_kind(type_id).is_none() || offline) {
+            return Err(issue(
+                "unsupported_item",
+                line,
+                "Use only the qualified online Tengu subsystems in this archived EFT workflow.",
+            ));
+        }
         if let Some(rejected) = self
             .fitting_restrictions
             .rejected_module(hull, type_id, name)
@@ -916,6 +943,7 @@ impl EftCatalog {
                 support.charges,
             ),
             None if supports_rig(hull, type_id) => (Slot::Rig, ModuleState::Online, &[][..]),
+            None if hull == TENGU => (Slot::Subsystem, ModuleState::Online, &[][..]),
             None => {
                 let hull = self.export_name(hull);
                 return Err(issue(
@@ -1002,7 +1030,11 @@ impl EftCatalog {
                 });
             } else if let SectionRow::Module(row) = entry {
                 let rack_index = row.slot as usize;
-                let capacity = super::fleet::racks(placement.hull)[rack_index].1;
+                let capacity = if row.slot == Slot::Subsystem {
+                    SUBSYSTEM_CAPACITY
+                } else {
+                    super::fleet::racks(placement.hull)[rack_index].1
+                };
                 let rack = &mut placement.racks[rack_index];
                 if rack.fitted == capacity {
                     issues.push(issue(
@@ -1023,6 +1055,17 @@ impl EftCatalog {
                         continue;
                     }
                 };
+                if row.slot == Slot::Subsystem
+                    && rack.slots.iter().flatten().any(|module| {
+                        subsystem_kind(module.type_id) == subsystem_kind(admitted.type_id)
+                    })
+                {
+                    return Err(issue(
+                        "unsupported_subsystem_layout",
+                        row.line,
+                        "Select a single supported Tengu subsystem of each kind.",
+                    ));
+                }
                 if uses_fitted_group_limits(placement.hull)
                     && let Some((group, limit)) =
                         self.fitting_restrictions.group_limit(admitted.type_id)

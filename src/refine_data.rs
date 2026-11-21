@@ -1055,6 +1055,8 @@ impl ed::EveDataHandlerCore for Handler {
                     }
                 }
             }
+        } else if !e.catalog_item_effects.is_empty() {
+            catalog::CatalogDogma::open_tengu().augment(&mut data, &e.catalog_item_effects);
         }
         if e.fleet {
             fleet_bursts::add_buffs(&mut data);
@@ -1790,6 +1792,7 @@ fn prepare_slice_inner(
     let catalog_profile = catalog_types.is_some();
     let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
     let crystal_repair = local && !catalog_profile && !vedmak_spool;
+    let tengu_assembly = local && !catalog_profile && !vedmak_spool;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
         .as_ref()
@@ -2029,6 +2032,9 @@ fn prepare_slice_inner(
         ids.extend(HIGH_GRADE_CRYSTALS);
         ids.extend(CRYSTAL_PREREQUISITES);
     }
+    if tengu_assembly {
+        ids.extend(crate::refine_tengu::SUBSYSTEMS.iter().map(|&(id, _)| id));
+    }
     let mut export = GameData {
         items: Vec::new(),
         groups: Vec::new(),
@@ -2134,7 +2140,7 @@ fn prepare_slice_inner(
         export.item_attrs.extend(item_attrs);
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
-            if catalog_profile {
+            if catalog_profile || tengu_assembly && crate::refine_tengu::uses_catalog_effects(id) {
                 export.catalog_item_effects.push((item_row.0, effect));
             }
             if (effect == 10

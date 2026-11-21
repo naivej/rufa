@@ -65,6 +65,9 @@ pub struct CachedSavedPrice {
     quote_source: CachedQuoteSource,
     /// Inspect Pyfa's cache at this Unix time in seconds. Defaults to the current time.
     as_of_unix_seconds: Option<f64>,
+    /// Override freshness for successful fetches in seconds. Defaults to 86,400.
+    /// Zero expires at the stored timestamp. Failures and timeouts use their retry windows.
+    validity_override_seconds: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -169,7 +172,10 @@ struct SavedPriceSnapshot {
 
 enum SavedQuoteSource {
     Fixed(HashMap<TypeId, Option<f64>>),
-    Cache { as_of_unix_seconds: f64 },
+    Cache {
+        as_of_unix_seconds: f64,
+        validity_override_seconds: Option<f64>,
+    },
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -232,7 +238,10 @@ impl Preview {
                 let as_of_unix_seconds = observation_time(request.as_of_unix_seconds)?;
                 self.estimate_saved_price(
                     request.selection,
-                    SavedQuoteSource::Cache { as_of_unix_seconds },
+                    SavedQuoteSource::Cache {
+                        as_of_unix_seconds,
+                        validity_override_seconds: request.validity_override_seconds,
+                    },
                 )
                 .map(PriceEstimate::Saved)
             }
@@ -353,14 +362,19 @@ impl Preview {
                     None,
                 )
             }
-            SavedQuoteSource::Cache { as_of_unix_seconds } => {
+            SavedQuoteSource::Cache {
+                as_of_unix_seconds,
+                validity_override_seconds,
+            } => {
                 let cache = cache.expect("cached estimates read a cache snapshot");
                 let quotes = cache.quotes().collect();
                 let hash = content_hash(&(&components, &price_includes, &cache), "fit_id")?;
                 (
                     quotes,
                     hash,
-                    Some(Box::new(cache.observe(as_of_unix_seconds))),
+                    Some(Box::new(
+                        cache.observe(as_of_unix_seconds, validity_override_seconds)?,
+                    )),
                 )
             }
         };
