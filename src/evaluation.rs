@@ -180,6 +180,14 @@ pub struct PropulsionModule {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct SubsystemAttributes {
+    pub shield_hp: f64,
+    pub armor_hp: f64,
+    pub capacitor_gj: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct Evaluation {
     pub resources: BTreeMap<Resource, [f64; 2]>,
     pub modules: Vec<ResolvedModule>,
@@ -195,6 +203,9 @@ pub struct Evaluation {
     pub effective_armor_repair_hp_per_s: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub propulsion: Option<Box<PropulsionMetrics>>,
+    /// Modified hull capacities for the qualified charged Tengu.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subsystem_attributes: Option<Box<SubsystemAttributes>>,
     /// Ordered squadron state and mobility for the qualified Thanatos comparison.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fighter_squadrons: Vec<FighterSquadron>,
@@ -354,6 +365,7 @@ impl EvaluationEngine for Evaluator<'_> {
             effective_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,
             propulsion: None,
+            subsystem_attributes: None,
         })
     }
 }

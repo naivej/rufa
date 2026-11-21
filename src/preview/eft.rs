@@ -908,6 +908,22 @@ impl EftCatalog {
         let mut fit = Fit::from_modules(hull, modules);
         fit.cargo = cargo;
         placement.collect_carried(&mut fit)?;
+        if hull == TENGU
+            && fit.modules.iter().any(|module| {
+                matches!(
+                    module.type_id,
+                    crate::refine_tengu::ELECTRONIC_EFFICIENCY_GATE
+                        | crate::refine_data::HEAVY_MISSILE_LAUNCHER_II
+                )
+            })
+            && !crate::refine_tengu::supports_charged_assembly(&fit)
+        {
+            return Err(issue(
+                "unsupported_fit_shape",
+                header_line,
+                "Use the charged Tengu from describe_environment with all four supported subsystems and one active Heavy Missile Launcher II loaded with Scourge Heavy Missile.",
+            ));
+        }
         if hull == VEXOR
             && let Some((_, detail)) = crate::refine_data::vexor_eft_scope_issue(&fit)
         {
@@ -931,7 +947,9 @@ impl EftCatalog {
         charge: Option<&'a str>,
         offline: bool,
     ) -> Result<SectionModule<'a>, ImportIssue> {
-        if hull == TENGU && (subsystem_kind(type_id).is_none() || offline) {
+        let tengu_launcher =
+            hull == TENGU && type_id == crate::refine_data::HEAVY_MISSILE_LAUNCHER_II;
+        if hull == TENGU && ((!tengu_launcher && subsystem_kind(type_id).is_none()) || offline) {
             return Err(issue(
                 "unsupported_item",
                 line,
@@ -949,7 +967,9 @@ impl EftCatalog {
                 placement: Err(rejected),
             });
         }
-        let support = if hull != KESTREL {
+        let support = if tengu_launcher {
+            Some(&crate::refine_data::TENGU_CHARGED_LAUNCHER)
+        } else if hull != KESTREL {
             archived_module_support(hull, type_id)
         } else {
             MODULES

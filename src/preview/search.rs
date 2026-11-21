@@ -595,6 +595,7 @@ mod tests {
                     effective_shield_repair_hp_per_s: None,
                     effective_armor_repair_hp_per_s: None,
                     propulsion: None,
+                    subsystem_attributes: None,
                 })))
             });
             let preview = Arc::new(preview);

@@ -215,6 +215,7 @@ fn run_refine(options: &Options) -> Result<(), String> {
                 RefineEvaluator::FIGHTER_SQUADRONS_METRIC
                     | RefineEvaluator::SHIELD_REPAIR_METRIC
                     | RefineEvaluator::ARMOR_REPAIR_METRIC
+                    | RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC
             )
         {
             return Err(EvaluationError {
@@ -728,6 +729,7 @@ fn approximate(path: &str) -> bool {
     }
     [
         "expected.hp.",
+        "expected.subsystem_attributes.",
         "expected.resonance.",
         "expected.ehp.",
         "expected.paper_dps.",

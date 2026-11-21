@@ -1152,7 +1152,7 @@ pub enum Variant {
     Complete {
         revision: u64,
         pilot: PilotPreset,
-        metrics: ComparisonMetrics,
+        metrics: Arc<ComparisonMetrics>,
         #[serde(skip_serializing_if = "Option::is_none")]
         saved_pilot_revision: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
