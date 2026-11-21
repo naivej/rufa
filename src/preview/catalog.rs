@@ -1,6 +1,6 @@
 //! Read-only raw game-data discovery; does not assert fitting support.
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
 
@@ -38,6 +38,9 @@ pub struct CatalogItemDetails {
     pub item: CatalogItem,
     /// Raw Pyfa catalog Meta Level. Null means the stored value is absent.
     pub meta_level: Option<u8>,
+    /// English item text, including EVE markup. Present when requested and Pyfa has a Description page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<Arc<str>>,
     /// Raw translations from the pinned database.
     pub localized_names: LocalizedNames,
     /// English-locale Pyfa variation family for this type, sorted by type ID.
@@ -119,11 +122,14 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are include_description, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
         type_id: u32,
+        /// Include the English game text used by Pyfa's Description page.
+        #[serde(default)]
+        include_description: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -134,6 +140,9 @@ pub enum InspectCatalogItem {
     Name {
         /// Exact case-sensitive English name or Pyfa legacy name, up to 256 UTF-8 bytes.
         name: String,
+        /// Include the English game text used by Pyfa's Description page.
+        #[serde(default)]
+        include_description: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -147,6 +156,7 @@ pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     meta_levels: Box<[u8]>,
+    descriptions: Box<[Option<Arc<str>>]>,
     ship_indices: Vec<usize>,
     skills_by_name: Box<[usize]>,
     replacements: ReplacementIndex,
@@ -210,7 +220,7 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 impl BrowseIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
+        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.typeDescription FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
                 CatalogItem {
@@ -232,10 +242,13 @@ impl BrowseIndex {
                 ],
                 r.get::<_, Option<String>>(13)?,
                 r.get::<_, Option<u8>>(14)?,
+                r.get::<_, Option<String>>(15)?,
             ))
         })?;
         let mut items = Vec::new();
         let mut meta_levels = Vec::new();
+        let mut descriptions = Vec::new();
+        let mut unique_descriptions = HashSet::<Arc<str>>::new();
         let mut ship_indices = Vec::new();
         let mut skills_by_name = Vec::new();
         let mut localized_names = Vec::new();
@@ -244,7 +257,16 @@ impl BrowseIndex {
         let mut replacement_rows = Vec::new();
         let mut command_burst_ids = Vec::new();
         for row in rows {
-            let (item, names, replacements, meta_level) = row?;
+            let (item, names, replacements, meta_level, description) = row?;
+            // Variations often share the entire description. Keep its text once in the verified catalog.
+            descriptions.push(description.filter(|text| !text.is_empty()).map(|text| {
+                if let Some(shared) = unique_descriptions.get(text.as_str()) {
+                    return Arc::clone(shared);
+                }
+                let shared = Arc::<str>::from(text);
+                unique_descriptions.insert(Arc::clone(&shared));
+                shared
+            }));
             // Pyfa's Command Fits menu uses the raw Command Burst group.
             if item.group_id == 1770 {
                 command_burst_ids.push(i64::from(item.type_id));
@@ -331,6 +353,7 @@ impl BrowseIndex {
             items,
             folded_names,
             meta_levels: meta_levels.into_boxed_slice(),
+            descriptions: descriptions.into_boxed_slice(),
             ship_indices,
             skills_by_name: skills_by_name.into_boxed_slice(),
             ship_groups,
@@ -526,6 +549,7 @@ impl BrowseIndex {
         &self,
         type_id: u32,
         rig_ids: Option<&[u32]>,
+        include_description: bool,
     ) -> Result<CatalogItemDetails, Issue> {
         let fitted_sets = rig_ids
             .map(|ids| self.replacements.fitted_sets(ids))
@@ -548,6 +572,11 @@ impl BrowseIndex {
                 CatalogItemDetails {
                     item: item.clone(),
                     meta_level: self.meta_level(index),
+                    description: if include_description {
+                        self.descriptions[index].clone()
+                    } else {
+                        None
+                    },
                     localized_names,
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),
