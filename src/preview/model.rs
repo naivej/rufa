@@ -450,7 +450,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting metrics alone or add effective local shield repair for qualified Kestrels.
+    /// Request fitting metrics, local shield repair for qualified Kestrels, or ore mining for qualified Procurers.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -464,6 +464,7 @@ pub enum LocalFitMetrics {
     #[default]
     Fitting,
     ShieldRepair,
+    Mining,
 }
 
 #[derive(Debug, JsonSchema)]
@@ -538,7 +539,7 @@ pub enum LocalVariant {
         pilot: Pilot,
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
-        metrics: Evaluation,
+        metrics: LocalMetrics,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fitting_diagnostics: Vec<Issue>,
     },
@@ -549,6 +550,13 @@ pub enum LocalVariant {
         source: Option<LocalRevisionReference>,
         issue: Issue,
     },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LocalMetrics {
+    Fitting(Evaluation),
+    Mining(crate::refine_procurer::MiningMetrics),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1071,6 +1079,8 @@ pub struct EvaluationResult {
 #[serde(untagged)]
 pub enum ComparisonMetrics {
     Fitting(Evaluation),
+    #[schemars(skip)]
+    Mining(crate::refine_procurer::MiningMetrics),
     Capacitor(CapacitorEvaluation),
     Profiles(Box<crate::ProfileEvaluation>),
     Graph(crate::GraphEvaluation),

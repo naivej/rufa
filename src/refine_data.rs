@@ -693,6 +693,8 @@ impl ed::EveDataHandlerCore for Handler {
                 292,
                 std::iter::once(owner_skill(292, 64, 8, 3436))
                     .chain(fighter_damage(292, 8))
+                    // The catalog's Effect389 already scales miningAmountBonus by the skill level.
+                    .chain(e.local.then(|| owner_skill(434, 77, 6, 3438)))
                     .collect(),
             )
         });
@@ -1056,7 +1058,7 @@ impl ed::EveDataHandlerCore for Handler {
                 }
             }
         } else if !e.catalog_item_effects.is_empty() {
-            catalog::CatalogDogma::open_tengu().augment(&mut data, &e.catalog_item_effects);
+            catalog::CatalogDogma::open_local().augment(&mut data, &e.catalog_item_effects);
         }
         if e.fleet {
             fleet_bursts::add_buffs(&mut data);
@@ -1661,7 +1663,7 @@ impl ModuleSupport {
         }
     }
 
-    const fn new(
+    pub(crate) const fn new(
         id: TypeId,
         rack: ModRack,
         has_active_state: bool,
@@ -1792,7 +1794,7 @@ fn prepare_slice_inner(
     let catalog_profile = catalog_types.is_some();
     let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
     let crystal_repair = local && !catalog_profile && !vedmak_spool;
-    let tengu_assembly = local && !catalog_profile && !vedmak_spool;
+    let local_catalog_effects = local && !catalog_profile && !vedmak_spool;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
         .as_ref()
@@ -2032,8 +2034,9 @@ fn prepare_slice_inner(
         ids.extend(HIGH_GRADE_CRYSTALS);
         ids.extend(CRYSTAL_PREREQUISITES);
     }
-    if tengu_assembly {
+    if local_catalog_effects {
         ids.extend(crate::refine_tengu::SUBSYSTEMS.iter().map(|&(id, _)| id));
+        ids.extend(crate::refine_procurer::catalog_types());
     }
     let mut export = GameData {
         items: Vec::new(),
@@ -2138,9 +2141,14 @@ fn prepare_slice_inner(
             }
         }
         export.item_attrs.extend(item_attrs);
+        let catalog_effects = catalog_profile
+            || local_catalog_effects
+                && (crate::refine_tengu::uses_catalog_effects(id)
+                    || crate::refine_procurer::catalog_types()
+                        .any(|mining_type| mining_type == id));
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
-            if catalog_profile || tengu_assembly && crate::refine_tengu::uses_catalog_effects(id) {
+            if catalog_effects {
                 export.catalog_item_effects.push((item_row.0, effect));
             }
             if (effect == 10

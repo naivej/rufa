@@ -133,6 +133,14 @@ pub struct RefineEvaluator {
 
 impl RefineEvaluator {
     #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_mining(
+        &self,
+        fit: &Fit,
+    ) -> Result<crate::refine_procurer::MiningMetrics, EvaluationError> {
+        crate::refine_procurer::evaluate(&self.source, fit)
+    }
+
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_report(
         &self,
         fit: &Fit,
@@ -2416,7 +2424,7 @@ fn from_item_id(id: ItemTypeId) -> Result<TypeId, EvaluationError> {
     TypeId::try_from(id.into_i32()).map_err(|error| engine_error("fit", error))
 }
 
-fn engine_error(field: impl Into<String>, detail: impl ToString) -> EvaluationError {
+pub(crate) fn engine_error(field: impl Into<String>, detail: impl ToString) -> EvaluationError {
     EvaluationError::new("refine_engine_error", field, detail.to_string())
 }
 

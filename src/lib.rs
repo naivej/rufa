@@ -24,6 +24,8 @@ mod refine_fighters;
 mod refine_graph;
 #[cfg(feature = "mcp-preview")]
 mod refine_missile_graph;
+#[cfg(feature = "refine-engine")]
+mod refine_procurer;
 #[cfg(feature = "mcp-preview")]
 mod refine_profiles;
 #[cfg(feature = "mcp-preview")]
