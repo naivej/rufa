@@ -57,6 +57,7 @@ pub struct LiveDesktop {
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
+    fit_selection_enabled: bool,
     live_fit_history: bool,
     history_step_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
@@ -82,11 +83,24 @@ struct TabSnapshot {
     active_fit_id: Option<i64>,
 }
 
+impl TabSnapshot {
+    fn valid(&self) -> bool {
+        self.tab_fit_ids.len() <= 32
+            && match self.selected_index {
+                Some(index) => self.tab_fit_ids.get(index) == Some(&self.active_fit_id),
+                None => self.active_fit_id.is_none(),
+            }
+    }
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct LiveTabs {
     profile: u64,
     profile_generation: String,
     source_state: &'static str,
+    /// Pass this token to select_live_fit on the same desktop generation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    selection_token: Option<String>,
     #[serde(flatten)]
     tabs: TabSnapshot,
 }
@@ -94,7 +108,70 @@ pub struct LiveTabs {
 #[derive(Deserialize)]
 struct TabsReply {
     tabs: Option<TabSnapshot>,
+    selection_token: Option<String>,
     error: Option<DesktopIssue>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectLiveFit {
+    pub profile: u64,
+    pub profile_generation: String,
+    pub fit_id: i64,
+    pub selection_token: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum TabSelectionOutcome {
+    Opened,
+    Selected,
+    AlreadySelected,
+    PresentationUnconfirmed,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct TabSelection {
+    fit_id: i64,
+    outcome: TabSelectionOutcome,
+    /// A replay acknowledges the previous dispatch and returns its original observation.
+    replayed: bool,
+    /// Notebook observed when the action completed. Null if presentation was unconfirmed.
+    tabs: Option<TabSnapshot>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SelectedLiveFit {
+    profile: u64,
+    profile_generation: String,
+    #[serde(flatten)]
+    selection: TabSelection,
+}
+
+#[derive(Deserialize)]
+struct TabSelectionReply {
+    selection: Option<TabSelection>,
+    error: Option<DesktopIssue>,
+}
+
+fn valid_selection_token(value: &str) -> bool {
+    value.len() == 32
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f'))
+}
+
+fn selection_outcome_unknown(cause: impl Into<String>) -> Issue {
+    Issue::new(
+        "outcome_unknown",
+        "selection_token",
+        format!(
+            "{} Retry with the same selection_token to recover the outcome. Call inspect_live_tabs for the current notebook.",
+            cause.into()
+        ),
+        true,
+    )
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -250,6 +327,7 @@ impl LiveDesktop {
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
+            fit_selection_enabled: client.fit_selection_enabled(),
             live_fit_history: client.live_fit_history(),
             history_step_enabled: client.history_step_enabled(),
             client: Arc::new(Mutex::new(client)),
@@ -272,6 +350,9 @@ impl LiveDesktop {
     }
     pub fn live_tab_inventory(&self) -> bool {
         self.live_tab_inventory
+    }
+    pub fn fit_selection_enabled(&self) -> bool {
+        self.fit_selection_enabled
     }
     pub fn live_fit_history(&self) -> bool {
         self.live_fit_history
@@ -379,19 +460,113 @@ impl LiveDesktop {
             (None, Some(error)) => return Err(error.into_issue("desktop_error")),
             _ => return Err(invalid_reply()),
         };
-        let expected_active = match tabs.selected_index {
-            Some(index) => *tabs.tab_fit_ids.get(index).ok_or_else(invalid_reply)?,
-            None => None,
-        };
-        if tabs.tab_fit_ids.len() > 32 || tabs.active_fit_id != expected_active {
+        if !tabs.valid()
+            || reply.selection_token.is_some() != self.fit_selection_enabled
+            || reply
+                .selection_token
+                .as_deref()
+                .is_some_and(|token| !valid_selection_token(token))
+        {
             return Err(invalid_reply());
         }
         Ok(LiveTabs {
             profile: request.profile,
             profile_generation: self.generation.clone(),
             source_state: "effective",
+            selection_token: reply.selection_token,
             tabs,
         })
+    }
+
+    pub async fn select_fit(
+        &self,
+        preview: &Preview,
+        request: SelectLiveFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SelectedLiveFit, Issue> {
+        if !self.fit_selection_enabled {
+            return Err(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "The registered launcher does not support saved fit selection.",
+                false,
+            ));
+        }
+        if request.fit_id <= 0 {
+            return Err(Issue::new(
+                "invalid_fit_id",
+                "fit_id",
+                "Supply a positive saved fit ID.",
+                false,
+            ));
+        }
+        if !valid_selection_token(&request.selection_token) {
+            return Err(Issue::new(
+                "invalid_selection_token",
+                "selection_token",
+                "Supply the token from inspect_live_tabs.",
+                false,
+            ));
+        }
+        let attachment = preview.profiles()?.get(request.profile)?;
+        let desktop = self.clone();
+        let deadline = Instant::now() + CAPTURE_TIMEOUT;
+        run_desktop_request(
+            deadline,
+            cancellation,
+            || selection_outcome_unknown("The desktop selection deadline expired."),
+            |_| selection_outcome_unknown("The desktop selection worker stopped."),
+            move |cancellation| {
+                let mut client = desktop.client.try_lock().map_err(|_| {
+                    Issue::new(
+                        "desktop_busy",
+                        "tabs",
+                        "A desktop request is active. Retry selection.",
+                        true,
+                    )
+                })?;
+                desktop.check(&attachment, &request.profile_generation)?;
+                let value = client
+                    .select_fit(
+                        request.fit_id,
+                        &request.selection_token,
+                        deadline.saturating_duration_since(Instant::now()),
+                        &cancellation,
+                    )
+                    .map_err(|issue| match issue.code {
+                        "outcome_unknown" => {
+                            selection_outcome_unknown("The desktop did not confirm selection.")
+                        }
+                        _ => issue,
+                    })?;
+                desktop.check(&attachment, &request.profile_generation)?;
+                let invalid_reply = || {
+                    selection_outcome_unknown("The desktop returned an invalid selection result.")
+                };
+                let reply: TabSelectionReply =
+                    serde_json::from_value(value).map_err(|_| invalid_reply())?;
+                let selection = match (reply.selection, reply.error) {
+                    (Some(selection), None) if selection.fit_id == request.fit_id => selection,
+                    (None, Some(error)) => return Err(error.into_issue("desktop_error")),
+                    _ => return Err(invalid_reply()),
+                };
+                let verified = match selection.outcome {
+                    TabSelectionOutcome::PresentationUnconfirmed => selection.tabs.is_none(),
+                    _ => selection.tabs.as_ref().is_some_and(|tabs| {
+                        tabs.valid() && tabs.active_fit_id == Some(request.fit_id)
+                    }),
+                };
+                if !verified {
+                    return Err(invalid_reply());
+                }
+                Ok(SelectedLiveFit {
+                    profile: request.profile,
+                    profile_generation: desktop.generation.clone(),
+                    selection,
+                })
+            },
+        )
+        .await
     }
 
     pub async fn inspect_history(
@@ -1301,6 +1476,10 @@ impl DesktopIssue {
             "invalid_history_target" => "invalid_history_target",
             "stale_history_target" => "stale_history_target",
             "unsupported_history_target" => "unsupported_history_target",
+            "stale_tab_selection" => "stale_tab_selection",
+            "selection_token_conflict" => "selection_token_conflict",
+            "unsupported_selection_fit" => "unsupported_selection_fit",
+            "unsupported_selection_settings" => "unsupported_selection_settings",
             "unsupported_pilot" => "unsupported_pilot",
             "unsupported_profile_schema" => "unsupported_profile_schema",
             "unsupported_profile_settings" => "unsupported_profile_settings",

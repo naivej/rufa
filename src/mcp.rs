@@ -30,8 +30,8 @@ use rufa::preview::{
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
     LiveHistory, LiveTabs, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
-    RecoverSaveReceipt, ResolveMarketQuotes, SaveFit, SaveResult, StepLiveHistory,
-    SteppedLiveHistory, live_client::LiveClient,
+    RecoverSaveReceipt, ResolveMarketQuotes, SaveFit, SaveResult, SelectLiveFit, SelectedLiveFit,
+    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -89,6 +89,7 @@ struct LiveDeployment {
     temporary_skill_capture: bool,
     replace_active_fit: bool,
     live_tab_inventory: bool,
+    live_fit_selection: bool,
     live_fit_history: bool,
     step_replacement_history: bool,
 }
@@ -553,6 +554,7 @@ impl Server {
                     temporary_skill_capture: desktop.temporary_skill_capture(),
                     replace_active_fit: desktop.replace_enabled(),
                     live_tab_inventory: desktop.live_tab_inventory(),
+                    live_fit_selection: desktop.fit_selection_enabled(),
                     live_fit_history: desktop.live_fit_history(),
                     step_replacement_history: desktop.history_step_enabled(),
                 })
@@ -569,7 +571,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from describe_live_desktop when live_tab_inventory is true. The read works independently of fitting capture support."
+        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from describe_live_desktop when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit."
     )]
     async fn inspect_live_tabs(
         &self,
@@ -586,6 +588,30 @@ impl Server {
         })?;
         desktop
             .inspect_tabs(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Select a fit in managed Pyfa when live_fit_selection is true. Supply profile, profile_generation, fit_id and selection_token from inspect_live_tabs and the saved browser. Supports a bare Herald or the filled Kestrel with active 1MN Afterburner I, Small Shield Booster I and four Light Missile Launcher I loaded with Scourge. Its Ballistic Control System I, Damage Control I, Cap Recharger I and Small Shield Extender I are online and its rigs are empty. Both use a saved default-3 pilot without implants or Alpha caps. Pyfa selects an existing tab or opens a new one. The active fit needs no dispatch. To switch, finish pending editors and disable global pilot and damage pattern overrides. Selection refuses a NULL notes rewrite. Retry the same token and fit ID after a lost reply. For a stale token or unconfirmed presentation, call inspect_live_tabs."
+    )]
+    async fn select_live_fit(
+        &self,
+        Parameters(request): Parameters<SelectLiveFit>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SelectedLiveFit>, Json<Issue>> {
+        let desktop = self.live.as_ref().ok_or_else(|| {
+            Json(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "Start MCP with the cooperating desktop registration.",
+                true,
+            ))
+        })?;
+        desktop
+            .select_fit(&self.preview, request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)
