@@ -298,16 +298,6 @@ fn database_identity(directory: &Path) -> Result<Handle, Issue> {
 }
 
 impl Attachment {
-    pub(super) fn scan_saved_fit_headers(
-        &self,
-        after_id: Option<i64>,
-        visit: impl FnMut(super::saved_browser::SavedFit) -> bool,
-    ) -> Result<(), Issue> {
-        self.check_identity()?;
-        self.storage.scan_saved_fit_headers(after_id, visit)?;
-        self.check_identity()
-    }
-
     pub(super) fn search_saved_fit_headers(
         &self,
         pattern: &str,

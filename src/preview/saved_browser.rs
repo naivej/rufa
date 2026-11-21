@@ -17,6 +17,8 @@ pub struct BrowseSavedFits {
     /// All whitespace-separated tokens must occur in the fit or full ship name, case-insensitively.
     pub text: Option<String>,
     pub ship_type_id: Option<i64>,
+    /// Match saved module item IDs, including projected and offline rows.
+    pub module_filter: Option<SavedModuleFilter>,
     /// Resume after this fit ID. Results are ordered by ID, not Pyfa's displayed order.
     #[serde(default)]
     pub after_id: Option<i64>,
@@ -26,6 +28,18 @@ pub struct BrowseSavedFits {
 }
 fn default_limit() -> usize {
     50
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SavedModuleFilter {
+    /// Match any of at most 32 stored module item IDs.
+    AnyOf {
+        #[schemars(length(max = 32))]
+        type_ids: Vec<i64>,
+    },
+    /// Use all members of Pyfa's Command Burst group.
+    CommandBursts {},
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -97,6 +111,9 @@ pub struct SavedFitPage {
     pub scanned: usize,
     /// Scanned rows that might match text in an omitted name over 4096 UTF-8 bytes.
     pub unresolved_name_matches: usize,
+    /// With a module filter, matching invalid-hull IDs excluded from the list and preserved in the profile.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invalid_hull_fit_ids: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -187,6 +204,7 @@ impl Attachment {
         &self,
         request: BrowseSavedFits,
         catalog: &BrowseIndex,
+        cancellation: Option<CancellationToken>,
     ) -> Result<SavedFitPage, Issue> {
         if !(1..=100).contains(&request.limit) {
             return Err(Issue::new(
@@ -204,6 +222,41 @@ impl Attachment {
                 false,
             ));
         }
+        let module_ids = match request.module_filter {
+            Some(SavedModuleFilter::AnyOf { ref type_ids }) if type_ids.len() > 32 => {
+                return Err(Issue::new(
+                    "resource_limit",
+                    "module_filter.type_ids",
+                    "Use at most 32 module type IDs.",
+                    false,
+                ));
+            }
+            Some(SavedModuleFilter::AnyOf { mut type_ids }) => {
+                type_ids.sort_unstable();
+                type_ids.dedup();
+                Some(std::borrow::Cow::Owned(type_ids))
+            }
+            Some(SavedModuleFilter::CommandBursts {}) => {
+                Some(std::borrow::Cow::Borrowed(catalog.command_burst_ids()))
+            }
+            None => None,
+        };
+        let ensure_active = || {
+            if cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                Err(Issue::new(
+                    "cancelled",
+                    "profile",
+                    "Reading saved fits was cancelled.",
+                    true,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        ensure_active()?;
         let tokens: Vec<String> = request
             .text
             .as_deref()
@@ -212,42 +265,69 @@ impl Attachment {
             .map(str::to_lowercase)
             .collect();
         let mut items = Vec::new();
+        let mut invalid_hull_fit_ids = module_ids.is_some().then(Vec::new);
         let mut scanned = 0;
         let mut unresolved_name_matches = 0;
         let mut last = None;
         let mut more = false;
-        self.scan_saved_fit_headers(request.after_id, |mut row| {
-            if scanned == 1000 || items.len() == request.limit {
-                more = true;
-                return false;
+        let result = self.read_snapshot(|db| {
+            if let Some(token) = cancellation.clone() {
+                db.progress_handler(1000, Some(move || token.is_cancelled()))
+                    .map_err(profile_storage::db_error)?;
             }
-            scanned += 1;
-            last = Some(row.fit_id);
-            if request
-                .ship_type_id
-                .is_some_and(|id| Some(id) != row.ship_type_id)
-            {
-                return true;
-            }
-            row.ship_name = row
-                .catalog_type(catalog)
-                .filter(|item| matches!(item.category_id, 6 | 65))
-                .map(|item| item.name.to_string());
-            let name = row.name.as_deref().unwrap_or("").to_lowercase();
-            let ship = row.ship_name.as_deref().unwrap_or("").to_lowercase();
-            if tokens.iter().all(|t| name.contains(t) || ship.contains(t)) {
-                items.push(row);
-            } else if row.name_oversize {
-                unresolved_name_matches += 1;
-            }
-            true
-        })?;
+            profile_storage::scan_saved_fit_headers(
+                db,
+                request.after_id,
+                module_ids.as_deref(),
+                |fit_id, row| {
+                    let invalid_count = invalid_hull_fit_ids.as_ref().map_or(0, Vec::len);
+                    if scanned == profile_storage::SAVED_FIT_SCAN_LIMIT
+                        || items.len() + invalid_count == request.limit
+                    {
+                        more = true;
+                        return false;
+                    }
+                    scanned += 1;
+                    last = Some(fit_id);
+                    let Some(mut row) = row else {
+                        return true;
+                    };
+                    if request
+                        .ship_type_id
+                        .is_some_and(|id| Some(id) != row.ship_type_id)
+                    {
+                        return true;
+                    }
+                    row.ship_name = row
+                        .catalog_type(catalog)
+                        .filter(|item| matches!(item.category_id, 6 | 65))
+                        .map(|item| item.name.to_string());
+                    let name = row.name.as_deref().unwrap_or("").to_lowercase();
+                    let ship = row.ship_name.as_deref().unwrap_or("").to_lowercase();
+                    if tokens.iter().all(|t| name.contains(t) || ship.contains(t)) {
+                        if row.ship_name.is_none()
+                            && let Some(invalid) = &mut invalid_hull_fit_ids
+                        {
+                            invalid.push(fit_id);
+                        } else {
+                            items.push(row);
+                        }
+                    } else if row.name_oversize {
+                        unresolved_name_matches += 1;
+                    }
+                    true
+                },
+            )
+        });
+        ensure_active()?;
+        result?;
         Ok(SavedFitPage {
             source_state: "persisted",
             items,
             next_after_id: if more { last } else { None },
             scanned,
             unresolved_name_matches,
+            invalid_hull_fit_ids,
         })
     }
 }

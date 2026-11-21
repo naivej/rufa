@@ -332,16 +332,31 @@ impl Server {
     }
 
     #[tool(
-        description = "Browse committed saved fits in an attached Pyfa profile. Filter by ship_type_id or search case-insensitive words in the fit and hull names. Names over 4096 UTF-8 bytes are omitted; unresolved_name_matches counts scanned rows that might match search text in an omitted name. Results are ordered by fit ID. Pass next_after_id back as after_id to continue, including after an empty page. Each page reads its own SQLite snapshot. Use capture_fit on a nonnegative fit ID to check fit support and create a workspace revision."
+        description = "Browse committed saved fits by ID in an attached Pyfa profile. Filter by hull, words in the fit or hull name, or stored module IDs. For Pyfa Command Fits try {\"profile\":1,\"module_filter\":{\"kind\":\"command_bursts\"}}. The module filter includes projected and offline rows and reports matching invalid-hull IDs without deleting fits. Names over 4096 UTF-8 bytes are flagged and omitted; unresolved_name_matches counts potential text matches in such names. Pass next_after_id back as after_id, including after an empty page. Use capture_fit to open a supported fit."
     )]
-    fn browse_saved_fits(
+    async fn browse_saved_fits(
         &self,
         Parameters(request): Parameters<BrowseSavedFits>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<SavedFitPage>, Json<Issue>> {
-        self.preview
-            .browse_saved_fits(request)
-            .map(Json)
-            .map_err(Json)
+        let result = if request.module_filter.is_some() {
+            let preview = Arc::clone(&self.preview);
+            tokio::task::spawn_blocking(move || {
+                preview.browse_saved_fits(request, Some(context.ct))
+            })
+            .await
+            .map_err(|_| {
+                Json(Issue::new(
+                    "read_failed",
+                    "profile",
+                    "The saved fit reader stopped.",
+                    true,
+                ))
+            })?
+        } else {
+            self.preview.browse_saved_fits(request, None)
+        };
+        result.map(Json).map_err(Json)
     }
 
     #[tool(

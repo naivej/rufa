@@ -1018,40 +1018,63 @@ pub(super) fn saved_ship_counts(
         .map_err(db_error)
 }
 
-impl ProfileStorage {
-    /// Read a bounded page of headers in one SQLite snapshot, including rows capture cannot load.
-    pub(super) fn scan_saved_fit_headers(
-        &self,
-        after_id: Option<i64>,
-        mut visit: impl FnMut(super::saved_browser::SavedFit) -> bool,
-    ) -> Result<(), Issue> {
-        let mut db = connect(&self.directory)?;
-        let tx = db.transaction().map_err(db_error)?;
-        check_schema(&tx)?;
-        {
-            let predicate = if after_id.is_some() {
-                "ID > ?1"
-            } else {
-                "ID >= ?1"
-            };
-            let mut query = tx.prepare(&format!(
-                "SELECT {SAVED_FIT_HEADER_COLUMNS} FROM fits WHERE {predicate} ORDER BY ID LIMIT 1001"
-            )).map_err(db_error)?;
-            let rows = query
-                .query_map(
-                    (after_id.unwrap_or(i64::MIN), SAVED_FIT_TEXT_BYTES),
-                    saved_fit_header,
-                )
-                .map_err(db_error)?;
-            for row in rows {
-                if !visit(row.map_err(db_error)?) {
-                    break;
-                }
-            }
-        }
-        tx.commit().map_err(db_error)
-    }
+pub(super) const SAVED_FIT_SCAN_LIMIT: usize = 1000;
 
+/// Scan one raw fit-ID window. Each fitted item filter can match a fit at most once.
+pub(super) fn scan_saved_fit_headers(
+    db: &Connection,
+    after_id: Option<i64>,
+    module_ids: Option<&[i64]>,
+    mut visit: impl FnMut(i64, Option<super::saved_browser::SavedFit>) -> bool,
+) -> Result<(), Issue> {
+    if module_ids == Some(&[]) {
+        return Ok(());
+    }
+    let predicate = if after_id.is_some() {
+        "fits.ID > ?1"
+    } else {
+        "fits.ID >= ?1"
+    };
+    let matches = if module_ids.is_some() {
+        "EXISTS (SELECT 1 FROM modules WHERE modules.fitID = fits.ID
+            AND modules.itemID IN (SELECT value FROM json_each(?3)))"
+    } else {
+        "1"
+    };
+    let limit = SAVED_FIT_SCAN_LIMIT + 1;
+    let mut query = db
+        .prepare(&format!(
+            "SELECT {SAVED_FIT_HEADER_COLUMNS}, {matches}
+             FROM fits WHERE {predicate} ORDER BY fits.ID LIMIT {limit}"
+        ))
+        .map_err(db_error)?;
+    let start = after_id.unwrap_or(i64::MIN);
+    let (rows, decode) = match module_ids {
+        Some(ids) => (
+            query.query((
+                start,
+                SAVED_FIT_TEXT_BYTES * 2,
+                serde_json::to_string(ids).expect("numeric module IDs serialize"),
+            )),
+            bounded_saved_fit_header as fn(&rusqlite::Row<'_>) -> _,
+        ),
+        None => (
+            query.query((start, SAVED_FIT_TEXT_BYTES)),
+            saved_fit_header as _,
+        ),
+    };
+    let mut rows = rows.map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let matches: bool = row.get(10).map_err(db_error)?;
+        let header = matches.then(|| decode(row)).transpose().map_err(db_error)?;
+        if !visit(row.get(0).map_err(db_error)?, header) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+impl ProfileStorage {
     pub(super) fn search_saved_fit_headers(
         &self,
         pattern: &str,

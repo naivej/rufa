@@ -418,9 +418,13 @@ impl Preview {
         })
     }
 
-    pub fn browse_saved_fits(&self, request: BrowseSavedFits) -> Result<SavedFitPage, Issue> {
+    pub fn browse_saved_fits(
+        &self,
+        request: BrowseSavedFits,
+        cancellation: Option<CancellationToken>,
+    ) -> Result<SavedFitPage, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
-        attachment.browse_saved_fits(request, &self.browse_index)
+        attachment.browse_saved_fits(request, &self.browse_index, cancellation)
     }
 
     pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {

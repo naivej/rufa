@@ -138,6 +138,7 @@ pub(super) struct BrowseIndex {
     variation_edges: Vec<(u32, u32)>,
     variation_groups: HashMap<u32, Vec<u32>>,
     booster_slots: HashMap<u32, f64>,
+    command_burst_ids: Vec<i64>,
 }
 
 /// Pinned Pyfa Market overrides and the inclusive ID ranges under its displayed roots.
@@ -216,8 +217,13 @@ impl BrowseIndex {
         let mut localized_text = String::new();
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut replacement_rows = Vec::new();
+        let mut command_burst_ids = Vec::new();
         for row in rows {
             let (item, names, replacements) = row?;
+            // Pyfa's Command Fits menu uses the raw Command Burst group.
+            if item.group_id == 1770 {
+                command_burst_ids.push(i64::from(item.type_id));
+            }
             if let Some(text) = replacements.filter(|text| !text.is_empty()) {
                 replacement_rows.push((item.type_id, text));
             }
@@ -303,7 +309,12 @@ impl BrowseIndex {
             variation_edges,
             variation_groups,
             booster_slots,
+            command_burst_ids,
         })
+    }
+
+    pub(super) fn command_burst_ids(&self) -> &[i64] {
+        &self.command_burst_ids
     }
     pub(super) fn skills_by_name(&self) -> impl Iterator<Item = &CatalogItem> {
         self.skills_by_name.iter().map(|&i| &self.items[i])
