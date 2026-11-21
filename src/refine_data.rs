@@ -1440,6 +1440,14 @@ pub(crate) const REPORT_SKILLS: &[TypeId] = &[
     3327, 3416, 3428, 3431, 3449, 3452, 3453, 3454, 12441, 12442, 20312, 20314, 33000,
 ];
 #[cfg(feature = "mcp-preview")]
+pub(crate) fn extra_report_skills() -> impl Iterator<Item = TypeId> {
+    REPORT_SKILLS
+        .iter()
+        .chain(CAPACITOR_SKILLS)
+        .chain(TANK_SKILLS)
+        .copied()
+}
+#[cfg(feature = "mcp-preview")]
 pub(crate) const REPORT_MWD: TypeId = 434;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =

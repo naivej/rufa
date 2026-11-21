@@ -420,8 +420,8 @@ impl Preview {
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
         if matches!(request.format, ExportFormat::Stats | ExportFormat::Efs) {
-            let pilot = report::validate(&revision, request.pilot)?;
             let efs = matches!(request.format, ExportFormat::Efs);
+            let pilot = report::validate(&revision, request.pilot, efs)?;
             let metrics = self
                 .scheduler
                 .evaluate_report(self.engine.clone(), &revision, pilot, efs, cancellation)

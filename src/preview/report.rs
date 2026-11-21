@@ -11,20 +11,23 @@ use crate::{
 pub(super) fn validate(
     revision: &Revision,
     pilot: Option<PilotPreset>,
+    efs: bool,
 ) -> Result<PilotPreset, Issue> {
     let pilot = pilot.ok_or_else(|| {
         Issue::new(
             "missing_export_pilot",
             "pilot",
-            "Supply all_0 or all_5.",
+            "Supply all_0 or all_5, or captured for Stats on an ordinary saved Kestrel.",
             false,
         )
     })?;
-    if pilot == PilotPreset::Captured {
+    if pilot == PilotPreset::Captured
+        && (efs || !matches!(revision.source, RevisionSource::Saved(_)))
+    {
         return Err(Issue::new(
             "unsupported_export_pilot",
             "pilot",
-            "Supply all_0 or all_5.",
+            "Use all_0 or all_5 for either format. A saved Kestrel also supports captured for Stats.",
             false,
         ));
     }
