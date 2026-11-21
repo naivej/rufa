@@ -4,10 +4,10 @@ use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, DeletedFit, Issue, MAX_MANAGED_TITLE_BYTES,
     MAX_NEW_TITLE_BYTES, OfflineSaveReceipt, PYFA_COPY_SUFFIX, PersistedFit, ProfileSettings,
     SystemTime, TransactionBehavior, UNIX_EPOCH, acquire_lease, begin_error, check_cancel,
-    check_captured_fit, check_commit, check_schema, content_hash, lookup_receipt, params, problem,
-    pyfa_modified_now, read_fit_with_revisions, rename::check_independent_local_fit,
-    saved_revisions, storage_error, supported_captured_pilot, validate_operation_id,
-    write_connection,
+    check_captured_fit, check_commit, check_schema, content_hash, lookup_receipt,
+    metadata::check_independent_local_fit, params, problem, pyfa_modified_now,
+    read_fit_with_revisions, saved_revisions, storage_error, supported_captured_pilot,
+    validate_operation_id, write_connection,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -226,6 +226,7 @@ impl CoordinatedOfflineProfile {
             open_after_save: false,
             replacement: None,
             renamed: None,
+            notes_edited: false,
             copied_from,
             deleted,
             undo_revisions: None,

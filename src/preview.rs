@@ -115,7 +115,9 @@ pub use offline_mcp::{
     RecoverSaveReceipt, SaveFit, SaveResult,
 };
 #[cfg(windows)]
-pub use offline_mcp::{RenameSavedFit, RenameSavedFitResult};
+pub use offline_mcp::{
+    EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
+};
 pub use preferences::{InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode};
 #[cfg(windows)]
 #[doc(hidden)]
@@ -273,19 +275,21 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (type_id, rigs, compare, skill_info, include_description) = match request {
+        let (type_id, rigs, compare, skill_info, description, traits) = match request {
             InspectCatalogItem::Id {
                 type_id,
                 replacement_rigs,
                 compare_prices,
                 skill_info,
                 include_description,
+                include_traits,
             } => (
                 type_id,
                 replacement_rigs,
                 compare_prices,
                 skill_info,
                 include_description,
+                include_traits,
             ),
             InspectCatalogItem::Name {
                 name,
@@ -293,6 +297,7 @@ impl Preview {
                 compare_prices,
                 skill_info,
                 include_description,
+                include_traits,
             } => {
                 if name.len() > 256 {
                     return Err(Issue::new(
@@ -311,12 +316,13 @@ impl Preview {
                     compare_prices,
                     skill_info,
                     include_description,
+                    include_traits,
                 )
             }
         };
         let mut details =
             self.browse_index
-                .inspect(type_id, rigs.as_deref(), include_description)?;
+                .inspect(type_id, rigs.as_deref(), description, traits)?;
         if let Some(request) = skill_info {
             details.skill_info = Some(self.skill_index.inspect(
                 type_id,

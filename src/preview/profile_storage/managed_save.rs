@@ -31,9 +31,9 @@ use crate::{
     refine_evaluation::{check_captured_fit, supported_captured_pilot},
 };
 
-#[path = "managed_rename.rs"]
-mod rename;
-pub(in crate::preview) use rename::{OfflineRename, RenameWrite};
+#[path = "managed_metadata.rs"]
+mod metadata;
+pub(in crate::preview) use metadata::{MetadataWrite, OfflineEditNotes, OfflineRename};
 #[path = "managed_saved_fit.rs"]
 mod saved_fit;
 pub(in crate::preview) use saved_fit::{OfflineSavedFit, SavedFitWrite};
@@ -383,6 +383,8 @@ pub struct OfflineSaveReceipt {
     pub replacement: Option<ReplacedCharge>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renamed: Option<RenamedFit>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub notes_edited: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copied_from: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -505,7 +507,11 @@ impl CoordinatedOfflineProfile {
                 "The original receipt belongs to another generation.",
             ));
         }
-        if original.renamed.is_some() || original.copied_from.is_some() {
+        if original.renamed.is_some()
+            || original.notes_edited
+            || original.copied_from.is_some()
+            || original.history_step.is_some()
+        {
             return Err(problem(
                 "unsupported_recovery",
                 "original_operation_id",
@@ -560,7 +566,7 @@ impl CoordinatedOfflineProfile {
         }
         let source = open_immutable_backup(held.path())?;
         check_schema(&source)?;
-        rename::check_independent_local_fit(&source, fit_id)?;
+        metadata::check_independent_local_fit(&source, fit_id)?;
         let check: String = source
             .query_row("PRAGMA quick_check", [], |r| r.get(0))
             .map_err(backup_error)?;
@@ -677,6 +683,7 @@ impl CoordinatedOfflineProfile {
             open_after_save: command.open_after_save,
             replacement: None,
             renamed: None,
+            notes_edited: false,
             copied_from: None,
             deleted: None,
             undo_revisions: None,
@@ -968,6 +975,7 @@ impl CoordinatedOfflineProfile {
             open_after_save: command.open_after_save,
             replacement: charge,
             renamed: None,
+            notes_edited: false,
             copied_from: None,
             deleted: None,
             undo_revisions: undo_history,
@@ -1015,21 +1023,21 @@ impl CoordinatedOfflineProfile {
         cancellation: &CancellationToken,
     ) -> Result<(), Issue> {
         let record = serde_json::to_string(receipt).map_err(storage_error)?;
-        if receipt.renamed.is_some() {
-            // A custom REPLACE policy could otherwise displace unrelated data;
-            // SQLite excludes such implicit deletions from total_changes().
-            tx.execute(
-                "INSERT OR ABORT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
-                params![key, record],
-            )
-            .map_err(|error| rename::write_error(error, "operation_id"))?;
-        } else {
-            tx.execute(
-                "INSERT OR ABORT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
-                params![key, record],
-            )
-            .map_err(storage_error)?;
-        }
+        // A custom REPLACE policy could otherwise displace unrelated data;
+        // SQLite excludes such implicit deletions from total_changes().
+        tx.execute(
+            "INSERT OR ABORT INTO miscdata (fieldName, fieldValue) VALUES (?1, ?2)",
+            params![key, record],
+        )
+        .map_err(|error| {
+            if receipt.renamed.is_some() {
+                metadata::write_error(error, "operation_id", "rename")
+            } else if receipt.notes_edited {
+                metadata::write_error(error, "operation_id", "notes edit")
+            } else {
+                storage_error(error)
+            }
+        })?;
         self.check_identity()?;
         if &ProfileSettings::read(self.storage.directory())? != settings {
             return Err(problem(
@@ -1656,8 +1664,8 @@ pub fn verify_offline_save(
         return Ok(receipt);
     }
     let settings = ProfileSettings::read(profile)?;
-    if receipt.renamed.is_some() || receipt.copied_from.is_some() {
-        rename::check_independent_local_fit(&snapshot, id)?;
+    if receipt.renamed.is_some() || receipt.notes_edited || receipt.copied_from.is_some() {
+        metadata::check_independent_local_fit(&snapshot, id)?;
     }
     let loaded = read_fit_with_revisions(&snapshot, id)?;
     let (revision, _) = saved_revisions(receipt.saved_fit_id, &loaded, &settings)?;

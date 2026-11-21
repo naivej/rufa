@@ -362,6 +362,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "copy_saved_fit",
                     "delete_saved_fit",
                     "describe_live_desktop",
+                    "edit_saved_fit_notes",
                     "inspect_live_tabs",
                     "inspect_live_history",
                     "step_live_history",
