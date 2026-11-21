@@ -134,7 +134,7 @@ impl Attachment {
         let before = read_settings()?;
         let mut loaded = self.storage.capture_scoped(fit_id, scope)?;
         if let Some(profiles) = &mut loaded.combat_profiles {
-            profiles.global_incoming_damage = before.global_incoming_damage;
+            profiles.values.global_incoming_damage = before.global_incoming_damage;
         }
         let after = read_settings()?;
         self.check_identity()?;
@@ -273,6 +273,7 @@ pub(super) fn revisions_from_rows(
     );
     let fit = if let Some(profiles) = loaded
         .combat_profiles
+        .map(|profiles| profiles.values)
         .filter(|profiles| *profiles != SavedCombatProfiles::default())
     {
         format!(

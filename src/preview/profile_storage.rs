@@ -11,7 +11,10 @@ use sha2::{Digest, Sha256};
 
 use super::{
     characters::CharacterPreset,
-    combat_profiles::{SavedCombatProfiles, builtin_incoming, builtin_target},
+    combat_profiles::{
+        CapturedCombatProfiles, CombatProfileRef, SavedCombatProfiles, builtin_incoming,
+        builtin_target,
+    },
     model::Issue,
 };
 #[cfg(windows)]
@@ -55,7 +58,7 @@ pub(super) struct PersistedFit {
     pub(super) raw_fit_revision: String,
     pub(super) raw_pilot_revision: String,
     pub(super) undo_rows: Option<(String, String)>,
-    pub(super) combat_profiles: Option<SavedCombatProfiles>,
+    pub(super) combat_profiles: Option<CapturedCombatProfiles>,
 }
 
 const MAX_NAME_BYTES: i64 = 4096;
@@ -583,35 +586,45 @@ fn read_combat_profiles(
     builtin_damage: Option<i64>,
     target: Option<i64>,
     builtin_target_id: Option<i64>,
-) -> Result<SavedCombatProfiles, Issue> {
-    let mut incoming_damage_weights = builtin_damage.and_then(builtin_incoming);
+) -> Result<CapturedCombatProfiles, Issue> {
+    let mut damage_pattern = builtin_damage.and_then(|id| {
+        builtin_incoming(id).map(|weights| (CombatProfileRef::BuiltIn(id), weights))
+    });
     if let Some(id) = damage
         && let Some(custom) = db.query_row(
             "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount FROM damagePatterns WHERE ID=?1",
             [id], |row| combat_weights(row, 0),
         ).optional().map_err(db_error)?
     {
-        incoming_damage_weights = Some(custom);
+        damage_pattern = Some((CombatProfileRef::Persisted(id), custom));
     }
-    let mut target_profile = builtin_target_id.and_then(builtin_target);
+    let mut target_profile = builtin_target_id
+        .and_then(|id| builtin_target(id).map(|target| (CombatProfileRef::BuiltIn(id), target)));
     if let Some(id) = target
         && let Some(custom) = db.query_row(
             "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount, maxVelocity, signatureRadius, radius, hp FROM targetResists WHERE ID=?1",
             [id], |row| combat_target(row, 0),
         ).optional().map_err(db_error)?
     {
-        target_profile = Some(custom);
+        target_profile = Some((CombatProfileRef::Persisted(id), custom));
     }
-    if let Some(target) = target_profile {
+    let (fit_target, target) = target_profile.unzip();
+    let (fit_damage_pattern, incoming_damage_weights) = damage_pattern.unzip();
+    if let Some(target) = target {
         target.check().map_err(Issue::from)?;
     }
     if let Some(weights) = incoming_damage_weights {
         crate::refine_tank::damage_profile(weights).map_err(Issue::from)?;
     }
-    Ok(SavedCombatProfiles {
-        incoming_damage_weights,
-        target: target_profile,
-        global_incoming_damage: false,
+    Ok(CapturedCombatProfiles {
+        values: SavedCombatProfiles {
+            incoming_damage_weights,
+            target,
+            global_incoming_damage: false,
+        },
+        // Pyfa DamagePattern.getDefaultBuiltin() resolves ID -1.
+        fit_damage_pattern: fit_damage_pattern.unwrap_or(CombatProfileRef::BuiltIn(-1)),
+        fit_target,
     })
 }
 

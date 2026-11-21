@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::combat_profiles::{CombatProfileRequest, ResolvedProfiles, SavedCombatProfiles};
+use super::combat_profiles::{CapturedCombatProfiles, CombatProfileRequest, ResolvedProfiles};
 
 use crate::{
     Build, CapacitorEvaluation, CapacitorTrace, CargoStack, Evaluation, EvaluationError, Fit,
@@ -561,7 +561,7 @@ pub struct AttachResult {
 pub struct CaptureFit {
     pub profile: u64,
     pub fit_id: u64,
-    /// Capture incoming damage and target profiles for profile evaluation.
+    /// Capture the fit's selected damage pattern and target library IDs and values.
     #[serde(default)]
     pub combat_profiles: bool,
     pub workspace: Option<u64>,
@@ -943,7 +943,7 @@ pub struct SavedProvenance {
     pub settings_files: BTreeMap<String, Option<String>>,
     pub settings: Settings,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub combat_profiles: Option<SavedCombatProfiles>,
+    pub combat_profiles: Option<CapturedCombatProfiles>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

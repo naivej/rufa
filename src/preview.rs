@@ -2085,7 +2085,11 @@ impl Revision {
 
     fn saved_combat_profiles(&self) -> combat_profiles::SavedCombatProfiles {
         match &self.source {
-            RevisionSource::Saved(source) => source.provenance.combat_profiles.unwrap_or_default(),
+            RevisionSource::Saved(source) => source
+                .provenance
+                .combat_profiles
+                .map(|p| p.values)
+                .unwrap_or_default(),
             _ => combat_profiles::SavedCombatProfiles::default(),
         }
     }
