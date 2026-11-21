@@ -29,7 +29,7 @@ const EVE_TYCOON: &str = "evetycoon";
 const PROVIDER_ORDER: [&str; 4] = [FUZZWORK, SERENITY, TRANQUILITY, EVE_TYCOON];
 
 #[derive(Serialize, JsonSchema)]
-pub(super) struct PriceProviderSettings {
+pub(in crate::preview) struct PriceProviderSettings {
     configured_provider: Preference<String>,
     configured_system: Preference<String>,
     /// Provider order for the configured provider's server. The first entry is the effective choice.
@@ -39,7 +39,7 @@ pub(super) struct PriceProviderSettings {
 }
 
 impl PriceProviderSettings {
-    pub(super) fn read(directory: &Path) -> Result<(Option<String>, Self), Issue> {
+    pub(in crate::preview) fn read(directory: &Path) -> Result<(Option<String>, Self), Issue> {
         let (hash, settings) = read_primitive_settings(directory, FITTING, true)?;
         let configured_provider = value(&settings, FITTING, "priceSource", FUZZWORK.into(), text)?;
         let configured_system = value(&settings, FITTING, "priceSystem", "Jita".into(), text)?;
@@ -105,13 +105,13 @@ impl CacheStatus {
 }
 
 #[derive(Serialize, JsonSchema)]
-pub(super) struct PriceCache {
+pub(in crate::preview) struct PriceCache {
     /// Always offline. This tool reads the cache and does not contact providers.
     provider_access: ProviderAccess,
     providers: PriceProviderSettings,
     /// Time used for all validity comparisons.
     as_of_unix_seconds: f64,
-    /// The requested validity period for successful fetches.
+    /// The explicit validity period used for successful fetches.
     #[serde(skip_serializing_if = "Option::is_none")]
     validity_override_seconds: Option<f64>,
     items: Vec<ObservedPrice>,
@@ -145,13 +145,13 @@ pub(super) struct StoredPrice {
 }
 
 #[derive(Serialize)]
-pub(super) struct CacheSnapshot {
+pub(in crate::preview) struct CacheSnapshot {
     pub(super) providers: PriceProviderSettings,
     items: Vec<(TypeId, Option<StoredPrice>)>,
 }
 
 impl CacheSnapshot {
-    pub(super) fn read(
+    pub(in crate::preview) fn read(
         database: &Connection,
         ids: BTreeSet<TypeId>,
         providers: PriceProviderSettings,
@@ -195,7 +195,7 @@ impl CacheSnapshot {
         Ok(Self { providers, items })
     }
 
-    pub(super) fn quotes(&self) -> impl Iterator<Item = (TypeId, Option<f64>)> + '_ {
+    pub(in crate::preview) fn quotes(&self) -> impl Iterator<Item = (TypeId, Option<f64>)> + '_ {
         self.items.iter().map(|(id, row)| {
             let price = row
                 .as_ref()
@@ -205,7 +205,7 @@ impl CacheSnapshot {
         })
     }
 
-    pub(super) fn observe(
+    pub(in crate::preview) fn observe(
         self,
         as_of_unix_seconds: f64,
         validity_override_seconds: Option<f64>,
@@ -251,7 +251,7 @@ fn nonnegative_finite(value: f64) -> bool {
     value.is_finite() && value >= 0.0
 }
 
-pub(super) fn observation_time(requested: Option<f64>) -> Result<f64, Issue> {
+pub(in crate::preview) fn observation_time(requested: Option<f64>) -> Result<f64, Issue> {
     match requested {
         Some(time) if nonnegative_finite(time) => Ok(time),
         Some(_) => Err(issue(
