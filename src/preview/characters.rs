@@ -104,6 +104,8 @@ impl Default for SkillTextSelection {
 pub enum InspectPyfaCharacter {
     Preset {
         preset: CharacterPreset,
+        /// Report missing training for an immutable fit, with an optional Pyfa text export.
+        fit_requirements: Option<super::skill_text::FitTrainingRequest>,
         /// True returns full Pyfa text. Use "super_condensed" to omit implied skills.
         #[serde(default)]
         include_skill_text: SkillTextSelection,
@@ -114,6 +116,8 @@ pub enum InspectPyfaCharacter {
     Saved {
         profile: u64,
         character_id: i64,
+        /// Use this saved character's effective levels for the requested fit.
+        fit_requirements: Option<super::skill_text::FitTrainingRequest>,
         /// True returns full Pyfa text. Use "super_condensed" to omit implied skills.
         #[serde(default)]
         include_skill_text: SkillTextSelection,
@@ -134,6 +138,8 @@ pub struct PyfaCharacter {
     /// The requested text from Pyfa's character editor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_text: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit_requirements: Option<super::skill_text::FitTraining>,
     /// Whether the saved Alpha ID resolves to a cap table applied by Pyfa.
     pub alpha_skill_limits_applied: bool,
     /// Skill rows outside the pinned skill catalog, omitted from the reusable pilot.
@@ -254,6 +260,7 @@ pub(super) fn preset_character(
             skill_levels: BTreeMap::new(),
         },
         skill_text: None,
+        fit_requirements: None,
         alpha_skill_limits_applied: false,
         unresolved_skill_type_ids: Vec::new(),
         skills: requested
@@ -412,6 +419,7 @@ impl Attachment {
             preset: None,
             pilot,
             skill_text: None,
+            fit_requirements: None,
             alpha_skill_limits_applied: caps.is_some(),
             unresolved_skill_type_ids,
             skills,
