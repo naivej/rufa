@@ -90,6 +90,7 @@ struct LiveDeployment {
     replace_active_fit: bool,
     live_tab_inventory: bool,
     live_fit_selection: bool,
+    live_tab_notes: bool,
     live_fit_history: bool,
     step_replacement_history: bool,
 }
@@ -555,6 +556,7 @@ impl Server {
                     replace_active_fit: desktop.replace_enabled(),
                     live_tab_inventory: desktop.live_tab_inventory(),
                     live_fit_selection: desktop.fit_selection_enabled(),
+                    live_tab_notes: desktop.live_tab_notes(),
                     live_fit_history: desktop.live_fit_history(),
                     step_replacement_history: desktop.history_step_enabled(),
                 })
@@ -571,7 +573,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from describe_live_desktop when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit."
+        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from describe_live_desktop when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. The full private response fits within 16 KiB."
     )]
     async fn inspect_live_tabs(
         &self,
