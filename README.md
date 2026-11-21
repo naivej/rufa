@@ -71,6 +71,8 @@ Earlier Drake fits can retain the Missile Guidance Computer II with its range sc
 
 Magnate EFT retains one Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. A duplicate stabilizer leaves its slot empty, including when the first stabilizer is offline. Edits enforce the same fitting rule in both modes. Evaluate at All 0 or All 5.
 
+Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M. It keeps fitted charges distinct from carried rounds and merges repeated Hobgoblin I rows in the drone bay. Use `set_drone_active_quantity` to deploy up to five or stow at zero. Use `set_state` to activate the loaded railgun. Compare with `evaluate_local_fits` at All 0 or All 5. Use `export_fit` in EFT format for handoff. Reimport starts the drones stowed.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

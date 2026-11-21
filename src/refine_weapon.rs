@@ -6,6 +6,12 @@ use super::{
 use refine_core::{ModRack, ed};
 
 pub(super) const MODULES: &[ModuleSupport] = &[
+    ModuleSupport::new(
+        super::DUAL_150MM_RAILGUN_I,
+        ModRack::High,
+        true,
+        &[super::ANTIMATTER_CHARGE_M],
+    ),
     ModuleSupport::new(10678, ModRack::High, true, &[222]),
     ModuleSupport::new(572, ModRack::High, true, &[238]),
     ModuleSupport::new(1875, ModRack::High, true, &[210]),
@@ -138,11 +144,39 @@ pub(super) fn drake_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)>
     )
 }
 
+pub(super) fn vexor_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)> {
+    // Pyfa Effect562 applies Gallente Cruiser's per-level damage bonus to
+    // fitted weapons that require Medium Hybrid Turret.
+    [
+        (
+            2_000_486,
+            3332,
+            0,
+            vec![modifier("ItemModifier", "shipID", 280, 486, 0, None)],
+        ),
+        (
+            562,
+            super::VEXOR as i32,
+            0,
+            vec![modifier(
+                "LocationRequiredSkillModifier",
+                "shipID",
+                486,
+                64,
+                8,
+                Some(3304),
+            )],
+        ),
+    ]
+    .into_iter()
+}
+
 /// Exact hull and weapon combinations selected for parity replay.
 pub(super) fn supports(hull: TypeId, module: TypeId) -> bool {
     matches!(
         (hull, module),
         (589, 10678) // Executioner, 125mm Railgun I
+            | (super::VEXOR, super::DUAL_150MM_RAILGUN_I)
             | (583, 499) // Condor, Light Missile Launcher I
             | (602, 499) // Kestrel, Light Missile Launcher I
             | (621, 1875) // Caracal, Rapid Light Missile Launcher I

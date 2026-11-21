@@ -161,11 +161,12 @@ fn validate_equipment<'a>(
         refine_data::DRAKE => "Drake",
         refine_data::VULTURE => "Vulture",
         refine_data::MAGNATE => "Magnate",
+        refine_data::VEXOR => "Vexor",
         _ => "Kestrel",
     };
     if !(kestrel || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
         let scope = if eft {
-            "Kestrel, Drake, Vulture and Magnate"
+            "Kestrel, Drake, Vulture, Magnate and Vexor"
         } else {
             "Kestrel"
         };
@@ -177,7 +178,12 @@ fn validate_equipment<'a>(
             ),
         ));
     }
-    if let Some(field) = fit.unsupported_equipment(false)
+    let vexor_eft = eft && hull == refine_data::VEXOR;
+    if vexor_eft {
+        if let Some((field, detail)) = refine_data::vexor_eft_scope_issue(fit) {
+            return Err(unsupported(field, detail));
+        }
+    } else if let Some(field) = fit.unsupported_equipment(false)
         && !(allow_cargo && kestrel && field == "cargo")
     {
         return Err(unsupported(
