@@ -167,7 +167,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Read the connected character’s skills or saved EVE fittings. Supply the connection handle and resource skills or fittings. Skills include trained and active levels. Use trained levels for fit skill requirements. If Rufa reports esi_reauth_required, start a new EVE sign-in."
+        description = "Read the connected character’s skills or saved EVE fittings. Supply the connection handle and resource skills or fittings. Skills include trained and active levels. Use trained levels for fit skill requirements. For a supported Kestrel with only fitted items, serialize one entry from fittings data as a JSON string for derive_fit with format esi. If Rufa reports esi_reauth_required, start a new EVE sign-in."
     )]
     async fn read_esi_character(
         &self,
@@ -658,7 +658,7 @@ For EFT Config use {"operation":"import","format":"eft_cfg","inputs":["[Patrol]\
 For DNA use {"operation":"import","format":"dna","inputs":["602:499;4:210;100::"]}. Known charges become cargo. Overfull racks and duplicate non-launchers fail.
 Alternate DNA uses the same equipment rules. For example, DNA:602:499*4:210 imports four launchers and one round of ammunition. The first content line supplies the DNA payload.
 For XML use {"operation":"import","format":"xml","inputs":["<?xml version=\"1.0\"?><fittings><fitting name=\"Example\"><description/><shipType value=\"Kestrel\"/></fitting></fittings>"]}.
-For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\",\"ship_type_id\":602,\"description\":\"\",\"items\":[{\"flag\":27,\"quantity\":1,\"type_id\":499}]}"]}. Text XML and offline ESI accept one fit per input with an empty description. Both compact slots and keep ordered ammo stacks. ESI sorts numeric flags. See describe_environment.limits for XML and ESI sizes."#
+For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\",\"ship_type_id\":602,\"description\":\"\",\"items\":[{\"flag\":27,\"quantity\":1,\"type_id\":499}]}"]}. Text XML and offline ESI accept one fit per input with an empty description. Both compact slots and keep ordered ammo stacks. ESI sorts flags stably. Numeric flags accept supported ammunition cargo. Named flags accept HiSlot0–7, MedSlot0–7 and LoSlot0–7 for fitted items only. Serialize a supported fitting from read_esi_character data as one input string. Mixing flag representations or supplying named bay flags is rejected. See describe_environment.limits for XML and ESI sizes."#
     )]
     async fn derive_fit(
         &self,
