@@ -979,6 +979,28 @@ pub(super) fn recent_saved_fit_headers(
         .map_err(db_error)
 }
 
+pub(super) fn saved_ship_counts(
+    db: &Connection,
+    ids: &[u32],
+    cancellation: tokio_util::sync::CancellationToken,
+) -> Result<BTreeMap<u32, u64>, Issue> {
+    db.progress_handler(1000, Some(move || cancellation.is_cancelled()))
+        .map_err(db_error)?;
+    let ids = serde_json::to_string(ids).expect("numeric catalog IDs serialize");
+    let mut query = db
+        .prepare(
+            "SELECT shipID, count(*) FROM fits
+             WHERE shipID IN (SELECT value FROM json_each(?1))
+             GROUP BY shipID",
+        )
+        .map_err(db_error)?;
+    query
+        .query_map([ids], |row| Ok((row.get(0)?, row.get::<_, i64>(1)? as u64)))
+        .map_err(db_error)?
+        .collect::<Result<BTreeMap<_, _>, _>>()
+        .map_err(db_error)
+}
+
 impl ProfileStorage {
     /// Read a bounded page of headers in one SQLite snapshot, including rows capture cannot load.
     pub(super) fn scan_saved_fit_headers(

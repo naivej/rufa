@@ -231,10 +231,6 @@ impl Preview {
         self.browse_index.browse(request)
     }
 
-    pub fn browse_ship_groups(&self, request: BrowseShipGroups) -> Result<ShipGroupPage, Issue> {
-        self.browse_index.ship_groups.browse(request)
-    }
-
     pub fn browse_market_groups(
         &self,
         request: BrowseMarketGroups,

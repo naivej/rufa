@@ -201,14 +201,16 @@ impl Server {
     }
 
     #[tool(
-        description = "Browse Pyfa's English ship and structure groups. Send {} for group IDs, names, categories and hull counts. Send a group_id to list its visible hulls in type ID order. Limited Issue Ships uses -1. Use inspect_catalog_item for details of a returned hull."
+        description = "Browse Pyfa's English ship and structure groups. Send {} for the catalog groups or supply group_id for its visible hulls in type ID order. Limited Issue Ships uses -1. Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
     )]
-    fn browse_ship_groups(
+    async fn browse_ship_groups(
         &self,
         Parameters(request): Parameters<BrowseShipGroups>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<ShipGroupPage>, Json<Issue>> {
         self.preview
-            .browse_ship_groups(request)
+            .browse_ship_groups(request, context.ct)
+            .await
             .map(Json)
             .map_err(Json)
     }
