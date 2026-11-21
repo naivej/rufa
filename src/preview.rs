@@ -112,7 +112,7 @@ const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
-const REFINE_REVISION: &str = "6afcaae2cc9c27b1a7c163d3bbc1748273117da9";
+const REFINE_REVISION: &str = "6b4d4db757dc103fa3983132914d8d02dc127d27";
 const CAPACITOR_EXAMPLE_EFT: &str = "[Kestrel, Four missiles with active tank]\n\n\
     Ballistic Control System I\nDamage Control I\n\n\
     1MN Afterburner I\nSmall Shield Booster I\nCap Recharger I\nSmall Shield Extender I\n\n\
@@ -263,6 +263,7 @@ impl Preview {
                 mobility_coverage: "The example Kestrel with All 0 or All 5. Afterburner and shield booster may each be active or online. Sample 1 to 201 ordered times from 0 to 3600 seconds. Bump targets default to 1,300,000,000 kg and inertia 0.015. Both inputs must be finite and nonnegative. Mass must remain finite through Pyfa's million-kg conversion.",
                 warp_time_coverage: "The example Kestrel with All 0 or All 5 and afterburner and shield booster active or online. Up to 201 marker distances and a 500-interval plot, in metres, normalized through Pyfa kilometres. Plot bounds clip to the fit warp range. Equal clipped endpoints return one point.",
                 ewar_coverage: "Register a Kestrel with one or two matching 527 webs, 12267 neutralizers, or 1969 dampeners with 29015 range scripts in active or online states. The lock_range_damp series accepts distances through 400000 m; web and neutralizer through 300000 m. All 0 or All 5. Incoming projections are outside scope.",
+                fighter_range_graph_coverage: "Use a typed Thanatos revision with the qualified Firbolg I squadrons and All 5. The target is a bare All 5 Kestrel and its speed is a percentage of its maximum. Supply 1 to 201 ordered ranges from 0 through 500000 m. The graph returns DPS and volley markers. Optional settings ignore the source lock cutoff or apply the target's shield resistances.",
                 missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1Ã¢â‚¬â€œ201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
                 application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0Ã¢â‚¬â€œ100000 m and DPS is HP/s: provide 1Ã¢â‚¬â€œ201 ordered markers and optionally the full 251-point segment over the chosen 0Ã¢â‚¬â€œ100 km range. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
                 spool_time_graph_coverage: "Register the Vedmak capacitor schedule fit (47270, one active 47273 with 47886), All 5, no drones or projections. Damage Stats time markers use 1-201 increasing seconds from 0 to 600, begin at zero spool and include the initial volley. The only admitted physical target has radius 100 m, signature 400 m, speed 0 and angle 0, at 10000 m with zero resists; ignore lock range is true. Attacker speed is zero. Reload occurs outside this window. Select dps, volley or damage. This request returns markers.",
@@ -1138,6 +1139,12 @@ impl Preview {
         if let ComparisonRequest::MissileGraph { missile_graph } = &request.metrics {
             missile_graph.validate().map_err(Issue::from)?;
         }
+        if let ComparisonRequest::FighterRangeGraph {
+            fighter_range_graph,
+        } = &request.metrics
+        {
+            fighter_range_graph.validate().map_err(Issue::from)?;
+        }
         if let ComparisonRequest::SpoolTimeGraph { spool_time_graph } = &request.metrics {
             spool_time_graph.validate().map_err(Issue::from)?;
         }
@@ -1173,16 +1180,25 @@ impl Preview {
                     ));
                 }
                 let (outcome, saved_pilot_revision, profiles) = match &input {
-                    Some(input) if input.is_typed_thanatos() || !input.fit.fighters.is_empty() => (
-                        Err(Issue::new(
-                            "unsupported_fighter_comparison",
-                            "revision",
-                            "This revision is qualified for local fitting comparisons only. Use evaluate_local_fits with an explicit All 5 pilot.",
-                            false,
-                        )),
-                        None,
-                        None,
-                    ),
+                    Some(input)
+                        if (input.is_typed_thanatos() || !input.fit.fighters.is_empty())
+                            && !(input.is_typed_thanatos()
+                                && matches!(
+                                    &request.metrics,
+                                    ComparisonRequest::FighterRangeGraph { .. }
+                                )) =>
+                    {
+                        (
+                            Err(Issue::new(
+                                "unsupported_fighter_comparison",
+                                "revision",
+                                "Use evaluate_local_fits with an explicit All 5 pilot for fitting comparisons of this revision.",
+                                false,
+                            )),
+                            None,
+                            None,
+                        )
+                    }
                     Some(input) => match input.pilot(pilot, &request.metrics) {
                         Ok((scheduled, saved_revision)) => {
                             match input.resolve_profiles(request.metrics.clone()) {
@@ -1281,6 +1297,10 @@ impl Preview {
                     coverage: "Kestrel applied missile range graph",
                     ..implementation()
                 },
+                ComparisonRequest::FighterRangeGraph { .. } => Implementation {
+                    coverage: "Thanatos Firbolg I Damage Stats by range against a bare All 5 Kestrel",
+                    ..implementation()
+                },
                 ComparisonRequest::SpoolTimeGraph { .. } => Implementation {
                     coverage: "Vedmak Damage Stats spool time markers, stationary target at 10 km",
                     ..implementation()
@@ -1314,6 +1334,7 @@ impl Preview {
                 | ComparisonRequest::WarpGraph { .. }
                 | ComparisonRequest::EwarGraph { .. }
                 | ComparisonRequest::MissileGraph { .. }
+                | ComparisonRequest::FighterRangeGraph { .. }
                 | ComparisonRequest::SpoolTimeGraph { .. }
                 | ComparisonRequest::MissileTimeGraph { .. }
                 | ComparisonRequest::ApplicationProfile { .. } => LOCAL_SETTINGS,
@@ -1739,6 +1760,16 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(&metrics, ComparisonRequest::FighterRangeGraph { .. })
+            && !self.is_typed_thanatos()
+        {
+            return Err(Issue::new(
+                "unsupported_graph_fit",
+                "revision",
+                "Use a typed Thanatos revision for Firbolg I Damage Stats.",
+                false,
+            ));
+        }
         #[cfg(windows)]
         if matches!(&self.source, RevisionSource::Live(_))
             && !matches!(&metrics, ComparisonRequest::Fitting)

@@ -75,6 +75,7 @@ enum MetricKey {
     WarpGraph([u8; 32]),
     EwarGraph([u8; 32]),
     MissileGraph([u8; 32]),
+    FighterRangeGraph([u8; 32]),
     MissileTimeGraph([u8; 32]),
     SpoolTimeGraph([u8; 32]),
     ApplicationProfile([u8; 32]),
@@ -141,6 +142,11 @@ impl MetricKey {
             ),
             ComparisonRequest::MissileGraph { missile_graph } => Self::MissileGraph(
                 super::content_hash(missile_graph, "metrics.missile_graph")?.into(),
+            ),
+            ComparisonRequest::FighterRangeGraph {
+                fighter_range_graph,
+            } => Self::FighterRangeGraph(
+                super::content_hash(fighter_range_graph, "metrics.fighter_range_graph")?.into(),
             ),
             ComparisonRequest::MissileTimeGraph { missile_time_graph } => Self::MissileTimeGraph(
                 super::content_hash(missile_time_graph, "metrics.missile_time_graph")?.into(),
@@ -520,6 +526,27 @@ impl Scheduler {
                         _ => unreachable!("matched a missile graph"),
                     }
                     .map(Arc::new);
+                }
+                if let ComparisonRequest::FighterRangeGraph {
+                    fighter_range_graph,
+                } = &metrics
+                {
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_graph_pilot",
+                            "pilots",
+                            "Use All 5 for Firbolg I Damage Stats.",
+                        ));
+                    }
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 is a preset");
+                    let evaluator = local_evaluator()?;
+                    return evaluator
+                        .evaluate_fighter_range_graph(fit, &scenario, fighter_range_graph, &|| {
+                            cancellation.is_cancelled()
+                        })
+                        .map(|value| Arc::new(ComparisonMetrics::FighterRangeGraph(value)));
                 }
                 if let ComparisonRequest::WarpGraph { warp_graph } = &metrics {
                     let scenario = match &pilot {
