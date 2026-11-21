@@ -1,4 +1,4 @@
-//! Read-only estimates from caller-supplied fixed prices.
+//! Read-only estimates from fixed quotes or an attached Pyfa price cache.
 use std::collections::{HashMap, HashSet};
 
 use rusqlite::OptionalExtension;
@@ -13,17 +13,23 @@ use super::{
 };
 use crate::{CargoStack, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
+mod cache;
+use cache::{CacheSnapshot, PriceCache, PriceProviderSettings, observation_time};
+
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged)]
 pub enum EstimateFitPrice {
     Workspace(WorkspacePrice),
     Saved(SavedPrice),
+    Cached(CachedSavedPrice),
 }
 
 impl<'de> Deserialize<'de> for EstimateFitPrice {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        if value.get("profile").is_some() || value.get("fit_id").is_some() {
+        if value.get("quote_source").is_some() {
+            serde_json::from_value(value).map(Self::Cached)
+        } else if value.get("profile").is_some() || value.get("fit_id").is_some() {
             serde_json::from_value(value).map(Self::Saved)
         } else {
             serde_json::from_value(value).map(Self::Workspace)
@@ -46,9 +52,31 @@ pub struct WorkspacePrice {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SavedPrice {
+    #[serde(flatten)]
+    selection: SavedPriceSelection,
+    pub quotes: Vec<Quote>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CachedSavedPrice {
+    #[serde(flatten)]
+    selection: SavedPriceSelection,
+    quote_source: CachedQuoteSource,
+    /// Inspect Pyfa's cache at this Unix time in seconds. Defaults to the current time.
+    as_of_unix_seconds: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum CachedQuoteSource {
+    PyfaCache,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct SavedPriceSelection {
     pub profile: u64,
     pub fit_id: u64,
-    pub quotes: Vec<Quote>,
     /// Overrides the persisted Pyfa cargo switch for this estimate.
     pub include_cargo: Option<bool>,
     /// Overrides the persisted Pyfa drones and fighters switch for this estimate.
@@ -102,6 +130,9 @@ pub struct SavedEstimate {
     price_includes: PriceIncludes,
     /// Groups with equipment whose prices are outside scope and were excluded from the total.
     unpriced_excluded_components: Vec<UnpricedGroup>,
+    /// Available for a saved estimate made with quote_source set to pyfa_cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    price_cache: Option<Box<PriceCache>>,
     #[serde(flatten)]
     breakdown: PriceBreakdown,
 }
@@ -128,6 +159,17 @@ struct SavedPriceComponents {
     cargo: Vec<CargoStack>,
     drones_and_fighters: bool,
     implants_and_boosters: bool,
+}
+
+struct SavedPriceSnapshot {
+    components: SavedPriceComponents,
+    price_includes: PriceIncludes,
+    cache: Option<CacheSnapshot>,
+}
+
+enum SavedQuoteSource {
+    Fixed(HashMap<TypeId, Option<f64>>),
+    Cache { as_of_unix_seconds: f64 },
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -181,7 +223,18 @@ impl Preview {
                 .estimate_workspace_price(request)
                 .map(PriceEstimate::Workspace),
             EstimateFitPrice::Saved(request) => {
-                self.estimate_saved_price(request).map(PriceEstimate::Saved)
+                let quotes = checked_quotes(&request.quotes, supported)?;
+                self.estimate_saved_price(request.selection, SavedQuoteSource::Fixed(quotes))
+                    .map(PriceEstimate::Saved)
+            }
+            EstimateFitPrice::Cached(request) => {
+                let CachedQuoteSource::PyfaCache = request.quote_source;
+                let as_of_unix_seconds = observation_time(request.as_of_unix_seconds)?;
+                self.estimate_saved_price(
+                    request.selection,
+                    SavedQuoteSource::Cache { as_of_unix_seconds },
+                )
+                .map(PriceEstimate::Saved)
             }
         }
     }
@@ -229,6 +282,7 @@ impl Preview {
                 ));
             }
         }
+        validate_price_cargo(&revision.fit.cargo)?;
         let breakdown = price_breakdown(
             admitted.into_iter().map(|(_, module)| module.type_id),
             &revision.fit.cargo,
@@ -243,10 +297,20 @@ impl Preview {
         })
     }
 
-    fn estimate_saved_price(&self, request: SavedPrice) -> Result<SavedEstimate, Issue> {
-        let quotes = checked_quotes(&request.quotes, supported)?;
+    fn estimate_saved_price(
+        &self,
+        request: SavedPriceSelection,
+        quote_source: SavedQuoteSource,
+    ) -> Result<SavedEstimate, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
-        let (components, mut price_includes) = attachment.read_saved_price(request.fit_id)?;
+        let SavedPriceSnapshot {
+            components,
+            mut price_includes,
+            cache,
+        } = attachment.read_saved_price(
+            request.fit_id,
+            matches!(quote_source, SavedQuoteSource::Cache { .. }),
+        )?;
         apply_override(&mut price_includes.cargo, request.include_cargo);
         apply_override(
             &mut price_includes.drones_and_fighters,
@@ -280,10 +344,26 @@ impl Preview {
                 unpriced_excluded_components.push(group);
             }
         }
-        let snapshot_sha256 = format!(
-            "{:x}",
-            content_hash(&(&components, &price_includes), "fit_id")?
-        );
+        let (quotes, snapshot_hash, price_cache) = match quote_source {
+            SavedQuoteSource::Fixed(quotes) => {
+                validate_price_cargo(&components.cargo)?;
+                (
+                    quotes,
+                    content_hash(&(&components, &price_includes), "fit_id")?,
+                    None,
+                )
+            }
+            SavedQuoteSource::Cache { as_of_unix_seconds } => {
+                let cache = cache.expect("cached estimates read a cache snapshot");
+                let quotes = cache.quotes().collect();
+                let hash = content_hash(&(&components, &price_includes, &cache), "fit_id")?;
+                (
+                    quotes,
+                    hash,
+                    Some(Box::new(cache.observe(as_of_unix_seconds))),
+                )
+            }
+        };
         let breakdown = price_breakdown(
             components.modules.into_iter(),
             &components.cargo,
@@ -295,20 +375,18 @@ impl Preview {
                 profile: request.profile,
                 fit_id: request.fit_id,
                 source_state: "persisted",
-                snapshot_sha256,
+                snapshot_sha256: format!("{snapshot_hash:x}"),
             },
             price_includes,
             unpriced_excluded_components,
+            price_cache,
             breakdown,
         })
     }
 }
 
 impl Attachment {
-    fn read_saved_price(
-        &self,
-        fit_id: u64,
-    ) -> Result<(SavedPriceComponents, PriceIncludes), Issue> {
+    fn read_saved_price(&self, fit_id: u64, read_cache: bool) -> Result<SavedPriceSnapshot, Issue> {
         let fit_id = i64::try_from(fit_id).map_err(|_| {
             issue(
                 "fit_not_found",
@@ -318,6 +396,9 @@ impl Attachment {
         })?;
         let directory = self.directory_checked()?;
         let before = PriceIncludes::read(directory)?;
+        let cache_settings = read_cache
+            .then(|| PriceProviderSettings::read(directory))
+            .transpose()?;
         let mut database = connect(directory)?;
         let snapshot = database.transaction().map_err(db_error)?;
         check_schema(&snapshot)?;
@@ -348,7 +429,7 @@ impl Attachment {
                 "Use an ordinary saved Kestrel.",
             ));
         }
-        let modules = read_module_rows(
+        let modules: Vec<_> = read_module_rows(
             &snapshot,
             fit_id,
             &KESTREL_RACKS,
@@ -361,10 +442,27 @@ impl Attachment {
         .map(|module| module.type_id)
         .collect();
         let cargo = read_cargo_rows(&snapshot, fit_id)?;
+        let cache = if let Some((settings_hash, providers)) = cache_settings {
+            validate_price_cargo(&cargo)?;
+            let ids = std::iter::once(hull)
+                .chain(modules.iter().copied())
+                .chain(cargo.iter().map(|stack| stack.type_id))
+                .collect();
+            Some((
+                settings_hash,
+                CacheSnapshot::read(&snapshot, ids, providers)?,
+            ))
+        } else {
+            None
+        };
         snapshot.commit().map_err(db_error)?;
         let after = PriceIncludes::read(directory)?;
+        let after_cache_hash = read_cache
+            .then(|| PriceProviderSettings::read(directory))
+            .transpose()?
+            .map(|(hash, _)| hash);
         self.directory_checked()?;
-        if before != after {
+        if before != after || cache.as_ref().map(|(hash, _)| hash) != after_cache_hash.as_ref() {
             return Err(Issue::new(
                 "profile_busy",
                 "profile.settings",
@@ -372,15 +470,16 @@ impl Attachment {
                 true,
             ));
         }
-        Ok((
-            SavedPriceComponents {
+        Ok(SavedPriceSnapshot {
+            components: SavedPriceComponents {
                 modules,
                 cargo,
                 drones_and_fighters,
                 implants_and_boosters,
             },
-            before.1,
-        ))
+            price_includes: before.1,
+            cache: cache.map(|(_, cache)| cache),
+        })
     }
 }
 
@@ -437,12 +536,7 @@ pub(super) fn checked_quotes(
     Ok(checked)
 }
 
-fn price_breakdown(
-    modules: impl Iterator<Item = TypeId>,
-    stacks: &[CargoStack],
-    quotes: &HashMap<TypeId, Option<f64>>,
-    include_cargo: bool,
-) -> Result<PriceBreakdown, Issue> {
+fn validate_price_cargo(stacks: &[CargoStack]) -> Result<(), Issue> {
     if stacks.len() > MAX_CARGO_STACKS {
         return Err(issue(
             "resource_limit",
@@ -465,6 +559,15 @@ fn price_breakdown(
             ));
         }
     }
+    Ok(())
+}
+
+fn price_breakdown(
+    modules: impl Iterator<Item = TypeId>,
+    stacks: &[CargoStack],
+    quotes: &HashMap<TypeId, Option<f64>>,
+    include_cargo: bool,
+) -> Result<PriceBreakdown, Issue> {
     let mut lines = Vec::new();
     let mut ship = ComponentTotal {
         complete: true,

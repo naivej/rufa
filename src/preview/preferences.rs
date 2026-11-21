@@ -92,7 +92,7 @@ impl PriceIncludes {
     }
 }
 
-fn value<T>(
+pub(super) fn value<T>(
     map: &BTreeMap<String, Value>,
     file: &str,
     key: &str,
@@ -136,7 +136,7 @@ fn switch(raw: &Value) -> Option<bool> {
     }
 }
 
-fn text(raw: &Value) -> Option<String> {
+pub(super) fn text(raw: &Value) -> Option<String> {
     match raw {
         Value::String(value) if value.len() <= MAX_TEXT_BYTES => Some(value.clone()),
         _ => None,
