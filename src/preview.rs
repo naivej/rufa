@@ -52,7 +52,7 @@ use crate::{
     RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones, refine_fighters,
 };
 pub use catalog_browse::{
-    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, InspectCatalogItem,
+    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, InspectCatalogItem,
 };
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};

@@ -185,7 +185,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Browse raw pinned game data by case-insensitive literal English name substring. Supply at least 3 characters; optionally filter category_id, group_id and raw published flag. Results are ordered by type ID and paginated. This is not Pyfa market search: jargon, regex, market visibility overrides and localized names are not applied. Catalog presence does not imply fitting or evaluation support."
+        description = "Find types in the pinned English catalog. The default raw view matches a literal substring of at least three characters. For Pyfa's ship and structure search use view=ships. Space-separated words match in any order and * is a wildcard inside a word. Pyfa checks publication after the first 100 name matches. Results use type ID order. Optional category_id, group_id and published filters select raw fields within the result."
     )]
     fn browse_catalog(
         &self,

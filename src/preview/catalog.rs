@@ -60,8 +60,10 @@ pub struct LocalizedNames {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseCatalog {
-    /// Case-insensitive literal substring of the English name, at least 3 characters.
+    /// English name query. Raw lookup needs at least three characters. Ship search accepts * wildcards.
     pub text: String,
+    #[serde(default)]
+    pub view: CatalogView,
     pub category_id: Option<u32>,
     pub group_id: Option<u32>,
     /// Filter raw database publication, not Pyfa's market visibility overrides.
@@ -72,6 +74,14 @@ pub struct BrowseCatalog {
     /// Page size, from 1 to 100; defaults to 50.
     #[serde(default = "default_limit")]
     pub limit: usize,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum CatalogView {
+    #[default]
+    Raw,
+    Ships,
 }
 fn default_limit() -> usize {
     50
@@ -93,6 +103,7 @@ pub struct InspectCatalogItem {
 pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
+    ship_indices: Vec<usize>,
     localized_names: Vec<[(u32, u32); 5]>,
     localized_text: String,
     variation_edges: Vec<(u32, u32)>,
@@ -167,6 +178,7 @@ impl BrowseIndex {
             ))
         })?;
         let mut items = Vec::new();
+        let mut ship_indices = Vec::new();
         let mut localized_names = Vec::new();
         let mut localized_text = String::new();
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -196,6 +208,9 @@ impl BrowseIndex {
                     .or_default()
                     .push(item.type_id);
             }
+            if matches!(item.category_id, 6 | 65) {
+                ship_indices.push(items.len());
+            }
             items.push(item);
             localized_names.push(ranges);
         }
@@ -222,6 +237,7 @@ impl BrowseIndex {
         Ok(Self {
             items,
             folded_names,
+            ship_indices,
             localized_names,
             localized_text,
             variation_edges,
@@ -235,11 +251,13 @@ impl BrowseIndex {
             .map(|item| (item.name.clone(), item.type_id))
     }
     pub(super) fn browse(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
-        if request.text.chars().count() < 3 || request.text.len() > 256 {
+        if request.text.len() > 256
+            || (request.view == CatalogView::Raw && request.text.chars().count() < 3)
+        {
             return Err(Issue::new(
                 "invalid_text",
                 "text",
-                "Supply 3 or more characters and at most 256 UTF-8 bytes.",
+                "Supply at most 256 UTF-8 bytes. Raw catalog search requires at least three characters.",
                 false,
             ));
         }
@@ -259,29 +277,62 @@ impl BrowseIndex {
                 false,
             ));
         }
+        if request.view != CatalogView::Raw {
+            // The pinned SQLite plan scans the Ship and Structure candidates in type ID order.
+            // Pyfa limits this set before applying its effective publication overrides.
+            let needle = request.text.to_ascii_lowercase();
+            let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
+            let visible = self
+                .ship_indices
+                .iter()
+                .filter(|&&index| {
+                    tokens
+                        .iter()
+                        .all(|token| ship_token_matches(&self.folded_names[index], token))
+                })
+                .take(100)
+                .map(|&index| &self.items[index])
+                .filter(|item| market_publication(item, false) && request.matches_filters(item));
+            return Ok(request.page(visible));
+        }
         let needle = request.text.to_lowercase();
+        let matches = self
+            .items
+            .iter()
+            .zip(&self.folded_names)
+            .filter_map(|(item, name)| {
+                (request.matches_filters(item) && name.contains(&needle)).then_some(item)
+            });
+        Ok(request.page(matches))
+    }
+}
+
+impl BrowseCatalog {
+    fn matches_filters(&self, item: &CatalogItem) -> bool {
+        self.category_id.is_none_or(|id| id == item.category_id)
+            && self.group_id.is_none_or(|id| id == item.group_id)
+            && self.published.is_none_or(|value| value == item.published)
+    }
+
+    fn page<'a>(&self, candidates: impl Iterator<Item = &'a CatalogItem>) -> CatalogPage {
         let mut total = 0;
         let mut items = Vec::new();
-        for (item, folded_name) in self.items.iter().zip(&self.folded_names) {
-            if request.category_id.is_some_and(|id| id != item.category_id)
-                || request.group_id.is_some_and(|id| id != item.group_id)
-                || request.published.is_some_and(|v| v != item.published)
-                || !folded_name.contains(&needle)
-            {
-                continue;
-            }
-            if total >= request.offset && items.len() < request.limit {
+        for item in candidates {
+            if total >= self.offset && items.len() < self.limit {
                 items.push(item.clone());
             }
             total += 1;
         }
-        let next = request.offset.saturating_add(items.len());
-        Ok(CatalogPage {
+        let next = self.offset.saturating_add(items.len());
+        CatalogPage {
             items,
             total,
             next_offset: (next < total && next <= 10000).then_some(next),
-        })
+        }
     }
+}
+
+impl BrowseIndex {
     pub(super) fn inspect(&self, request: InspectCatalogItem) -> Result<CatalogItemDetails, Issue> {
         self.items
             .binary_search_by_key(&request.type_id, |item| item.type_id)
@@ -391,11 +442,6 @@ impl BrowseIndex {
 
     fn market_item(&self, item: &CatalogItem) -> PyfaMarketItem {
         let id = item.type_id;
-        let published = MARKET
-            .publication
-            .get(&id)
-            .copied()
-            .unwrap_or(item.published);
         let (group_id, category_id) = MARKET
             .groups
             .get(&id)
@@ -418,12 +464,8 @@ impl BrowseIndex {
                     .is_some_and(|&(first, _)| first <= *id)
             });
         PyfaMarketItem {
-            published,
-            published_in_debug: MARKET
-                .debug_publication
-                .get(&id)
-                .copied()
-                .unwrap_or(published),
+            published: market_publication(item, false),
+            published_in_debug: market_publication(item, true),
             group_id,
             category_id,
             market_group_id,
@@ -435,6 +477,40 @@ impl BrowseIndex {
             variation_parent_type_id,
         }
     }
+}
+
+fn market_publication(item: &CatalogItem, debug: bool) -> bool {
+    if debug && let Some(&visible) = MARKET.debug_publication.get(&item.type_id) {
+        return visible;
+    }
+    MARKET
+        .publication
+        .get(&item.type_id)
+        .copied()
+        .unwrap_or(item.published)
+}
+
+// Pyfa escapes SQL wildcards, translates '*' and surrounds each token with '%'.
+// SQLite stops reading a LIKE pattern at NUL, which can leave a literal suffix anchored.
+fn ship_token_matches(mut name: &str, token: &str) -> bool {
+    let (pattern, anchored) = token
+        .split_once('\0')
+        .map_or((token, false), |(prefix, _)| (prefix, true));
+    let mut pieces = pattern.split('*');
+    if anchored && let Some(suffix) = pieces.next_back() {
+        let Some(prefix) = name.strip_suffix(suffix) else {
+            return false;
+        };
+        name = prefix;
+    }
+    pieces.filter(|part| !part.is_empty()).all(|part| {
+        if let Some((_, rest)) = name.split_once(part) {
+            name = rest;
+            true
+        } else {
+            false
+        }
+    })
 }
 
 fn effective_parent(item: &CatalogItem) -> Option<u32> {
