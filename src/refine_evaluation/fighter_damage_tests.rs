@@ -129,6 +129,7 @@ fn registered_firbolg_damage_graph_matches_pyfa() {
     for witness in cases() {
         let request = crate::FighterRangeGraphRequest {
             target_revision: None,
+            target_pilot: None,
             plot_range_m: None,
             ranges_m: witness.points.iter().map(|point| point.0).collect(),
             ignore_lock_range: witness.ignore_lock_range,

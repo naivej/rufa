@@ -77,7 +77,7 @@ pub use fit_files::{FitFilesImport, ImportFitFiles};
 pub(crate) use fleet::RemoteRepairTimeSeries;
 pub use fleet::{
     EvaluateFleet, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, FleetEvaluation,
-    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+    FleetPilot, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
 };
 #[cfg(windows)]
 pub use live_mcp::LiveDesktop;
@@ -333,7 +333,7 @@ impl Preview {
                 mobility_coverage: "The example Kestrel with All 0 or All 5. Afterburner and shield booster may each be active or online. Sample 1 to 201 ordered times from 0 to 3600 seconds. Bump targets default to 1,300,000,000 kg and inertia 0.015. Both inputs must be finite and nonnegative. Mass must remain finite through Pyfa's million-kg conversion.",
                 warp_time_coverage: "The example Kestrel with All 0 or All 5 and afterburner and shield booster active or online. Up to 201 marker distances and a 500-interval plot, in metres, normalized through Pyfa kilometres. Plot bounds clip to the fit warp range. Equal clipped endpoints return one point.",
                 ewar_coverage: "Register a Kestrel with one or two matching 527 webs, 12267 neutralizers, or 1969 dampeners with 29015 range scripts in active or online states. The lock_range_damp series accepts distances through 400000 m; web and neutralizer through 300000 m. All 0 or All 5. Incoming projections are outside scope.",
-                fighter_range_graph_coverage: "Use an All 5 typed Thanatos revision and a bare All 5 Kestrel or a Kestrel revision with one online or offline Small Shield Extender I. Set target_revision to select a Kestrel in the same workspace. Supply 1 to 201 ordered ranges from 0 through 500000 m and the target's speed as a percentage of its maximum. Set plot_range_m to include Pyfa plot samples. Optional settings ignore the source lock cutoff or apply the target's shield resistances.",
+                fighter_range_graph_coverage: "Use an All 5 typed Thanatos revision. Set target_revision to select a bare Kestrel or one with an online or offline Small Shield Extender I in the same workspace. For a registered target, set target_pilot to all_0 or all_5. The default target is a bare All 5 Kestrel, and registered targets also default to All 5. Supply 1 to 201 ordered ranges from 0 through 500000 m and the target's speed as a percentage of its maximum under the selected pilot. Set plot_range_m to include Pyfa plot samples. Optional settings ignore the source lock cutoff or apply the target's shield resistances.",
                 missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1Ã¢â‚¬â€œ201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
                 application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0Ã¢â‚¬â€œ100000 m and DPS is HP/s: provide 1Ã¢â‚¬â€œ201 ordered markers and optionally the full 251-point segment over the chosen 0Ã¢â‚¬â€œ100 km range. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
                 spool_time_graph_coverage: "Register the Vedmak capacitor schedule fit (47270, one active 47273 with 47886), All 5, no drones or projections. Damage Stats time markers use 1-201 increasing seconds from 0 to 600, begin at zero spool and include the initial volley. The only admitted physical target has radius 100 m, signature 400 m, speed 0 and angle 0, at 10000 m with zero resists; ignore lock range is true. Attacker speed is zero. Reload occurs outside this window. Select dps, volley or damage. This request returns markers.",
@@ -1543,7 +1543,7 @@ impl Preview {
                     ..implementation()
                 },
                 ComparisonRequest::FighterRangeGraph { .. } => Implementation {
-                    coverage: "Thanatos Firbolg I Damage Stats by range against a bare or qualified fitted All 5 Kestrel",
+                    coverage: "Thanatos Firbolg I Damage Stats by range against a registered All 0 or All 5 Kestrel, bare or with one Small Shield Extender I. The default is a bare All 5 Kestrel.",
                     ..implementation()
                 },
                 ComparisonRequest::SpoolTimeGraph { .. } => Implementation {
