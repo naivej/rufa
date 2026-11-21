@@ -169,6 +169,7 @@ enum Key {
         hisec_fit_implants: bool,
     },
     Fleet([u8; 32]),
+    RegisteredFighterGraph([u8; 32]),
     RemoteGraph([u8; 32]),
     RemoteTimeGraph([u8; 32]),
     SimulatedTimeline([u8; 32], ScenarioKey, u64),
@@ -886,6 +887,33 @@ impl Scheduler {
         {
             Product::Fleet(result) => Ok(result),
             _ => unreachable!("fleet cache key returns fleet metrics"),
+        }
+    }
+
+    pub(super) async fn evaluate_registered_fighter_graph(
+        &self,
+        content_key: [u8; 32],
+        work: impl FnOnce(
+            &CancellationToken,
+        ) -> Result<crate::FighterRangeGraphEvaluation, EvaluationError>
+        + Send
+        + 'static,
+        request: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        match self
+            .schedule(
+                Key::RegisteredFighterGraph(content_key),
+                request,
+                move |cancel| {
+                    work(cancel).map(|graph| {
+                        Product::Fit(Arc::new(ComparisonMetrics::FighterRangeGraph(graph)))
+                    })
+                },
+            )
+            .await?
+        {
+            Product::Fit(graph) => Ok(graph),
+            _ => unreachable!("registered fighter graph cache key returns graph metrics"),
         }
     }
 

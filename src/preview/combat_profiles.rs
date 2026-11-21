@@ -108,6 +108,24 @@ pub struct SavedCombatProfiles {
     pub global_incoming_damage: bool,
 }
 
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[serde(tag = "source", content = "id", rename_all = "snake_case")]
+pub enum CombatProfileRef {
+    BuiltIn(i64),
+    Persisted(i64),
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub struct CapturedCombatProfiles {
+    #[serde(flatten)]
+    pub values: SavedCombatProfiles,
+    /// The saved fit's damage pattern in browse_combat_profiles, including Pyfa's default.
+    /// The desktop can separately apply its global incoming damage setting.
+    pub fit_damage_pattern: CombatProfileRef,
+    /// The saved fit's target in browse_combat_profiles. Null when Pyfa has no target selected.
+    pub fit_target: Option<CombatProfileRef>,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CombatProfileEnvironment {
     pub coverage: &'static str,

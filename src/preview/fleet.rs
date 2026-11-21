@@ -13,17 +13,18 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Issue, Preview, content_hash, implementation,
-    model::{Implementation, LOCAL_SETTINGS, Settings},
+    Issue, Preview, Revision, content_hash, implementation,
+    model::{ComparisonMetrics, Implementation, LOCAL_SETTINGS, PilotPreset, Settings},
+    scheduler::ScheduledPilot,
 };
 use crate::{
-    Damage, EvaluationError, Fit, FitImplant, LayerValues, Module, ModuleState, ResonanceLayers,
-    Slot, TypeId,
+    Damage, EvaluationError, FighterRangeGraphRequest, Fit, FitImplant, LayerValues, Module,
+    ModuleState, ResonanceLayers, Slot, TypeId,
     refine_data::{
         ANCILLARY_REMOTE_SHIELD_BOOSTER, APPLICATION_T2_MODULES, BASILISK, EWAR_MODULES,
         FLEET_MODULES, KESTREL, MODULES, ModuleSupport, NAVY_CAP_BOOSTER_200, NEUTRALIZER_II,
         REMOTE_CAPACITOR_TRANSMITTER, REMOTE_SHIELD_BOOSTER, SHIELD_COMMAND_BURST, SHIELD_MINDLINK,
-        VULTURE, WEBIFIER_II, item_id,
+        SMALL_SHIELD_EXTENDER_I, VULTURE, WEBIFIER_II, item_id,
     },
     refine_evaluation::paper_damage,
     refine_fighter_damage::{self, FighterTarget},
@@ -174,7 +175,7 @@ impl FleetPilot {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FleetLink {
-    /// Apply Firbolg I attacks from a qualified Thanatos to a bare Kestrel.
+    /// Apply Firbolg I attacks from a qualified Thanatos to a qualified Kestrel.
     FighterAttack {
         source: String,
         recipient: String,
@@ -348,7 +349,7 @@ pub(super) fn environment() -> FleetEnvironment {
         settings: LOCAL_SETTINGS,
         stasis_web_coverage: "Register a typed Kestrel (602) with only one active or online Stasis Webifier II (527). Use a typed or EFT revision of the fitted Kestrel from fleet.example_fits as recipient. Use All 0 or All 5. A stasis_web link specifies source, recipient, active and range_m from 0 through 300000. Named ships in each qualified Kestrel variant report max_speed_m_per_s. Separate sources may web the same recipient.",
         energy_neutralizer_coverage: "Register a typed Kestrel (602) with only one active or online Medium Energy Neutralizer II (12267). Use the fitted Kestrel from fleet.example_fits as recipient. An energy_neutralizer link specifies source, recipient, active and range_m from 0 through 300000. Separate sources can target the same ship. Capacitor drain is reported independently of incoming capacitor transfer.",
-        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel local revision as recipient with All 0 or All 5. For example, import [Kestrel, Target] as EFT. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. The source's outgoing_fighter_damage shows applied DPS and volley.",
+        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel with All 0 or All 5, or an All 5 Kestrel with one online or offline Small Shield Extender I. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. The source's outgoing_fighter_damage shows applied DPS and volley.",
         max_ships: MAX_SHIPS,
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
@@ -766,17 +767,23 @@ fn resolve_links(
                 if links.len() != 1
                     || fits.len() != 2
                     || from != refine_fighters::THANATOS
-                    || !is_bare_kestrel(&fits[recipient])
+                    || !is_fighter_recipient(&fits[recipient])
                 {
                     return Err(link_issue(
                         index,
-                        "Use one fighter attack link from a Thanatos to a bare Kestrel in a two-ship fleet.",
+                        "Use one fighter attack link from a Thanatos to a qualified Kestrel in a two-ship fleet.",
                     ));
                 }
                 if levels[source] != 5 {
                     return Err(link_issue(
                         index,
                         "Use All 5 for the Thanatos fighter attack source.",
+                    ));
+                }
+                if !fits[recipient].modules.is_empty() && levels[recipient] != 5 {
+                    return Err(link_issue(
+                        index,
+                        "Use All 5 for the fitted Kestrel recipient.",
                     ));
                 }
                 if !(0.0..=refine_fighter_damage::MAX_RANGE_M).contains(&range_m) {
@@ -932,10 +939,31 @@ fn is_fitted_kestrel(fit: &Fit) -> bool {
     fit.ship_type_id == KESTREL && fit.modules.len() == equipment(KESTREL).len()
 }
 
-fn is_bare_kestrel(fit: &Fit) -> bool {
+fn is_fighter_recipient(fit: &Fit) -> bool {
     fit.ship_type_id == KESTREL
-        && fit.modules.is_empty()
         && fit.unsupported_equipment(false).is_none()
+        && match fit.modules.as_slice() {
+            [] => true,
+            [module] => {
+                module.type_id == SMALL_SHIELD_EXTENDER_I
+                    && matches!(
+                        module.state,
+                        Some(ModuleState::Online | ModuleState::Offline)
+                    )
+                    && module
+                        .slot_index
+                        .is_none_or(|index| (index as usize) < racks(KESTREL)[Slot::Med as usize].1)
+                    && module.charge_type_id.is_none()
+                    && module.range_m.is_none()
+                    && module.spool.is_none()
+                    && module.mutation.is_none()
+            }
+            _ => false,
+        }
+}
+
+pub(super) fn supports_fighter_recipient(revision: &Revision) -> bool {
+    !revision.has_captured_context() && is_fighter_recipient(&revision.fit)
 }
 
 fn normalize_projection_source(
@@ -974,7 +1002,7 @@ fn normalize_projection_source(
 impl FleetFit {
     fn resolve_fighter_damage(revision: &super::Revision) -> Result<Self, Issue> {
         let fit = &revision.fit;
-        if is_bare_kestrel(fit) && !revision.has_captured_context() {
+        if supports_fighter_recipient(revision) {
             return Ok(Self {
                 key: revision.content_hash,
                 fit: Arc::clone(fit),
@@ -984,7 +1012,7 @@ impl FleetFit {
             return Err(Issue::new(
                 "unsupported_fleet_fit",
                 "revision",
-                "Use a typed Thanatos source and a bare local Kestrel recipient. Captured projections and profile settings are outside this scope.",
+                "Use a typed Thanatos source and a local Kestrel recipient with no modules or one Small Shield Extender I. Captured profiles are outside this scope.",
                 false,
             ));
         }
@@ -1021,6 +1049,65 @@ impl FleetFit {
 }
 
 impl Preview {
+    pub(super) async fn evaluate_registered_fighter_graph(
+        &self,
+        source: &Revision,
+        target: &Revision,
+        pilot: ScheduledPilot,
+        request: &FighterRangeGraphRequest,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+            return Err(Issue::new(
+                "unsupported_graph_pilot",
+                "pilots",
+                "Use All 5 for Firbolg I Damage Stats.",
+                false,
+            ));
+        }
+        if let Some((field, detail)) = refine_fighters::fit_shape_issue(&source.fit) {
+            return Err(Issue::new("unsupported_graph_fit", field, detail, false));
+        }
+        let key = content_hash(
+            &(source.content_hash, target.content_hash, request),
+            "metrics.fighter_range_graph",
+        )?;
+        let fits = [Arc::clone(&source.fit), Arc::clone(&target.fit)];
+        let engine = Arc::clone(&self.engine);
+        let request = request.clone();
+        self.scheduler
+            .evaluate_registered_fighter_graph(
+                key.into(),
+                move |cancel| {
+                    let (mut sol, installed) = install_fleet(&engine, &fits, &[5, 5], cancel)?;
+                    let target = FighterTarget {
+                        ship: installed[1].ship,
+                        fit: installed[1].fit,
+                        speed_percent: request.target_speed_percent,
+                        apply_resists: request.apply_target_resists,
+                    };
+                    let application = refine_fighter_damage::measure_following(
+                        &mut sol,
+                        &installed[0].fit,
+                        &fits[0].fighters,
+                        &installed[0].fighters,
+                        target,
+                        true,
+                    )
+                    .map_err(|failure| {
+                        EvaluationError::new(
+                            "refine_engine_error",
+                            "metrics.fighter_range_graph",
+                            failure,
+                        )
+                    })?;
+                    application.range_graph(&request, &|| cancel.is_cancelled())
+                },
+                cancellation,
+            )
+            .await
+    }
+
     pub async fn evaluate_fleet(
         &self,
         request: EvaluateFleet,
@@ -1182,7 +1269,7 @@ impl Preview {
             workspace: request.workspace,
             implementation: if fighter_damage_requested {
                 Implementation {
-                    coverage: "Directed Thanatos Firbolg I damage against a bare Kestrel",
+                    coverage: "Directed Thanatos Firbolg I damage against a bare or qualified fitted Kestrel",
                     ..implementation()
                 }
             } else if measure_capacitor_drain {
@@ -1475,10 +1562,10 @@ fn install_fleet(
                 module_support(module.type_id)
             }
             .expect("qualified fleet module");
-            let state = if module.state == Some(ModuleState::Active) {
-                RefineState::Active
-            } else {
-                RefineState::Online
+            let state = match module.state {
+                Some(ModuleState::Active) => RefineState::Active,
+                Some(ModuleState::Offline) => RefineState::Offline,
+                _ => RefineState::Online,
             };
             let mut fitted = calc
                 .add_module(

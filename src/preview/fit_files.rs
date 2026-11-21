@@ -190,7 +190,7 @@ impl Preview {
                     new_revision(title, fit, RevisionSource::Esi(raw.clone()), issues)
                 }),
             )
-        } else if looks_like_dna(first) {
+        } else if dna::signature(first).is_some() {
             (
                 FileFormat::Dna,
                 dna::import(&raw).and_then(|(title, fit)| {
@@ -282,41 +282,11 @@ fn file_issue(mut issue: Issue, field: &str) -> Issue {
     issue
 }
 
-pub(super) fn looks_like_dna(line: &str) -> bool {
-    standard_dna_suffix(line).is_some()
-        || line.match_indices("<url=fitting:").any(|(start, prefix)| {
-            standard_dna_suffix(&line[start + prefix.len()..])
-                .and_then(|suffix| suffix.strip_prefix('>'))
-                .and_then(|suffix| suffix.split_once("</url>"))
-                .is_some_and(|(name, _)| !name.is_empty() && !name.contains(['<', '>']))
-        })
-        || line
-            .match_indices("DNA:")
-            .any(|(start, prefix)| after_decimal_prefix(&line[start + prefix.len()..]).is_some())
-}
-
-fn standard_dna_suffix(line: &str) -> Option<&str> {
-    let mut tail = after_decimal_prefix(line)?;
-    while let Some(rest) = tail.strip_prefix(':') {
-        if let Some(suffix) = rest.strip_prefix(':') {
-            return Some(suffix);
-        }
-        let quantity = after_decimal_prefix(rest)?.strip_prefix(';')?;
-        tail = after_decimal_prefix(quantity)?;
-    }
-    None
-}
-
-fn after_decimal_prefix(text: &str) -> Option<&str> {
-    let tail = text.trim_start_matches(|c: char| c.is_ascii_digit());
-    (tail.len() < text.len()).then_some(tail)
-}
-
 fn unrecognized(field: &str) -> Issue {
     Issue::new(
         "unrecognized_fit_file",
         field,
-        "No supported EVE XML, EFT Config, ESI JSON or standard Ship DNA signature was found.",
+        "No supported EVE XML, EFT Config, ESI JSON or Ship DNA signature was found.",
         false,
     )
 }
