@@ -7,12 +7,13 @@ use std::{
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
     CaptureLiveFit, CaptureResult, Issue, OfflineSaveReceipt, Preview, RecoverSaveReceipt,
     Revision, RevisionSource, SaveFit, SaveResult, content_hash,
-    live_client::LiveClient,
+    live_client::{DesktopObservation, LiveClient},
     model::{LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings},
     offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
     profiles::Attachment,
@@ -34,8 +35,8 @@ fn save_timeout() -> Issue {
 async fn run_desktop_request<T: Send + 'static>(
     deadline: Instant,
     cancellation: &CancellationToken,
-    timeout_issue: fn() -> Issue,
-    worker_issue: fn(tokio::task::JoinError) -> Issue,
+    timeout_issue: impl FnOnce() -> Issue,
+    worker_issue: impl FnOnce(tokio::task::JoinError) -> Issue,
     request: impl FnOnce(CancellationToken) -> Result<T, Issue> + Send + 'static,
 ) -> Result<T, Issue> {
     let cancellation = cancellation.child_token();
@@ -55,6 +56,7 @@ pub struct LiveDesktop {
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
+    live_fit_history: bool,
     client: Arc<Mutex<LiveClient>>,
 }
 
@@ -93,6 +95,71 @@ struct TabsReply {
     error: Option<DesktopIssue>,
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct InspectLiveHistory {
+    pub profile: u64,
+    pub profile_generation: String,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct HistorySnapshot {
+    /// Saved fit on the selected tab, or null for a blank page or no selection.
+    #[serde(deserialize_with = "Option::deserialize")]
+    active_fit_id: Option<i64>,
+    can_undo: bool,
+    can_redo: bool,
+    /// Number of stored commands, including the entries available for Redo.
+    command_count: usize,
+    /// Zero-based current command, or null before the first command.
+    #[serde(deserialize_with = "Option::deserialize")]
+    current_index: Option<usize>,
+    /// The next command's exact name, or null when the action is unavailable.
+    #[serde(deserialize_with = "Option::deserialize")]
+    undo_label: Option<String>,
+    /// The next undone command's exact name, or null when the action is unavailable.
+    #[serde(deserialize_with = "Option::deserialize")]
+    redo_label: Option<String>,
+}
+
+impl HistorySnapshot {
+    fn valid(&self) -> bool {
+        let in_range = self
+            .current_index
+            .is_none_or(|index| index < self.command_count);
+        let redo_index = self
+            .current_index
+            .map_or(0, |index| index.saturating_add(1));
+        self.command_count <= 100
+            && (self.active_fit_id.is_some() || self.command_count == 0)
+            && in_range
+            && (!self.can_undo || self.current_index.is_some())
+            && (!self.can_redo || redo_index < self.command_count)
+            && self.can_undo == self.undo_label.is_some()
+            && self.can_redo == self.redo_label.is_some()
+            && [&self.undo_label, &self.redo_label]
+                .into_iter()
+                .flatten()
+                .all(|name| name.len() <= 512)
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct LiveHistory {
+    profile: u64,
+    profile_generation: String,
+    source_state: &'static str,
+    #[serde(flatten)]
+    history: HistorySnapshot,
+}
+
+#[derive(Deserialize)]
+struct HistoryReply {
+    history: Option<HistorySnapshot>,
+    error: Option<DesktopIssue>,
+}
+
 impl LiveDesktop {
     pub fn new(client: LiveClient) -> Self {
         Self {
@@ -102,6 +169,7 @@ impl LiveDesktop {
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
+            live_fit_history: client.live_fit_history(),
             client: Arc::new(Mutex::new(client)),
         }
     }
@@ -123,6 +191,9 @@ impl LiveDesktop {
     pub fn live_tab_inventory(&self) -> bool {
         self.live_tab_inventory
     }
+    pub fn live_fit_history(&self) -> bool {
+        self.live_fit_history
+    }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
         if attachment.directory_checked()? != self.profile || generation != self.generation {
@@ -136,31 +207,38 @@ impl LiveDesktop {
         Ok(())
     }
 
-    pub async fn inspect_tabs(
+    async fn inspect_desktop(
         &self,
         preview: &Preview,
-        request: InspectLiveTabs,
+        profile: u64,
+        generation: String,
+        observation: DesktopObservation,
         cancellation: &CancellationToken,
-    ) -> Result<LiveTabs, Issue> {
+    ) -> Result<Value, Issue> {
         let deadline = Instant::now() + CAPTURE_TIMEOUT;
-        let attachment = preview.profiles()?.get(request.profile)?;
+        let attachment = preview.profiles()?.get(profile)?;
         let desktop = self.clone();
+        let field = observation.field();
+        let subject = match observation {
+            DesktopObservation::Tabs => "tab",
+            DesktopObservation::History => "history",
+        };
         run_desktop_request(
             deadline,
             cancellation,
             || {
                 Issue::new(
                     "desktop_busy",
-                    "tabs",
-                    "The tab inspection deadline expired. Retry inspection.",
+                    field,
+                    format!("The {subject} inspection deadline expired. Retry inspection."),
                     true,
                 )
             },
             |_| {
                 Issue::new(
                     "desktop_error",
-                    "tabs",
-                    "The tab inspection worker stopped. Retry inspection.",
+                    field,
+                    format!("The {subject} inspection worker stopped. Retry inspection."),
                     true,
                 )
             },
@@ -168,48 +246,103 @@ impl LiveDesktop {
                 let mut client = desktop.client.try_lock().map_err(|_| {
                     Issue::new(
                         "desktop_busy",
-                        "tabs",
+                        field,
                         "A desktop request is active. Retry inspection.",
                         true,
                     )
                 })?;
-                desktop.check(&attachment, &request.profile_generation)?;
-                let value = client.inspect_tabs(
+                desktop.check(&attachment, &generation)?;
+                let value = client.inspect(
+                    observation,
                     deadline.saturating_duration_since(Instant::now()),
                     &cancellation,
                 )?;
-                desktop.check(&attachment, &request.profile_generation)?;
-                let invalid_reply = || {
-                    Issue::new(
-                        "desktop_error",
-                        "tabs",
-                        "The desktop returned an invalid tab inventory.",
-                        true,
-                    )
-                };
-                let reply: TabsReply =
-                    serde_json::from_value(value).map_err(|_| invalid_reply())?;
-                let tabs = match (reply.tabs, reply.error) {
-                    (Some(tabs), None) => tabs,
-                    (None, Some(error)) => return Err(error.into_issue("desktop_error")),
-                    _ => return Err(invalid_reply()),
-                };
-                let expected_active = match tabs.selected_index {
-                    Some(index) => *tabs.tab_fit_ids.get(index).ok_or_else(invalid_reply)?,
-                    None => None,
-                };
-                if tabs.tab_fit_ids.len() > 32 || tabs.active_fit_id != expected_active {
-                    return Err(invalid_reply());
-                }
-                Ok(LiveTabs {
-                    profile: request.profile,
-                    profile_generation: desktop.generation,
-                    source_state: "effective",
-                    tabs,
-                })
+                desktop.check(&attachment, &generation)?;
+                Ok(value)
             },
         )
         .await
+    }
+
+    pub async fn inspect_tabs(
+        &self,
+        preview: &Preview,
+        request: InspectLiveTabs,
+        cancellation: &CancellationToken,
+    ) -> Result<LiveTabs, Issue> {
+        let value = self
+            .inspect_desktop(
+                preview,
+                request.profile,
+                request.profile_generation,
+                DesktopObservation::Tabs,
+                cancellation,
+            )
+            .await?;
+        let invalid_reply = || {
+            Issue::new(
+                "desktop_error",
+                "tabs",
+                "The desktop returned an invalid tab inventory.",
+                true,
+            )
+        };
+        let reply: TabsReply = serde_json::from_value(value).map_err(|_| invalid_reply())?;
+        let tabs = match (reply.tabs, reply.error) {
+            (Some(tabs), None) => tabs,
+            (None, Some(error)) => return Err(error.into_issue("desktop_error")),
+            _ => return Err(invalid_reply()),
+        };
+        let expected_active = match tabs.selected_index {
+            Some(index) => *tabs.tab_fit_ids.get(index).ok_or_else(invalid_reply)?,
+            None => None,
+        };
+        if tabs.tab_fit_ids.len() > 32 || tabs.active_fit_id != expected_active {
+            return Err(invalid_reply());
+        }
+        Ok(LiveTabs {
+            profile: request.profile,
+            profile_generation: self.generation.clone(),
+            source_state: "effective",
+            tabs,
+        })
+    }
+
+    pub async fn inspect_history(
+        &self,
+        preview: &Preview,
+        request: InspectLiveHistory,
+        cancellation: &CancellationToken,
+    ) -> Result<LiveHistory, Issue> {
+        let value = self
+            .inspect_desktop(
+                preview,
+                request.profile,
+                request.profile_generation,
+                DesktopObservation::History,
+                cancellation,
+            )
+            .await?;
+        let invalid_reply = || {
+            Issue::new(
+                "desktop_error",
+                "history",
+                "The desktop returned an invalid command history.",
+                true,
+            )
+        };
+        let reply: HistoryReply = serde_json::from_value(value).map_err(|_| invalid_reply())?;
+        let history = match (reply.history, reply.error) {
+            (Some(history), None) if history.valid() => history,
+            (None, Some(error)) => return Err(error.into_issue("desktop_error")),
+            _ => return Err(invalid_reply()),
+        };
+        Ok(LiveHistory {
+            profile: request.profile,
+            profile_generation: self.generation.clone(),
+            source_state: "effective",
+            history,
+        })
     }
 
     pub async fn capture_fit(

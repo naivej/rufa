@@ -108,6 +108,29 @@ pub struct LiveClient {
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
+    live_fit_history: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DesktopObservation {
+    Tabs,
+    History,
+}
+
+impl DesktopObservation {
+    pub(super) fn field(self) -> &'static str {
+        match self {
+            Self::Tabs => "tabs",
+            Self::History => "history",
+        }
+    }
+
+    fn method(self) -> &'static str {
+        match self {
+            Self::Tabs => "inspect_live_tabs",
+            Self::History => "inspect_live_history",
+        }
+    }
 }
 
 struct Outgoing {
@@ -280,6 +303,7 @@ impl LiveClient {
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
+            live_fit_history: false,
         };
         let hello = client.exchange(
             json!({"method":"hello"}),
@@ -301,6 +325,7 @@ impl LiveClient {
         client.temporary_skill_capture = supports("capture_temporary_skills");
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
+        client.live_fit_history = supports("inspect_live_history");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             let status = client.exchange(
@@ -351,19 +376,32 @@ impl LiveClient {
         self.live_tab_inventory
     }
 
-    pub(super) fn inspect_tabs(
+    pub(super) fn live_fit_history(&self) -> bool {
+        self.live_fit_history
+    }
+
+    pub(super) fn inspect(
         &mut self,
+        observation: DesktopObservation,
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
-        if !self.live_tab_inventory {
+        let (available, name) = match observation {
+            DesktopObservation::Tabs => (self.live_tab_inventory, "tab"),
+            DesktopObservation::History => (self.live_fit_history, "history"),
+        };
+        if !available {
             return Err(problem(
                 "desktop_unavailable",
-                "The registered launcher does not support live tab inspection.",
+                format!("The registered launcher does not support live {name} inspection."),
                 false,
             ));
         }
-        self.exchange(json!({"method":"inspect_live_tabs"}), timeout, cancellation)
+        self.exchange(
+            json!({"method": observation.method()}),
+            timeout,
+            cancellation,
+        )
     }
 
     pub(super) fn replace(
@@ -458,6 +496,10 @@ impl LiveClient {
             Some("inspect_live_tabs") => Some((
                 "Tab inspection was cancelled.",
                 "The desktop did not finish tab inspection before the deadline.",
+            )),
+            Some("inspect_live_history") => Some((
+                "History inspection was cancelled.",
+                "The desktop did not finish history inspection before the deadline.",
             )),
             _ => None,
         };
@@ -679,6 +721,7 @@ mod tests {
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
+            live_fit_history: false,
         };
         let issue = client
             .exchange(
@@ -747,6 +790,7 @@ for line in sys.stdin.buffer:
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: true,
+            live_fit_history: true,
         };
         let error = client
             .exchange(
@@ -771,11 +815,19 @@ for line in sys.stdin.buffer:
             cancel.cancel();
         });
         let error = client
-            .inspect_tabs(Duration::from_secs(3), &cancellation)
+            .inspect(
+                DesktopObservation::History,
+                Duration::from_secs(3),
+                &cancellation,
+            )
             .unwrap_err();
         assert_eq!(error.code, "cancelled");
         let reply = client
-            .inspect_tabs(Duration::from_secs(3), &CancellationToken::new())
+            .inspect(
+                DesktopObservation::Tabs,
+                Duration::from_secs(3),
+                &CancellationToken::new(),
+            )
             .unwrap();
         assert_eq!(reply["echo"], "4");
     }
@@ -808,6 +860,7 @@ for line in sys.stdin.buffer:
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
+            live_fit_history: false,
         };
         let cancelled = CancellationToken::new();
         cancelled.cancel();

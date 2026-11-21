@@ -28,9 +28,9 @@ use rufa::preview::{
 };
 #[cfg(windows)]
 use rufa::preview::{
-    CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveTabs, LiveDesktop, LiveTabs,
-    PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit, RecoverSaveReceipt, SaveFit,
-    SaveResult, live_client::LiveClient,
+    CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
+    LiveHistory, LiveTabs, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
+    RecoverSaveReceipt, SaveFit, SaveResult, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -84,6 +84,7 @@ struct LiveDeployment {
     temporary_skill_capture: bool,
     replace_active_fit: bool,
     live_tab_inventory: bool,
+    live_fit_history: bool,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -504,7 +505,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Show the registered desktop profile generation and capabilities for live tab inventory, effective capture, temporary skills and active replacement. Attach the registered profile and reuse this generation for live requests."
+        description = "Show the registered desktop profile generation and capabilities for live tabs, fit command history, effective capture, temporary skills and active replacement. Attach the registered profile and reuse this generation for live requests."
     )]
     fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
         self.live
@@ -516,6 +517,7 @@ impl Server {
                     temporary_skill_capture: desktop.temporary_skill_capture(),
                     replace_active_fit: desktop.replace_enabled(),
                     live_tab_inventory: desktop.live_tab_inventory(),
+                    live_fit_history: desktop.live_fit_history(),
                 })
             })
             .ok_or_else(|| {
@@ -547,6 +549,30 @@ impl Server {
         })?;
         desktop
             .inspect_tabs(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = "Read Undo and Redo availability for the selected fit in managed Pyfa, its current command index, and the exact command names available for the next Undo or Redo. Use the attached profile and profile_generation from describe_live_desktop when live_fit_history is true. A blank page has no active fit and an empty history."
+    )]
+    async fn inspect_live_history(
+        &self,
+        Parameters(request): Parameters<InspectLiveHistory>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<LiveHistory>, Json<Issue>> {
+        let desktop = self.live.as_ref().ok_or_else(|| {
+            Json(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "Start MCP with the cooperating desktop registration.",
+                true,
+            ))
+        })?;
+        desktop
+            .inspect_history(&self.preview, request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

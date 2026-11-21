@@ -301,11 +301,16 @@ def capture_active_fit(app, wx, profile):
                                                        unlearned_skill_ids=unlearned_skills, settings=settings))
 
 
-def inspect_live_tabs(app):
-    """Observe only the actual wx fit notebook. Do not load or calculate fits."""
+def visible_fit_frame(app):
     frame = app.GetTopWindow()
     if frame is None or not frame.IsShownOnScreen():
         raise CaptureIssue("desktop_unavailable", "profile", "The Pyfa window is unavailable.", True)
+    return frame
+
+
+def inspect_live_tabs(app):
+    """Observe only the actual wx fit notebook. Do not load or calculate fits."""
+    frame = visible_fit_frame(app)
     notebook = frame.fitMultiSwitch
     count = notebook.GetPageCount()
     if count > 32:
@@ -324,6 +329,48 @@ def inspect_live_tabs(app):
     if not consistent or active_fit_id != indexed_fit_id:
         raise CaptureIssue("desktop_busy", "tabs", "The selected Pyfa tab is updating. Retry inspection.", True)
     return dict(tab_fit_ids=tab_fit_ids, selected_index=selected_index, active_fit_id=active_fit_id)
+
+
+def inspect_live_history(app):
+    """Read the same fit command processor as the Pyfa menu without creating one."""
+    from service.fit import Fit
+
+    frame = visible_fit_frame(app)
+    notebook = frame.fitMultiSwitch
+    index, page = notebook.GetSelection(), notebook.GetSelectedPage()
+    if (index is None and page is not None) or (index is not None and (
+            not 0 <= index < notebook.GetPageCount() or page is None
+            or page is not notebook.GetPage(index) or not page.IsShownOnScreen())):
+        raise CaptureIssue("desktop_busy", "history", "The selected Pyfa tab is updating. Retry inspection.", True)
+    fit_id = frame.getActiveFit()
+    processor = Fit.processors.get(fit_id) if fit_id is not None else None
+    if processor is None:
+        return dict(active_fit_id=fit_id, can_undo=False, can_redo=False, command_count=0,
+                    current_index=None, undo_label=None, redo_label=None)
+
+    if not 0 <= processor.GetMaxCommands() <= 100:
+        raise CaptureIssue("resource_limit", "history", "Inspect at most 100 active fit commands.")
+    commands = processor.GetCommands()
+    count = len(commands)
+    if count > 100:
+        raise CaptureIssue("resource_limit", "history", "Inspect at most 100 active fit commands.")
+    current = processor.GetCurrentCommand()
+    current_index = next((index for index, command in enumerate(commands) if command == current), None)
+    can_undo, can_redo = processor.CanUndo(), processor.CanRedo()
+    redo_index = 0 if current_index is None else current_index + 1
+    if ((current is not None and current_index is None) or (can_undo and current_index is None)
+            or (can_redo and redo_index >= count)):
+        raise CaptureIssue("desktop_busy", "history", "The active command history is updating. Retry inspection.", True)
+
+    def label(command, field):
+        name = command.GetName()
+        if len(name) > 512 or len(name.encode("utf-8")) > 512:
+            raise CaptureIssue("resource_limit", field, "Inspect command names up to 512 UTF-8 bytes.")
+        return name
+
+    return dict(active_fit_id=fit_id, can_undo=can_undo, can_redo=can_redo, command_count=count,
+                current_index=current_index, undo_label=label(current, "history.undo_label") if can_undo else None,
+                redo_label=label(commands[redo_index], "history.redo_label") if can_redo else None)
 
 
 def serve(reader, writer, wx, app, profile, verifier, library):
@@ -421,9 +468,11 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills",
-                                                           "replace_active_fit", "inspect_live_tabs"])
+                                                           "replace_active_fit", "inspect_live_tabs", "inspect_live_history"])
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
+                elif request["method"] == "inspect_live_history":
+                    result["history"] = inspect_live_history(app)
                 elif request["method"] == "capture_active_fit":
                     import eos.db
                     with eos.db.sd_lock:

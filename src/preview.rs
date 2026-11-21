@@ -86,7 +86,7 @@ pub use fleet::{
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
-pub use live_mcp::{InspectLiveTabs, LiveDesktop, LiveTabs};
+pub use live_mcp::{InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs};
 pub use market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemPage,
     MarketMember,
