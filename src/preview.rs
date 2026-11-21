@@ -122,7 +122,9 @@ pub use offline_mcp::{
 pub use offline_mcp::{
     EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
 };
-pub use preferences::{InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode};
+pub use preferences::{
+    AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode,
+};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use price::market::{

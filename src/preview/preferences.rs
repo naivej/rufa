@@ -67,7 +67,7 @@ const MAX_TEXT_BYTES: usize = 4096;
 #[serde(deny_unknown_fields)]
 pub struct InspectPyfaPreferences {
     pub profile: u64,
-    /// Include the General page's saved rack, tooltip, tab, Omega, charge and item-name choices.
+    /// Include the General page's saved fitting controls and Additions tab label choice.
     #[serde(default)]
     pub include_general_controls: bool,
 }
@@ -113,6 +113,8 @@ pub struct PyfaPreferences {
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
 pub struct GeneralFittingControls {
+    /// Which quantities the General page selects for Additions tab titles.
+    pub additions_tab_labels: Preference<AdditionsTabLabels>,
     pub separate_racks: Preference<bool>,
     pub show_rack_labels: Preference<bool>,
     /// Pyfa enables the Show Rack Labels checkbox when Separate Racks is checked.
@@ -124,6 +126,25 @@ pub struct GeneralFittingControls {
     pub show_omega_icons: Preference<bool>,
     pub change_charges_in_matching_modules: Preference<bool>,
     pub expand_mutated_item_names: Preference<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AdditionsTabLabels {
+    None,
+    Active,
+    All,
+}
+
+impl AdditionsTabLabels {
+    fn from_setting(raw: &Value) -> Option<Self> {
+        match raw {
+            Value::Int(0) | Value::Bool(false) => Some(Self::None),
+            Value::Int(1) | Value::Bool(true) => Some(Self::Active),
+            Value::Int(2) => Some(Self::All),
+            _ => None,
+        }
+    }
 }
 
 impl GeneralFittingControls {
@@ -140,6 +161,13 @@ impl GeneralFittingControls {
         };
         let separate_racks = value(map, FITTING, "rackSlots", true, fallback)?;
         Ok(Self {
+            additions_tab_labels: value(
+                map,
+                FITTING,
+                "additionsLabels",
+                AdditionsTabLabels::Active,
+                AdditionsTabLabels::from_setting,
+            )?,
             rack_labels_enabled: separate_racks.value,
             separate_racks,
             show_rack_labels: value(map, FITTING, "rackLabels", true, fallback)?,
