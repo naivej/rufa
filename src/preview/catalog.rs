@@ -1,6 +1,6 @@
 //! Read-only raw game-data discovery; does not assert fitting support.
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     sync::{Arc, LazyLock},
 };
 
@@ -20,12 +20,32 @@ pub struct CatalogItem {
     pub market_group_id: Option<u32>,
     pub meta_group_id: Option<u32>,
     pub variation_parent_type_id: Option<u32>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CatalogItemDetails {
+    #[serde(flatten)]
+    pub item: CatalogItem,
     /// Raw translations from the pinned database, supplied by exact-ID inspection.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub localized_names: Option<LocalizedNames>,
+    pub localized_names: LocalizedNames,
     /// English-locale Pyfa variation family for this type, sorted by type ID.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub variation_type_ids: Option<Vec<u32>>,
+    pub variation_type_ids: Vec<u32>,
+    /// Effective English-locale assignments used by Pyfa's Market service.
+    pub pyfa_market: PyfaMarketItem,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct PyfaMarketItem {
+    pub published: bool,
+    pub published_in_debug: bool,
+    /// Pyfa assigns group -1 to Limited Issue Ships.
+    pub group_id: i64,
+    pub category_id: u32,
+    /// Assigned group under Pyfa's displayed market roots, including parent fallback.
+    pub market_group_id: Option<u32>,
+    pub meta_group_id: Option<u32>,
+    /// Null when Pyfa has no distinct variation parent.
+    pub variation_parent_type_id: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -80,14 +100,21 @@ pub(super) struct BrowseIndex {
     booster_slots: HashMap<u32, f64>,
 }
 
-// Pinned Pyfa v2.70.0 Market.ITEMS_FORCEDMETAGROUP, resolved against eve.db.
-const FORCED_VARIATION_PARENTS: [(u32, u32); 5] = [
-    (22921, 483),
-    (22923, 483),
-    (28513, 503),
-    (46577, 35940),
-    (46575, 35925),
-];
+/// Pinned Pyfa Market overrides and the inclusive ID ranges under its displayed roots.
+#[derive(Deserialize)]
+struct MarketOverrides {
+    groups: BTreeMap<u32, (i64, u32)>,
+    publication: BTreeMap<u32, bool>,
+    debug_publication: BTreeMap<u32, bool>,
+    market_groups: BTreeMap<u32, u32>,
+    meta_and_parent: BTreeMap<u32, (u32, u32)>,
+    shown_group_ranges: Vec<(u32, u32)>,
+}
+
+static MARKET: LazyLock<MarketOverrides> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("pyfa_market.json"))
+        .expect("valid pinned Pyfa Market overrides")
+});
 
 // English name fragments removed by Market.getVariationsByItems. Each implant
 // in the pinned catalog matches at most one distinct fragment.
@@ -129,8 +156,6 @@ impl BrowseIndex {
                     market_group_id: r.get(5)?,
                     meta_group_id: r.get(6)?,
                     variation_parent_type_id: r.get(7)?,
-                    localized_names: None,
-                    variation_type_ids: None,
                 },
                 [
                     r.get::<_, Option<String>>(8)?,
@@ -257,24 +282,28 @@ impl BrowseIndex {
             next_offset: (next < total && next <= 10000).then_some(next),
         })
     }
-    pub(super) fn inspect(&self, request: InspectCatalogItem) -> Result<CatalogItem, Issue> {
+    pub(super) fn inspect(&self, request: InspectCatalogItem) -> Result<CatalogItemDetails, Issue> {
         self.items
             .binary_search_by_key(&request.type_id, |item| item.type_id)
             .map(|index| {
-                let mut item = self.items[index].clone();
+                let item = &self.items[index];
                 let mut names = self.localized_names[index].iter().map(|&(start, end)| {
                     (end != u32::MAX)
                         .then(|| Arc::from(&self.localized_text[start as usize..end as usize]))
                 });
-                item.localized_names = Some(LocalizedNames {
+                let localized_names = LocalizedNames {
                     fr: names.next().flatten(),
                     ja: names.next().flatten(),
                     ko: names.next().flatten(),
                     ru: names.next().flatten(),
                     zh: names.next().flatten(),
-                });
-                item.variation_type_ids = Some(self.variation_family(&item));
-                item
+                };
+                CatalogItemDetails {
+                    item: item.clone(),
+                    localized_names,
+                    variation_type_ids: self.variation_family(item),
+                    pyfa_market: self.market_item(item),
+                }
             })
             .map_err(|_| {
                 Issue::new(
@@ -297,10 +326,7 @@ impl BrowseIndex {
     }
 
     fn variation_family(&self, item: &CatalogItem) -> Vec<u32> {
-        let parent = FORCED_VARIATION_PARENTS
-            .iter()
-            .find_map(|&(child, parent)| (child == item.type_id).then_some(parent))
-            .or(item.variation_parent_type_id)
+        let parent = effective_parent(item)
             .and_then(|id| self.item(id))
             .unwrap_or(item);
         let first = self
@@ -351,9 +377,10 @@ impl BrowseIndex {
         // Pyfa keeps the parent and forced variations independently of the filters.
         family.push(parent.type_id);
         family.extend(
-            FORCED_VARIATION_PARENTS
+            MARKET
+                .meta_and_parent
                 .iter()
-                .filter_map(|&(child, forced_parent)| {
+                .filter_map(|(&child, &(_, forced_parent))| {
                     (parent.type_id == forced_parent).then_some(child)
                 }),
         );
@@ -361,4 +388,59 @@ impl BrowseIndex {
         family.dedup();
         family
     }
+
+    fn market_item(&self, item: &CatalogItem) -> PyfaMarketItem {
+        let id = item.type_id;
+        let published = MARKET
+            .publication
+            .get(&id)
+            .copied()
+            .unwrap_or(item.published);
+        let (group_id, category_id) = MARKET
+            .groups
+            .get(&id)
+            .copied()
+            .unwrap_or((i64::from(item.group_id), item.category_id));
+        let variation_parent_type_id = effective_parent(item);
+        let market_group_id = MARKET
+            .market_groups
+            .get(&id)
+            .copied()
+            .or(item.market_group_id)
+            .or_else(|| self.item(variation_parent_type_id?)?.market_group_id)
+            .filter(|id| {
+                let index = MARKET
+                    .shown_group_ranges
+                    .partition_point(|&(_, last)| last < *id);
+                MARKET
+                    .shown_group_ranges
+                    .get(index)
+                    .is_some_and(|&(first, _)| first <= *id)
+            });
+        PyfaMarketItem {
+            published,
+            published_in_debug: MARKET
+                .debug_publication
+                .get(&id)
+                .copied()
+                .unwrap_or(published),
+            group_id,
+            category_id,
+            market_group_id,
+            meta_group_id: MARKET
+                .meta_and_parent
+                .get(&id)
+                .map(|pair| pair.0)
+                .or(item.meta_group_id),
+            variation_parent_type_id,
+        }
+    }
+}
+
+fn effective_parent(item: &CatalogItem) -> Option<u32> {
+    MARKET
+        .meta_and_parent
+        .get(&item.type_id)
+        .map(|pair| pair.1)
+        .or(item.variation_parent_type_id)
 }

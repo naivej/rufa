@@ -1,9 +1,5 @@
 //! Bounded, read-only access to saved fit headers. Capture support is independent.
-use super::{
-    catalog_browse::{BrowseIndex, InspectCatalogItem},
-    model::Issue,
-    profiles::Attachment,
-};
+use super::{catalog_browse::BrowseIndex, model::Issue, profiles::Attachment};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -103,7 +99,7 @@ impl Attachment {
             row.ship_name = row
                 .ship_type_id
                 .and_then(|id| u32::try_from(id).ok())
-                .and_then(|type_id| catalog.inspect(InspectCatalogItem { type_id }).ok())
+                .and_then(|type_id| catalog.item(type_id))
                 .filter(|item| matches!(item.category_id, 6 | 65))
                 .map(|item| item.name.to_string());
             let name = row.name.as_deref().unwrap_or("").to_lowercase();
