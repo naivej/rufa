@@ -29,9 +29,7 @@ enum CalculationRequest<'a> {
     Fitting,
     Tank,
     #[cfg(feature = "mcp-preview")]
-    Report {
-        efs: bool,
-    },
+    Report(crate::refine_report::ReportOptions),
     #[cfg(feature = "mcp-preview")]
     Profiles(refine_core::stats::StatResistsLayer),
     Capacitor(Option<crate::CapacitorTrace>),
@@ -130,7 +128,7 @@ impl RefineEvaluator {
         fit: &Fit,
         scenario: &Scenario,
         captured: bool,
-        efs: bool,
+        options: crate::refine_report::ReportOptions,
     ) -> Result<Box<crate::refine_report::FitReport>, EvaluationError> {
         let report_skills = self
             .skills
@@ -149,7 +147,7 @@ impl RefineEvaluator {
             fit,
             scenario,
             captured,
-            CalculationRequest::Report { efs },
+            CalculationRequest::Report(options),
         )? {
             CalculatedResults::Report(report) => Ok(report),
             _ => unreachable!("requested report"),
@@ -774,7 +772,9 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let ewar_request = matches!(request, CalculationRequest::EwarGraph { .. });
         #[cfg(feature = "mcp-preview")]
-        let report_request = matches!(request, CalculationRequest::Report { .. });
+        let report_request = matches!(request, CalculationRequest::Report(_));
+        #[cfg(not(feature = "mcp-preview"))]
+        let report_request = false;
         #[cfg(feature = "mcp-preview")]
         let ecm_damps = matches!(request, CalculationRequest::EcmBurstGraph { .. })
             && fit.modules.iter().any(|m| m.type_id == 1969);
@@ -782,7 +782,9 @@ impl RefineEvaluator {
         let ecm_damps = false;
         #[cfg(not(feature = "mcp-preview"))]
         let ewar_request = false;
-        let default_level = check_scenario(scenario, captured, self.local)?;
+        let allow_hisec =
+            self.local || (report_request && scenario.implant_source == ImplantSource::Fit);
+        let default_level = check_scenario(scenario, captured, self.local, allow_hisec)?;
         let thanatos_fitting = self.local
             && matches!(request, CalculationRequest::Fitting)
             && fit.ship_type_id == refine_fighters::THANATOS;
@@ -1036,11 +1038,11 @@ impl RefineEvaluator {
             extra_skills.extend(refine_data::CAPACITOR_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::Report { .. }) {
+        if matches!(request, CalculationRequest::Report(_)) {
             extra_skills.extend(refine_data::extra_report_skills());
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::Report { efs: true }) {
+        if matches!(request, CalculationRequest::Report(options) if options.efs) {
             extra_skills.extend(refine_data::EFS_CHARACTER_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
@@ -1120,7 +1122,7 @@ impl RefineEvaluator {
             SolOwned::new_with_pyfa_fitting_rounding(&self.source)
         };
         sol.set_sec_zone(match scenario.system_security {
-            SystemSecurity::Hisec if self.local => SecZone::HiSec(SecZoneCorruption::None),
+            SystemSecurity::Hisec if allow_hisec => SecZone::HiSec(SecZoneCorruption::None),
             _ => SecZone::NullSec,
         });
         if matches!(request, CalculationRequest::Graph { request, .. } if request.series.uses_incoming_damage())
@@ -1132,7 +1134,7 @@ impl RefineEvaluator {
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         #[cfg(feature = "mcp-preview")]
-        if !self.local && matches!(request, CalculationRequest::Report { efs: true }) {
+        if !self.local && matches!(request, CalculationRequest::Report(options) if options.efs) {
             calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
         }
         let mut fighter_ids = Vec::new();
@@ -1337,8 +1339,8 @@ impl RefineEvaluator {
             ));
         }
         #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::Report { efs } = request {
-            return crate::refine_report::measure(&mut calculation, scenario, efs)
+        if let CalculationRequest::Report(options) = request {
+            return crate::refine_report::measure(&mut calculation, options)
                 .map(Box::new)
                 .map(CalculatedResults::Report);
         }
@@ -1774,6 +1776,7 @@ fn check_scenario(
     scenario: &Scenario,
     captured: bool,
     local: bool,
+    allow_hisec: bool,
 ) -> Result<SkillLevel, EvaluationError> {
     if local {
         for (&id, &level) in &scenario.pilot.skill_levels {
@@ -1821,11 +1824,11 @@ fn check_scenario(
         ),
         (
             scenario.system_security != SystemSecurity::Nullsec
-                && !(local && scenario.system_security == SystemSecurity::Hisec),
+                && !(allow_hisec && scenario.system_security == SystemSecurity::Hisec),
             "unsupported_system_security",
             "system_security",
-            if local {
-                "The local comparison supports hisec and nullsec"
+            if allow_hisec {
+                "The qualified comparison supports hisec and nullsec"
             } else {
                 "the qualified comparison uses nullsec"
             },

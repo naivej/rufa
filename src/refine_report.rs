@@ -6,9 +6,16 @@ use refine_core::{
 use serde_json::{Value, json};
 
 use crate::{
-    CapacitorOutcome, EvaluationError, Scenario, TankEvaluation,
+    CapacitorOutcome, EvaluationError, TankEvaluation,
     refine_tank::{self, Resonance},
 };
+
+#[derive(Clone, Copy)]
+pub(crate) struct ReportOptions {
+    pub efs: bool,
+    pub incoming_damage_weights: [f64; 4],
+    pub target_resists: refine_core::stats::StatResistsLayer,
+}
 
 pub(crate) struct FitReport {
     pub tank: TankEvaluation,
@@ -28,24 +35,26 @@ pub(crate) struct FitReport {
 
 pub(crate) fn measure(
     fit: &mut Fit<'_>,
-    scenario: &Scenario,
-    efs: bool,
+    options: ReportOptions,
 ) -> Result<FitReport, EvaluationError> {
-    let tank = refine_tank::measure(fit, scenario.damage_pattern)?;
+    let efs = options.efs;
+    let tank = refine_tank::measure(fit, options.incoming_damage_weights)?;
     let mut stats = fit.stats();
     let damage = stats.get_stat_dmg(
         Default::default(),
         Default::default(),
         StatCritOptions::Exclude,
     );
-    let dps = damage.dps.em.into_f64()
-        + damage.dps.thermal.into_f64()
-        + damage.dps.kinetic.into_f64()
-        + damage.dps.explosive.into_f64();
-    let volley = damage.volley.em.into_f64()
-        + damage.volley.thermal.into_f64()
-        + damage.volley.kinetic.into_f64()
-        + damage.volley.explosive.into_f64();
+    // Port applies target resists to the ship totals. Its EFS weapon entries use paper damage.
+    let resisted = damage.after_target_resists(options.target_resists);
+    let dps = resisted.dps.em.into_f64()
+        + resisted.dps.thermal.into_f64()
+        + resisted.dps.kinetic.into_f64()
+        + resisted.dps.explosive.into_f64();
+    let volley = resisted.volley.em.into_f64()
+        + resisted.volley.thermal.into_f64()
+        + resisted.volley.kinetic.into_f64()
+        + resisted.volley.explosive.into_f64();
     let speed = stats.get_stat_speed().map_err(error)?.into_f64();
     let mut ship = fit.get_ship().ok_or_else(|| error("Missing ship"))?;
     let signature = attr(&mut ship, 552)?;
@@ -68,12 +77,8 @@ pub(crate) fn measure(
     let mut mwd = false;
     let mut shield_repair = 0.0;
     let mut repair_cap_use = 0.0;
-    let shield_resonance = &tank.resonance.shield;
-    let shield_resonance = (shield_resonance.em
-        + shield_resonance.thermal
-        + shield_resonance.kinetic
-        + shield_resonance.explosive)
-        / 4.0;
+    // Pyfa applies the same damage pattern to both buffer and repair.
+    let shield_ehp_per_hp = tank.ehp.shield.unwrap_or(tank.hp.shield) / tank.hp.shield;
     let mut mid = fit.iter_modules(ModRack::Mid);
     while let Some(mut module) = mid.next() {
         if module.get_type_id() == crate::refine_data::item_id(crate::refine_data::REPORT_MWD) {
@@ -86,7 +91,7 @@ pub(crate) fn measure(
         let cap = attr(&mut module, 6)?;
         let amount = attr(&mut module, 68)?;
         if module.get_state() == ModuleState::Active {
-            shield_repair = amount * 1000.0 / duration / shield_resonance;
+            shield_repair = amount * 1000.0 / duration * shield_ehp_per_hp;
             repair_cap_use = cap * 1000.0 / duration;
         }
         if efs {

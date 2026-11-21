@@ -947,7 +947,7 @@ impl Preview {
                         "Use the fitting comparison for a live capture.", false,
                     )), saved));
                 }
-                let resolved = if revision.saved_missile_context() {
+                let resolved = if revision.has_saved_hisec_fit_implants() {
                     Err(Issue::new("unsupported_capture_scope", "fit.settings",
                         "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.", false))
                 } else {

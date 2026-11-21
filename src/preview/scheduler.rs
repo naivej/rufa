@@ -49,13 +49,25 @@ impl ScheduledPilot {
 }
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
+struct CombatProfileKey {
+    incoming: [u64; 4],
+    target_resistances: [u64; 4],
+}
+
+impl CombatProfileKey {
+    fn new(incoming: [f64; 4], target: crate::TargetProfile) -> Self {
+        Self {
+            incoming: incoming.map(f64::to_bits),
+            target_resistances: target.resistances.map(f64::to_bits),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum MetricKey {
     Fitting,
     Capacitor([u8; 32]),
-    Profiles {
-        incoming: [u64; 4],
-        target_resistances: [u64; 4],
-    },
+    Profiles(CombatProfileKey),
     Graph([u8; 32]),
     LockGraph([u8; 32]),
     EcmBurstGraph([u8; 32]),
@@ -75,17 +87,12 @@ impl MetricKey {
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
             }
-            ComparisonRequest::Profiles { profiles } => Self::Profiles {
-                incoming: profiles
+            ComparisonRequest::Profiles { profiles } => Self::Profiles(CombatProfileKey::new(
+                profiles
                     .incoming_damage_weights
-                    .unwrap_or(super::combat_profiles::UNIFORM_DAMAGE)
-                    .map(f64::to_bits),
-                target_resistances: profiles
-                    .target
-                    .unwrap_or_default()
-                    .resistances
-                    .map(f64::to_bits),
-            },
+                    .unwrap_or(super::combat_profiles::UNIFORM_DAMAGE),
+                profiles.target.unwrap_or_default(),
+            )),
             ComparisonRequest::Graph {
                 graph,
                 incoming_damage_weights,
@@ -145,7 +152,13 @@ impl MetricKey {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Key {
     Fit([u8; 32], ScenarioKey, MetricKey),
-    Report([u8; 32], ScenarioKey, bool),
+    Report {
+        fit: [u8; 32],
+        pilot: ScenarioKey,
+        efs: bool,
+        combat: CombatProfileKey,
+        hisec_fit_implants: bool,
+    },
     Fleet([u8; 32]),
     RemoteGraph([u8; 32]),
     RemoteTimeGraph([u8; 32]),
@@ -843,14 +856,43 @@ impl Scheduler {
         request: &CancellationToken,
     ) -> Result<Arc<crate::refine_report::FitReport>, Issue> {
         let (pilot, _) = revision.pilot(pilot, &ComparisonRequest::Fitting)?;
-        let key = Key::Report(revision.content_hash, pilot.key(), efs);
+        let saved = revision.saved_combat_profiles();
+        if saved.global_incoming_damage {
+            return Err(Issue::new(
+                "unresolved_global_damage_pattern",
+                "revision",
+                "The capture uses the desktop's global damage pattern. In Pyfa fitting preferences, turn off Use global damage pattern, confirm the fit's damage pattern, then capture the fit again.",
+                false,
+            ));
+        }
+        let profiles =
+            super::combat_profiles::CombatProfileRequest::default().resolve(saved, "revision")?;
+        let profile_key = CombatProfileKey::new(profiles.incoming_damage_weights, profiles.target);
+        let options = crate::refine_report::ReportOptions {
+            efs,
+            incoming_damage_weights: profiles.incoming_damage_weights,
+            target_resists: profiles.target.refine_resists().map_err(Issue::from)?,
+        };
+        let hisec_fit_implants = revision.has_saved_hisec_fit_implants();
+        let key = Key::Report {
+            fit: revision.content_hash,
+            pilot: pilot.key(),
+            efs,
+            combat: profile_key,
+            hisec_fit_implants,
+        };
         let fit = revision.fit.clone();
         match self
             .schedule(key, request, move |_| {
                 let preset;
                 let (scenario, captured) = match &pilot {
                     ScheduledPilot::Preset(pilot) => {
-                        preset = pilot.known_scenario(SETTINGS).expect("preset pilot");
+                        let settings = if hisec_fit_implants {
+                            LOCAL_SETTINGS
+                        } else {
+                            SETTINGS
+                        };
+                        preset = pilot.known_scenario(settings).expect("preset pilot");
                         (&preset, false)
                     }
                     ScheduledPilot::Saved { scenario, .. } => (scenario.as_ref(), true),
@@ -859,7 +901,7 @@ impl Scheduler {
                     }
                 };
                 engine
-                    .evaluate_report(&fit, scenario, captured, efs)
+                    .evaluate_report(&fit, scenario, captured, options)
                     .map(|report| Product::Report(Arc::from(report)))
             })
             .await?

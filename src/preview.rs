@@ -1705,7 +1705,7 @@ impl Revision {
         ))
     }
 
-    fn saved_missile_context(&self) -> bool {
+    fn has_saved_hisec_fit_implants(&self) -> bool {
         matches!(&self.source, RevisionSource::Saved(source)
             if source.provenance.settings.security == "hisec" && source.provenance.settings.implant_source == "fit")
     }
@@ -1736,10 +1736,7 @@ impl Revision {
                 false,
             ));
         }
-        let saved = match &self.source {
-            RevisionSource::Saved(source) => source.provenance.combat_profiles.unwrap_or_default(),
-            _ => combat_profiles::SavedCombatProfiles::default(),
-        };
+        let saved = self.saved_combat_profiles();
         let (metrics, resolved) = match metrics {
             ComparisonRequest::EcmBurstGraph { .. }
                 if matches!(&self.source, RevisionSource::Saved(_)) =>
@@ -1765,7 +1762,8 @@ impl Revision {
                 ));
             }
             ComparisonRequest::MissileGraph { mut missile_graph } => {
-                if matches!(&self.source, RevisionSource::Saved(_)) && !self.saved_missile_context()
+                if matches!(&self.source, RevisionSource::Saved(_))
+                    && !self.has_saved_hisec_fit_implants()
                 {
                     return Err(Issue::new(
                         "unsupported_graph_fit",
@@ -1780,7 +1778,7 @@ impl Revision {
                     Some(resolved),
                 ));
             }
-            _ if self.saved_missile_context() => {
+            _ if self.has_saved_hisec_fit_implants() => {
                 return Err(Issue::new(
                     "unsupported_capture_scope",
                     "fit.settings",
@@ -1912,6 +1910,13 @@ impl Revision {
                     capture: Box::new(source.provenance.clone()),
                 },
             },
+        }
+    }
+
+    fn saved_combat_profiles(&self) -> combat_profiles::SavedCombatProfiles {
+        match &self.source {
+            RevisionSource::Saved(source) => source.provenance.combat_profiles.unwrap_or_default(),
+            _ => combat_profiles::SavedCombatProfiles::default(),
         }
     }
 
