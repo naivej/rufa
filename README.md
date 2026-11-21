@@ -59,7 +59,7 @@ A batch accepts up to eight inputs of 8,192 UTF-8 bytes each. Each requires a na
 {"operation":"import","inputs":["[Kestrel, Example]\nLight Missile Launcher I, Scourge Light Missile\n"]}
 ```
 
-Review the ordered issues on a partial Kestrel EFT import. Unknown or incompatible charges leave their modules unloaded, and a full rack omits later modules. Compatible ammunition outside the supported equipment set and positions beyond the supported rack width due to empty slots reject the input.
+Review the ordered issues on a partial Kestrel EFT import. Unknown or incompatible charges leave their modules unloaded, and a full rack omits later modules. Compatible unsupported ammunition on a retained module rejects the input. When empty rows extend a rack beyond its physical capacity, the import also returns its observed Pyfa `port` and `first_load` rows under `eft_rack_observations`. Use `revision.racks` for edits and fitting calculations.
 
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 

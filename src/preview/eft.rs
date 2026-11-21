@@ -10,6 +10,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
+use super::model::{EftRackObservation, EftRackObservations};
 use crate::{
     CargoStack, Fit, Module, ModuleState, TypeId,
     catalog::CatalogError,
@@ -85,10 +86,66 @@ struct SectionModule<'a> {
     state: ModuleState,
 }
 
+#[derive(Default)]
+struct ImportRack {
+    slots: Vec<Option<Module>>,
+    fitted: usize,
+}
+
+impl ImportRack {
+    fn normalize(&mut self, capacity: usize) -> EftRackObservation {
+        let observe = |slots: &[Option<Module>]| {
+            slots
+                .iter()
+                .map(|module| {
+                    module
+                        .as_ref()
+                        .map(|module| super::module_view(module, super::supported_module(module)))
+                })
+                .collect()
+        };
+        let port = observe(&self.slots);
+        // Pyfa fill counts fitted modules and dummies within the original rack.
+        // Port's appended dummies carry a slot enum that fill skips by identity.
+        let extra_fitted = self.slots[capacity..].iter().flatten().count();
+        self.remove_empty_slots(extra_fitted);
+        let first_load = observe(&self.slots);
+
+        // Keep surviving physical dummies and fitted modules. The suffix
+        // contains the same appended entries after Pyfa removes physical dummies.
+        let remaining_physical = capacity - extra_fitted;
+        let mut index = 0;
+        self.slots.retain(|row| {
+            let keep = index < remaining_physical || row.is_some();
+            index += 1;
+            keep
+        });
+        for (index, slot) in self.slots.iter_mut().enumerate() {
+            if let Some(module) = slot {
+                module.slot_index = Some(index as u32);
+            }
+        }
+        EftRackObservation { port, first_load }
+    }
+
+    fn remove_empty_slots(&mut self, mut count: usize) {
+        if count != 0 {
+            self.slots.retain(|row| {
+                if row.is_none() && count != 0 {
+                    count -= 1;
+                    return false;
+                }
+                true
+            });
+        }
+    }
+}
+
 pub(super) struct ImportedFit {
     pub(super) title: Arc<str>,
     pub(super) fit: Arc<Fit>,
     pub(super) issues: Vec<ImportIssue>,
+    pub(super) rack_observations: Option<Arc<EftRackObservations>>,
 }
 
 #[derive(Clone, Debug)]
@@ -416,7 +473,7 @@ impl EftCatalog {
         }
 
         let mut issues = Vec::new();
-        let mut racks: [Vec<Option<Module>>; 3] = Default::default();
+        let mut racks: [ImportRack; 3] = Default::default();
         let mut cargo: Vec<CargoStack> = Vec::new();
         let mut application_line = None;
         let mut section = Vec::new();
@@ -564,24 +621,29 @@ impl EftCatalog {
             ));
         }
         issues.sort_by_key(|issue| issue.line);
-        let modules = racks
-            .into_iter()
-            .rev()
-            .flat_map(|rack| rack.into_iter().flatten())
-            .collect();
+        let mut rack_observations = EftRackObservations::new();
+        let mut modules = Vec::new();
+        for (rack_index, mut rack) in racks.into_iter().enumerate().rev() {
+            let (slot, capacity) = super::KESTREL_RACKS[rack_index];
+            if rack.slots.len() > capacity {
+                rack_observations.insert(slot, rack.normalize(capacity));
+            }
+            modules.extend(rack.slots.into_iter().flatten());
+        }
         let mut fit = Fit::from_modules(KESTREL, modules);
         fit.cargo = cargo;
         Ok(ImportedFit {
             title: title.into(),
             fit: Arc::new(fit),
             issues,
+            rack_observations: (!rack_observations.is_empty()).then(|| Arc::new(rack_observations)),
         })
     }
 
     fn flush_section(
         &self,
         section: &mut Vec<Option<SectionModule<'_>>>,
-        racks: &mut [Vec<Option<Module>>; 3],
+        racks: &mut [ImportRack; 3],
         has_cargo: bool,
         issues: &mut Vec<ImportIssue>,
     ) -> Result<Option<usize>, ImportIssue> {
@@ -595,17 +657,10 @@ impl EftCatalog {
         let mut application_line = None;
         for entry in section.drain(..) {
             if let Some(row) = entry {
-                let rack = row.support.slot() as usize;
-                let index = racks[rack].len();
-                let capacity = super::KESTREL_RACKS[rack].1;
-                if index >= capacity {
-                    if racks[rack][..capacity].iter().any(Option::is_none) {
-                        return Err(issue(
-                            "unsupported_slot",
-                            row.line,
-                            "Empty slots place a fitted module beyond the supported Kestrel rack positions.",
-                        ));
-                    }
+                let rack_index = row.support.slot() as usize;
+                let capacity = super::KESTREL_RACKS[rack_index].1;
+                let rack = &mut racks[rack_index];
+                if rack.fitted == capacity {
                     issues.push(issue(
                         "rack_full",
                         row.line,
@@ -625,17 +680,18 @@ impl EftCatalog {
                 {
                     application_line.get_or_insert(row.line);
                 }
-                racks[rack].push(Some(Module {
+                rack.slots.push(Some(Module {
                     type_id,
                     charge_type_id,
-                    slot_index: Some(index as u32),
+                    slot_index: Some(rack.slots.len() as u32),
                     state: Some(row.state),
                     range_m: None,
                     spool: None,
                     mutation: None,
                 }));
+                rack.fitted += 1;
             } else if let Some(rack) = stub_rack {
-                racks[rack as usize].push(None);
+                racks[rack as usize].slots.push(None);
             }
         }
         Ok(application_line)

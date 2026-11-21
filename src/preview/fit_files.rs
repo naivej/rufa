@@ -91,7 +91,9 @@ impl Preview {
             for (fitting, revision) in revisions.into_iter().enumerate() {
                 check_cancelled(cancellation)?;
                 let field = format!("paths[{index}].fittings[{fitting}]");
-                completed.push(self.complete_import(revision, &field, cancellation).await);
+                let candidate =
+                    revision.map(|(revision, issues)| super::ParsedImport::new(revision, issues));
+                completed.push(self.complete_import(candidate, &field, cancellation).await);
             }
             parsed.push((format, completed));
             progress(index + 1, count).await;
