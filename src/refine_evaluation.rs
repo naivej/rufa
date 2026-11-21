@@ -1824,15 +1824,16 @@ fn accepts_local_fit_pilot(local: bool, fit: &Fit, pilot: &crate::Pilot) -> bool
             .modules
             .iter()
             .any(|module| refine_data::is_common_module(module.type_id));
-    let drake_all_zero = pilot.default_skill_level == 0
+    let archived_modules = refine_data::archived_eft_modules(fit.ship_type_id);
+    let archived_all_zero = pilot.default_skill_level == 0
         && pilot.skill_levels.is_empty()
-        && fit.ship_type_id == refine_data::DRAKE
+        && !archived_modules.is_empty()
         && fit
             .modules
             .iter()
-            .all(|module| refine_data::supports_drake_module(module.type_id));
+            .all(|module| archived_modules.contains(&module.type_id));
     common_all_zero
-        || drake_all_zero
+        || archived_all_zero
         || accepts_local_skill_overrides(fit, pilot)
         || refine_data::supports_loss_family_pilot(fit, pilot)
 }

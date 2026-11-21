@@ -10,6 +10,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::ValueRef
 use sha2::{Digest, Sha256};
 
 use super::{
+    characters::CharacterPreset,
     combat_profiles::{SavedCombatProfiles, builtin_incoming, builtin_target},
     model::Issue,
 };
@@ -457,53 +458,25 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
         ));
     }
     // Pyfa resolves the two reserved pilot names before consulting stored skill levels.
-    let builtin_level = match pilot_name.as_str() {
-        "All 5" if hisec_fit_implants => Some(5),
-        "All 0" if hisec_fit_implants => Some(0),
-        "All 5" | "All 0" => {
+    let builtin_level = match CharacterPreset::for_name(&pilot_name) {
+        Some(preset) if hisec_fit_implants => Some(preset.level()),
+        Some(_) => {
             return Err(problem(
                 "unsupported_pilot",
                 "fit.pilot",
                 "Saved capture requires a custom pilot skill profile.",
             ));
         }
-        _ => None,
+        None => None,
     };
     let default = match builtin_level {
         Some(level) => level,
         None => level(default, "pilot.default_skill_level")?,
     };
     let mut skills = BTreeMap::new();
-    let mut query = db.prepare("SELECT itemID, \"_Skill__level\" FROM characterSkills WHERE characterID=?1 ORDER BY itemID LIMIT 10001").map_err(db_error)?;
-    let mut rows = query.query([pilot_id]).map_err(db_error)?;
-    while let Some(row) = rows.next().map_err(db_error)? {
-        if skills.len() >= 10000 {
-            return Err(problem(
-                "unsupported_pilot",
-                "pilot.skills",
-                "The pilot has too many skill rows.",
-            ));
-        }
-        let skill: i64 = row.get(0).map_err(db_error)?;
-        let skill = TypeId::try_from(skill)
-            .ok()
-            .filter(|id| *id != 0)
-            .ok_or_else(|| {
-                problem(
-                    "unsupported_pilot",
-                    "pilot.skills",
-                    "A skill type ID is invalid.",
-                )
-            })?;
-        let saved: Option<i64> = row.get(1).map_err(db_error)?;
-        let value = match builtin_level {
-            Some(level) => level,
-            None => level(saved, "pilot.skills")?,
-        };
-        skills.insert(skill, value);
-    }
-    drop(rows);
-    drop(query);
+    visit_pilot_skills(db, pilot_id, builtin_level, |id, level| {
+        skills.insert(id, level.unwrap_or(0));
+    })?;
     let (modules, module_positions) = read_modules(db, id)?;
     let combat_profiles = if include_profiles {
         Some(read_combat_profiles(
@@ -646,7 +619,7 @@ fn bounded_name(
     })
 }
 
-fn level(value: Option<i64>, field: &str) -> Result<u8, Issue> {
+pub(super) fn level(value: Option<i64>, field: &str) -> Result<u8, Issue> {
     // Pyfa treats an unlearned (NULL) skill as level zero.
     let value = value.unwrap_or(0);
     if !(0..=5).contains(&value) {
@@ -657,6 +630,52 @@ fn level(value: Option<i64>, field: &str) -> Result<u8, Issue> {
         ));
     }
     Ok(value as u8)
+}
+
+pub(super) fn visit_pilot_skills(
+    db: &Connection,
+    pilot_id: i64,
+    builtin_level: Option<u8>,
+    mut visit: impl FnMut(TypeId, Option<u8>),
+) -> Result<(), Issue> {
+    const MAX_ROWS: i64 = 10000;
+    let mut query = db.prepare(
+        "SELECT itemID, \"_Skill__level\" FROM characterSkills WHERE characterID=?1 ORDER BY itemID LIMIT ?2",
+    ).map_err(db_error)?;
+    let mut rows = query
+        .query(params![pilot_id, MAX_ROWS + 1])
+        .map_err(db_error)?;
+    let mut count = 0;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        if count == MAX_ROWS {
+            return Err(problem(
+                "unsupported_pilot",
+                "pilot.skills",
+                "The pilot has too many skill rows.",
+            ));
+        }
+        let skill: i64 = row.get(0).map_err(db_error)?;
+        let skill = TypeId::try_from(skill)
+            .ok()
+            .filter(|id| *id != 0)
+            .ok_or_else(|| {
+                problem(
+                    "unsupported_pilot",
+                    "pilot.skills",
+                    "A skill type ID is invalid.",
+                )
+            })?;
+        let saved: Option<i64> = row.get(1).map_err(db_error)?;
+        let effective = match builtin_level {
+            Some(level) => Some(level),
+            None => saved
+                .map(|value| level(Some(value), "pilot.skills"))
+                .transpose()?,
+        };
+        visit(skill, effective);
+        count += 1;
+    }
+    Ok(())
 }
 
 // Each captured Kestrel rack has at most four positions. Pyfa fills missing rows

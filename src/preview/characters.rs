@@ -1,0 +1,371 @@
+//! Read-only enumeration and skill snapshots for committed Pyfa characters.
+use std::{collections::BTreeMap, sync::Arc};
+
+use rusqlite::{OptionalExtension, Row, params};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    catalog_browse::BrowseIndex,
+    model::Issue,
+    profile_storage::{db_error, level, visit_pilot_skills},
+    profiles::Attachment,
+    skill_text::SkillTextIndex,
+};
+use crate::{Pilot, TypeId};
+
+const MAX_NAME_BYTES: i64 = 1024;
+const MAX_SKILL_DETAILS: usize = 64;
+// UTF-16 can use two stored bytes for every byte in the returned UTF-8 name.
+const NAME_COLUMNS: &str =
+    "ID, CASE WHEN octet_length(name) <= ?2 * 2 THEN name END, octet_length(name), alphaCloneID";
+
+#[derive(Clone, Copy, Deserialize, JsonSchema, Serialize)]
+pub enum CharacterPreset {
+    #[serde(rename = "all_0")]
+    All0,
+    #[serde(rename = "all_5")]
+    All5,
+}
+
+impl CharacterPreset {
+    pub(super) fn for_name(name: &str) -> Option<Self> {
+        match name {
+            "All 0" => Some(Self::All0),
+            "All 5" => Some(Self::All5),
+            _ => None,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::All0 => "All 0",
+            Self::All5 => "All 5",
+        }
+    }
+
+    pub(super) fn level(self) -> u8 {
+        match self {
+            Self::All0 => 0,
+            Self::All5 => 5,
+        }
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseSavedCharacters {
+    pub profile: u64,
+    /// Continue after this character ID.
+    pub after_id: Option<i64>,
+    /// Return 1 through 100 characters; defaults to 50.
+    #[serde(default = "default_page_size")]
+    pub limit: usize,
+}
+
+fn default_page_size() -> usize {
+    50
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedCharacterPage {
+    pub source_state: &'static str,
+    pub items: Vec<SavedCharacter>,
+    pub next_after_id: Option<i64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedCharacter {
+    pub character_id: i64,
+    /// Saved name before Pyfa's UI decorations. Omitted above 1024 UTF-8 bytes.
+    pub name: Option<String>,
+    pub name_oversize: bool,
+    pub preset: Option<CharacterPreset>,
+    /// The raw clone ID in the saved database.
+    pub alpha_clone_id: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields, untagged)]
+pub enum InspectPyfaCharacter {
+    Preset {
+        preset: CharacterPreset,
+        /// At most 64 skill type IDs.
+        #[serde(default)]
+        skill_type_ids: Vec<TypeId>,
+    },
+    Saved {
+        profile: u64,
+        character_id: i64,
+        /// At most 64 skill type IDs.
+        #[serde(default)]
+        skill_type_ids: Vec<TypeId>,
+    },
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct PyfaCharacter {
+    pub source_state: &'static str,
+    pub name: Option<String>,
+    pub character: Option<SavedCharacter>,
+    pub preset: Option<CharacterPreset>,
+    /// Effective levels for import_skill_text and supported local evaluations.
+    pub pilot: Pilot,
+    /// Whether the saved Alpha ID resolves to a cap table applied by Pyfa.
+    pub alpha_skill_limits_applied: bool,
+    /// Skill rows outside the pinned skill catalog, omitted from the reusable pilot.
+    pub unresolved_skill_type_ids: Vec<TypeId>,
+    /// Detail for the requested IDs in input order.
+    pub skills: Vec<CharacterSkill>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CharacterSkill {
+    pub type_id: TypeId,
+    pub name: Arc<str>,
+    pub level: u8,
+    /// Whether the saved or default level was non-null. Null for a fixed preset.
+    pub learned: Option<bool>,
+    pub source: CharacterSkillSource,
+    pub alpha_cap: Option<u8>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterSkillSource {
+    Preset,
+    Saved,
+    Default,
+}
+
+fn character_row(row: &Row<'_>) -> rusqlite::Result<SavedCharacter> {
+    let name: Option<String> = row.get(1)?;
+    let stored_size: Option<i64> = row.get(2)?;
+    let name_oversize = name.as_ref().map_or(stored_size.is_some(), |name| {
+        name.len() > MAX_NAME_BYTES as usize
+    });
+    let name = name.filter(|_| !name_oversize);
+    let alpha_clone_id: Option<i64> = row.get(3)?;
+    // Character.name appends an Alpha suffix for any truthy clone ID.
+    let preset = if alpha_clone_id.unwrap_or(0) == 0 {
+        name.as_deref().and_then(CharacterPreset::for_name)
+    } else {
+        None
+    };
+    Ok(SavedCharacter {
+        character_id: row.get(0)?,
+        name,
+        name_oversize,
+        preset,
+        alpha_clone_id,
+    })
+}
+
+pub(super) fn requested_skills(
+    ids: Vec<TypeId>,
+    catalog: &BrowseIndex,
+) -> Result<Vec<(TypeId, Arc<str>)>, Issue> {
+    if ids.len() > MAX_SKILL_DETAILS {
+        return Err(Issue::new(
+            "resource_limit",
+            "skill_type_ids",
+            "Supply at most 64 skill type IDs.",
+            false,
+        ));
+    }
+    ids.into_iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let item = catalog.item(id).filter(|item| item.category_id == 16);
+            item.map(|item| (id, item.name.clone())).ok_or_else(|| {
+                Issue::new(
+                    "invalid_skill_type",
+                    format!("skill_type_ids[{index}]"),
+                    "Use a skill type ID from the pinned game catalog.",
+                    false,
+                )
+            })
+        })
+        .collect()
+}
+
+pub(super) fn preset_character(
+    preset: CharacterPreset,
+    character: Option<SavedCharacter>,
+    requested: Vec<(TypeId, Arc<str>)>,
+) -> PyfaCharacter {
+    let name = Some(preset.name().to_owned());
+    let level = preset.level();
+    PyfaCharacter {
+        source_state: if character.is_some() {
+            "persisted"
+        } else {
+            "preset"
+        },
+        name,
+        character,
+        preset: Some(preset),
+        pilot: Pilot {
+            default_skill_level: level,
+            skill_levels: BTreeMap::new(),
+        },
+        alpha_skill_limits_applied: false,
+        unresolved_skill_type_ids: Vec::new(),
+        skills: requested
+            .into_iter()
+            .map(|(type_id, name)| CharacterSkill {
+                type_id,
+                name,
+                level,
+                learned: None,
+                source: CharacterSkillSource::Preset,
+                alpha_cap: None,
+            })
+            .collect(),
+    }
+}
+
+impl Attachment {
+    pub(super) fn browse_saved_characters(
+        &self,
+        request: BrowseSavedCharacters,
+    ) -> Result<SavedCharacterPage, Issue> {
+        if !(1..=100).contains(&request.limit) {
+            return Err(Issue::new(
+                "invalid_page",
+                "limit",
+                "Use a limit from 1 to 100.",
+                false,
+            ));
+        }
+        self.read_snapshot(|db| {
+            let mut items = Vec::new();
+            if request.after_id != Some(i64::MAX) {
+                let first_id = request.after_id.map_or(i64::MIN, |id| id + 1);
+                let sql = format!(
+                    "SELECT {NAME_COLUMNS} FROM characters WHERE ID>=?1 ORDER BY ID LIMIT ?3"
+                );
+                let mut query = db.prepare(&sql).map_err(db_error)?;
+                let rows = query
+                    .query_map(
+                        params![first_id, MAX_NAME_BYTES, request.limit as i64 + 1],
+                        character_row,
+                    )
+                    .map_err(db_error)?;
+                for row in rows {
+                    items.push(row.map_err(db_error)?);
+                }
+            }
+            let mut next_after_id = None;
+            if items.len() > request.limit {
+                items.pop();
+                next_after_id = items.last().map(|character| character.character_id);
+            }
+            Ok(SavedCharacterPage {
+                source_state: "persisted",
+                items,
+                next_after_id,
+            })
+        })
+    }
+
+    pub(super) fn inspect_saved_character(
+        &self,
+        character_id: i64,
+        requested: Vec<(TypeId, Arc<str>)>,
+        index: &SkillTextIndex,
+    ) -> Result<PyfaCharacter, Issue> {
+        let (character, saved_default, saved_levels, unresolved_skill_type_ids) =
+            self.read_snapshot(|db| {
+                let sql = format!("SELECT {NAME_COLUMNS}, defaultLevel FROM characters WHERE ID=?1");
+                let (character, saved_default) = db
+                    .query_row(&sql, params![character_id, MAX_NAME_BYTES], |row| {
+                        Ok((character_row(row)?, row.get::<_, Option<i64>>(4)?))
+                    })
+                    .optional()
+                    .map_err(db_error)?
+                    .ok_or_else(|| Issue::new(
+                        "character_not_found", "character_id",
+                        "The character is absent from this profile. Use browse_saved_characters.", false,
+                    ))?;
+                let mut saved_levels = BTreeMap::new();
+                let mut unresolved = Vec::new();
+                if character.preset.is_none() {
+                    visit_pilot_skills(db, character_id, None, |id, level| {
+                        if index.contains(id) {
+                            saved_levels.insert(id, level);
+                        } else {
+                            unresolved.push(id);
+                        }
+                    })?;
+                }
+                Ok((character, saved_default, saved_levels, unresolved))
+            })?;
+        if let Some(preset) = character.preset {
+            return Ok(preset_character(preset, Some(character), requested));
+        }
+
+        let default = level(saved_default, "pilot.default_skill_level")?;
+        let saved_default = saved_default.map(|_| default);
+        let caps = character
+            .alpha_clone_id
+            .filter(|&id| id != 0)
+            .and_then(|id| index.alpha_clone(id));
+        let mut pilot = Pilot {
+            default_skill_level: if caps.is_some() { 0 } else { default },
+            skill_levels: BTreeMap::new(),
+        };
+        if let Some(caps) = caps {
+            for (&id, &cap) in caps {
+                let effective = saved_levels
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(saved_default)
+                    .unwrap_or(0)
+                    .min(cap);
+                if effective != 0 {
+                    pilot.skill_levels.insert(id, effective);
+                }
+            }
+        } else {
+            for (&id, &level) in &saved_levels {
+                let level = level.unwrap_or(0);
+                if level != default {
+                    pilot.skill_levels.insert(id, level);
+                }
+            }
+        }
+        let skills = requested
+            .into_iter()
+            .map(|(type_id, name)| {
+                let saved = saved_levels.get(&type_id);
+                CharacterSkill {
+                    type_id,
+                    name,
+                    level: pilot
+                        .skill_levels
+                        .get(&type_id)
+                        .copied()
+                        .unwrap_or(pilot.default_skill_level),
+                    learned: Some(saved.copied().unwrap_or(saved_default).is_some()),
+                    source: if saved.is_some() {
+                        CharacterSkillSource::Saved
+                    } else {
+                        CharacterSkillSource::Default
+                    },
+                    alpha_cap: caps.map(|caps| caps.get(&type_id).copied().unwrap_or(0)),
+                }
+            })
+            .collect();
+        Ok(PyfaCharacter {
+            source_state: "persisted",
+            name: character.name.clone(),
+            character: Some(character),
+            preset: None,
+            pilot,
+            alpha_skill_limits_applied: caps.is_some(),
+            unresolved_skill_type_ids,
+            skills,
+        })
+    }
+}

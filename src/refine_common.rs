@@ -1,8 +1,8 @@
 //! Common module families, checked against Pyfa v2.70.0 and its FSD data.
 use super::{
-    ACTIVE, EffectTiming, LARGE_SHIELD_EXTENDER_I, LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModRack,
-    ModuleSupport, ONLINE, OVERLOAD, PASSIVE, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, TARGET, TypeId,
-    modifier,
+    ACTIVE, AFTERBURNER_10MN_II, EffectTiming, LARGE_SHIELD_EXTENDER_I,
+    LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE,
+    SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, TARGET, TypeId, modifier,
 };
 use refine_core::ed;
 
@@ -31,7 +31,7 @@ pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(11279, ModRack::Low, false, &[]), // 1600mm Steel Plates I
     ModuleSupport::new(5973, ModRack::Mid, true, &[]), // 5MN Y-T8 Compact Microwarpdrive
     ModuleSupport::new(5975, ModRack::Mid, true, &[]), // 50MN Cold-Gas Enduring Microwarpdrive
-    ModuleSupport::new(12058, ModRack::Mid, true, &[]), // 10MN Afterburner II
+    ModuleSupport::new(AFTERBURNER_10MN_II, ModRack::Mid, true, &[]),
     ModuleSupport::new(448, ModRack::Mid, true, &[]), // Warp Scrambler II
     ModuleSupport::new(3244, ModRack::Mid, true, &[]), // Warp Disruptor II
 ];
@@ -111,7 +111,7 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
         ],
         5973 => &[593, 602, 607, 11196, 17812, 37456],
         5975 => &[621, 12729, 12735, 12745, 12753],
-        12058 => &[621, 654, 12733, 34590],
+        AFTERBURNER_10MN_II => &[621, 654, 12733, super::DRAKE, 34590],
         11295 => &[
             583, 589, 602, 615, 617, 2863, 16236, 17703, 33083, 72907, 73795, 78333,
         ],

@@ -24,6 +24,7 @@ pub struct ImportedSkillText {
 pub(super) struct SkillTextIndex {
     requirements: HashMap<TypeId, Vec<(TypeId, u8)>>,
     dependents: HashMap<TypeId, Vec<(TypeId, u8)>>,
+    alpha_clones: HashMap<i64, HashMap<TypeId, u8>>,
 }
 
 // Pyfa iterates JSON object members in their stored order. A sorted map can
@@ -87,10 +88,36 @@ impl SkillTextIndex {
         for entries in dependents.values_mut() {
             entries.retain(|(id, _)| requirements.contains_key(id));
         }
+        let mut query = db.prepare(
+            "SELECT alphaCloneID, typeID, level FROM alphaClones LEFT JOIN alphaCloneSkills USING(alphaCloneID)",
+        )?;
+        let mut rows = query.query([])?;
+        let mut alpha_clones = HashMap::<_, HashMap<_, _>>::new();
+        while let Some(row) = rows.next()? {
+            let skills = alpha_clones.entry(row.get(0)?).or_default();
+            if let Some(id) = row.get::<_, Option<TypeId>>(1)? {
+                let cap: u8 = row.get(2)?;
+                if cap > 5 || !requirements.contains_key(&id) {
+                    return Err(CatalogError::Refine(
+                        "invalid Alpha clone skill cap".to_owned(),
+                    ));
+                }
+                skills.insert(id, cap);
+            }
+        }
         Ok(Self {
             requirements,
             dependents,
+            alpha_clones,
         })
+    }
+
+    pub(super) fn contains(&self, id: TypeId) -> bool {
+        self.requirements.contains_key(&id)
+    }
+
+    pub(super) fn alpha_clone(&self, id: i64) -> Option<&HashMap<TypeId, u8>> {
+        self.alpha_clones.get(&id)
     }
 
     pub(super) fn import(

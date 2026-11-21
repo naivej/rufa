@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
+use rusqlite::Connection;
 use same_file::Handle;
 
 use super::{
@@ -7,7 +8,10 @@ use super::{
     content_hash,
     model::{Issue, SETTINGS, SavedProvenance},
     profile_settings::{CaptureSettings, ProfileSettings},
-    profile_storage::{PersistedFit, ProfileStorage, SavedModulePositions, SnapshotScope},
+    profile_storage::{
+        PersistedFit, ProfileStorage, SavedModulePositions, SnapshotScope, check_schema, connect,
+        db_error,
+    },
 };
 use crate::{Fit, Scenario};
 
@@ -191,6 +195,20 @@ impl Attachment {
     pub(super) fn directory_checked(&self) -> Result<&Path, Issue> {
         self.check_identity()?;
         Ok(self.storage.directory())
+    }
+
+    /// Run a read-only transaction on the attached database's committed state.
+    pub(super) fn read_snapshot<T>(
+        &self,
+        read: impl FnOnce(&Connection) -> Result<T, Issue>,
+    ) -> Result<T, Issue> {
+        let mut db = connect(self.directory_checked()?)?;
+        let tx = db.transaction().map_err(db_error)?;
+        check_schema(&tx)?;
+        let result = read(&tx)?;
+        tx.commit().map_err(db_error)?;
+        self.check_identity()?;
+        Ok(result)
     }
 
     fn check_identity(&self) -> Result<(), Issue> {

@@ -20,6 +20,9 @@ use rufa::preview::{
     RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup,
     SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
+use rufa::preview::{
+    BrowseSavedCharacters, InspectPyfaCharacter, PyfaCharacter, SavedCharacterPage,
+};
 #[cfg(windows)]
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, LiveDesktop, PrepareOfflineSave,
@@ -296,6 +299,33 @@ impl Server {
     }
 
     #[tool(
+        description = "List committed characters in an attached Pyfa profile. Results include saved names, stable character IDs, reserved All 0/All 5 markers and stored Alpha clone IDs. Duplicate names retain separate IDs. Names above 1024 UTF-8 bytes are omitted with a flag. Results are in character ID order. Pass next_after_id as after_id until null. Each page sees its own committed snapshot. Use the returned ID with inspect_pyfa_character."
+    )]
+    fn browse_saved_characters(
+        &self,
+        Parameters(request): Parameters<BrowseSavedCharacters>,
+    ) -> Result<Json<SavedCharacterPage>, Json<Issue>> {
+        self.preview
+            .browse_saved_characters(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        input_schema = object_schema::<InspectPyfaCharacter>(),
+        description = "Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show English names, effective levels, learned state, and whether a level came from the preset, a saved row, or the character default. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. This reads skill levels. Implants, security status, and unsaved editor changes are outside its scope."
+    )]
+    fn inspect_pyfa_character(
+        &self,
+        Parameters(request): Parameters<InspectPyfaCharacter>,
+    ) -> Result<Json<PyfaCharacter>, Json<Issue>> {
+        self.preview
+            .inspect_pyfa_character(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
         description = "Inspect persisted Pyfa v2.70.0 preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
@@ -499,8 +529,9 @@ For the Rifter shield extenders in describe_environment.local_fitting, install i
 For the Thanatos fit in describe_environment.local_fitting, register {"operation":"register","title":"Firbolgs","fit":{"ship_type_id":23911,"modules":[],"fighters":[{"type_id":23059,"quantity":3,"active":false}]}}. Launch with {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_fighter_active","stack_index":0,"active":true}]}. Use false to stow. Disable missiles with {"operation":"edit","workspace":1,"base":2,"edits":[{"edit":"set_fighter_ability","stack_index":0,"effect_id":6431,"active":false}]}. Use effect_id 6441 and active true to enable Microwarpdrive. A stowed squadron keeps its selection and applies it on launch. Resize with {"operation":"edit","workspace":1,"base":3,"edits":[{"edit":"set_fighter_quantity","stack_index":0,"quantity":6}]}. Zero removes the squadron and shifts later indices. Requests above six use six and return a warning. Same-size assignments publish a child with the same effective state. Register an empty fighter bay by omitting fighters or sending []. Add to an empty revision with {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"add_fighter","type_id":23059}]}. Each add appends six Firbolg I with both attacks enabled, up to four rows. The new row stays stowed when all three light slots are occupied. Launching a fourth squadron requires enforce_rufa_limits=false and returns a warning. Compare revisions in evaluate_local_fits with All 5.
 For Helios deployment, see describe_environment.local_fitting. Apply {"edit":"set_drone_active_quantity","stack_index":0,"active_quantity":1}. Set zero to stow. An ordered edit batch either publishes one child or fails. enforce_rufa_limits defaults to true and rejects increases above available bandwidth using All 5. Set it to false on one batch to publish a warned child. Pyfa restrictions still apply. Compare with evaluate_local_fits.
 Text imports preserve input order. Auto detects EFT, DNA or fitting links, XML and offline ESI. The EFT line and byte limits in describe_environment.limits also apply to EFT Config text. For EFT use {"operation":"import","inputs":["[Kestrel, Test]\n\nScourge Light Missile x100\n"]}. EFT aggregates Name xN ammo and collapses gaps in mixed sections.
-Kestrel EFT reports unknown or incompatible charges, full racks, wrong-size rigs and hull-restricted equipment as omissions. Use Small Core Defense Field Extender I (31788) in a Kestrel EFT and evaluate the revision with evaluate_local_fits and All 5. Compatible equipment outside scope rejects the input. For over-width racks, eft_rack_observations shows Pyfa Port and first-load rows. Use revision.racks for physical slots.
+Kestrel EFT reports unknown or incompatible charges, full racks, wrong-size rigs and hull-restricted equipment as omissions. Use Small Core Defense Field Extender I (31788) in a Kestrel EFT and evaluate the revision with evaluate_local_fits and All 5. Compatible equipment outside scope rejects the input. For over-width racks and first-load afterburner adjustments, eft_rack_observations shows both Pyfa states. Use revision.racks to edit.
 For Drake EFT use {"operation":"import","inputs":["[Drake, Test]\n\nAdaptive Invulnerability Shield Hardener II\n\nHeavy Missile Launcher II, Scourge Fury Heavy Missile\n"]}. EFT resolves names with one Pyfa alias lookup and reports hardpoint omissions. Compare with evaluate_local_fits at All 0 or All 5 and export with format eft.
+For Vulture EFT use {"operation":"import","inputs":["[Vulture, Test]\n\nHeavy Missile Launcher I, Scourge Heavy Missile\n"]}. Review missing legacy equipment in issues and preserve the remaining slot positions with EFT export.
 For EFT Config use {"operation":"import","format":"eft_cfg","inputs":["[Patrol]\nLight Missile Launcher I,Scourge Light Missile\nCargohold=Inferno Light Missile,0\n"]}. It keeps ordered Cargohold stacks. To preserve an observed active Helios with its bandwidth diagnostic, use {"operation":"import","format":"eft_cfg","ship_type_id":11172,"inputs":["[Observed]\nWarp Core Stabilizer I\nDrones_Active=Hobgoblin I,1\n"]}. Import reports overage or unavailable calculation in fitting_diagnostics beside the revision. Deactivate on a child to repair it. Use import_fit_files to retain XML and Config notes and Config sections.
 For DNA use {"operation":"import","format":"dna","inputs":["602:499;4:210;100::"]}. Known charges become cargo. Overfull racks and duplicate non-launchers fail.
 For XML use {"operation":"import","format":"xml","inputs":["<?xml version=\"1.0\"?><fittings><fitting name=\"Example\"><description/><shipType value=\"Kestrel\"/></fitting></fittings>"]}.
