@@ -369,6 +369,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "recover_deleted_fit",
                     "recover_save_receipt",
                     "rename_saved_fit",
+                    "resolve_market_quotes",
                     "save_fit",
                 ]);
             }

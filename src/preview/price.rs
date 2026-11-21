@@ -18,6 +18,8 @@ use crate::{CargoStack, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_dat
 
 pub(super) mod cache;
 use cache::{CacheSnapshot, PriceCache, PriceProviderSettings, observation_time};
+#[cfg(windows)]
+pub(super) mod market;
 
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged)]
@@ -95,7 +97,7 @@ fn yes() -> bool {
     true
 }
 
-#[derive(Debug, Deserialize, JsonSchema)]
+#[derive(Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Quote {
     pub type_id: TypeId,

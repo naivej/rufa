@@ -30,14 +30,16 @@ use rufa::preview::{
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
     LiveHistory, LiveTabs, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
-    RecoverSaveReceipt, SaveFit, SaveResult, StepLiveHistory, SteppedLiveHistory,
-    live_client::LiveClient,
+    RecoverSaveReceipt, ResolveMarketQuotes, SaveFit, SaveResult, StepLiveHistory,
+    SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[cfg(windows)]
 mod esi;
+#[cfg(windows)]
+mod market;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -50,6 +52,8 @@ struct Server {
     live: Option<LiveDesktop>,
     #[cfg(windows)]
     esi: Option<Result<Arc<esi::Esi>, Issue>>,
+    #[cfg(windows)]
+    market: Arc<market::MarketClient>,
 }
 
 #[cfg(windows)]
@@ -815,6 +819,22 @@ For ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Example\
             .map_err(Json)
     }
 
+    #[cfg(windows)]
+    #[tool(
+        description = "Resolve prices for 1 to 32 distinct catalog type IDs using an attached Pyfa profile. This explicit request may send the missing or expired marketable type IDs to the selected Pyfa provider and same-server fallbacks. It uses the saved hub, honors disabled market access and requires a direct HTTPS connection. Providers are Fuzzwork, CEve Market Serenity and Tranquility, and EveTycoon. Select purpose ordinary for 24-hour success freshness and a 30-second fetch deadline. This is the default. Select purpose replacement for the two-hour freshness and 10-second deadline used by Pyfa MultiBuy. Fresh and positive retained prices can contribute to quotes. Missing, zero and unrepresentable prices produce null quotes. Reported attempts explain provider, scope and errors for partial results. Use quotes for supported items in estimate_fit_price or plan_saved_fit_purchase. The result leaves the profile and cache unchanged."
+    )]
+    async fn resolve_market_quotes(
+        &self,
+        Parameters(request): Parameters<ResolveMarketQuotes>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<market::MarketQuotes>, Json<Issue>> {
+        self.market
+            .resolve(self.preview.clone(), request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
     #[tool(
         input_schema = object_schema::<PlanSavedFitPurchase>(),
         description = "Build a read-only optimized MultiBuy plan for a committed Kestrel by profile and fit_id. Supply caller quotes or select quote_source pyfa_cache for the relevant stored rows. Cached quotes are read offline. Read the replacement workflow's two-hour success freshness at the current or requested as_of_unix_seconds. The plan uses positive stored values even after expiry. Try {\"profile\":1,\"fit_id\":3,\"quotes\":[{\"type_id\":15681,\"unit_isk\":100},{\"type_id\":15683,\"unit_isk\":25}]}. Supports ordinary fittings and the faction Ballistic Control System family. A fitted Small Caldari Navy Synchronizer (96139) preserves Caldari Navy set membership. The original and proposed orders include canonical MultiBuy text and type quantities. Decisions expose eligible and tied alternatives. The pinned Pyfa tie order selects the first cheapest alternative, and a tie with the original keeps it. Zero, null and omitted quotes are unavailable for replacement. Set loaded_charges or include_cargo to false to omit that group. Both default to true. Ships with local drones or fighters and unsupported fitted or carried items are outside scope."
@@ -1035,6 +1055,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             live,
             #[cfg(windows)]
             esi,
+            #[cfg(windows)]
+            market: Arc::new(market::MarketClient::default()),
         };
         let (input, output) = stdio();
         let transport = AsyncRwTransport::<RoleServer, _, _>::new(input, output)
