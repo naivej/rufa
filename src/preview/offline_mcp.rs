@@ -418,6 +418,7 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        revision.require_saved_reload_off()?;
         let (profile, source_fit_id, source_revision, pilot_revision, effective_revisions) = match (
             &revision.source,
             request.mode,

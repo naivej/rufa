@@ -296,7 +296,8 @@ impl Preview {
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
-                    "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW."
+                    "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
+                    "Drake EFT revisions support Multispectrum Shield Hardener II (2281) and Heavy Missile Launcher II (2410) with Scourge Fury Heavy Missile (2629) at All 0 or All 5."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
@@ -611,6 +612,7 @@ impl Preview {
                 revision.title
             ),
             ExportFormat::Eft => self.catalog.export(
+                revision.fit.ship_type_id,
                 &admitted,
                 &revision.title,
                 request.loaded_charges.unwrap_or(true),
@@ -639,9 +641,13 @@ impl Preview {
             ExportFormat::Esi => esi::export(&admitted, &revision.fit.cargo, &revision.title)?,
             ExportFormat::HtmlSafe => report_html::render(
                 &revision.title,
-                &self
-                    .catalog
-                    .export(&admitted, &revision.title, true, &revision.fit.cargo),
+                &self.catalog.export(
+                    revision.fit.ship_type_id,
+                    &admitted,
+                    &revision.title,
+                    true,
+                    &revision.fit.cargo,
+                ),
             )?,
             ExportFormat::Stats | ExportFormat::Efs => unreachable!("calculated report"),
         })
@@ -1220,7 +1226,7 @@ impl Preview {
                             None,
                         )
                     }
-                    Some(input) => match input.pilot(pilot, &request.metrics) {
+                    Some(input) => match input.pilot(pilot, Some(&request.metrics)) {
                         Ok((scheduled, saved_revision)) => {
                             match input.resolve_profiles(request.metrics.clone()) {
                                 Ok((requested, profiles)) => (
@@ -1999,8 +2005,12 @@ impl Revision {
     fn pilot(
         &self,
         pilot: PilotPreset,
-        metrics: &ComparisonRequest,
+        comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if pilot != PilotPreset::Captured || !matches!(comparison, Some(ComparisonRequest::Fitting))
+        {
+            self.require_saved_reload_off()?;
+        }
         if pilot != PilotPreset::Captured {
             return Ok((ScheduledPilot::Preset(pilot), None));
         }
@@ -2022,7 +2032,7 @@ impl Revision {
                 false,
             ));
         };
-        if matches!(metrics, ComparisonRequest::MissileGraph { .. }) {
+        if matches!(comparison, Some(ComparisonRequest::MissileGraph { .. })) {
             if !source.all_five {
                 return Err(Issue::new(
                     "unsupported_graph_pilot",
@@ -2043,6 +2053,20 @@ impl Revision {
             },
             Some(source.provenance.pilot_revision.clone()),
         ))
+    }
+
+    fn require_saved_reload_off(&self) -> Result<(), Issue> {
+        if let RevisionSource::Saved(source) = &self.source
+            && source.scenario.factor_reload
+        {
+            return Err(Issue::new(
+                "unsupported_reload",
+                "revision",
+                "Use evaluate_fits with fitting metrics and the captured pilot for a saved fit with Factor Reload. For this action, disable Factor Reload in Pyfa and capture again.",
+                false,
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -2433,7 +2457,7 @@ fn move_module(
     let source = &mut fit.modules[position];
     source.slot_index = Some(to_slot_index);
     let moved = module_view(source);
-    if fit.ship_type_id == refine_data::KESTREL {
+    if matches!(fit.ship_type_id, refine_data::KESTREL | refine_data::DRAKE) {
         fit.modules.sort_by_key(ordinary_module_order);
     } else {
         fit.modules.sort_by_key(|m| (module_slot(m), m.slot_index));
@@ -2682,6 +2706,7 @@ fn module_slot(module: &Module) -> Slot {
 
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
     fleet::module_support(module.type_id)
+        .or_else(|| refine_data::drake_eft_module(module.type_id))
         .or_else(|| match module.type_id {
             refine_data::LARGE_SHIELD_EXTENDER_I => {
                 Some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT)

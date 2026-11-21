@@ -153,54 +153,59 @@ fn validate_equipment<'a>(
     fit: &'a Fit,
     quantities: &HashMap<(TypeId, TypeId), u32>,
     allow_cargo: bool,
-    allow_eft_rigs: bool,
+    eft: bool,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
-    if fit.ship_type_id != refine_data::KESTREL {
+    let drake = eft && fit.ship_type_id == refine_data::DRAKE;
+    let hull_name = if drake { "Drake" } else { "Kestrel" };
+    if fit.ship_type_id != refine_data::KESTREL && !drake {
+        let scope = if eft { "Kestrel and Drake" } else { "Kestrel" };
         return Err(unsupported(
             "fit.ship_type_id",
             format!(
-                "Ship type {} is outside the ordinary Kestrel scope.",
-                fit.ship_type_id
+                "Ship type {} is outside the qualified {scope} scope.",
+                fit.ship_type_id,
             ),
         ));
     }
     if let Some(field) = fit.unsupported_equipment(false)
-        && !(allow_cargo && field == "cargo")
+        && !(allow_cargo && !drake && field == "cargo")
     {
         return Err(unsupported(
             format!("fit.{field}"),
-            format!("{field} is outside the ordinary Kestrel scope."),
+            format!("{field} is outside the ordinary {hull_name} scope."),
         ));
     }
-    let rack_count = if allow_eft_rigs { 4 } else { 3 };
-    let max_modules: usize = super::KESTREL_RACKS[..rack_count]
-        .iter()
-        .map(|(_, capacity)| capacity)
-        .sum();
+    let rack_count = if eft { 4 } else { 3 };
+    let racks = &super::fleet::racks(fit.ship_type_id)[..rack_count];
+    let max_modules: usize = racks.iter().map(|(_, capacity)| capacity).sum();
     if fit.modules.len() > max_modules {
         return Err(unsupported(
             "fit.modules",
-            format!("The Kestrel supports at most {max_modules} modules in the admitted racks."),
+            format!("This hull supports at most {max_modules} modules in the admitted racks."),
         ));
     }
     let mut admitted = Vec::with_capacity(fit.modules.len());
     let mut previous = None;
     for (module_index, module) in fit.modules.iter().enumerate() {
         let field = format!("fit.modules[{module_index}]");
-        let slot = if allow_eft_rigs
+        let support = if drake {
+            refine_data::drake_eft_module(module.type_id)
+        } else {
+            refine_data::find_module(module.type_id, false)
+        };
+        let slot = if eft
+            && !drake
             && module.type_id == refine_data::SMALL_CORE_DEFENSE_FIELD_EXTENDER_I
         {
             Slot::Rig
         } else {
-            refine_data::MODULES
-                .iter()
-                .find(|spec| spec.id == module.type_id)
+            support
                 .map(refine_data::ModuleSupport::slot)
                 .ok_or_else(|| {
                     unsupported(
                         format!("{field}.type_id"),
                         format!(
-                            "Module type {} is outside the ordinary Kestrel scope.",
+                            "Module type {} is outside this hull's qualified equipment.",
                             module.type_id
                         ),
                     )
@@ -213,7 +218,7 @@ fn validate_equipment<'a>(
             ));
         };
         let rank = super::ordinary_rack_order(slot);
-        let capacity = super::KESTREL_RACKS[slot as usize].1;
+        let capacity = racks[slot as usize].1;
         let position = (rank, index);
         if index as usize >= capacity || previous.is_some_and(|last| last >= position) {
             return Err(unsupported(
@@ -231,18 +236,22 @@ fn validate_equipment<'a>(
             if present {
                 return Err(unsupported(
                     format!("{field}.{name}"),
-                    format!("Module {name} is outside the ordinary Kestrel scope."),
+                    format!("Module {name} is outside the ordinary {hull_name} scope."),
                 ));
             }
         }
         previous = Some(position);
         if let Some(charge) = module.charge_type_id
-            && !quantities.contains_key(&(module.type_id, charge))
+            && !(if drake {
+                support.is_some_and(|spec| spec.charges.contains(&charge))
+            } else {
+                quantities.contains_key(&(module.type_id, charge))
+            })
         {
             return Err(unsupported(
                 format!("{field}.charge_type_id"),
                 format!(
-                    "Charge type {charge} on module type {} is outside the ordinary Kestrel scope.",
+                    "Charge type {charge} on module type {} is outside the ordinary {hull_name} scope.",
                     module.type_id
                 ),
             ));

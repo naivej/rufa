@@ -47,8 +47,8 @@ impl FileRules {
                 CatalogError::Refine(format!("Invalid {name} count {value} on hull {hull}"))
             })
         };
-        let mut hulls = HashMap::with_capacity(FILE_HULLS.len());
-        for hull in FILE_HULLS {
+        let mut hulls = HashMap::with_capacity(FILE_HULLS.len() + 1);
+        for hull in FILE_HULLS.into_iter().chain([refine_data::DRAKE]) {
             let racks = super::fleet::racks(hull);
             for (&(rack, expected), name) in racks
                 .iter()
@@ -76,17 +76,21 @@ impl FileRules {
              WHERE t.typeID = ?1 AND e.effectName IN ('turretFitted', 'launcherFitted')",
         )?;
         let mut hardpoints = HashMap::new();
-        for support in refine_data::MODULES {
-            let mut rows = effects.query([support.id])?;
+        let module_ids = refine_data::MODULES
+            .iter()
+            .map(|support| support.id)
+            .chain([refine_data::HEAVY_MISSILE_LAUNCHER_II]);
+        for id in module_ids {
+            let mut rows = effects.query([id])?;
             if let Some(row) = rows.next()? {
                 let effect: String = row.get(0)?;
-                hardpoints.insert(support.id, usize::from(effect == "launcherFitted"));
+                hardpoints.insert(id, usize::from(effect == "launcherFitted"));
             }
         }
         Ok(Self { hulls, hardpoints })
     }
 
-    fn hardpoint(&self, hull: TypeId, module: TypeId) -> Option<(usize, usize)> {
+    pub(super) fn hardpoint(&self, hull: TypeId, module: TypeId) -> Option<(usize, usize)> {
         let &kind = self.hardpoints.get(&module)?;
         let capacity = self.hulls.get(&hull)?.hardpoints[kind];
         Some((kind, capacity))
@@ -269,11 +273,7 @@ fn import_fitting(
         })
     };
     let hull = match type_id(ship) {
-        Some(hull)
-            if hull == KESTREL || (from_file && catalog.xml_files.hulls.contains_key(&hull)) =>
-        {
-            hull
-        }
+        Some(hull) if hull == KESTREL || (from_file && FILE_HULLS.contains(&hull)) => hull,
         _ => {
             return Err(Issue::new(
                 "unsupported_ship",

@@ -1,7 +1,6 @@
-//! Bounded EFT import for the qualified Kestrel preview slice.
+//! Bounded EFT import for qualified ordinary hulls and equipment.
 //!
 //! Section and stub handling follows Pyfa v2.70.0 `service/port/eft.py`.
-//! The qualified slice accepts the supported Kestrel equipment.
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt::Write,
@@ -18,12 +17,14 @@ use crate::{
     CargoStack, Fit, Module, ModuleState, Slot, TypeId,
     catalog::CatalogError,
     refine_data::{
-        APPLICATION_T2_MODULES, KESTREL, MJOLNIR_ROCKET, MODULES,
-        SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
+        APPLICATION_T2_MODULES, DRAKE, HEAVY_MISSILE_LAUNCHER_II, KESTREL, MJOLNIR_ROCKET, MODULES,
+        MULTISPECTRUM_SHIELD_HARDENER_II, SCOURGE_FURY_HEAVY_MISSILE,
+        SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, drake_eft_module,
     },
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
+const EFT_HULLS: [TypeId; 2] = [KESTREL, DRAKE];
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
 
 // Combined Pyfa v2.70.0 service.conversions.all, verified by the file matrix pilot.
@@ -97,6 +98,12 @@ struct AdmittedModule<'a> {
     charge: Option<&'a str>,
     supported_charges: &'static [TypeId],
     state: ModuleState,
+}
+
+struct ImportPlacement {
+    hull: TypeId,
+    racks: [ImportRack; 4],
+    hardpoints_used: [usize; 2],
 }
 
 #[derive(Default)]
@@ -177,6 +184,7 @@ fn load_compatible_charges(db: &Connection) -> Result<HashSet<(TypeId, TypeId)>,
         .iter()
         .chain(APPLICATION_T2_MODULES)
         .map(|module| module.id)
+        .chain([HEAVY_MISSILE_LAUNCHER_II])
         .collect();
     let parameters = vec!["?"; modules.len()].join(", ");
     // Port tests the charge before fitting the module, using its unmodified
@@ -226,6 +234,10 @@ impl EftCatalog {
                 SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
                 MJOLNIR_ROCKET,
                 crate::refine_data::LARGE_SHIELD_EXTENDER_I,
+                DRAKE,
+                HEAVY_MISSILE_LAUNCHER_II,
+                MULTISPECTRUM_SHIELD_HARDENER_II,
+                SCOURGE_FURY_HEAVY_MISSILE,
             ])
             .chain(super::purchase_plan::FACTION_BALLISTIC_CONTROLS)
             .chain([super::purchase_plan::SMALL_CALDARI_SYNCHRONIZER])
@@ -264,7 +276,7 @@ impl EftCatalog {
         Ok(Self {
             names: by_name,
             compatible_charges: load_compatible_charges(db)?,
-            fitting_restrictions: FittingRestrictions::load(db, &[KESTREL])?,
+            fitting_restrictions: FittingRestrictions::load(db, &EFT_HULLS)?,
             export_items,
             xml_files: super::xml::FileRules::load(db)?,
             cache: Mutex::new(VecDeque::new()),
@@ -285,17 +297,18 @@ impl EftCatalog {
 
     pub(super) fn export(
         &self,
+        hull: TypeId,
         admitted: &[(crate::Slot, &Module)],
         title: &str,
         loaded_charges: bool,
         cargo: &[CargoStack],
     ) -> String {
         let mut text = self.export_fitted_modules(
-            KESTREL,
+            hull,
             admitted,
             title,
             loaded_charges,
-            &super::KESTREL_RACKS,
+            super::fleet::racks(hull),
         );
         self.append_cargo(&mut text, cargo, true);
         text
@@ -467,13 +480,15 @@ impl EftCatalog {
                 "Enter a ship and fit name.",
             ));
         }
-        match self.names.get(ship) {
-            Some(&KESTREL) => {}
+        let hull = match self.type_id(port_type_name(ship)) {
+            Some(id) if EFT_HULLS.contains(&id) => id,
             Some(_) => {
                 return Err(issue(
                     "unsupported_ship",
                     header_line,
-                    format!("Ship '{ship}' is outside the supported Kestrel preview."),
+                    format!(
+                        "Ship '{ship}' is outside the supported EFT preview. Use a Kestrel or a qualified Drake."
+                    ),
                 ));
             }
             None => {
@@ -483,10 +498,14 @@ impl EftCatalog {
                     format!("The pinned catalog has no ship named '{ship}'."),
                 ));
             }
-        }
+        };
 
         let mut issues = Vec::new();
-        let mut racks: [ImportRack; super::KESTREL_RACKS.len()] = Default::default();
+        let mut placement = ImportPlacement {
+            hull,
+            racks: Default::default(),
+            hardpoints_used: [0; 2],
+        };
         let mut cargo: Vec<CargoStack> = Vec::new();
         let mut application_line = None;
         let mut section = Vec::new();
@@ -495,7 +514,7 @@ impl EftCatalog {
             if line.is_empty() {
                 application_line = application_line.or(self.flush_section(
                     &mut section,
-                    &mut racks,
+                    &mut placement,
                     std::mem::take(&mut section_has_cargo),
                     &mut issues,
                 )?);
@@ -558,8 +577,15 @@ impl EftCatalog {
                 name.trim_end_matches(is_pyfa_whitespace).rsplit_once(" x")
                 && !amount.is_empty()
                 && amount.chars().all(char::is_numeric)
-                && let Some(&type_id) = self.names.get(base)
+                && let Some(type_id) = self.type_id(port_type_name(base))
             {
+                if hull == DRAKE {
+                    return Err(issue(
+                        "unsupported_item",
+                        line_no,
+                        "The qualified Drake EFT carries fitted equipment only.",
+                    ));
+                }
                 if offline
                     || charge.is_some()
                     || !amount.bytes().all(|digit| digit.is_ascii_digit())
@@ -597,13 +623,13 @@ impl EftCatalog {
             if name.is_empty() || charge == Some("") {
                 continue;
             }
-            let Some(&id) = self.names.get(name) else {
+            let Some(id) = self.type_id(port_type_name(name)) else {
                 issues.push(issue("unknown_item", line_no, format!("The pinned catalog has no item named '{name}'. Its slot is empty when the rack can be identified.")));
                 section.push(None);
                 continue;
             };
             section.push(Some(
-                self.section_module(line_no, name, id, charge, offline)?,
+                self.section_module(hull, line_no, name, id, charge, offline)?,
             ));
         }
         if let Some(line_no) = application_line.filter(|_| !cargo.is_empty()) {
@@ -616,20 +642,20 @@ impl EftCatalog {
         issues.sort_by_key(|issue| issue.line);
         let mut rack_observations = EftRackObservations::new();
         let mut modules = Vec::new();
-        let [high, med, low, rig] = racks;
+        let [high, med, low, rig] = placement.racks;
         for (slot, mut rack) in [
             (Slot::Low, low),
             (Slot::Med, med),
             (Slot::High, high),
             (Slot::Rig, rig),
         ] {
-            let capacity = super::KESTREL_RACKS[slot as usize].1;
+            let capacity = super::fleet::racks(hull)[slot as usize].1;
             if rack.slots.len() > capacity {
                 rack_observations.insert(slot, rack.normalize(capacity));
             }
             modules.extend(rack.slots.into_iter().flatten());
         }
-        let mut fit = Fit::from_modules(KESTREL, modules);
+        let mut fit = Fit::from_modules(hull, modules);
         fit.cargo = cargo;
         Ok(ImportedFit {
             title: title.into(),
@@ -641,6 +667,7 @@ impl EftCatalog {
 
     fn section_module<'a>(
         &self,
+        hull: TypeId,
         line: usize,
         name: &'a str,
         type_id: TypeId,
@@ -649,7 +676,7 @@ impl EftCatalog {
     ) -> Result<SectionModule<'a>, ImportIssue> {
         if let Some(rejected) = self
             .fitting_restrictions
-            .rejected_module(KESTREL, type_id, name)
+            .rejected_module(hull, type_id, name)
         {
             return Ok(SectionModule {
                 line,
@@ -658,20 +685,25 @@ impl EftCatalog {
                 placement: Err(rejected),
             });
         }
-        let (slot, default_state, supported_charges) = match MODULES
-            .iter()
-            .chain(APPLICATION_T2_MODULES)
-            .find(|support| support.id == type_id)
-        {
+        let support = if hull == DRAKE {
+            drake_eft_module(type_id)
+        } else {
+            MODULES
+                .iter()
+                .chain(APPLICATION_T2_MODULES)
+                .find(|support| support.id == type_id)
+        };
+        let (slot, default_state, supported_charges) = match support {
             Some(support) => (support.slot(), support.default_state(), support.charges),
-            None if type_id == SMALL_CORE_DEFENSE_FIELD_EXTENDER_I => {
+            None if hull == KESTREL && type_id == SMALL_CORE_DEFENSE_FIELD_EXTENDER_I => {
                 (Slot::Rig, ModuleState::Online, &[][..])
             }
             None => {
+                let hull = if hull == DRAKE { "Drake" } else { "Kestrel" };
                 return Err(issue(
                     "unsupported_item",
                     line,
-                    format!("Item '{name}' is outside the supported preview equipment."),
+                    format!("Item '{name}' is outside the supported {hull} EFT equipment."),
                 ));
             }
         };
@@ -695,7 +727,7 @@ impl EftCatalog {
     fn flush_section(
         &self,
         section: &mut Vec<Option<SectionModule<'_>>>,
-        racks: &mut [ImportRack; super::KESTREL_RACKS.len()],
+        placement: &mut ImportPlacement,
         has_cargo: bool,
         issues: &mut Vec<ImportIssue>,
     ) -> Result<Option<usize>, ImportIssue> {
@@ -710,8 +742,8 @@ impl EftCatalog {
         for entry in section.drain(..) {
             if let Some(row) = entry {
                 let rack_index = row.slot as usize;
-                let capacity = super::KESTREL_RACKS[rack_index].1;
-                let rack = &mut racks[rack_index];
+                let capacity = super::fleet::racks(placement.hull)[rack_index].1;
+                let rack = &mut placement.racks[rack_index];
                 if rack.fitted == capacity {
                     issues.push(issue(
                         "rack_full",
@@ -734,6 +766,26 @@ impl EftCatalog {
                         continue;
                     }
                 };
+                if placement.hull == DRAKE
+                    && let Some((kind, limit)) =
+                        self.xml_files.hardpoint(placement.hull, admitted.type_id)
+                {
+                    if placement.hardpoints_used[kind] == limit {
+                        issues.push(issue(
+                            "hardpoint_limit",
+                            row.line,
+                            format!(
+                                "'{}' was omitted because no matching hardpoint is free.",
+                                row.name
+                            ),
+                        ));
+                        if rack.slots.len() < capacity {
+                            rack.slots.push(None);
+                        }
+                        continue;
+                    }
+                    placement.hardpoints_used[kind] += 1;
+                }
                 // An omitted module cannot supply a charge or change the import scope.
                 let charge_type_id = self.import_charge(row.line, row.name, &admitted, issues)?;
                 let type_id = admitted.type_id;
@@ -754,7 +806,7 @@ impl EftCatalog {
                 }));
                 rack.fitted += 1;
             } else if let Some(rack) = stub_rack {
-                racks[rack as usize].slots.push(None);
+                placement.racks[rack as usize].slots.push(None);
             }
         }
         Ok(application_line)
@@ -773,14 +825,14 @@ impl EftCatalog {
         else {
             return Ok(None);
         };
-        match self.names.get(charge_name) {
+        match self.type_id(port_type_name(charge_name)) {
             None => issues.push(issue(
                 "unknown_charge",
                 line,
                 format!("The pinned catalog has no charge named '{charge_name}'. The charge was omitted."),
             )),
-            Some(&charge) if module.supported_charges.contains(&charge) => return Ok(Some(charge)),
-            Some(&charge) if self.compatible_charges.contains(&(module.type_id, charge)) => {
+            Some(charge) if module.supported_charges.contains(&charge) => return Ok(Some(charge)),
+            Some(charge) if self.compatible_charges.contains(&(module.type_id, charge)) => {
                 return Err(issue(
                     "unsupported_charge",
                     line,

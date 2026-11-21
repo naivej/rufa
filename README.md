@@ -63,6 +63,8 @@ Review the ordered issues on a partial Kestrel EFT import. Unknown or incompatib
 
 Kestrel EFT supports Small Core Defense Field Extender I (31788) and skips known equipment with a mismatched rig size or a hull restriction. An omission can leave a physical slot empty. Use `evaluate_local_fits` with All 5 to compare the resulting rigged revision. EFT export preserves the fitted rig and its slot.
 
+The Drake EFT scope covers Multispectrum Shield Hardener II and Heavy Missile Launcher II with Scourge Fury Heavy Missile. Pyfa’s single alias lookup resolves the April 2020 name Adaptive Invulnerability Shield Hardener II. A seventh launcher in a seven-slot rack produces a hardpoint omission and leaves that slot empty. Compare the imported revision with `evaluate_local_fits` at All 0 or All 5. Use `export_fit` with `format` set to `eft` for the current equipment names.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json
@@ -153,6 +155,8 @@ Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot pr
 Call `release_workspace` with the workspace ID when you finish. Workspaces and revisions exist in memory for the server process. The preview supports eight workspaces and 32 revisions per workspace. Each import accepts up to eight inputs. EFT inputs allow 4,096 bytes and 32 lines each; XML inputs allow 4,096 UTF-8 bytes each. Each edit accepts up to eight edits, and each comparison accepts up to eight revisions. The server allows 16 comparisons, 32 pending evaluations, two evaluation workers and 64 cached results.
 
 The workspace scope is the Kestrel equipment and unheated states reported by `describe_environment`, with All 0 or All 5 skills and the fixed settings it reports. It covers fitting resources and issues, missing skills, paper DPS and volley.
+
+For an ordinary saved Kestrel with Factor Reload enabled in Pyfa, capture it without `combat_profiles` and set `pilots` to `["captured"]` in `evaluate_fits`. Omit `metrics` to see fitting, paper DPS with reload time included, and the initial volley.
 
 The capacitor preview uses `evaluate_fits` with `metrics.kind` set to `capacitor`. Call `describe_environment` for its example fit, settings and limits. The scoped fit uses All 0 or All 5, with the afterburner and shield booster each active or online. An optional trace specifies the starting capacitor in GJ and an inclusive end time in seconds, up to 600 seconds. The summary gives a stable equilibrium fraction or a depletion time. The trace returns ordered post-activation `[seconds, GJ]` event pairs through the end time. It does not interpolate or add a sample at an arbitrary end time.
 
