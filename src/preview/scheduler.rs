@@ -70,6 +70,7 @@ enum MetricKey {
     Fitting,
     LocalShieldRepair,
     LocalPropulsion,
+    LocalMining,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
     Graph([u8; 32]),
@@ -713,6 +714,13 @@ impl Scheduler {
                         LocalFitMetrics::Propulsion => {
                             local_evaluator()?.evaluate_propulsion(fit, &scenario)
                         }
+                        LocalFitMetrics::Mining => {
+                            crate::refine_procurer::check_fit(fit)?;
+                            crate::refine_procurer::check_pilot(&scenario.pilot)?;
+                            return local_evaluator()?
+                                .evaluate_mining(fit)
+                                .map(|value| Arc::new(ComparisonMetrics::Mining(value)));
+                        }
                     },
                 };
                 result.map(|value| Arc::new(ComparisonMetrics::Fitting(value)))
@@ -810,6 +818,10 @@ impl Scheduler {
                 metrics: LocalFitMetrics::Propulsion,
                 ..
             } => MetricKey::LocalPropulsion,
+            ScheduledPilot::Local {
+                metrics: LocalFitMetrics::Mining,
+                ..
+            } => MetricKey::LocalMining,
             _ => MetricKey::new(&metrics)?,
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);

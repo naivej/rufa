@@ -106,8 +106,8 @@ pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
     ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
-    LocalEvaluationResult, LocalFitMetrics, ReleaseResult, ReleaseWorkspace, RetainFit,
-    RetentionResult,
+    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ReleaseResult, ReleaseWorkspace,
+    RetainFit, RetentionResult,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -401,6 +401,7 @@ impl Preview {
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
+                    "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
                     "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. On inline fits, use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. Keep reload off. ",
                     "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
@@ -858,7 +859,14 @@ impl Preview {
                 fit,
             } => {
                 validate_fit_title(&title)?;
-                let fit = if fit.ship_type_id == refine_fighters::THANATOS
+                let fit = if fit.ship_type_id == crate::refine_procurer::PROCURER {
+                    crate::refine_procurer::check_fit(&fit)?;
+                    let mut fit = *fit;
+                    for module in &mut fit.modules {
+                        module.slot_index.get_or_insert(0);
+                    }
+                    fit
+                } else if fit.ship_type_id == refine_fighters::THANATOS
                     || refine_fighters::has_explicit_abilities(&fit)
                 {
                     if let Some((field, detail)) = refine_fighters::fit_shape_issue(&fit) {
@@ -1877,21 +1885,29 @@ impl Preview {
             }
             variants.push(match outcome {
                 Ok(result) => {
-                    let metrics = fitting_metrics(&result);
-                    let fitting_diagnostics = drone_stacks::bandwidth_issue(&fit, metrics, || {
-                        "fit.drones[0].active_quantity".into()
-                    })
-                    .into_iter()
-                    .chain(fighter_light_slots_issue(&fit, metrics, || {
-                        "fit.fighters".into()
-                    }))
-                    .chain(powergrid_limits::diagnostic(&fit, metrics))
-                    .collect();
+                    let (metrics, fitting_diagnostics) = match result.as_ref() {
+                        ComparisonMetrics::Mining(metrics) => {
+                            (LocalMetrics::Mining(metrics.clone()), Vec::new())
+                        }
+                        _ => {
+                            let metrics = fitting_metrics(&result);
+                            let diagnostics = drone_stacks::bandwidth_issue(&fit, metrics, || {
+                                "fit.drones[0].active_quantity".into()
+                            })
+                            .into_iter()
+                            .chain(fighter_light_slots_issue(&fit, metrics, || {
+                                "fit.fighters".into()
+                            }))
+                            .chain(powergrid_limits::diagnostic(&fit, metrics))
+                            .collect();
+                            (LocalMetrics::Fitting(metrics.clone()), diagnostics)
+                        }
+                    };
                     LocalVariant::Complete {
                         index,
                         pilot,
                         source,
-                        metrics: metrics.clone(),
+                        metrics,
                         fitting_diagnostics,
                     }
                 }
@@ -3193,6 +3209,7 @@ fn module_slot(module: &Module) -> Slot {
 
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
     fleet::module_support(module.type_id)
+        .or_else(|| crate::refine_procurer::module_support(module.type_id))
         .or_else(|| {
             eft::ARCHIVED_HULLS
                 .into_iter()
