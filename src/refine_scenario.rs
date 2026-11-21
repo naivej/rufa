@@ -455,71 +455,7 @@ pub(crate) fn check_scope(
     scenario: &Scenario,
     local: bool,
 ) -> Result<(), EvaluationError> {
-    if fit.modules.len() != 10 {
-        return Err(EvaluationError::new(
-            "unsupported_capacitor_scope",
-            "fit.modules",
-            "Use the example fit from describe_environment",
-        ));
-    }
-    let mut racks: [Vec<&crate::Module>; 3] = Default::default();
-    for (index, module) in fit.modules.iter().enumerate() {
-        let rack = match module.type_id {
-            499 => 0,
-            439 | 399 | 1195 | 377 => 1,
-            12274 | 2046 => 2,
-            _ => {
-                return Err(EvaluationError::new(
-                    "unsupported_capacitor_scope",
-                    "fit.modules",
-                    "Module is outside the qualified capacitor scope",
-                ));
-            }
-        };
-        let can_be_online = matches!(module.type_id, 439 | 399);
-        let default_state = if matches!(module.type_id, 499 | 439 | 399) {
-            crate::ModuleState::Active
-        } else {
-            crate::ModuleState::Online
-        };
-        if let Some(state) = module.state
-            && state != default_state
-            && !(can_be_online && state == crate::ModuleState::Online)
-        {
-            let requirement = match module.type_id {
-                439 => "The afterburner must be active or online.",
-                399 => "The shield booster must be active or online.",
-                499 => "The launcher must be active.",
-                _ => "This module must be online.",
-            };
-            return Err(EvaluationError::new(
-                "unsupported_capacitor_scope",
-                format!("fit.modules[{index}].state"),
-                requirement,
-            ));
-        }
-        racks[rack].push(module);
-    }
-    let expected: [&[u32]; 3] = [
-        &[499, 499, 499, 499],
-        &[439, 399, 1195, 377],
-        &[12274, 2046],
-    ];
-    let modules_match = racks.iter().zip(expected).all(|(rack, types)| {
-        rack.len() == types.len()
-            && rack
-                .iter()
-                .zip(types)
-                .enumerate()
-                .all(|(index, (module, &id))| {
-                    module.type_id == id
-                        && !module.slot_index.is_some_and(|slot| slot as usize != index)
-                        && module.charge_type_id == (id == 499).then_some(210)
-                        && module.range_m.is_none()
-                        && module.spool.is_none()
-                        && module.mutation.is_none()
-                })
-    });
+    let modules_match = check_kestrel_module_layout(fit, true)?;
     if !local
         || fit.ship_type_id != 602
         || !modules_match
@@ -545,6 +481,80 @@ pub(crate) fn check_scope(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn check_kestrel_module_layout(
+    fit: &Fit,
+    allow_online_propulsion_and_repair: bool,
+) -> Result<bool, EvaluationError> {
+    if fit.modules.len() != 10 {
+        return Err(EvaluationError::new(
+            "unsupported_capacitor_scope",
+            "fit.modules",
+            "Use the example fit from describe_environment",
+        ));
+    }
+    let mut racks: [Vec<&crate::Module>; 3] = Default::default();
+    for (index, module) in fit.modules.iter().enumerate() {
+        let rack = match module.type_id {
+            499 => 0,
+            439 | 399 | 1195 | 377 => 1,
+            12274 | 2046 => 2,
+            _ => {
+                return Err(EvaluationError::new(
+                    "unsupported_capacitor_scope",
+                    "fit.modules",
+                    "Module is outside the qualified capacitor scope",
+                ));
+            }
+        };
+        let can_be_online =
+            allow_online_propulsion_and_repair && matches!(module.type_id, 439 | 399);
+        let default_state = if matches!(module.type_id, 499 | 439 | 399) {
+            crate::ModuleState::Active
+        } else {
+            crate::ModuleState::Online
+        };
+        if let Some(state) = module.state
+            && state != default_state
+            && !(can_be_online && state == crate::ModuleState::Online)
+        {
+            let requirement = match (module.type_id, can_be_online) {
+                (439, true) => "The afterburner must be active or online.",
+                (399, true) => "The shield booster must be active or online.",
+                (439, false) => "The afterburner must be active.",
+                (399, false) => "The shield booster must be active.",
+                (499, _) => "The launcher must be active.",
+                _ => "This module must be online.",
+            };
+            return Err(EvaluationError::new(
+                "unsupported_capacitor_scope",
+                format!("fit.modules[{index}].state"),
+                requirement,
+            ));
+        }
+        racks[rack].push(module);
+    }
+    let expected: [&[u32]; 3] = [
+        &[499, 499, 499, 499],
+        &[439, 399, 1195, 377],
+        &[12274, 2046],
+    ];
+    Ok(racks.iter().zip(expected).all(|(rack, types)| {
+        rack.len() == types.len()
+            && rack
+                .iter()
+                .zip(types)
+                .enumerate()
+                .all(|(index, (module, &id))| {
+                    module.type_id == id
+                        && !module.slot_index.is_some_and(|slot| slot as usize != index)
+                        && module.charge_type_id == (id == 499).then_some(210)
+                        && module.range_m.is_none()
+                        && module.spool.is_none()
+                        && module.mutation.is_none()
+                })
+    }))
 }
 
 pub(crate) fn measure(

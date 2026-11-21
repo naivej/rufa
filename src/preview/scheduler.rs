@@ -68,6 +68,7 @@ impl CombatProfileKey {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum MetricKey {
     Fitting,
+    BoosterEffects,
     LocalShieldRepair,
     LocalPropulsion,
     LocalMining,
@@ -91,6 +92,7 @@ impl MetricKey {
     fn new(request: &ComparisonRequest) -> Result<Self, Issue> {
         Ok(match request {
             ComparisonRequest::Fitting => Self::Fitting,
+            ComparisonRequest::BoosterEffects => Self::BoosterEffects,
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
             }
@@ -291,6 +293,37 @@ impl Scheduler {
                             EvaluationError::new("local_engine_unavailable", "evaluation", error)
                         })
                 };
+                if matches!(metrics, ComparisonRequest::BoosterEffects) {
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_booster_pilot",
+                            "pilots",
+                            "Use All 5 for the Standard Blue Pill comparison.",
+                        ));
+                    }
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 is a preset");
+                    let check_cancelled = || {
+                        if cancellation.is_cancelled() {
+                            return Err(EvaluationError::new(
+                                "cancelled",
+                                "evaluation",
+                                "The booster comparison was cancelled.",
+                            ));
+                        }
+                        Ok(())
+                    };
+                    check_cancelled()?;
+                    let fit = crate::refine_booster::check_fit(fit)?;
+                    let evaluator = local_evaluator()?;
+                    check_cancelled()?;
+                    return evaluator
+                        .evaluate_booster_effects(fit, &scenario)
+                        .map(|result| {
+                            Arc::new(ComparisonMetrics::BoosterEffects(Box::new(result)))
+                        });
+                }
                 if let ComparisonRequest::Capacitor {
                     trace,
                     factor_reload,

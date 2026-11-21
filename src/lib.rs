@@ -7,6 +7,8 @@ mod evaluation;
 mod fit;
 #[cfg(feature = "mcp-preview")]
 pub mod preview;
+#[cfg(feature = "mcp-preview")]
+mod refine_booster;
 #[cfg(feature = "refine-engine")]
 mod refine_cargo;
 #[cfg(feature = "refine-engine")]
@@ -55,6 +57,8 @@ pub use fit::{
     ImplantSource, Module, ModuleState, Mutation, Pilot, Scenario, Slot, Spool, SpoolKind,
     SystemSecurity, TypeId,
 };
+#[cfg(feature = "mcp-preview")]
+pub use refine_booster::{BoosterCapacitor, BoosterEffectsEvaluation};
 #[cfg(feature = "refine-engine")]
 pub use refine_evaluation::RefineEvaluator;
 #[cfg(feature = "mcp-preview")]

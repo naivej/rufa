@@ -648,6 +648,14 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if !revision.fit.boosters.is_empty() {
+            return Err(Issue::new(
+                "unsupported_export_equipment",
+                "revision",
+                "Remove the booster on a child before exporting. Use the existing revision to preserve its selected effects and state.",
+                false,
+            ));
+        }
         if matches!(request.format, ExportFormat::Stats | ExportFormat::Efs) {
             let efs = matches!(request.format, ExportFormat::Efs);
             let pilot = report::validate(&revision, request.pilot)?;
@@ -1317,6 +1325,23 @@ impl Preview {
         let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            let booster_edit = edit.is_booster();
+            if booster_edit && original.has_captured_context() {
+                return Err(Issue::new(
+                    "unsupported_booster_edit",
+                    format!("edits[{index}].edit"),
+                    "Use the example Kestrel imported in this workspace for booster edits.",
+                    false,
+                ));
+            }
+            if !booster_edit && !fit.boosters.is_empty() {
+                return Err(Issue::new(
+                    "unsupported_booster_edit",
+                    format!("edits[{index}].edit"),
+                    "Remove the booster before editing other equipment on this revision.",
+                    false,
+                ));
+            }
             if matches!(edit, FitEdit::AddFighter { .. }) && !typed_thanatos {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
@@ -1625,6 +1650,21 @@ impl Preview {
                             None,
                         )
                     }
+                    Some(input)
+                        if matches!(request.metrics, ComparisonRequest::BoosterEffects)
+                            && input.has_captured_context() =>
+                    {
+                        (
+                            Err(Issue::new(
+                                "unsupported_booster_revision",
+                                "revision",
+                                "Use the example Kestrel imported in this workspace for booster effects.",
+                                false,
+                            )),
+                            None,
+                            None,
+                        )
+                    }
                     Some(input) => match input.pilot(pilot, Some(&request.metrics)) {
                         Ok((scheduled, saved_revision)) => {
                             match input.resolve_profiles(request.metrics.clone()) {
@@ -1697,6 +1737,10 @@ impl Preview {
         Ok(EvaluationResult {
             implementation: match &request.metrics {
                 ComparisonRequest::Fitting => implementation(),
+                ComparisonRequest::BoosterEffects => Implementation {
+                    coverage: "The example All 5 Kestrel with no booster or one Standard Blue Pill Booster",
+                    ..implementation()
+                },
                 ComparisonRequest::Capacitor { .. } => Implementation {
                     coverage: "Qualified Kestrel, Merlin, Vedmak and Raven capacitor schedules",
                     ..implementation()
@@ -1771,7 +1815,8 @@ impl Preview {
                     },
                     ..LOCAL_SETTINGS
                 },
-                ComparisonRequest::Graph { .. }
+                ComparisonRequest::BoosterEffects
+                | ComparisonRequest::Graph { .. }
                 | ComparisonRequest::EcmBurstGraph { .. }
                 | ComparisonRequest::LockGraph { .. }
                 | ComparisonRequest::MobilityGraph { .. }
@@ -2444,6 +2489,7 @@ impl Revision {
             ship_type_id: self.fit.ship_type_id,
             racks,
             implants: self.fit.implants.clone(),
+            boosters: self.fit.boosters.clone(),
             cargo: self.fit.cargo.clone(),
             drones: self.fit.drones.clone(),
             fighters: self.fit.fighters.clone(),
@@ -2591,6 +2637,86 @@ fn fitting_metrics(result: &ComparisonMetrics) -> &crate::Evaluation {
     metrics
 }
 
+fn edit_booster(
+    fit: &mut Fit,
+    edit: FitEdit,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    crate::refine_booster::check_fit(fit)
+        .map_err(|error| Issue::new(error.code, field("edit"), error.detail, false))?;
+    let type_id = match &edit {
+        FitEdit::AddBooster { type_id }
+        | FitEdit::RemoveBooster { type_id }
+        | FitEdit::SetBoosterActive { type_id, .. }
+        | FitEdit::SetBoosterSideEffect { type_id, .. } => *type_id,
+        _ => unreachable!("dispatched a booster edit"),
+    };
+    if type_id != refine_data::STANDARD_BLUE_PILL {
+        return Err(Issue::new(
+            "unsupported_booster_type",
+            field("type_id"),
+            "Use Standard Blue Pill Booster (9950).",
+            false,
+        ));
+    }
+    let before = fit.boosters.first().cloned();
+    if matches!(edit, FitEdit::AddBooster { .. }) {
+        if before.is_some() {
+            return Err(Issue::new(
+                "duplicate_booster",
+                field("type_id"),
+                "This booster is already fitted.",
+                false,
+            ));
+        }
+        fit.boosters.push(crate::FitBooster {
+            type_id,
+            active: true,
+            active_side_effect_ids: Vec::new(),
+        });
+    } else {
+        let booster = fit.boosters.first_mut().ok_or_else(|| {
+            Issue::new(
+                "missing_booster",
+                field("type_id"),
+                "Add this booster before changing or removing it.",
+                false,
+            )
+        })?;
+        match edit {
+            FitEdit::RemoveBooster { .. } => fit.boosters.clear(),
+            FitEdit::SetBoosterActive { active, .. } => booster.active = active,
+            FitEdit::SetBoosterSideEffect {
+                effect_id, active, ..
+            } => {
+                if !crate::refine_booster::SIDE_EFFECTS.contains(&effect_id) {
+                    return Err(Issue::new(
+                        "unsupported_booster_side_effect",
+                        field("effect_id"),
+                        "Select effect ID 2737, 2739, 2745 or 2749.",
+                        false,
+                    ));
+                }
+                let effects = &mut booster.active_side_effect_ids;
+                if active {
+                    if !effects.contains(&effect_id) {
+                        effects.push(effect_id);
+                        effects.sort_unstable();
+                    }
+                } else {
+                    effects.retain(|id| *id != effect_id);
+                }
+            }
+            _ => unreachable!("matched a fitted booster edit"),
+        }
+    }
+    Ok(Change::Booster {
+        booster_type_id: type_id,
+        before,
+        after: fit.boosters.first().cloned(),
+    })
+}
+
 fn apply_edit(
     fit: &mut Fit,
     index: usize,
@@ -2599,6 +2725,9 @@ fn apply_edit(
     catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let field = |name: &str| format!("edits[{index}].{name}");
+    if edit.is_booster() {
+        return edit_booster(fit, edit, field);
+    }
     if fit.ship_type_id == crate::refine_tengu::TENGU {
         return tengu::edit(fit, edit, field);
     }
@@ -2623,6 +2752,10 @@ fn apply_edit(
         FitEdit::SetCargoQuantity { type_id, quantity } => {
             return edit_cargo(fit, type_id, quantity, false, field);
         }
+        FitEdit::AddBooster { .. }
+        | FitEdit::RemoveBooster { .. }
+        | FitEdit::SetBoosterActive { .. }
+        | FitEdit::SetBoosterSideEffect { .. } => unreachable!("applied a booster edit"),
         FitEdit::SplitDroneStack {
             stack_index,
             quantity,
@@ -2790,6 +2923,10 @@ fn apply_edit(
         FitEdit::InstallModule { .. }
         | FitEdit::MoveModule { .. }
         | FitEdit::AddCargo { .. }
+        | FitEdit::AddBooster { .. }
+        | FitEdit::RemoveBooster { .. }
+        | FitEdit::SetBoosterActive { .. }
+        | FitEdit::SetBoosterSideEffect { .. }
         | FitEdit::SplitDroneStack { .. }
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }

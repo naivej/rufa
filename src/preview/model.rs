@@ -371,6 +371,25 @@ pub enum FitEdit {
         type_id: TypeId,
         quantity: u32,
     },
+    /// Add an active Standard Blue Pill Booster to the example Kestrel with no selected side effects.
+    AddBooster {
+        type_id: TypeId,
+    },
+    /// Remove the selected fitted booster.
+    RemoveBooster {
+        type_id: TypeId,
+    },
+    /// Set activation while keeping the selected side effects.
+    SetBoosterActive {
+        type_id: TypeId,
+        active: bool,
+    },
+    /// Enable or disable one effect on the selected fitted booster.
+    SetBoosterSideEffect {
+        type_id: TypeId,
+        effect_id: u32,
+        active: bool,
+    },
     /// Split a quantity smaller than the stack and append it. Drone indices start at zero.
     SplitDroneStack {
         stack_index: usize,
@@ -415,6 +434,18 @@ pub enum FitEdit {
     },
 }
 
+impl FitEdit {
+    pub(super) fn is_booster(&self) -> bool {
+        matches!(
+            self,
+            Self::AddBooster { .. }
+                | Self::RemoveBooster { .. }
+                | Self::SetBoosterActive { .. }
+                | Self::SetBoosterSideEffect { .. }
+        )
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvaluateFits {
@@ -430,6 +461,7 @@ pub struct EvaluateFits {
 pub enum ComparisonRequest {
     #[default]
     Fitting,
+    BoosterEffects,
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]
         trace: Option<CapacitorTrace>,
@@ -921,6 +953,8 @@ pub struct RevisionView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub implants: Vec<FitImplant>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub boosters: Vec<crate::FitBooster>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cargo: Vec<crate::CargoStack>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub drones: Vec<crate::DroneStack>,
@@ -1077,6 +1111,11 @@ pub enum Change {
         before: Option<CargoStack>,
         after: Option<CargoStack>,
     },
+    Booster {
+        booster_type_id: TypeId,
+        before: Option<crate::FitBooster>,
+        after: Option<crate::FitBooster>,
+    },
     DroneSplit {
         stack_index: usize,
         appended_stack_index: usize,
@@ -1134,6 +1173,7 @@ pub enum ComparisonMetrics {
     Fitting(Evaluation),
     #[schemars(skip)]
     Mining(crate::refine_procurer::MiningMetrics),
+    BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     Capacitor(CapacitorEvaluation),
     Profiles(Box<crate::ProfileEvaluation>),
     Graph(crate::GraphEvaluation),
