@@ -46,6 +46,8 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
     let expected_dir = fixtures.join("expected/pyfa-v2.70.0");
     let expectations = read_fixtures(&expected_dir.join("scenarios.jsonl"));
     let abilities = read_fixtures(&expected_dir.join("equipment-mechanics.jsonl"));
+    let commands = read_fixtures(&expected_dir.join("fighter-ability-commands.jsonl"));
+    let mobility = &commands["thanatos-firbolg-local-ability-commands"]["expected"]["states"];
     let stowed = "thanatos-fighter-in-bay";
     let launched = "thanatos-fighter-active";
     let unamplified = "thanatos-fighter-application-small";
@@ -114,6 +116,57 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
             }
         }
 
+        // MWD must use the pilot's movement skills, stay suppressed in the bay,
+        // and affect only the selected row, with both source profiles.
+        for name in [
+            "initial",
+            "mwd_only",
+            "all_abilities",
+            "stowed_missiles_and_mwd",
+        ] {
+            let expected = &mobility[name];
+            let rows = expected["squadrons"].as_object().unwrap();
+            let fit = Fit {
+                modules: vec![],
+                fighters: rows
+                    .values()
+                    .map(|row| {
+                        serde_json::from_value(json!({
+                            "type_id": row["type_id"],
+                            "quantity": row["quantity"],
+                            "active": row["active"],
+                            "active_effect_ids": row["active_effect_ids"],
+                        }))
+                        .unwrap()
+                    })
+                    .collect(),
+                ..input.clone()
+            };
+            let actual = evaluator.evaluate(&fit, &scenario).unwrap();
+            assert_eq!(actual.fighter_squadrons.len(), rows.len());
+            for (row, expected) in actual.fighter_squadrons.iter().zip(rows.values()) {
+                let context = format!("{label} {name} row {}", row.stack_index);
+                assert_eq!(json!(row.stack_index), expected["position"], "{context}");
+                assert_eq!(
+                    json!(row.effective_active_effect_ids),
+                    expected["effective_active_effect_ids"],
+                    "{context}"
+                );
+                check_number(
+                    row.max_velocity_m_per_s,
+                    &expected["max_velocity_m_per_s"],
+                    &context,
+                );
+                check_number(
+                    row.signature_radius_m,
+                    &expected["signature_radius_m"],
+                    &context,
+                );
+            }
+            check_number(actual.paper_dps.total, &expected["burst_dps"], name);
+            check_number(actual.paper_volley_hp.total, &expected["volley_hp"], name);
+        }
+
         let mut outside_scope: Fit =
             serde_json::from_value(inputs[launched]["fit"].clone()).unwrap();
         outside_scope.fighters[0].quantity = 7;
@@ -123,13 +176,13 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
 
         // The development catalog's stowed storage path must never discard explicit abilities.
         let mut stowed = input.clone();
-        for invalid in [vec![6441], vec![6465, 6465]] {
+        for invalid in [vec![6442], vec![6465, 6441, 6465]] {
             stowed.fighters[0].active_effect_ids = Some(invalid);
             let error = evaluator.evaluate(&stowed, &scenario).unwrap_err();
             assert_eq!(error.code, "unsupported_fighter", "{label}");
             assert_eq!(error.field, "fit.fighters[0].active_effect_ids", "{label}");
         }
-        stowed.fighters[0].active_effect_ids = Some(vec![]);
+        stowed.fighters[0].active_effect_ids = Some(vec![6441]);
         let mut with_reload = scenario.clone();
         with_reload.factor_reload = true;
         let error = evaluator.evaluate(&stowed, &with_reload).unwrap_err();

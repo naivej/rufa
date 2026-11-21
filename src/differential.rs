@@ -210,6 +210,7 @@ fn run_refine(options: &Options) -> Result<(), String> {
         RefineEvaluator::check_metric(metric).map_err(|issue| issue.to_string())?;
         if matches!(options.engine, Engine::RefineCatalog)
             && !RefineEvaluator::METRIC_FIELDS.contains(&metric.as_str())
+            && metric != RefineEvaluator::FIGHTER_SQUADRONS_METRIC
         {
             return Err(EvaluationError {
                 code: "unsupported_metric",
@@ -547,6 +548,12 @@ fn compare_case(
     );
     if differences.is_empty() {
         for key in fields {
+            if *key == "fighter_squadrons"
+                && expected.get(key).is_none()
+                && actual.get(key).is_none()
+            {
+                continue;
+            }
             if *key == "resources"
                 && let Some(resources) = resource_fields
             {
@@ -689,6 +696,9 @@ fn compare(
 }
 
 fn approximate(path: &str) -> bool {
+    if path.starts_with("expected.fighter_squadrons[") {
+        return path.ends_with(".max_velocity_m_per_s") || path.ends_with(".signature_radius_m");
+    }
     [
         "expected.hp.",
         "expected.resonance.",

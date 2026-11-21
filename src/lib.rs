@@ -35,7 +35,8 @@ mod refine_tank;
 
 pub use catalog::{Build, Catalog, CatalogError, PYFA_BUILD};
 pub use evaluation::{
-    Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator, ResolvedModule, Resource,
+    Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator, FighterSquadron,
+    ResolvedModule, Resource,
 };
 pub use fit::{
     CapacitorTrace, CargoStack, DroneStack, FighterStack, Fit, FitBooster, FitImplant,

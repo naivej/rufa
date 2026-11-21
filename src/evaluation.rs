@@ -148,6 +148,22 @@ impl Damage {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct FighterSquadron {
+    /// Zero-based position in the ordered fit fighter list.
+    pub stack_index: usize,
+    pub type_id: TypeId,
+    pub quantity: u32,
+    pub active: bool,
+    /// Stored ability selection with defaults resolved.
+    pub active_effect_ids: Vec<u32>,
+    /// Abilities running in the evaluated state. Stowed squadrons have none.
+    pub effective_active_effect_ids: Vec<u32>,
+    pub max_velocity_m_per_s: f64,
+    pub signature_radius_m: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct Evaluation {
     pub resources: BTreeMap<Resource, [f64; 2]>,
     pub modules: Vec<ResolvedModule>,
@@ -155,6 +171,9 @@ pub struct Evaluation {
     pub fitting_issues: Vec<String>,
     pub paper_dps: Damage,
     pub paper_volley_hp: Damage,
+    /// Ordered squadron state and mobility for the qualified Thanatos comparison.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fighter_squadrons: Vec<FighterSquadron>,
 }
 
 #[derive(Clone, Debug, Error, Serialize)]
@@ -307,6 +326,7 @@ impl EvaluationEngine for Evaluator<'_> {
             fitting_issues,
             paper_dps: dps,
             paper_volley_hp: volley,
+            fighter_squadrons: Vec::new(),
         })
     }
 }

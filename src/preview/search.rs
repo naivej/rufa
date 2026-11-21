@@ -592,6 +592,7 @@ mod tests {
                     fitting_issues: vec![],
                     paper_dps: crate::Damage::default(),
                     paper_volley_hp: crate::Damage::default(),
+                    fighter_squadrons: Vec::new(),
                 })))
             });
             let preview = Arc::new(preview);

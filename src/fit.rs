@@ -112,7 +112,7 @@ pub struct FighterStack {
     pub type_id: TypeId,
     pub quantity: u32,
     pub active: bool,
-    /// Enabled dogma effect IDs. Omit for Pyfa defaults or supply [] to disable all attacks.
+    /// Enabled dogma effect IDs. Omit for Pyfa defaults or supply [] to disable every ability.
     #[serde(
         default,
         deserialize_with = "deserialize_effect_ids",
@@ -126,8 +126,8 @@ fn deserialize_effect_ids<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Vec<u32>>, D::Error> {
     let mut ids = Vec::deserialize(deserializer)?;
-    // The qualified selection has at most two attacks and their order is immaterial.
-    if ids.len() == 2 {
+    // The supported selection has at most three abilities and their order is immaterial.
+    if ids.len() <= 3 {
         ids.sort_unstable();
     }
     Ok(Some(ids))
@@ -293,6 +293,10 @@ mod tests {
             (
                 with_effects(json!([6465, 6431])),
                 with_effects(json!([6431, 6465])),
+            ),
+            (
+                with_effects(json!([6465, 6441, 6431])),
+                with_effects(json!([6431, 6441, 6465])),
             ),
         ] {
             let stack: FighterStack = serde_json::from_value(input).unwrap();

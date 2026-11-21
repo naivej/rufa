@@ -159,6 +159,8 @@ fn owner_skill(source: i32, target: i32, operation: i32, skill: i32) -> Mod {
 
 // Fighter missile, turret and primary attack multipliers in Pyfa's damage effects.
 const FIGHTER_DAMAGE_MULTIPLIERS: [i32; 3] = [2130, 2178, 2226];
+const DRONE_NAVIGATION_SKILL: TypeId = 12305;
+const LIGHT_FIGHTERS_SKILL: TypeId = 40572;
 
 fn fighter_damage(source: i32, operation: i32) -> impl Iterator<Item = Mod> {
     FIGHTER_DAMAGE_MULTIPLIERS
@@ -758,6 +760,30 @@ impl ed::EveDataHandlerCore for Handler {
             .chain(bare_effects)
             .chain(drone_effects)
             .chain(fighter_effects.into_iter().flatten())
+            .chain(
+                (e.local && e.catalog.is_none())
+                    .then_some([
+                        // Pyfa applies Drone Navigation to drones and fighters, and
+                        // the Light Fighters bonus to fighters requiring that skill.
+                        (
+                            6667,
+                            DRONE_NAVIGATION_SKILL as i32,
+                            2603,
+                            vec![
+                                owner_skill(2603, 37, 8, 3436),
+                                owner_skill(2603, 37, 8, 23069),
+                            ],
+                        ),
+                        (
+                            6561,
+                            LIGHT_FIGHTERS_SKILL as i32,
+                            2603,
+                            vec![owner_skill(2603, 37, 8, LIGHT_FIGHTERS_SKILL as i32)],
+                        ),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            )
             .chain((e.local && e.catalog.is_none()).then(|| {
                 (
                     6585,
@@ -1174,11 +1200,12 @@ const LOCAL_EFFECTS: &[EffectTiming] = &[
     // Pyfa's Drone Damage Amplifier effect runs while the module is online.
     EffectTiming::new(6556, ONLINE),
 ];
-// Pyfa v2.70.0 Effects 6431 and 6465 use different cycle and range attributes.
+// Pyfa v2.70.0 supplies distinct timing attributes for each Firbolg ability.
 const FIRBOLG_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(refine_fighters::MISSILES, TARGET)
         .duration(2182)
         .optimal(2149),
+    EffectTiming::new(refine_fighters::MICROWARPDRIVE, ACTIVE).duration(2157),
     EffectTiming::new(refine_fighters::PRIMARY_ATTACK, TARGET)
         .duration(2233)
         .optimal(2236)
@@ -1583,6 +1610,7 @@ fn prepare_slice_inner(
                 vec![refine_fighters::FIRBOLG_I],
                 &mut fighter_skills,
             )?;
+            fighter_skills.insert(DRONE_NAVIGATION_SKILL);
             ids.extend(&fighter_skills);
         }
         for (hull, published) in hulls {
@@ -1801,7 +1829,9 @@ fn prepare_slice_inner(
                 || (matches!(effect, 394 | 395 | 446 | 485) && !is_local_rig(id))
                 || (matches!(
                     effect,
-                    refine_fighters::MISSILES | refine_fighters::PRIMARY_ATTACK
+                    refine_fighters::MISSILES
+                        | refine_fighters::MICROWARPDRIVE
+                        | refine_fighters::PRIMARY_ATTACK
                 ) && id != refine_fighters::FIRBOLG_I)
             {
                 continue;

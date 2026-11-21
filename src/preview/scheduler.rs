@@ -1110,6 +1110,7 @@ mod tests {
             fitting_issues: vec![],
             paper_dps: Damage::default(),
             paper_volley_hp: Damage::default(),
+            fighter_squadrons: Vec::new(),
         }))
     }
     fn runtime() -> tokio::runtime::Runtime {

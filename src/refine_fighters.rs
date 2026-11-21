@@ -1,9 +1,11 @@
 use refine_core::{
-    CountNz, DogmaEffectId, EffectId, EffectMode, Fit as RefineFit, ItemCommon, ItemId, MinionState,
+    CountNz, DogmaEffectId, EffectId, EffectMode, Fit as RefineFit, ItemCommon, ItemId,
+    MinionState, SolOwned,
 };
 
 use crate::{
-    FighterStack, Fit, ImplantSource, ModuleState, Scenario, SystemSecurity, TypeId, refine_data,
+    EvaluationError, FighterSquadron, FighterStack, Fit, ImplantSource, ModuleState, Scenario,
+    SystemSecurity, TypeId, refine_data,
 };
 
 pub(crate) const THANATOS: TypeId = 23911;
@@ -14,11 +16,10 @@ pub(crate) const FIRBOLG_I: TypeId = 23059;
 pub(crate) const FIRBOLG_MAX_QUANTITY: u32 = 6;
 pub(crate) const MAX_SQUADRONS: usize = 4;
 pub(crate) const MISSILES: i32 = 6431;
+pub(crate) const MICROWARPDRIVE: i32 = 6441;
 pub(crate) const PRIMARY_ATTACK: i32 = 6465;
-pub(crate) const MICROWARPDRIVE: u32 = 6441;
-pub(crate) const MICROWARPDRIVE_ISSUE: &str =
-    "Firbolg I Microwarpdrive (6441) is outside the qualified fighter scope.";
 const DEFAULT_ACTIVE_EFFECT_IDS: [u32; 2] = [MISSILES as u32, PRIMARY_ATTACK as u32];
+const SUPPORTED_EFFECT_IDS: [i32; 3] = [MISSILES, MICROWARPDRIVE, PRIMARY_ATTACK];
 
 pub(crate) fn active_effect_ids(stack: &FighterStack) -> &[u32] {
     stack
@@ -34,15 +35,14 @@ pub(crate) fn has_explicit_abilities(fit: &Fit) -> bool {
 }
 
 pub(crate) fn ability_selection_issue(ids: &[u32]) -> Option<&'static str> {
-    if let Some(effect_id) = ids.iter().copied().find(|&id| !supports_ability(id)) {
-        return Some(if effect_id == MICROWARPDRIVE {
-            MICROWARPDRIVE_ISSUE
-        } else {
-            "Select Missile Attack (6431), Turret Attack (6465), both, or an empty list."
-        });
+    if ids.iter().any(|&id| !supports_ability(id)) {
+        return Some("Use Missile Attack (6431), Microwarpdrive (6441), or Turret Attack (6465).");
     }
-    if ids.len() > DEFAULT_ACTIVE_EFFECT_IDS.len()
-        || matches!(ids, [first, second] if first == second)
+    if ids.len() > SUPPORTED_EFFECT_IDS.len()
+        || ids
+            .iter()
+            .enumerate()
+            .any(|(index, id)| ids[..index].contains(id))
     {
         return Some("List each enabled fighter ability at most once.");
     }
@@ -50,7 +50,9 @@ pub(crate) fn ability_selection_issue(ids: &[u32]) -> Option<&'static str> {
 }
 
 pub(crate) fn supports_ability(effect_id: u32) -> bool {
-    DEFAULT_ACTIVE_EFFECT_IDS.contains(&effect_id)
+    SUPPORTED_EFFECT_IDS
+        .map(|id| id as u32)
+        .contains(&effect_id)
 }
 
 #[cfg(feature = "mcp-preview")]
@@ -178,8 +180,10 @@ pub(crate) fn add(fit: &mut RefineFit<'_>, stack: &FighterStack) -> ItemId {
         CountNz::from_u32_checked(stack.quantity).expect("qualified fighter count is nonzero"),
     ));
     let enabled = active_effect_ids(stack);
-    squadron.set_effect_modes([MISSILES, PRIMARY_ATTACK].map(|id| {
-        let mode = if enabled.contains(&(id as u32)) {
+    squadron.set_effect_modes(SUPPORTED_EFFECT_IDS.map(|id| {
+        // Refine also lets a deployed but disabled fighter run its MWD. Pyfa suppresses
+        // the effect in the bay while retaining the fit's stored selection.
+        let mode = if enabled.contains(&(id as u32)) && (id != MICROWARPDRIVE || stack.active) {
             EffectMode::StateCompliance
         } else {
             EffectMode::ForceStop
@@ -187,4 +191,51 @@ pub(crate) fn add(fit: &mut RefineFit<'_>, stack: &FighterStack) -> ItemId {
         (EffectId::Dogma(DogmaEffectId::from_i32(id)), mode)
     }));
     squadron.get_item_id()
+}
+
+pub(crate) fn observe(
+    sol: &mut SolOwned,
+    item_id: &ItemId,
+    stack_index: usize,
+    stack: &FighterStack,
+) -> Result<FighterSquadron, EvaluationError> {
+    let error = |detail: String| {
+        EvaluationError::new(
+            "refine_engine_error",
+            format!("fit.fighters[{stack_index}]"),
+            detail,
+        )
+    };
+    let mut fighter = sol
+        .get_fighter(item_id)
+        .map_err(|issue| error(issue.to_string()))?;
+    let mut effective_active_effect_ids = fighter
+        .iter_effects()
+        .map_err(|issue| error(issue.to_string()))?
+        .filter_map(|(id, info)| match id {
+            EffectId::Dogma(id) if info.running && supports_ability(id.into_i32() as u32) => {
+                Some(id.into_i32() as u32)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    effective_active_effect_ids.sort_unstable();
+    let mut active_effect_ids = active_effect_ids(stack).to_vec();
+    active_effect_ids.sort_unstable();
+    let mut attr = |id| {
+        fighter
+            .get_attr(&refine_data::aid(id))
+            .map(|value| value.modified.into_f64())
+            .map_err(|issue| error(issue.to_string()))
+    };
+    Ok(FighterSquadron {
+        stack_index,
+        type_id: stack.type_id,
+        quantity: stack.quantity,
+        active: stack.active,
+        active_effect_ids,
+        effective_active_effect_ids,
+        max_velocity_m_per_s: attr(37)?,
+        signature_radius_m: attr(552)?,
+    })
 }

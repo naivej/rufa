@@ -288,13 +288,13 @@ pub enum FitEdit {
         stack_index: usize,
         active: bool,
     },
-    /// Assign one Firbolg I attack on a registered Thanatos, whether launched or stowed.
+    /// Assign one Firbolg I ability on a registered Thanatos, whether launched or stowed.
     SetFighterAbility {
         /// Zero-based squadron index.
         stack_index: usize,
-        /// Missile Attack (6431) or Turret Attack (6465).
+        /// Missile Attack (6431), Microwarpdrive (6441), or Turret Attack (6465).
         effect_id: u32,
-        /// True enables the attack. False disables it.
+        /// True enables the ability. False disables it.
         active: bool,
     },
     /// Resize or remove a Firbolg I squadron on a registered Thanatos.
@@ -597,6 +597,7 @@ pub struct LocalFittingEnvironment {
     pub coverage: &'static str,
     pub validation_status: &'static str,
     pub metrics: &'static [&'static str],
+    pub conditional_metrics: &'static [&'static str],
     pub resource_fields: &'static [&'static str],
     pub settings: Settings,
     pub candidates_per_call: usize,

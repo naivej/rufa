@@ -267,11 +267,12 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select Missile Attack (6431) and Turret Attack (6465). Omit it to enable both or send [] to disable both. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Paper damage uses reload off. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Paper damage uses reload off. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation."
                 ),
-                validation_status: "Qualified only for the maintained family cases and six reported result groups against the pinned Pyfa tuple.",
+                validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
+                conditional_metrics: &[RefineEvaluator::FIGHTER_SQUADRONS_METRIC],
                 resource_fields: &[
                     "cpu_tf",
                     "powergrid_mw",
@@ -1306,7 +1307,7 @@ impl Preview {
         Ok(LocalEvaluationResult {
             implementation: Implementation {
                 coverage: "guarded local fitting families",
-                validation_status: "qualified maintained family cases and six result groups",
+                validation_status: "qualified maintained family cases including Thanatos fighter mobility",
                 ..implementation()
             },
             settings: LOCAL_SETTINGS,
@@ -2073,20 +2074,12 @@ fn set_fighter_ability(
     active: bool,
     field: impl FnOnce(&str) -> String,
 ) -> Result<(), Issue> {
-    if effect_id == refine_fighters::MICROWARPDRIVE {
-        return Err(Issue::new(
-            "unsupported_fighter_ability",
-            field("effect_id"),
-            refine_fighters::MICROWARPDRIVE_ISSUE,
-            false,
-        ));
-    }
     if !refine_fighters::supports_ability(effect_id) {
         return Err(Issue::new(
             "unknown_fighter_ability",
             field("effect_id"),
             format!(
-                "Firbolg I does not have fighter ability {effect_id}. Use Missile Attack (6431) or Turret Attack (6465)."
+                "Firbolg I does not have fighter ability {effect_id}. Use Missile Attack (6431), Microwarpdrive (6441), or Turret Attack (6465)."
             ),
             false,
         ));

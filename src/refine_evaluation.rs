@@ -153,6 +153,7 @@ impl RefineEvaluator {
         "paper_dps",
         "paper_volley_hp",
     ];
+    pub const FIGHTER_SQUADRONS_METRIC: &str = "fighter_squadrons";
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
@@ -248,7 +249,12 @@ impl RefineEvaluator {
     }
 
     pub fn check_metric(field: &str) -> Result<(), EvaluationError> {
-        if Self::METRIC_FIELDS.contains(&field) || matches!(field, "hp" | "resonance" | "ehp") {
+        if Self::METRIC_FIELDS.contains(&field)
+            || matches!(
+                field,
+                Self::FIGHTER_SQUADRONS_METRIC | "hp" | "resonance" | "ehp"
+            )
+        {
             Ok(())
         } else {
             Err(EvaluationError::new(
@@ -1052,6 +1058,7 @@ impl RefineEvaluator {
         }
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
+        let mut fighter_ids = Vec::new();
         if self.local {
             calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
             if self.catalog_profile
@@ -1066,7 +1073,7 @@ impl RefineEvaluator {
             }
             for stack in &fit.fighters {
                 if qualified_fighter {
-                    refine_fighters::add(&mut calculation, stack);
+                    fighter_ids.push(refine_fighters::add(&mut calculation, stack));
                     continue;
                 }
                 for _ in 0..stack.quantity {
@@ -1486,6 +1493,12 @@ impl RefineEvaluator {
         } else {
             None
         };
+        let fighter_squadrons = fighter_ids
+            .iter()
+            .zip(&fit.fighters)
+            .enumerate()
+            .map(|(index, (id, stack))| refine_fighters::observe(&mut sol, id, index, stack))
+            .collect::<Result<Vec<_>, _>>()?;
         Ok(CalculatedResults::Fitting(
             Evaluation {
                 resources,
@@ -1494,6 +1507,7 @@ impl RefineEvaluator {
                 fitting_issues,
                 paper_dps: paper_damage(damage.dps, "paper_dps")?,
                 paper_volley_hp: paper_damage(damage.volley, "paper_volley_hp")?,
+                fighter_squadrons,
             },
             tank,
         ))
