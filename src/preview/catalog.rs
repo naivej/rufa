@@ -129,6 +129,7 @@ pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     ship_indices: Vec<usize>,
+    skills_by_name: Box<[usize]>,
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,
@@ -210,6 +211,7 @@ impl BrowseIndex {
         })?;
         let mut items = Vec::new();
         let mut ship_indices = Vec::new();
+        let mut skills_by_name = Vec::new();
         let mut localized_names = Vec::new();
         let mut localized_text = String::new();
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
@@ -246,9 +248,13 @@ impl BrowseIndex {
             if matches!(item.category_id, 6 | 65) {
                 ship_indices.push(items.len());
             }
+            if item.category_id == 16 {
+                skills_by_name.push(items.len());
+            }
             items.push(item);
             localized_names.push(ranges);
         }
+        skills_by_name.sort_unstable_by(|&left, &right| items[left].name.cmp(&items[right].name));
         let folded_names = items
             .iter()
             .map(|item: &CatalogItem| item.name.to_lowercase())
@@ -288,6 +294,7 @@ impl BrowseIndex {
             items,
             folded_names,
             ship_indices,
+            skills_by_name: skills_by_name.into_boxed_slice(),
             ship_groups,
             market_tree,
             replacements: ReplacementIndex::load(db, replacement_rows)?,
@@ -298,6 +305,10 @@ impl BrowseIndex {
             booster_slots,
         })
     }
+    pub(super) fn skills_by_name(&self) -> impl Iterator<Item = &CatalogItem> {
+        self.skills_by_name.iter().map(|&i| &self.items[i])
+    }
+
     pub(super) fn names(&self) -> impl Iterator<Item = (Arc<str>, u32)> + '_ {
         self.items
             .iter()

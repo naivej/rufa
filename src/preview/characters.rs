@@ -1,5 +1,5 @@
 //! Read-only enumeration and skill snapshots for committed Pyfa characters.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, fmt::Write, sync::Arc};
 
 use rusqlite::{OptionalExtension, Row, params};
 use schemars::JsonSchema;
@@ -90,6 +90,9 @@ pub struct SavedCharacter {
 pub enum InspectPyfaCharacter {
     Preset {
         preset: CharacterPreset,
+        /// Include the Pyfa editor's full, name-sorted skill text.
+        #[serde(default)]
+        include_skill_text: bool,
         /// At most 64 skill type IDs.
         #[serde(default)]
         skill_type_ids: Vec<TypeId>,
@@ -97,6 +100,9 @@ pub enum InspectPyfaCharacter {
     Saved {
         profile: u64,
         character_id: i64,
+        /// Include the Pyfa editor's full, name-sorted skill text.
+        #[serde(default)]
+        include_skill_text: bool,
         /// At most 64 skill type IDs.
         #[serde(default)]
         skill_type_ids: Vec<TypeId>,
@@ -111,12 +117,31 @@ pub struct PyfaCharacter {
     pub preset: Option<CharacterPreset>,
     /// Effective levels for import_skill_text and supported local evaluations.
     pub pilot: Pilot,
+    /// Pyfa's plain-text character export with one effective level per skill.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skill_text: Option<String>,
     /// Whether the saved Alpha ID resolves to a cap table applied by Pyfa.
     pub alpha_skill_limits_applied: bool,
     /// Skill rows outside the pinned skill catalog, omitted from the reusable pilot.
     pub unresolved_skill_type_ids: Vec<TypeId>,
     /// Detail for the requested IDs in input order.
     pub skills: Vec<CharacterSkill>,
+}
+
+impl PyfaCharacter {
+    pub(super) fn add_skill_text(&mut self, catalog: &BrowseIndex) {
+        let mut text = String::new();
+        for skill in catalog.skills_by_name() {
+            let level = self
+                .pilot
+                .skill_levels
+                .get(&skill.type_id)
+                .copied()
+                .unwrap_or(self.pilot.default_skill_level);
+            writeln!(text, "{} {level}", skill.name).expect("writing to a String cannot fail");
+        }
+        self.skill_text = Some(text);
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -209,6 +234,7 @@ pub(super) fn preset_character(
             default_skill_level: level,
             skill_levels: BTreeMap::new(),
         },
+        skill_text: None,
         alpha_skill_limits_applied: false,
         unresolved_skill_type_ids: Vec::new(),
         skills: requested
@@ -363,6 +389,7 @@ impl Attachment {
             character: Some(character),
             preset: None,
             pilot,
+            skill_text: None,
             alpha_skill_limits_applied: caps.is_some(),
             unresolved_skill_type_ids,
             skills,

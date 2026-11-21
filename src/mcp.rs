@@ -353,7 +353,7 @@ impl Server {
 
     #[tool(
         input_schema = object_schema::<InspectPyfaCharacter>(),
-        description = "Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show English names, effective levels, learned state, and whether a level came from the preset, a saved row, or the character default. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. This reads skill levels. Implants, security status, and unsaved editor changes are outside its scope."
+        description = "Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show English names, effective levels, learned state, and whether a level came from the preset, a saved row, or the character default. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. Set include_skill_text to true for the Pyfa editor export, with one name and effective level per line. This reads skill levels. Implants, security status, and unsaved editor changes are outside its scope."
     )]
     fn inspect_pyfa_character(
         &self,

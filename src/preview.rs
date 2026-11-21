@@ -430,24 +430,36 @@ impl Preview {
         &self,
         request: InspectPyfaCharacter,
     ) -> Result<PyfaCharacter, Issue> {
-        match request {
+        let (mut character, include_skill_text) = match request {
             InspectPyfaCharacter::Preset {
                 preset,
                 skill_type_ids,
+                include_skill_text,
             } => {
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
-                Ok(characters::preset_character(preset, None, skills))
+                (
+                    characters::preset_character(preset, None, skills),
+                    include_skill_text,
+                )
             }
             InspectPyfaCharacter::Saved {
                 profile,
                 character_id,
                 skill_type_ids,
+                include_skill_text,
             } => {
                 let attachment = self.profiles()?.get(profile)?;
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
-                attachment.inspect_saved_character(character_id, skills, &self.skill_text)
+                (
+                    attachment.inspect_saved_character(character_id, skills, &self.skill_text)?,
+                    include_skill_text,
+                )
             }
+        };
+        if include_skill_text {
+            character.add_skill_text(&self.browse_index);
         }
+        Ok(character)
     }
 
     pub fn inspect_pyfa_preferences(
