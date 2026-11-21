@@ -6,8 +6,8 @@ use super::{
     combat_profiles::SavedCombatProfiles,
     content_hash,
     model::{Issue, SETTINGS, SavedProvenance},
-    profile_settings::ProfileSettings,
-    profile_storage::{PersistedFit, ProfileStorage, SavedModulePositions},
+    profile_settings::{CaptureSettings, ProfileSettings},
+    profile_storage::{PersistedFit, ProfileStorage, SavedModulePositions, SnapshotScope},
 };
 use crate::{Fit, Scenario};
 
@@ -105,7 +105,6 @@ impl Attachment {
         fit_id: u64,
         include_profiles: bool,
     ) -> Result<Captured, Issue> {
-        use super::profile_storage::SnapshotScope;
         let scope = if include_profiles {
             SnapshotScope::CombatProfiles
         } else {
@@ -118,17 +117,22 @@ impl Attachment {
         &self,
         profile: u64,
         fit_id: u64,
-        scope: super::profile_storage::SnapshotScope,
+        scope: SnapshotScope,
     ) -> Result<Captured, Issue> {
-        let include_profiles =
-            matches!(scope, super::profile_storage::SnapshotScope::CombatProfiles);
+        let capture = match scope {
+            SnapshotScope::Fit => Some(CaptureSettings::Fit),
+            SnapshotScope::CombatProfiles => Some(CaptureSettings::CombatProfiles),
+            #[cfg(windows)]
+            SnapshotScope::Replacement { .. } => None,
+        };
+        let read_settings = || ProfileSettings::read_for_capture(self.storage.directory(), capture);
         self.check_identity()?;
-        let before = ProfileSettings::read_for_capture(self.storage.directory(), include_profiles)?;
+        let before = read_settings()?;
         let mut loaded = self.storage.capture_scoped(fit_id, scope)?;
         if let Some(profiles) = &mut loaded.combat_profiles {
             profiles.global_incoming_damage = before.global_incoming_damage;
         }
-        let after = ProfileSettings::read_for_capture(self.storage.directory(), include_profiles)?;
+        let after = read_settings()?;
         self.check_identity()?;
         if before != after {
             return Err(Issue::new(

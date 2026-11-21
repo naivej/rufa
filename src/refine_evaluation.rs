@@ -819,6 +819,14 @@ impl RefineEvaluator {
         let ecm_damps = false;
         #[cfg(not(feature = "mcp-preview"))]
         let ewar_request = false;
+        let captured_fitting = captured && matches!(request, CalculationRequest::Fitting);
+        if scenario.factor_reload && !self.local && !captured_fitting {
+            return Err(EvaluationError::new(
+                "unsupported_reload",
+                "scenario.factor_reload",
+                "the qualified paper damage uses reload off",
+            ));
+        }
         #[cfg(feature = "mcp-preview")]
         let fighter_range_graph = matches!(request, CalculationRequest::FighterRangeGraph { .. });
         #[cfg(not(feature = "mcp-preview"))]
@@ -1572,7 +1580,7 @@ impl RefineEvaluator {
         .collect::<Result<_, _>>()?;
         let damage = stats.get_stat_dmg(
             Default::default(),
-            if self.local && scenario.factor_reload {
+            if (self.local || captured_fitting) && scenario.factor_reload {
                 StatTimeOptions::Sim(StatTimeOptionsSim {
                     rearm_minions: fighter_reload.then_some(RearmMinion::OnFirstEmpty),
                     ..Default::default()
@@ -1876,12 +1884,6 @@ fn check_scenario(
         }
     }
     for (unsupported, code, field, detail) in [
-        (
-            !local && scenario.factor_reload,
-            "unsupported_reload",
-            "factor_reload",
-            "the qualified paper damage uses reload off",
-        ),
         (
             !scenario.projected_modules.is_empty(),
             "unsupported_projection",

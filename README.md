@@ -156,6 +156,8 @@ Call `release_workspace` with the workspace ID when you finish. Workspaces and r
 
 The workspace scope is the Kestrel equipment and unheated states reported by `describe_environment`, with All 0 or All 5 skills and the fixed settings it reports. It covers fitting resources and issues, missing skills, paper DPS and volley.
 
+For an ordinary saved Kestrel with Factor Reload enabled in Pyfa, capture it without `combat_profiles` and set `pilots` to `["captured"]` in `evaluate_fits`. Omit `metrics` to see fitting, paper DPS with reload time included, and the initial volley.
+
 The capacitor preview uses `evaluate_fits` with `metrics.kind` set to `capacitor`. Call `describe_environment` for its example fit, settings and limits. The scoped fit uses All 0 or All 5, with the afterburner and shield booster each active or online. An optional trace specifies the starting capacitor in GJ and an inclusive end time in seconds, up to 600 seconds. The summary gives a stable equilibrium fraction or a depletion time. The trace returns ordered post-activation `[seconds, GJ]` event pairs through the end time. It does not interpolate or add a sample at an arbitrary end time.
 
 ```json

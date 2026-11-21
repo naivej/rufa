@@ -146,8 +146,7 @@ impl Preview {
                 false,
             ));
         }
-        let (pilot, saved_pilot_revision) =
-            original.pilot(request.pilot, &ComparisonRequest::Fitting)?;
+        let (pilot, saved_pilot_revision) = original.pilot(request.pilot, None)?;
         original.resolve_profiles(ComparisonRequest::Fitting)?;
         let mut candidates = Vec::new();
         for charge_type_id in CHARGES {

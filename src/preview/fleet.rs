@@ -1062,14 +1062,16 @@ impl Preview {
                         "Use the fitting comparison for a live capture.", false,
                     )), saved));
                 }
-                let resolved = if revision.has_saved_hisec_fit_implants() {
-                    Err(Issue::new("unsupported_capture_scope", "fit.settings",
-                        "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.", false))
-                } else if fighter_damage_requested {
-                    FleetFit::resolve_fighter_damage(&revision)
-                } else {
-                    FleetFit::resolve(&revision.fit, true)
-                };
+                let resolved = revision.require_saved_reload_off().and_then(|()| {
+                    if revision.has_saved_hisec_fit_implants() {
+                        Err(Issue::new("unsupported_capture_scope", "fit.settings",
+                            "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.", false))
+                    } else if fighter_damage_requested {
+                        FleetFit::resolve_fighter_damage(&revision)
+                    } else {
+                        FleetFit::resolve(&revision.fit, true)
+                    }
+                });
                 (id, (resolved, saved))
             })
             .collect();
@@ -1244,6 +1246,7 @@ impl Preview {
             graph.revision,
             "remote_repair_graph.revision",
         )?;
+        revision.require_saved_reload_off()?;
         let fit = FleetFit::resolve(&revision.fit, false)?;
         if fit.fit.ship_type_id != BASILISK
             || fit
@@ -1341,6 +1344,7 @@ impl Preview {
             graph.revision,
             "remote_repair_time_graph.revision",
         )?;
+        revision.require_saved_reload_off()?;
         let ancillary = has_ancillary_repair(&revision.fit);
         let (fit, fit_key) = if ancillary {
             let fit = normalize_ancillary_repair((*revision.fit).clone())?;

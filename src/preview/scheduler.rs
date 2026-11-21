@@ -882,7 +882,7 @@ impl Scheduler {
         efs: bool,
         request: &CancellationToken,
     ) -> Result<Arc<crate::refine_report::FitReport>, Issue> {
-        let (pilot, _) = revision.pilot(pilot, &ComparisonRequest::Fitting)?;
+        let (pilot, _) = revision.pilot(pilot, None)?;
         let saved = revision.saved_combat_profiles();
         if saved.global_incoming_damage {
             return Err(Issue::new(

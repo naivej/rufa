@@ -51,7 +51,9 @@ use crate::{
     CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, Pilot,
     RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones, refine_fighters,
 };
-pub use catalog_browse::{BrowseCatalog, CatalogItem, CatalogPage, InspectCatalogItem};
+pub use catalog_browse::{
+    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, InspectCatalogItem,
+};
 use eft::{EftCatalog, ImportIssue, MAX_CACHED_IMPORTS};
 pub use fit_file_backup::{BackupSavedFits, SavedFitsBackup};
 pub use fit_files::{FitFilesImport, ImportFitFiles};
@@ -206,7 +208,10 @@ impl Preview {
         self.skill_text.import(&self.catalog, request)
     }
 
-    pub fn inspect_catalog_item(&self, request: InspectCatalogItem) -> Result<CatalogItem, Issue> {
+    pub fn inspect_catalog_item(
+        &self,
+        request: InspectCatalogItem,
+    ) -> Result<CatalogItemDetails, Issue> {
         self.browse_index.inspect(request)
     }
 
@@ -1205,7 +1210,7 @@ impl Preview {
                             None,
                         )
                     }
-                    Some(input) => match input.pilot(pilot, &request.metrics) {
+                    Some(input) => match input.pilot(pilot, Some(&request.metrics)) {
                         Ok((scheduled, saved_revision)) => {
                             match input.resolve_profiles(request.metrics.clone()) {
                                 Ok((requested, profiles)) => (
@@ -1984,8 +1989,12 @@ impl Revision {
     fn pilot(
         &self,
         pilot: PilotPreset,
-        metrics: &ComparisonRequest,
+        comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if pilot != PilotPreset::Captured || !matches!(comparison, Some(ComparisonRequest::Fitting))
+        {
+            self.require_saved_reload_off()?;
+        }
         if pilot != PilotPreset::Captured {
             return Ok((ScheduledPilot::Preset(pilot), None));
         }
@@ -2007,7 +2016,7 @@ impl Revision {
                 false,
             ));
         };
-        if matches!(metrics, ComparisonRequest::MissileGraph { .. }) {
+        if matches!(comparison, Some(ComparisonRequest::MissileGraph { .. })) {
             if !source.all_five {
                 return Err(Issue::new(
                     "unsupported_graph_pilot",
@@ -2028,6 +2037,20 @@ impl Revision {
             },
             Some(source.provenance.pilot_revision.clone()),
         ))
+    }
+
+    fn require_saved_reload_off(&self) -> Result<(), Issue> {
+        if let RevisionSource::Saved(source) = &self.source
+            && source.scenario.factor_reload
+        {
+            return Err(Issue::new(
+                "unsupported_reload",
+                "revision",
+                "Use evaluate_fits with fitting metrics and the captured pilot for a saved fit with Factor Reload. For this action, disable Factor Reload in Pyfa and capture again.",
+                false,
+            ));
+        }
+        Ok(())
     }
 }
 
