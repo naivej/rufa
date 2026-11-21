@@ -26,6 +26,8 @@ Use `inspect_catalog_item` with `{"type_id":12274,"compare_prices":{"profile":1}
 
 Add `"include_description":true` to an exact item lookup to read the English game description with its original line breaks and EVE markup. Items without a Description page omit the field.
 
+Add `"include_traits":true` to read the English bonuses shown on the Traits page, including skill-level and role bonuses. The `traits` field appears when the item has this page. You can request both text fields together.
+
 Add `"skill_info":{}` to `inspect_catalog_item` to read Pyfa's Requirements tree and the selected skill's direct Dependents. Each requirement row names its parent by zero-based row index, with null for direct requirements. Dependents are ordered by required level and English name, and are null for other item types. Pass the returned `next_offset` as `skill_info.dependent_offset` to continue. Set `dependent_limit` to 1–100 or omit it for 50.
 
 Exact item inspection also reports the stored `meta_level`. A missing catalog value is null and sorts as zero in a fresh Compare panel. The Meta Level dogma column can display a different value.
