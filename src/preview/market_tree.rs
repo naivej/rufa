@@ -1,0 +1,239 @@
+//! The reachable English Market tree from the verified EVE catalog.
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, OnceLock},
+};
+
+use rusqlite::Connection;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{catalog_browse::CatalogItem, model::Issue};
+use crate::{TypeId, catalog::CatalogError};
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseMarketGroups {
+    /// Omit to list Pyfa's stock roots. Pass a visible group ID to list its available children.
+    pub market_group_id: Option<u32>,
+}
+
+#[derive(Clone, Serialize, JsonSchema)]
+pub struct MarketGroup {
+    pub market_group_id: u32,
+    pub name: Arc<str>,
+    /// Parent in Pyfa's visible tree. Null for a root.
+    pub parent_market_group_id: Option<u32>,
+    pub child_group_count: usize,
+    /// The database's hasTypes flag before Pyfa checks actual contents.
+    pub declared_has_types: bool,
+    /// The group passes Pyfa's check for a selectable group with items.
+    pub has_types: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct MarketGroupPage {
+    pub groups: Vec<MarketGroup>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BrowseMarketItems {
+    pub market_group_id: u32,
+    /// Expand eligible variations as Pyfa does by default.
+    #[serde(default = "with_variations")]
+    pub include_variations: bool,
+    /// Use Pyfa's debug publication overrides.
+    #[serde(default)]
+    pub debug: bool,
+    /// Selected effective meta IDs. Zero matches types without a meta group.
+    /// Omit for every meta group. Supply at most 32 IDs.
+    pub meta_group_ids: Option<Vec<u32>>,
+    pub after_type_id: Option<TypeId>,
+    /// Return 1 through 100 items; defaults to 50.
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+}
+
+fn with_variations() -> bool {
+    true
+}
+
+fn default_limit() -> usize {
+    50
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct MarketItemPage {
+    pub items: Vec<MarketMember>,
+    /// Pass this as after_type_id with the same group and filters.
+    pub next_after_type_id: Option<TypeId>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct MarketMember {
+    pub type_id: TypeId,
+    pub name: Arc<str>,
+    pub meta_group_id: u32,
+    /// True when Pyfa includes this item without variation expansion.
+    pub direct_member: bool,
+}
+
+pub(super) struct MarketTree {
+    roots: Vec<u32>,
+    groups: BTreeMap<u32, MarketTreeGroup>,
+}
+
+pub(super) struct MarketTreeGroup {
+    summary: MarketGroup,
+    children: Vec<u32>,
+    pub(super) direct_members: Vec<TypeId>,
+    pub(super) expanded_members: OnceLock<Vec<TypeId>>,
+}
+
+struct RawGroup {
+    name: Arc<str>,
+    parent: Option<u32>,
+    declared_has_types: bool,
+    children: Vec<u32>,
+    members: Vec<TypeId>,
+    has_types: bool,
+    valid: bool,
+}
+
+impl MarketTree {
+    pub(super) fn load(
+        db: &Connection,
+        items: &[CatalogItem],
+        roots: &[u32],
+        validity: &BTreeMap<u32, bool>,
+        forced_members: &BTreeMap<TypeId, u32>,
+    ) -> Result<Self, CatalogError> {
+        let mut query = db.prepare(
+            "SELECT marketGroupID, marketGroupName, parentGroupID, hasTypes
+             FROM invmarketgroups ORDER BY marketGroupID",
+        )?;
+        let mut raw = query
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    RawGroup {
+                        name: row.get::<_, String>(1)?.into(),
+                        parent: row.get(2)?,
+                        declared_has_types: row.get(3)?,
+                        children: Vec::new(),
+                        members: Vec::new(),
+                        has_types: false,
+                        valid: false,
+                    },
+                ))
+            })?
+            .collect::<Result<BTreeMap<_, _>, _>>()?;
+        let parent_edges: Vec<_> = raw
+            .iter()
+            .filter_map(|(&id, group)| Some((id, group.parent?)))
+            .collect();
+        for (child, parent) in parent_edges {
+            if let Some(group) = raw.get_mut(&parent) {
+                group.children.push(child);
+            }
+        }
+        for item in items {
+            if let Some(group) = item.market_group_id.and_then(|id| raw.get_mut(&id)) {
+                group.members.push(item.type_id);
+            }
+        }
+        let forced_groups: BTreeSet<_> = forced_members.values().copied().collect();
+        for (&id, group) in &mut raw {
+            group.has_types = if forced_groups.contains(&id) {
+                group.children.is_empty() || !group.members.is_empty()
+            } else {
+                group.children.is_empty() && !group.members.is_empty()
+            };
+            group.valid = validity
+                .get(&id)
+                .copied()
+                .unwrap_or(!group.declared_has_types || group.has_types);
+        }
+        for (&item, &group) in forced_members {
+            let group = raw.get_mut(&group).ok_or_else(|| {
+                CatalogError::Refine("forced member refers to an unknown market group".into())
+            })?;
+            group.members.push(item);
+        }
+        let mut roots = roots.to_vec();
+        roots.sort_unstable();
+        let mut pending: Vec<_> = roots.iter().map(|&id| (id, None)).collect();
+        let mut groups = BTreeMap::new();
+        while let Some((id, parent)) = pending.pop() {
+            let group = raw.get(&id).ok_or_else(|| {
+                CatalogError::Refine("tree refers to an unknown market group".into())
+            })?;
+            let mut children = Vec::new();
+            // Pyfa creates expanders for its roots and for groups lacking items.
+            if parent.is_none() || !group.has_types {
+                children.extend(
+                    group
+                        .children
+                        .iter()
+                        .copied()
+                        .filter(|child| raw[child].valid),
+                );
+                pending.extend(children.iter().map(|&child| (child, Some(id))));
+            }
+            let summary = MarketGroup {
+                market_group_id: id,
+                name: group.name.clone(),
+                parent_market_group_id: parent,
+                child_group_count: children.len(),
+                declared_has_types: group.declared_has_types,
+                has_types: group.has_types,
+            };
+            let group = raw.get_mut(&id).expect("market group was resolved above");
+            let mut direct_members = std::mem::take(&mut group.members);
+            direct_members.sort_unstable();
+            direct_members.dedup();
+            if groups
+                .insert(
+                    id,
+                    MarketTreeGroup {
+                        summary,
+                        children,
+                        direct_members,
+                        expanded_members: OnceLock::new(),
+                    },
+                )
+                .is_some()
+            {
+                return Err(CatalogError::Refine(
+                    "market tree repeats a market group".into(),
+                ));
+            }
+        }
+        Ok(Self { roots, groups })
+    }
+
+    pub(super) fn group(&self, id: u32) -> Result<&MarketTreeGroup, Issue> {
+        self.groups.get(&id).ok_or_else(|| {
+            Issue::new(
+                "market_group_unavailable",
+                "market_group_id",
+                "Choose a reachable group from browse_market_groups.",
+                false,
+            )
+        })
+    }
+
+    pub(super) fn browse(&self, request: BrowseMarketGroups) -> Result<MarketGroupPage, Issue> {
+        let ids = match request.market_group_id {
+            Some(id) => &self.group(id)?.children,
+            None => &self.roots,
+        };
+        Ok(MarketGroupPage {
+            groups: ids
+                .iter()
+                .map(|id| self.groups[id].summary.clone())
+                .collect(),
+        })
+    }
+}

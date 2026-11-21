@@ -21,7 +21,8 @@ use rufa::preview::{
     SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
-    BrowseSavedCharacters, InspectPyfaCharacter, PyfaCharacter, SavedCharacterPage,
+    BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, InspectPyfaCharacter,
+    MarketGroupPage, MarketItemPage, PyfaCharacter, SavedCharacterPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -219,6 +220,32 @@ impl Server {
     ) -> Result<Json<CombatProfilePage>, Json<Issue>> {
         self.preview
             .browse_combat_profiles(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Browse the English Pyfa Market tree. Send {} for its stock roots or supply a returned market_group_id for its available children. Groups are ordered by ID. has_types reports Pyfa's check for a group with items, and declared_has_types gives the original database flag. Use browse_market_items to list member types."
+    )]
+    fn browse_market_groups(
+        &self,
+        Parameters(request): Parameters<BrowseMarketGroups>,
+    ) -> Result<Json<MarketGroupPage>, Json<Issue>> {
+        self.preview
+            .browse_market_groups(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "List member types of a visible English Pyfa Market group by market_group_id. By default the list includes eligible variations and uses normal publication rules. Set include_variations false for direct and forced members, or debug true for Pyfa's debug publication. Pass meta_group_ids to keep only those effective meta IDs, including 0 for no meta group. Items are ordered by type ID. Pass next_after_type_id back with the same filters to continue. Use inspect_catalog_item for item details."
+    )]
+    fn browse_market_items(
+        &self,
+        Parameters(request): Parameters<BrowseMarketItems>,
+    ) -> Result<Json<MarketItemPage>, Json<Issue>> {
+        self.preview
+            .browse_market_items(request)
             .map(Json)
             .map_err(Json)
     }
