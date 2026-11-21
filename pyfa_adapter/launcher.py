@@ -337,6 +337,55 @@ def inspect_live_tabs(app):
     return dict(tab_fit_ids=tab_fit_ids, selected_index=selected_index, active_fit_id=active_fit_id)
 
 
+def notes_reply_limit():
+    return CaptureIssue("resource_limit", "notes", "The Notes observation exceeds the 16 KiB managed reply limit.")
+
+
+def inspect_tab_notes(app, profile, tabs):
+    fit_id = tabs["active_fit_id"]
+    if fit_id is None:
+        return dict(state="no_active_fit")
+    frame = app.GetTopWindow()
+    view = getattr(getattr(frame, "additionsPane", None), "notes", None)
+    if view is None or view.lastFitId != fit_id:
+        raise CaptureIssue("desktop_busy", "notes", "The Notes editor is updating for the active fit. Retry inspection.", True)
+    editor = view.editNotes
+    if editor.GetLastPosition() > MAX_REPLY_LINE:
+        raise notes_reply_limit()
+    displayed = editor.GetValue()
+    if len(displayed.encode("utf-8")) > MAX_REPLY_LINE:
+        raise notes_reply_limit()
+    try:
+        with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True, timeout=.1)) as database:
+            row = database.execute(
+                "SELECT typeof(notes), encoding, "
+                "CASE WHEN typeof(notes)='text' AND octet_length(notes)<=? THEN CAST(notes AS BLOB) END "
+                "FROM fits CROSS JOIN pragma_encoding WHERE ID=?",
+                (2 * MAX_REPLY_LINE, fit_id)).fetchone()
+    except sqlite3.OperationalError as error:
+        if (getattr(error, "sqlite_errorcode", 0) & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
+            raise CaptureIssue("desktop_busy", "notes", "The committed Notes row is busy. Retry inspection.", True) from error
+        raise
+    if row is None:
+        raise CaptureIssue("desktop_busy", "notes", "The active fit's committed Notes row is unavailable.", True)
+    kind, encoding, raw = row
+    committed = None
+    if kind != "null":
+        if kind != "text":
+            raise CaptureIssue("invalid_fit_notes", "notes", "The active fit's committed Notes are not stored as text.")
+        if raw is None:
+            raise notes_reply_limit()
+        try:
+            committed = raw.decode(encoding)
+        except UnicodeError as error:
+            raise CaptureIssue("invalid_fit_notes", "notes", "The active fit's committed Notes cannot be decoded.") from error
+        if len(committed.encode("utf-8")) > MAX_REPLY_LINE:
+            raise notes_reply_limit()
+    return dict(state="active", fit_id=fit_id, visible=editor.IsShownOnScreen(),
+                text=displayed, committed_text=committed, save_scheduled=view.changeTimer.IsRunning(),
+                differs_from_committed=displayed != (committed or ""))
+
+
 # Stored Pyfa rows are in low, medium, high and rig order. Include the dummy
 # slots because Pyfa's first fill writes any missing or excess positions.
 SELECTION_KESTREL = (
@@ -691,13 +740,17 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
-                                                           "inspect_tab_selection", "select_live_fit"])
+                                                           "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
                     if history_steps:
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
                 elif request["method"] == "inspect_tab_selection":
                     result.update(fit_selection.inspect(app))
+                elif request["method"] == "inspect_tab_notes":
+                    observation = fit_selection.inspect(app)
+                    observation["notes"] = inspect_tab_notes(app, profile, observation["tabs"])
+                    result.update(observation)
                 elif request["method"] == "select_live_fit":
                     result["selection"] = fit_selection.select(request["command"], app, wx, profile, cancelled)
                 elif request["method"] == "inspect_live_history":
@@ -768,8 +821,9 @@ def serve(reader, writer, wx, app, profile, verifier, library):
         try:
             encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
             if len(encoded) > MAX_REPLY_LINE:
-                reply = {"version": 1, "id": request["id"], "error": {
-                    "code": "resource_limit", "field": "fit", "detail": "The desktop response exceeds its frame limit."}}
+                error = (notes_reply_limit().issue if request["method"] == "inspect_tab_notes" else {
+                    "code": "resource_limit", "field": "fit", "detail": "The desktop response exceeds its frame limit."})
+                reply = {"version": 1, "id": request["id"], "error": error}
                 encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
             writer.write(encoded)
             writer.flush()
