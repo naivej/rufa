@@ -288,6 +288,16 @@ impl Attachment {
         self.storage.scan_saved_fit_headers(after_id, visit)?;
         self.check_identity()
     }
+
+    pub(super) fn search_saved_fit_headers(
+        &self,
+        pattern: &str,
+    ) -> Result<Vec<super::saved_browser::SavedFit>, Issue> {
+        self.check_identity()?;
+        let headers = self.storage.search_saved_fit_headers(pattern)?;
+        self.check_identity()?;
+        Ok(headers)
+    }
 }
 
 #[cfg(test)]

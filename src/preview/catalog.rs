@@ -452,6 +452,14 @@ impl BrowseIndex {
             .map(|i| &self.items[i])
     }
 
+    pub(super) fn saved_search_ship(&self, id: u32) -> Option<(Arc<str>, Arc<str>, bool)> {
+        let item = self
+            .item(id)
+            .filter(|item| matches!(item.category_id, 6 | 65))?;
+        let group = self.ship_groups.raw_name(item.group_id)?;
+        Some((item.name.clone(), group, market_publication(item, false)))
+    }
+
     fn variation_family(&self, item: &CatalogItem) -> Vec<u32> {
         let parent = effective_parent(item)
             .and_then(|id| self.item(id))

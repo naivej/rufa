@@ -63,6 +63,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         "browse_ship_groups",
         "inspect_catalog_item",
         "browse_saved_fits",
+        "search_saved_fits",
         "capture_fit",
         "derive_fit",
         "evaluate_fits",
@@ -338,6 +339,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "release_job",
                 "release_workspace",
                 "retain_fit",
+                "search_saved_fits",
                 "start_search",
             ];
             if cfg!(windows) {

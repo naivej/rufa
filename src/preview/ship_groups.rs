@@ -39,6 +39,7 @@ pub struct ShipGroupHull {
 pub(super) struct ShipGroups {
     root: ShipGroupPage,
     groups: BTreeMap<i64, ShipGroupPage>,
+    raw_names: BTreeMap<i64, Arc<str>>,
 }
 
 impl ShipGroups {
@@ -48,27 +49,38 @@ impl ShipGroups {
     ) -> Result<Self, CatalogError> {
         // Pinned Market hides Prototype Exploration Ship and creates its own limited-issue group.
         let mut query = db.prepare(
-            "SELECT groupID, categoryID, name FROM invgroups
-             WHERE categoryID IN (6,65) AND published = 1 AND name <> 'Prototype Exploration Ship'
-             UNION ALL SELECT -1, 6, 'Limited Issue Ships'",
+            "SELECT groupID, categoryID, name, COALESCE(published, 0) FROM invgroups
+             WHERE categoryID IN (6,65) UNION ALL SELECT -1, 6, 'Limited Issue Ships', 1",
         )?;
-        let mut rows = query
-            .query_map([], |row| {
-                let group_id = row.get(0)?;
-                Ok((
+        let mut rows = BTreeMap::new();
+        let mut raw_names = BTreeMap::new();
+        for row in query.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, u32>(1)?,
+                Arc::<str>::from(row.get::<_, String>(2)?),
+                row.get::<_, bool>(3)?,
+            ))
+        })? {
+            let (group_id, category_id, name, published) = row?;
+            if group_id >= 0 {
+                raw_names.insert(group_id, name.clone());
+            }
+            if published && name.as_ref() != "Prototype Exploration Ship" {
+                rows.insert(
                     group_id,
                     (
                         ShipGroupSummary {
                             group_id,
-                            category_id: row.get(1)?,
-                            name: row.get::<_, String>(2)?.into(),
+                            category_id,
+                            name,
                             hull_count: 0,
                         },
                         Vec::new(),
                     ),
-                ))
-            })?
-            .collect::<Result<BTreeMap<_, _>, _>>()?;
+                );
+            }
+        }
         for (group_id, item) in hulls {
             if let Some((_, members)) = rows.get_mut(&group_id) {
                 members.push(ShipGroupHull {
@@ -96,7 +108,12 @@ impl ShipGroups {
                 hulls: None,
             },
             groups,
+            raw_names,
         })
+    }
+
+    pub(super) fn raw_name(&self, id: u32) -> Option<Arc<str>> {
+        self.raw_names.get(&i64::from(id)).cloned()
     }
 
     pub(super) fn browse(&self, request: BrowseShipGroups) -> Result<ShipGroupPage, Issue> {

@@ -13,7 +13,7 @@ mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:
 refine-core = { git = "https://github.com/naivej/refine", rev = "6b4d4db757dc103fa3983132914d8d02dc127d27", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }
 roxmltree = { version = "0.21.1", optional = true }
-rusqlite = { version = "0.38", features = ["bundled", "serialize"] }
+rusqlite = { version = "0.38", features = ["bundled", "collation", "serialize"] }
 same-file = { version = "1.0.6", optional = true }
 schemars = { version = "1", optional = true }
 serde = { version = "1", features = ["derive", "rc"] }

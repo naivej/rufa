@@ -17,8 +17,8 @@ use rufa::preview::{
     ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue,
     LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
     ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
-    RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitsBackup, SavedHtmlReport,
-    SearchHandle, SearchRequest, SearchStatus, ShipGroupPage,
+    RetainFit, RetentionResult, SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup,
+    SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -278,6 +278,19 @@ impl Server {
     ) -> Result<Json<SavedFitPage>, Json<Issue>> {
         self.preview
             .browse_saved_fits(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Search committed fit titles as Pyfa does in an attached profile. Use * as a wildcard. Spaces and other punctuation are literal. The first 100 title matches by fit ID are ordered by English ship group, hull and title. Invalid-hull fit IDs are reported and preserved. pyfa_published gives normal ship-browser visibility. modified_source selects the timestamp field Pyfa displays. Titles and notes above 4096 UTF-8 bytes are omitted with the corresponding flag. For fit or hull word search and continuation by fit ID, use browse_saved_fits."
+    )]
+    fn search_saved_fits(
+        &self,
+        Parameters(request): Parameters<SearchSavedFits>,
+    ) -> Result<Json<SavedFitSearch>, Json<Issue>> {
+        self.preview
+            .search_saved_fits(request)
             .map(Json)
             .map_err(Json)
     }

@@ -33,6 +33,7 @@ mod report;
 mod report_html;
 mod rifter_powergrid;
 mod saved_browser;
+mod saved_fit_search;
 mod scheduler;
 mod search;
 mod ship_groups;
@@ -102,7 +103,8 @@ use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSourc
 pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};
 pub use replacements::MarketReplacements;
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
-pub use saved_browser::{BrowseSavedFits, SavedFitPage};
+pub use saved_browser::{BrowseSavedFits, SavedFit, SavedFitPage};
+pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SavedFitTimeSource, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
 pub use ship_groups::{BrowseShipGroups, ShipGroupHull, ShipGroupPage, ShipGroupSummary};
@@ -384,6 +386,11 @@ impl Preview {
     pub fn browse_saved_fits(&self, request: BrowseSavedFits) -> Result<SavedFitPage, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
         attachment.browse_saved_fits(request, &self.browse_index)
+    }
+
+    pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        attachment.search_saved_fits(&request.text, &self.browse_index)
     }
 
     pub fn inspect_pyfa_preferences(
