@@ -136,7 +136,12 @@ pub(crate) fn measure(
         } else {
             (speed, signature)
         };
-        let all5 = scenario.pilot.default_skill_level == 5;
+        let max_targets = fit.stats().get_stat_locks().map_err(error)?.into_u32();
+        let control_range = fit
+            .stats()
+            .get_stat_drone_control_range()
+            .map_err(error)?
+            .into_f64();
         let mut ship = fit.get_ship().ok_or_else(|| error("Missing ship"))?;
         let mass = attr(&mut ship, 4)?;
         let inertia = attr(&mut ship, 70)?;
@@ -154,7 +159,7 @@ pub(crate) fn measure(
                 "hull": rounded(tank.hp.hull),
             },
             "droneDPS": 0, "droneVolley": 0,
-            "maxTargets": attr(&mut ship, 192)?.min(if all5 { 12.0 } else { 2.0 }),
+            "maxTargets": max_targets,
             "maxSpeed": rounded(speed), "weaponVolley": rounded(volley), "totalVolley": rounded(volley),
             "maxTargetRange": rounded(targeting_range), "scanStrength": rounded(sensor_strength),
             "weaponDPS": rounded(dps),
@@ -180,9 +185,7 @@ pub(crate) fn measure(
                 "hull": resonance(&tank.resonance.hull),
             },
             "typeID": 602, "groupID": 25, "shipSize": "Frigate",
-            // With no range-modifying equipment, Pyfa starts at 20 km and adds
-            // 5 km and 3 km per level of Drone Avionics and Advanced Drone Avionics.
-            "droneControlRange": 20_000 + 8_000 * u32::from(scenario.pilot.default_skill_level),
+            "droneControlRange": control_range,
             "mass": rounded(mass), "shieldrechargetime": rounded(attr(&mut ship, 479)?),
             "shipinertia": rounded(inertia), "energyWarfareResistance": rounded(attr(&mut ship, 2045)?),
             "unpropedSpeed": rounded(unproped_speed), "unpropedSig": rounded(unproped_signature),
