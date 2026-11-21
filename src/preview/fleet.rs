@@ -2042,6 +2042,7 @@ fn calculate_remote_time_graph(
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
     match hull {
+        crate::refine_data::VEXOR => &crate::refine_data::VEXOR_RACKS,
         crate::refine_data::DRAKE => &[
             (Slot::High, 7),
             (Slot::Med, 6),

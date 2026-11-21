@@ -342,7 +342,8 @@ impl Preview {
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
-                    "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit."
+                    "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit. ",
+                    "Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I bay stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Compare at All 0 or All 5."
                 ),
                 validation_status: "Qualified for the maintained family cases, including Thanatos fighter mobility and reload, against the pinned Pyfa tuple.",
                 metrics: RefineEvaluator::METRIC_FIELDS,
@@ -710,7 +711,7 @@ impl Preview {
                 revision.title
             ),
             ExportFormat::Eft => self.catalog.export(
-                revision.fit.ship_type_id,
+                &revision.fit,
                 &admitted,
                 &revision.title,
                 request.loaded_charges.unwrap_or(true),
@@ -740,7 +741,7 @@ impl Preview {
             ExportFormat::HtmlSafe => report_html::render(
                 &revision.title,
                 &self.catalog.export(
-                    revision.fit.ship_type_id,
+                    &revision.fit,
                     &admitted,
                     &revision.title,
                     true,
@@ -1081,6 +1082,8 @@ impl Preview {
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
+        let vexor_eft = original.fit.ship_type_id == refine_data::VEXOR
+            && matches!(original.source, RevisionSource::Eft(_));
         let mut changes = Vec::with_capacity(edits.len());
         let mut warnings = Vec::new();
         let mut checked_hash = None;
@@ -1147,6 +1150,14 @@ impl Preview {
             if let Some(detail) =
                 refine_data::rifter_extender_scope_issue(&fit, authored_rifter_small_extender)
             {
+                return Err(Issue::new(
+                    "unsupported_fit_shape",
+                    format!("edits[{index}]"),
+                    detail,
+                    false,
+                ));
+            }
+            if vexor_eft && let Some((_, detail)) = refine_data::vexor_eft_scope_issue(&fit) {
                 return Err(Issue::new(
                     "unsupported_fit_shape",
                     format!("edits[{index}]"),
@@ -2788,7 +2799,7 @@ fn install_ordinary_module(
             false,
         ));
     }
-    if let Some(limit) = catalog.magnate_group_limit(fit, type_id) {
+    if let Some(limit) = catalog.fitted_group_limit(fit, type_id) {
         return Err(Issue::new(
             "fitted_group_limit",
             field("type_id"),
