@@ -63,6 +63,8 @@ Review the ordered issues on a partial Kestrel EFT import. Unknown or incompatib
 
 Kestrel EFT supports Small Core Defense Field Extender I (31788) and skips known equipment with a mismatched rig size or a hull restriction. An omission can leave a physical slot empty. Use `evaluate_local_fits` with All 5 to compare the resulting rigged revision. EFT export preserves the fitted rig and its slot.
 
+The Drake EFT scope covers Multispectrum Shield Hardener II and Heavy Missile Launcher II with Scourge Fury Heavy Missile. Pyfa’s single alias lookup resolves the April 2020 name Adaptive Invulnerability Shield Hardener II. A seventh launcher in a seven-slot rack produces a hardpoint omission and leaves that slot empty. Compare the imported revision with `evaluate_local_fits` at All 0 or All 5. Use `export_fit` with `format` set to `eft` for the current equipment names.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

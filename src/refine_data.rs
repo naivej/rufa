@@ -801,6 +801,12 @@ impl ed::EveDataHandlerCore for Handler {
             .chain(fleet_effects)
             .chain(e.local.then(weapon::skill_effects).into_iter().flatten())
             .chain(e.local.then(weapon::hull_effects).into_iter().flatten())
+            .chain(
+                (e.local && e.catalog.is_none())
+                    .then(weapon::drake_effects)
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(e.local.then(haul::hull_effects).into_iter().flatten())
             .chain(e.local.then(industry::skill_effects).into_iter().flatten())
         {
@@ -1225,6 +1231,10 @@ const FIRBOLG_EFFECTS: &[EffectTiming] = &[
         .falloff(2237),
 ];
 pub(crate) const KESTREL: TypeId = 602;
+pub(crate) const DRAKE: TypeId = 24698;
+pub(crate) const HEAVY_MISSILE_LAUNCHER_II: TypeId = 2410;
+pub(crate) const SCOURGE_FURY_HEAVY_MISSILE: TypeId = 2629;
+pub(crate) const MULTISPECTRUM_SHIELD_HARDENER_II: TypeId = 2281;
 pub(crate) const BASILISK: TypeId = 11985;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const VULTURE: TypeId = 22446;
@@ -1373,6 +1383,20 @@ pub(crate) fn find_module(id: TypeId, local: bool) -> Option<&'static ModuleSupp
         .iter()
         .chain(local_modules().filter(|_| local))
         .find(|spec| spec.id == id)
+}
+
+pub(crate) fn supports_drake_module(id: TypeId) -> bool {
+    matches!(
+        id,
+        HEAVY_MISSILE_LAUNCHER_II | MULTISPECTRUM_SHIELD_HARDENER_II
+    )
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn drake_eft_module(id: TypeId) -> Option<&'static ModuleSupport> {
+    supports_drake_module(id)
+        .then(|| find_module(id, true))
+        .flatten()
 }
 
 pub(crate) fn is_mixed_module(hull: TypeId, id: TypeId) -> bool {

@@ -1,11 +1,20 @@
 //! Narrow weapon data translated from pinned Pyfa v2.70.0.
-use super::{Mod, ModuleSupport, TypeId, modifier};
+use super::{
+    DRAKE, HEAVY_MISSILE_LAUNCHER_II, Mod, ModuleSupport, SCOURGE_FURY_HEAVY_MISSILE, TypeId,
+    modifier,
+};
 use refine_core::{ModRack, ed};
 
 pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(10678, ModRack::High, true, &[222]),
     ModuleSupport::new(572, ModRack::High, true, &[238]),
     ModuleSupport::new(1875, ModRack::High, true, &[210]),
+    ModuleSupport::new(
+        HEAVY_MISSILE_LAUNCHER_II,
+        ModRack::High,
+        true,
+        &[SCOURGE_FURY_HEAVY_MISSILE],
+    ),
 ];
 
 // These skills affect the qualified weapons even when they are not prerequisites.
@@ -77,6 +86,58 @@ pub(super) fn hull_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)> 
     .into_iter()
 }
 
+pub(super) fn drake_effects() -> impl Iterator<Item = (i32, i32, i32, Vec<Mod>)> {
+    const CALDARI_BATTLECRUISER: i32 = 33096;
+    const HEAVY_MISSILES: i32 = 3324;
+    const HEAVY_MISSILE_SPECIALIZATION: i32 = 20211;
+    let hull = DRAKE as i32;
+    let required = |source, target, skill| {
+        modifier(
+            "LocationRequiredSkillModifier",
+            "shipID",
+            source,
+            target,
+            8,
+            Some(skill),
+        )
+    };
+    let direct = |source, target, operation| {
+        modifier("ItemModifier", "shipID", source, target, operation, None)
+    };
+    [
+        (5286, CALDARI_BATTLECRUISER, 0, vec![direct(280, 743, 0)]),
+        (5287, CALDARI_BATTLECRUISER, 0, vec![direct(280, 745, 0)]),
+        (5340, hull, 0, vec![required(743, 117, HEAVY_MISSILES)]),
+        (6175, hull, 0, vec![required(2043, 37, 3319)]),
+        (
+            3_201_851,
+            HEAVY_MISSILE_SPECIALIZATION,
+            293,
+            vec![required(293, 51, HEAVY_MISSILE_SPECIALIZATION)],
+        ),
+    ]
+    .into_iter()
+    .chain(
+        (5335..=5338)
+            .zip(271..=274)
+            .map(move |(effect, attr)| (effect, hull, 0, vec![direct(745, attr, 8)])),
+    )
+    // The native scope uses a fixed required skill, so Heavy Missiles needs
+    // its own assignments of Pyfa's four family damage effects.
+    .chain(
+        [(660, 114), (661, 116), (662, 118), (668, 117)]
+            .into_iter()
+            .map(move |(effect, attr)| {
+                (
+                    2_000_000 + effect,
+                    HEAVY_MISSILES,
+                    if effect == 668 { 292 } else { 0 },
+                    vec![required(292, attr, HEAVY_MISSILES)],
+                )
+            }),
+    )
+}
+
 /// Exact hull and weapon combinations selected for parity replay.
 pub(super) fn supports(hull: TypeId, module: TypeId) -> bool {
     matches!(
@@ -85,6 +146,7 @@ pub(super) fn supports(hull: TypeId, module: TypeId) -> bool {
             | (583, 499) // Condor, Light Missile Launcher I
             | (602, 499) // Kestrel, Light Missile Launcher I
             | (621, 1875) // Caracal, Rapid Light Missile Launcher I
+            | (DRAKE, HEAVY_MISSILE_LAUNCHER_II)
             | (615 | 617 | 16236 | 17703 | 72907 | 78333, 10678)
             | (4302 | 95629 | 95741, 572)
             | (73795, 499)

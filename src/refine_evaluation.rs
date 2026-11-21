@@ -1683,7 +1683,15 @@ fn accepts_local_fit_pilot(local: bool, fit: &Fit, pilot: &crate::Pilot) -> bool
             .modules
             .iter()
             .any(|module| refine_data::is_common_module(module.type_id));
+    let drake_all_zero = pilot.default_skill_level == 0
+        && pilot.skill_levels.is_empty()
+        && fit.ship_type_id == refine_data::DRAKE
+        && fit
+            .modules
+            .iter()
+            .all(|module| refine_data::supports_drake_module(module.type_id));
     common_all_zero
+        || drake_all_zero
         || accepts_local_skill_overrides(fit, pilot)
         || refine_data::supports_loss_family_pilot(fit, pilot)
 }

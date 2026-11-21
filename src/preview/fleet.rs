@@ -1767,6 +1767,12 @@ fn calculate_remote_time_graph(
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
     match hull {
+        crate::refine_data::DRAKE => &[
+            (Slot::High, 7),
+            (Slot::Med, 6),
+            (Slot::Low, 4),
+            (Slot::Rig, 3),
+        ],
         crate::refine_data::CARACAL => &[
             (Slot::High, crate::refine_data::CARACAL_HIGH_SLOTS as usize),
             (Slot::Med, 5),
