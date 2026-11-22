@@ -24,6 +24,8 @@ Use `browse_market_groups` with `{}` to list Pyfa's English Market roots. Supply
 
 Add `"include_item_columns":true` to `browse_market_items` or `inspect_catalog_item` for the Market row’s Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf. The English name is already in `name`. Pyfa leaves the powergrid or CPU cell blank for a missing or zero requirement. Rufa returns null when absent and preserves an explicit zero. Hull fitting capacity comes from the fit's own stats.
 
+For a container in an ESI fitting, inspect its type ID with `include_item_columns` enabled. The optional `cargo_container_capacity_m3` field gives the capacity of one container. For example, two Large Standard Containers each hold 780 m³.
+
 Use `browse_recent_market_items` with `{"profile":1}` to read a saved Pyfa Market history in stored order. Unknown IDs have a null catalog record. The Pyfa position arrays show which entries the pinned service would visit and retain on a fresh read, including entries skipped during its in-memory removal of unknown IDs. Positions are zero-based indices into `entries`.
 
 Use `inspect_catalog_item` with `{"type_id":12274,"compare_prices":{"profile":1}}` to read the Item Compare prices for an English variation family from your attached Pyfa profile. The default order follows a fresh Pyfa comparison. Choose `price_ascending` or `price_descending` in `compare_prices.order`. Blank prices sort as infinity in Pyfa. Each row reports the exact ISK value or null for a blank cell. The offline cache receipt distinguishes missing and zero rows and reports the validity of each stored quote.
