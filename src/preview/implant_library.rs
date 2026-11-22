@@ -6,10 +6,10 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Change, Issue, Preview, eft::is_pyfa_whitespace, fit_files::MAX_FILE_BYTES,
+    Change, FitEdit, Issue, Preview, eft::is_pyfa_whitespace, fit_files::MAX_FILE_BYTES,
     profile_storage::db_error,
 };
-use crate::{Fit, FitImplant, refine_data::HIGH_GRADE_CRYSTALS, refine_tank::crystal_slot};
+use crate::{Fit, FitImplant, TypeId, refine_data::HIGH_GRADE_CRYSTALS, refine_tank::crystal_slot};
 
 const NAME_BYTES: usize = 4096;
 const IMPLANT_CATEGORY_ID: u32 = 20;
@@ -108,6 +108,115 @@ pub(super) fn normalize_crystal_kestrel(mut fit: Fit) -> Result<Fit, Issue> {
     Ok(normalized)
 }
 
+fn add_crystal(implants: &mut Vec<FitImplant>, type_id: TypeId) -> Option<FitImplant> {
+    let slot = crystal_slot(type_id);
+    let replaced = implants
+        .iter()
+        .position(|implant| crystal_slot(implant.type_id) == slot)
+        .map(|position| implants.remove(position));
+    implants.push(FitImplant {
+        type_id,
+        active: Some(true),
+    });
+    replaced
+}
+
+fn fitted_implant(implants: &[FitImplant], type_id: TypeId, field: String) -> Result<usize, Issue> {
+    implants
+        .iter()
+        .position(|implant| implant.type_id == type_id)
+        .ok_or_else(|| {
+            Issue::new(
+                "implant_not_fitted",
+                field,
+                format!("Implant {type_id} is absent from the fit."),
+                false,
+            )
+        })
+}
+
+pub(super) fn edit_fit_implants(
+    fit: &mut Fit,
+    edit: FitEdit,
+    index: usize,
+) -> Result<Change, Issue> {
+    let field = |name| format!("edits[{index}].{name}");
+    let selected_positions = |ids: &[TypeId], implants: &[FitImplant]| {
+        if ids.len() > HIGH_GRADE_CRYSTALS.len()
+            || ids
+                .iter()
+                .enumerate()
+                .any(|(position, id)| ids[..position].contains(id))
+        {
+            return Err(Issue::new(
+                "invalid_implant_selection",
+                field("type_ids"),
+                "Select up to six distinct fitted implants.",
+                false,
+            ));
+        }
+        ids.iter()
+            .map(|&type_id| fitted_implant(implants, type_id, field("type_ids")))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    let implants_before = fit.implants.clone();
+    match edit {
+        FitEdit::AddImplant { type_id } => {
+            if !HIGH_GRADE_CRYSTALS.contains(&type_id) {
+                return Err(Issue::new(
+                    "unsupported_implant_type",
+                    field("type_id"),
+                    "Select a High-grade Crystal implant.",
+                    false,
+                ));
+            }
+            if !fit
+                .implants
+                .iter()
+                .any(|implant| implant.type_id == type_id)
+            {
+                add_crystal(&mut fit.implants, type_id);
+            }
+        }
+        FitEdit::RemoveImplants { type_ids } => {
+            selected_positions(&type_ids, &fit.implants)?;
+            fit.implants
+                .retain(|implant| !type_ids.contains(&implant.type_id));
+        }
+        FitEdit::ToggleImplantStates {
+            main_type_id,
+            type_ids,
+        } => {
+            let main = fitted_implant(&fit.implants, main_type_id, field("main_type_id"))?;
+            let active = !fit.implants[main].active.unwrap_or(true);
+            let mut positions = selected_positions(&type_ids, &fit.implants)?;
+            if !positions.contains(&main) {
+                positions.push(main);
+            }
+            if active
+                && positions
+                    .iter()
+                    .any(|&position| !HIGH_GRADE_CRYSTALS.contains(&fit.implants[position].type_id))
+            {
+                return Err(Issue::new(
+                    "unsupported_implant_type",
+                    field("type_ids"),
+                    "Only High-grade Crystal implants can be activated.",
+                    false,
+                ));
+            }
+            for position in positions {
+                fit.implants[position].active = Some(active);
+            }
+        }
+        _ => unreachable!("expected a direct implant edit"),
+    }
+    Ok(Change::Implants {
+        implants_before,
+        implants_after: fit.implants.clone(),
+    })
+}
+
 fn read_set(row: &Row<'_>) -> rusqlite::Result<SavedImplantSet> {
     let id = row.get(0)?;
     let name = row
@@ -202,18 +311,9 @@ impl Preview {
                 already_fitted_type_ids.push(type_id);
                 continue;
             }
-            let slot = crystal_slot(type_id);
-            if let Some(position) = fit
-                .implants
-                .iter()
-                .position(|implant| crystal_slot(implant.type_id) == slot)
-            {
-                replaced_implants.push(fit.implants.remove(position));
+            if let Some(replaced) = add_crystal(&mut fit.implants, type_id) {
+                replaced_implants.push(replaced);
             }
-            fit.implants.push(FitImplant {
-                type_id,
-                active: Some(true),
-            });
             added_type_ids.push(type_id);
         }
         Ok(Change::ImplantSet {

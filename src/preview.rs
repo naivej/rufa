@@ -434,7 +434,7 @@ impl Preview {
                 coverage: concat!(
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
-                    "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. A disabled Low-grade Crystal Omega (33928) can occupy slot six instead. Apply a committed saved set using derive_fit on the registered example Kestrel. Keep reload off. ",
+                    "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. A disabled Low-grade Crystal Omega (33928) can occupy slot six instead. Use derive_fit on a registered Crystal Kestrel to apply a committed saved set, add or remove fit implants, or toggle their active states. Keep reload off. ",
                     "Use inline or registered Golem (28710) fits with All 5, Bastion Module I (33400), Cruise Missile Launcher II (19739) loaded with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). Optionally add one Damage Control I (2046). Use unheated modules and set Bastion active or online to compare its effect. Select metrics=shield_repair to report reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. ",
                     "Supply the Cyclone inline. For an All 5 Cyclone (16231), fit one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006), in active, online or offline state, with uniform damage and local defaults. The shield_repair result includes effective_shield_repair_hp_per_s (reinforced) and effective_sustained_shield_repair_hp_per_s (sustained), in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online or offline returns zero repair. ",
                     "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
@@ -1417,6 +1417,29 @@ impl Preview {
                     false,
                 ));
             }
+            if edit.is_direct_implant() {
+                let invalid = |detail| {
+                    Issue::new(
+                        "unsupported_implant_edit_fit",
+                        format!("edits[{index}].edit"),
+                        detail,
+                        false,
+                    )
+                };
+                if !matches!(original.source, RevisionSource::Typed) {
+                    return Err(invalid(
+                        "Register the typed Crystal Kestrel before editing its fit implants."
+                            .into(),
+                    ));
+                }
+                crate::refine_tank::check_crystal_repair(&fit)
+                    .map_err(|issue| invalid(issue.detail))?;
+                let change =
+                    implant_library::edit_fit_implants(Arc::make_mut(&mut fit), edit, index)?;
+                checked_hash = None;
+                changes.push(change);
+                continue;
+            }
             if let FitEdit::ApplySavedImplantSet { profile, set_id } = edit {
                 let invalid = |detail| {
                     Issue::new(
@@ -1585,8 +1608,13 @@ impl Preview {
             changes.push(change);
         }
         if !changes.is_empty()
-            && changes.iter().all(|change| {
-                matches!(change, Change::ImplantSet { added_type_ids, .. } if added_type_ids.is_empty())
+            && changes.iter().all(|change| match change {
+                Change::ImplantSet { added_type_ids, .. } => added_type_ids.is_empty(),
+                Change::Implants {
+                    implants_before,
+                    implants_after,
+                } => implants_before == implants_after,
+                _ => false,
             })
         {
             check_derive_cancellation(cancellation, "edits")?;
@@ -3022,7 +3050,10 @@ fn apply_edit(
         | FitEdit::RemoveBooster { .. }
         | FitEdit::SetBoosterActive { .. }
         | FitEdit::SetBoosterSideEffect { .. } => unreachable!("applied a booster edit"),
-        FitEdit::ApplySavedImplantSet { .. } => unreachable!("applied a saved implant set"),
+        FitEdit::ApplySavedImplantSet { .. }
+        | FitEdit::AddImplant { .. }
+        | FitEdit::RemoveImplants { .. }
+        | FitEdit::ToggleImplantStates { .. } => unreachable!("applied an implant edit"),
         FitEdit::SplitDroneStack {
             stack_index,
             quantity,
@@ -3196,6 +3227,9 @@ fn apply_edit(
         | FitEdit::SetBoosterSideEffect { .. }
         | FitEdit::ApplySavedImplantSet { .. }
         | FitEdit::SetTacticalMode { .. }
+        | FitEdit::AddImplant { .. }
+        | FitEdit::RemoveImplants { .. }
+        | FitEdit::ToggleImplantStates { .. }
         | FitEdit::SplitDroneStack { .. }
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }

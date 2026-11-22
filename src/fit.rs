@@ -133,7 +133,7 @@ fn deserialize_effect_ids<'de, D: serde::Deserializer<'de>>(
     Ok(Some(ids))
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FitImplant {

@@ -375,6 +375,19 @@ pub enum FitEdit {
         type_id: TypeId,
         quantity: u32,
     },
+    /// Add an active High-grade Crystal to a registered Crystal Kestrel.
+    AddImplant {
+        type_id: TypeId,
+    },
+    /// Remove the selected implants from the registered Crystal Kestrel.
+    RemoveImplants {
+        type_ids: Vec<TypeId>,
+    },
+    /// Set selected fitted implants to the inverse of the clicked implant's current state.
+    ToggleImplantStates {
+        main_type_id: TypeId,
+        type_ids: Vec<TypeId>,
+    },
     /// Apply a committed Pyfa set of High-grade Crystals to a registered Crystal Kestrel.
     ApplySavedImplantSet {
         /// Attachment ID from browse_saved_implant_sets.
@@ -445,6 +458,15 @@ pub enum FitEdit {
 }
 
 impl FitEdit {
+    pub(super) fn is_direct_implant(&self) -> bool {
+        matches!(
+            self,
+            Self::AddImplant { .. }
+                | Self::RemoveImplants { .. }
+                | Self::ToggleImplantStates { .. }
+        )
+    }
+
     pub(super) fn is_booster(&self) -> bool {
         matches!(
             self,
@@ -1152,6 +1174,10 @@ pub enum Change {
         booster_type_id: TypeId,
         before: Option<crate::FitBooster>,
         after: Option<crate::FitBooster>,
+    },
+    Implants {
+        implants_before: Vec<FitImplant>,
+        implants_after: Vec<FitImplant>,
     },
     ImplantSet {
         set_id: i64,
