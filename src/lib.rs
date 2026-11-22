@@ -29,6 +29,8 @@ mod refine_graph;
 #[cfg(feature = "mcp-preview")]
 mod refine_incoming_ecm;
 #[cfg(feature = "mcp-preview")]
+mod refine_incoming_targeting;
+#[cfg(feature = "mcp-preview")]
 mod refine_missile_graph;
 #[cfg(feature = "refine-engine")]
 mod refine_procurer;
@@ -80,6 +82,8 @@ pub use refine_graph::{
 pub use refine_graph::{GraphAxis, GraphEvaluation, GraphRequest, GraphSeries};
 #[cfg(feature = "mcp-preview")]
 pub use refine_incoming_ecm::{IncomingEcmEvaluation, SensorType};
+#[cfg(feature = "mcp-preview")]
+pub use refine_incoming_targeting::IncomingTargetingEvaluation;
 #[cfg(feature = "mcp-preview")]
 pub use refine_missile_graph::{
     ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationTier,

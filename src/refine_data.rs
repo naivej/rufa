@@ -1265,6 +1265,11 @@ const EWAR_DAMP_EFFECTS: &[EffectTiming] = &[
         .optimal(54)
         .falloff(2044),
 ];
+const TARGET_PAINTER_EFFECT: EffectTiming = EffectTiming::new(6425, TARGET)
+    .capacitor(6)
+    .duration(73)
+    .optimal(54)
+    .falloff(2044);
 const CRYSTAL_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(1395, PASSIVE),
     EffectTiming::new(1397, PASSIVE),
@@ -2077,6 +2082,8 @@ fn prepare_slice_inner(
     if local_mcp_effects {
         ids.extend([STANDARD_BLUE_PILL, C5_PULSAR]);
         ids.extend(BLUE_PILL_SKILLS);
+        #[cfg(feature = "mcp-preview")]
+        ids.insert(crate::refine_incoming_targeting::PAINTER);
     }
     #[cfg(feature = "mcp-preview")]
     let incoming_ecm_types = [
@@ -2132,6 +2139,7 @@ fn prepare_slice_inner(
         EFFECTS
             .iter()
             .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
+            .chain(local_mcp_effects.then_some(&TARGET_PAINTER_EFFECT))
             .chain(
                 EWAR_DAMP_EFFECTS
                     .iter()
@@ -2232,6 +2240,7 @@ fn prepare_slice_inner(
                     effect == 10
                         || effect == refine_fighters::PRIMARY_ATTACK
                         || (local && !catalog_profile && effect == 6422)
+                        || (local_mcp_effects && effect == TARGET_PAINTER_EFFECT.id)
                         || (local
                             && !catalog_profile
                             && effect == archived_missile::MISSILE_GUIDANCE_EFFECT)
