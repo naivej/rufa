@@ -56,15 +56,15 @@ struct RawModifier {
 
 impl CatalogDogma {
     pub(super) fn open() -> Self {
-        serde_json::from_str(include_str!("catalog_dogma.json"))
+        serde_json::from_str(include_str!("../catalog_dogma.json"))
             .expect("valid pinned catalog metadata")
     }
 
     pub(super) fn open_target_damage() -> Self {
-        let mut graph: Self = serde_json::from_str(include_str!("catalog_ishtar_dogma.json"))
+        let mut graph: Self = serde_json::from_str(include_str!("../catalog_ishtar_dogma.json"))
             .expect("valid pinned Ishtar graph metadata");
         let stormbringer: Self =
-            serde_json::from_str(include_str!("catalog_stormbringer_dogma.json"))
+            serde_json::from_str(include_str!("../catalog_stormbringer_dogma.json"))
                 .expect("valid pinned Stormbringer graph metadata");
         graph.effects.extend(stormbringer.effects);
         graph.defaults.extend(stormbringer.defaults);
@@ -73,21 +73,21 @@ impl CatalogDogma {
     }
 
     pub(super) fn open_local() -> Self {
-        let mut local: Self = serde_json::from_str(include_str!("catalog_tengu_dogma.json"))
+        let mut local: Self = serde_json::from_str(include_str!("../catalog_tengu_dogma.json"))
             .expect("valid pinned Tengu catalog metadata");
-        let procurer: Self = serde_json::from_str(include_str!("catalog_procurer_dogma.json"))
+        let procurer: Self = serde_json::from_str(include_str!("../catalog_procurer_dogma.json"))
             .expect("valid pinned Procurer catalog metadata");
         local.effects.extend(procurer.effects);
         local.defaults.extend(procurer.defaults);
         local.modules.extend(procurer.modules);
-        let golem: Self = serde_json::from_str(include_str!("catalog_golem_dogma.json"))
+        let golem: Self = serde_json::from_str(include_str!("../catalog_golem_dogma.json"))
             .expect("valid pinned Golem catalog metadata");
         local.effects.extend(golem.effects);
         local.defaults.extend(golem.defaults);
-        let confessor: Self = serde_json::from_str(include_str!("catalog_confessor_dogma.json"))
+        let confessor: Self = serde_json::from_str(include_str!("../catalog_confessor_dogma.json"))
             .expect("valid pinned Confessor stance metadata");
         local.effects.extend(confessor.effects);
-        let tholos: Self = serde_json::from_str(include_str!("catalog_tholos_dogma.json"))
+        let tholos: Self = serde_json::from_str(include_str!("../catalog_tholos_dogma.json"))
             .expect("valid pinned Tholos catalog metadata");
         local.effects.extend(tholos.effects);
         local.defaults.extend(tholos.defaults);
@@ -96,7 +96,7 @@ impl CatalogDogma {
     }
 
     pub(super) fn include_blue_pill(&mut self) {
-        let booster: Self = serde_json::from_str(include_str!("catalog_blue_pill_dogma.json"))
+        let booster: Self = serde_json::from_str(include_str!("../catalog_blue_pill_dogma.json"))
             .expect("valid pinned Standard Blue Pill catalog metadata");
         self.effects.extend(booster.effects);
         self.defaults.extend(booster.defaults);
@@ -105,14 +105,14 @@ impl CatalogDogma {
     }
 
     pub(super) fn include_c5_pulsar(&mut self) {
-        let pulsar: Self = serde_json::from_str(include_str!("catalog_c5_pulsar_dogma.json"))
+        let pulsar: Self = serde_json::from_str(include_str!("../catalog_c5_pulsar_dogma.json"))
             .expect("valid pinned Class 5 Pulsar metadata");
         self.effects.extend(pulsar.effects);
     }
 
     #[cfg(feature = "mcp-preview")]
     pub(super) fn include_incoming_ecm(&mut self) {
-        let ecm: Self = serde_json::from_str(include_str!("catalog_incoming_ecm_dogma.json"))
+        let ecm: Self = serde_json::from_str(include_str!("../catalog_incoming_ecm_dogma.json"))
             .expect("valid pinned Hornet EC-300 and gravimetric skill metadata");
         self.effects.extend(ecm.effects);
         self.defaults.extend(ecm.defaults);

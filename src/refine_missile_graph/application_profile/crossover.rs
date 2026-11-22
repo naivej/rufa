@@ -1,4 +1,18 @@
-// Isolated draft: only the observed large-target T2 crossover.
+//! Application Profile for the observed large-target T2 crossover.
+use super::{
+    ApplicationLauncher, ApplicationProfileEvaluation, ApplicationProfileRequest,
+    ApplicationProfileSettings, ApplicationTier, Candidate, MissileGraphEvaluator,
+    PreparedAmmunition, best_ammunition, load_launcher_candidates, prepare_ammunition,
+};
+use crate::{
+    CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, refine_data,
+    refine_evaluation::add_module,
+};
+use refine_core::pyfa_application_profile::LoadedModifiers;
+use refine_core::{ItemCommon, SecZone, SecZoneCorruption, SkillLevel, SolOwned};
+use serde::Serialize;
+use std::collections::BTreeSet;
+
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 pub struct CrossoverSegment {
     pub ammo: String,
@@ -33,8 +47,14 @@ fn prepare_t2_crossover(
     // Pyfa sorts by descending higher range and then descending unresisted DPS.
     let cycle_s = loaded.cycle_ms / 1000.0;
     charges.sort_by(|a, b| {
-        b.charge.geometry().upper_range_m.total_cmp(&a.charge.geometry().upper_range_m)
-            .then_with(|| (b.charge.volley_after_resists() / cycle_s).total_cmp(&(a.charge.volley_after_resists() / cycle_s)))
+        b.charge
+            .geometry()
+            .upper_range_m
+            .total_cmp(&a.charge.geometry().upper_range_m)
+            .then_with(|| {
+                (b.charge.volley_after_resists() / cycle_s)
+                    .total_cmp(&(a.charge.volley_after_resists() / cycle_s))
+            })
     });
     let scan_max = charges[0].charge.geometry().upper_range_m.floor();
     if !(1.0..=300000.0).contains(&scan_max) {
@@ -99,41 +119,14 @@ fn prepare_t2_crossover(
 pub(crate) fn prepare_crossover_candidates(
     db: &rusqlite::Connection,
 ) -> Result<Vec<Candidate>, CatalogError> {
-    let mut aq =
-        db.prepare("SELECT value FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=?2")?;
-    let attr = optional_charge_attribute;
-    let mut groups = Vec::new();
-    for a in [604, 605, 606, 609, 610] {
-        if let Some(v) = attr(&mut aq, 2404, a)?
-            && v > 0.0
-        {
-            groups.push(v as i64);
-        }
-    }
-    if groups != [384, 394, 653] {
+    let candidates = load_launcher_candidates(db, 2404, &[384, 394, 653])?;
+    if candidates.len() != 33 {
         return Err(rusqlite::Error::InvalidQuery.into());
     }
-    let capacity = attr(&mut aq, 2404, 38)?.ok_or(rusqlite::Error::InvalidQuery)?;
-    let size = attr(&mut aq, 2404, 128)?.unwrap_or(0.0);
-    let mut q=db.prepare("SELECT typeID,typeName FROM invtypes WHERE published=1 AND groupID IN (?1,?2,?3) ORDER BY typeName")?;
-    let rows = q.query_map(rusqlite::params![groups[0], groups[1], groups[2]], |r| {
-        Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-    })?;
-    let mut out = Vec::new();
-    for row in rows {
-        let (id, name) = row?;
-        if attr(&mut aq, id, 161)?.is_some_and(|v| v > capacity)
-            || (size > 0.0 && attr(&mut aq, id, 128)?.unwrap_or(0.0) != size)
-        {
-            continue;
-        }
-        let attrs = load_charge_attributes(&mut aq, id)?;
-        out.push(Candidate { name, attrs });
-    }
-    if out.len() != 33 {
-        return Err(rusqlite::Error::InvalidQuery.into());
-    }
-    Ok(out)
+    Ok(candidates
+        .into_iter()
+        .map(|(candidate, _)| candidate)
+        .collect())
 }
 pub(crate) fn validate_crossover_scope(
     fit: &Fit,
@@ -370,7 +363,11 @@ pub(crate) fn sample_crossover(
     let charges = &prepared.charges;
     let [first, second] = prepared.changes;
     let query = |distance| {
-        let selected = if distance >= second.0 { second.1 } else { first.1 };
+        let selected = if distance >= second.0 {
+            second.1
+        } else {
+            first.1
+        };
         let volley = charges[selected].charge.applied_volley(distance);
         (volley / (prepared.cycle_ms / 1000.0) * 4.0, selected)
     };
@@ -386,7 +383,11 @@ pub(crate) fn sample_crossover(
     }
     let segments = if request.include_plot {
         let mut segments = Vec::with_capacity(2);
-        for (index, (start, end, ammo)) in [(first.0, second.0, first.1), (second.0, 100000.0, second.1)].into_iter().enumerate() {
+        for (index, (start, end, ammo)) in
+            [(first.0, second.0, first.1), (second.0, 100000.0, second.1)]
+                .into_iter()
+                .enumerate()
+        {
             if start >= end {
                 return Err(crossover_error("unqualified segment geometry"));
             }
@@ -412,9 +413,17 @@ pub(crate) fn sample_crossover(
     } else {
         None
     };
-    let transitions = prepared.changes.into_iter().map(|(distance_m, index, single_launcher_volley)| {
-        CrossoverTransition { distance_m, ammo: charges[index].name.clone(), single_launcher_volley }
-    }).collect();
+    let transitions = prepared
+        .changes
+        .into_iter()
+        .map(
+            |(distance_m, index, single_launcher_volley)| CrossoverTransition {
+                distance_m,
+                ammo: charges[index].name.clone(),
+                single_launcher_volley,
+            },
+        )
+        .collect();
     Ok(ApplicationProfileEvaluation {
         x_unit: "m",
         dps_unit: "HP/s",

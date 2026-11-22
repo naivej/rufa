@@ -1,4 +1,14 @@
 //! Draft applied missile range graph for two pinned target profiles.
+mod application_profile;
+
+pub use application_profile::{
+    ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationTier,
+};
+pub(crate) use application_profile::{
+    prepare_application_candidates, prepare_crossover_candidates, sample_crossover,
+    validate_crossover_scope,
+};
+
 use crate::time_graph::{TimeGraphError, missile_damage_time_graph};
 use crate::{
     CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, catalog, refine_data,
@@ -552,6 +562,3 @@ impl MissileGraphEvaluator {
         ))
     }
 }
-
-include!("refine_t2_crossover.rs");
-include!("refine_application_profile.rs");

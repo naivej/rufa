@@ -16,29 +16,17 @@ use std::{
     sync::Arc,
 };
 
-#[path = "refine_archived_missile.rs"]
 mod archived_missile;
-#[path = "catalog_dogma.rs"]
 mod catalog;
-#[path = "refine_common.rs"]
 mod common;
-#[path = "refine_fleet_bursts.rs"]
 pub(crate) mod fleet_bursts;
-#[path = "refine_haul.rs"]
-mod haul;
-#[path = "refine_industry.rs"]
-mod industry;
-#[path = "refine_mixed.rs"]
-mod mixed;
-#[path = "refine_scout.rs"]
-mod scout;
-#[path = "refine_tempest.rs"]
-pub(crate) mod tempest;
-#[path = "refine_weapon.rs"]
-mod weapon;
-
-#[path = "refine_golem.rs"]
 pub(crate) mod golem;
+mod haul;
+mod industry;
+mod mixed;
+mod scout;
+pub(crate) mod tempest;
+mod weapon;
 
 pub(crate) use catalog::CatalogModule;
 

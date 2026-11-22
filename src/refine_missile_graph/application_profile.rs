@@ -1,6 +1,23 @@
-// Draft MCP application-profile slice; the wider ammunition family remains open.
-use refine_core::pyfa_application_profile::{ChargeAttributes, ChargePreparation, LoadedModifiers, PreparedCharge};
+//! Application Profile for the qualified Kestrel launchers.
+mod crossover;
+
+use super::{MissileGraphEvaluator, MissileTarget};
+use crate::{
+    CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, refine_data,
+    refine_evaluation::add_module,
+};
+use refine_core::pyfa_application_profile::{
+    ChargeAttributes, ChargePreparation, LoadedModifiers, PreparedCharge,
+};
+use refine_core::{ItemCommon, SecZone, SecZoneCorruption, SkillLevel, SolOwned};
 use rusqlite::OptionalExtension;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+
+use crossover::{CrossoverSegment, CrossoverTransition};
+pub(crate) use crossover::{
+    prepare_crossover_candidates, sample_crossover, validate_crossover_scope,
+};
 
 #[derive(Clone)]
 pub(crate) struct Candidate {
@@ -20,17 +37,39 @@ struct PreparedAmmunition {
     charge: PreparedCharge,
 }
 
-fn optional_charge_attribute(q: &mut rusqlite::Statement<'_>, id: i64, attribute: i64) -> rusqlite::Result<Option<f64>> {
-    q.query_row(rusqlite::params![id, attribute], |row| row.get(0)).optional()
+fn optional_charge_attribute(
+    q: &mut rusqlite::Statement<'_>,
+    id: i64,
+    attribute: i64,
+) -> rusqlite::Result<Option<f64>> {
+    q.query_row(rusqlite::params![id, attribute], |row| row.get(0))
+        .optional()
 }
 
-fn load_charge_attributes(q: &mut rusqlite::Statement<'_>, id: i64) -> rusqlite::Result<ChargeAttributes> {
+fn load_charge_attributes(
+    q: &mut rusqlite::Statement<'_>,
+    id: i64,
+) -> rusqlite::Result<ChargeAttributes> {
     let mut values = [0.0; 11];
-    for (value, attribute) in values.iter_mut().zip([37, 281, 4, 70, 654, 653, 1353, 114, 118, 117, 116]) {
+    for (value, attribute) in values
+        .iter_mut()
+        .zip([37, 281, 4, 70, 654, 653, 1353, 114, 118, 117, 116])
+    {
         *value = optional_charge_attribute(q, id, attribute)?.unwrap_or_default();
     }
-    let [velocity, flight_time_ms, mass, agility, explosion_radius, explosion_velocity, damage_reduction_factor,
-        em, thermal, kinetic, explosive] = values;
+    let [
+        velocity,
+        flight_time_ms,
+        mass,
+        agility,
+        explosion_radius,
+        explosion_velocity,
+        damage_reduction_factor,
+        em,
+        thermal,
+        kinetic,
+        explosive,
+    ] = values;
     Ok(ChargeAttributes {
         velocity,
         flight_time_ms,
@@ -52,18 +91,22 @@ fn prepare_ammunition(
     if !loaded.cycle_ms.is_finite() || loaded.cycle_ms <= 0.0 {
         return Err("invalid loaded modifiers");
     }
-    let preparation = ChargePreparation::new(&loaded.charge_modifiers, target.0, target.1, resistances)?;
-    candidates.iter().map(|candidate| {
-        let priority = ["Mjolnir", "Inferno", "Scourge", "Nova"]
-            .iter()
-            .position(|damage_name| candidate.name.contains(*damage_name))
-            .ok_or("unknown candidate damage type")? as u8;
-        Ok(PreparedAmmunition {
-            name: candidate.name.clone(),
-            priority,
-            charge: preparation.prepare(&candidate.attrs)?,
+    let preparation =
+        ChargePreparation::new(&loaded.charge_modifiers, target.0, target.1, resistances)?;
+    candidates
+        .iter()
+        .map(|candidate| {
+            let priority = ["Mjolnir", "Inferno", "Scourge", "Nova"]
+                .iter()
+                .position(|damage_name| candidate.name.contains(*damage_name))
+                .ok_or("unknown candidate damage type")? as u8;
+            Ok(PreparedAmmunition {
+                name: candidate.name.clone(),
+                priority,
+                charge: preparation.prepare(&candidate.attrs)?,
+            })
         })
-    }).collect()
+        .collect()
 }
 
 fn best_ammunition(charges: &[PreparedAmmunition], distance: f64) -> (f64, Option<usize>) {
@@ -102,7 +145,10 @@ fn single_winner_profile(
     }
     let charges = prepare_ammunition(candidates, loaded, target, resistances)?;
     let geometry = charges[0].charge.geometry();
-    if charges.iter().any(|ammo| ammo.charge.geometry() != geometry) {
+    if charges
+        .iter()
+        .any(|ammo| ammo.charge.geometry() != geometry)
+    {
         return Err("unqualified candidate geometry or crossover");
     }
     let (_, winner) = best_ammunition(&charges, 0.0);
@@ -116,7 +162,10 @@ fn single_winner_profile(
             }
             let distance = f64::from(index) * 400.0;
             let winner = ammo.charge.applied_volley(distance);
-            if charges.iter().any(|other| other.charge.applied_volley(distance) > winner + 1e-10) {
+            if charges
+                .iter()
+                .any(|other| other.charge.applied_volley(distance) > winner + 1e-10)
+            {
                 return Err("unqualified ammunition crossover");
             }
             // Preserve the public coordinate after the Pyfa plot's km conversion.
@@ -133,7 +182,10 @@ fn single_winner_profile(
         }
         marker_dps.push(dps(ammo.charge.applied_volley(distance / 1000.0 * 1000.0)));
     }
-    if segment.iter().flatten().any(|(_, value)| !value.is_finite())
+    if segment
+        .iter()
+        .flatten()
+        .any(|(_, value)| !value.is_finite())
         || marker_dps.iter().any(|value| !value.is_finite())
     {
         return Err("profile arithmetic overflow");
@@ -246,42 +298,57 @@ pub struct ApplicationProfileEvaluation {
     pub segments: Option<Vec<CrossoverSegment>>,
 }
 
-pub(crate) fn prepare_application_candidates(
+fn load_launcher_candidates(
     db: &rusqlite::Connection,
-) -> Result<[Vec<Candidate>; 3], CatalogError> {
+    launcher: i64,
+    expected_groups: &[i64],
+) -> Result<Vec<(Candidate, Option<i64>)>, CatalogError> {
     let mut aq =
         db.prepare("SELECT value FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=?2")?;
     let attr = optional_charge_attribute;
     let mut groups = Vec::new();
     for a in [604, 605, 606, 609, 610] {
-        if let Some(v) = attr(&mut aq, 499, a)?
+        if let Some(v) = attr(&mut aq, launcher, a)?
             && v > 0.0
         {
             groups.push(v as i64);
         }
     }
-    if groups != [384, 394] {
+    if groups != expected_groups {
         return Err(rusqlite::Error::InvalidQuery.into());
     }
-    let cap = attr(&mut aq, 499, 38)?.ok_or(rusqlite::Error::InvalidQuery)?;
-    let size = attr(&mut aq, 499, 128)?.unwrap_or(0.0);
-    let mut stmt=db.prepare("SELECT typeID,typeName,metaGroupID,groupID FROM invtypes WHERE published=1 AND groupID IN (?1,?2) ORDER BY typeName")?;
-    let rows = stmt.query_map(rusqlite::params![groups[0], groups[1]], |r| {
+    let capacity = attr(&mut aq, launcher, 38)?.ok_or(rusqlite::Error::InvalidQuery)?;
+    let size = attr(&mut aq, launcher, 128)?.unwrap_or(0.0);
+    let mut stmt = db.prepare(
+        "SELECT typeID, typeName, metaGroupID FROM invtypes
+         WHERE published=1 AND groupID IN (?1,?2,?3) ORDER BY typeName",
+    )?;
+    let rows = stmt.query_map([groups.first(), groups.get(1), groups.get(2)], |r| {
         Ok((
             r.get::<_, i64>(0)?,
             r.get::<_, String>(1)?,
             r.get::<_, Option<i64>>(2)?,
         ))
     })?;
-    let mut tiers: [Vec<Candidate>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    let mut candidates = Vec::new();
     for row in rows {
         let (id, name, meta) = row?;
-        if attr(&mut aq, id, 161)?.is_some_and(|v| v > cap)
+        if attr(&mut aq, id, 161)?.is_some_and(|v| v > capacity)
             || (size > 0.0 && attr(&mut aq, id, 128)?.unwrap_or(0.0) != size)
         {
             continue;
         }
         let attrs = load_charge_attributes(&mut aq, id)?;
+        candidates.push((Candidate { name, attrs }, meta));
+    }
+    Ok(candidates)
+}
+
+pub(crate) fn prepare_application_candidates(
+    db: &rusqlite::Connection,
+) -> Result<[Vec<Candidate>; 3], CatalogError> {
+    let mut tiers: [Vec<Candidate>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for (candidate, meta) in load_launcher_candidates(db, 499, &[384, 394])? {
         let t1 = meta.is_none() || meta == Some(1);
         let navy = t1
             || meta == Some(2)
@@ -293,8 +360,7 @@ pub(crate) fn prepare_application_candidates(
                     "Federation Navy ",
                 ]
                 .iter()
-                .any(|p| name.starts_with(p)));
-        let candidate = Candidate { name, attrs };
+                .any(|p| candidate.name.starts_with(p)));
         if t1 {
             tiers[0].push(candidate.clone());
         }
@@ -528,8 +594,15 @@ mod application_profile_presentation_tests {
             damage_reduction_factor: 0.604,
             damage: [83.0, 0.0, 0.0, 0.0],
         };
-        let candidates = ["Scourge Light Missile", "Mjolnir Light Missile", "Inferno Light Missile"]
-            .map(|name| Candidate { name: name.into(), attrs });
+        let candidates = [
+            "Scourge Light Missile",
+            "Mjolnir Light Missile",
+            "Inferno Light Missile",
+        ]
+        .map(|name| Candidate {
+            name: name.into(),
+            attrs,
+        });
         let loaded = ApplicationLauncher {
             charge_modifiers: LoadedModifiers {
                 damage: [1.8390625; 4],
@@ -547,8 +620,15 @@ mod application_profile_presentation_tests {
     fn marker_only_profile_uses_pyfa_tie_order_and_omits_plot() {
         let (candidates, loaded) = matching_candidates();
         let profile = single_winner_profile(
-            &candidates, &loaded, (350.0, 38.0), [0.0; 4], &[0.0], false, &|| false,
-        ).unwrap();
+            &candidates,
+            &loaded,
+            (350.0, 38.0),
+            [0.0; 4],
+            &[0.0],
+            false,
+            &|| false,
+        )
+        .unwrap();
         assert_eq!(profile.ammo, "Mjolnir Light Missile");
         assert_eq!(profile.marker_dps.len(), 1);
         assert!(profile.segment.is_none());
@@ -564,8 +644,15 @@ mod application_profile_presentation_tests {
                 checks.get() == check_limit
             };
             let error = single_winner_profile(
-                &candidates, &loaded, (350.0, 38.0), [0.0; 4], &[0.0, 1000.0], include_plot, &cancel,
-            ).unwrap_err();
+                &candidates,
+                &loaded,
+                (350.0, 38.0),
+                [0.0; 4],
+                &[0.0, 1000.0],
+                include_plot,
+                &cancel,
+            )
+            .unwrap_err();
             assert_eq!(error, "cancelled");
             assert_eq!(checks.get(), check_limit);
         }
@@ -576,8 +663,16 @@ mod application_profile_presentation_tests {
         let (candidates, mut loaded) = matching_candidates();
         loaded.cycle_ms = f64::NAN;
         assert_eq!(
-            single_winner_profile(&candidates, &loaded, (350.0, 38.0), [0.0; 4], &[0.0], false, &|| false)
-                .unwrap_err(),
+            single_winner_profile(
+                &candidates,
+                &loaded,
+                (350.0, 38.0),
+                [0.0; 4],
+                &[0.0],
+                false,
+                &|| false
+            )
+            .unwrap_err(),
             "invalid loaded modifiers",
         );
     }
