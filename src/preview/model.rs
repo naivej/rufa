@@ -463,6 +463,15 @@ pub enum ComparisonRequest {
     Fitting,
     BoosterEffects,
     C5Pulsar,
+    /// Compare incoming Hornet EC-300 projections on the capacitor example Kestrel at All 5.
+    IncomingEcm {
+        /// Number of active Hornet EC-300 drones.
+        #[schemars(range(max = 5))]
+        active_drones: u8,
+        /// Distance from every projected drone to the Kestrel, in meters.
+        #[schemars(range(min = 0))]
+        range_m: f64,
+    },
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]
         trace: Option<CapacitorTrace>,
@@ -1179,6 +1188,7 @@ pub enum ComparisonMetrics {
     Mining(crate::refine_procurer::MiningMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
+    IncomingEcm(crate::IncomingEcmEvaluation),
     Capacitor(CapacitorEvaluation),
     Profiles(Box<crate::ProfileEvaluation>),
     Graph(crate::GraphEvaluation),

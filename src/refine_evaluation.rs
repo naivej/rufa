@@ -40,6 +40,11 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     C5Pulsar,
     #[cfg(feature = "mcp-preview")]
+    IncomingEcm {
+        active_drones: u8,
+        range_m: f64,
+    },
+    #[cfg(feature = "mcp-preview")]
     Profiles {
         target: refine_core::stats::StatResistsLayer,
         include_ship_geometry: bool,
@@ -94,6 +99,8 @@ enum CalculatedResults {
     BoosterEffects(crate::refine_booster::BoosterEffectsEvaluation),
     #[cfg(feature = "mcp-preview")]
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
+    #[cfg(feature = "mcp-preview")]
+    IncomingEcm(crate::IncomingEcmEvaluation),
     #[cfg(feature = "mcp-preview")]
     Profiles(Box<crate::ProfileEvaluation>),
     Capacitor(crate::CapacitorEvaluation),
@@ -547,6 +554,28 @@ impl RefineEvaluator {
         match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::C5Pulsar)? {
             CalculatedResults::C5Pulsar(result) => Ok(result),
             _ => unreachable!("requested Class 5 Pulsar comparison"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_incoming_ecm(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        active_drones: u8,
+        range_m: f64,
+    ) -> Result<crate::IncomingEcmEvaluation, EvaluationError> {
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::IncomingEcm {
+                active_drones,
+                range_m,
+            },
+        )? {
+            CalculatedResults::IncomingEcm(result) => Ok(result),
+            _ => unreachable!("requested incoming ECM"),
         }
     }
 
@@ -1360,6 +1389,10 @@ impl RefineEvaluator {
         if matches!(request, CalculationRequest::EwarGraph { .. }) || ecm_damps {
             extra_skills.extend([3428, 19759, 19760, 19766]);
         }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::IncomingEcm { .. }) {
+            extra_skills.insert(crate::refine_incoming_ecm::GRAVIMETRIC_COMPENSATION);
+        }
         let tank_skills = match request {
             CalculationRequest::Tank | CalculationRequest::Graph { .. } => true,
             #[cfg(feature = "mcp-preview")]
@@ -1678,6 +1711,21 @@ impl RefineEvaluator {
             return crate::refine_environment::compare(&mut calculation)
                 .map(Box::new)
                 .map(CalculatedResults::C5Pulsar);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::IncomingEcm {
+            active_drones,
+            range_m,
+        } = request
+        {
+            let recipient = calculation.get_fit_id();
+            return crate::refine_incoming_ecm::measure(
+                &mut sol,
+                recipient,
+                active_drones,
+                range_m,
+            )
+            .map(CalculatedResults::IncomingEcm);
         }
         if let CalculationRequest::Capacitor(trace) = request {
             let capacitor =

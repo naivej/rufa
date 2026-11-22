@@ -1567,6 +1567,14 @@ impl Preview {
                 false,
             ));
         }
+        if let ComparisonRequest::IncomingEcm {
+            active_drones,
+            range_m,
+        } = &request.metrics
+        {
+            crate::refine_incoming_ecm::validate_request(*active_drones, *range_m)
+                .map_err(Issue::from)?;
+        }
         if let ComparisonRequest::Graph { graph, .. } = &request.metrics {
             graph.validate().map_err(Issue::from)?;
         }
@@ -1774,6 +1782,10 @@ impl Preview {
                     coverage: "Class 5 Pulsar before and after on the example All 5 Kestrel",
                     ..implementation()
                 },
+                ComparisonRequest::IncomingEcm { .. } => Implementation {
+                    coverage: "Incoming Hornet EC-300 jam chance on the example All 5 Kestrel",
+                    ..implementation()
+                },
                 ComparisonRequest::Capacitor { .. } => Implementation {
                     coverage: "Qualified Kestrel, Merlin, Vedmak and Raven capacitor schedules",
                     ..implementation()
@@ -1860,6 +1872,7 @@ impl Preview {
                     ..LOCAL_SETTINGS
                 },
                 ComparisonRequest::BoosterEffects
+                | ComparisonRequest::IncomingEcm { .. }
                 | ComparisonRequest::Graph { .. }
                 | ComparisonRequest::EcmBurstGraph { .. }
                 | ComparisonRequest::LockGraph { .. }
@@ -2392,6 +2405,15 @@ impl Revision {
         if matches!(&metrics, ComparisonRequest::C5Pulsar) && self.has_captured_context() {
             return Err(Issue::new(
                 "unsupported_pulsar_revision",
+                "revision",
+                "Import or register the example Kestrel in a workspace.",
+                false,
+            ));
+        }
+        if matches!(&metrics, ComparisonRequest::IncomingEcm { .. }) && self.has_captured_context()
+        {
+            return Err(Issue::new(
+                "unsupported_incoming_ecm_revision",
                 "revision",
                 "Import or register the example Kestrel in a workspace.",
                 false,
