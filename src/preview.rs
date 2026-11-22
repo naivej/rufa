@@ -542,6 +542,7 @@ impl Preview {
             InspectPyfaCharacter::Saved {
                 profile,
                 character_id,
+                include_implants,
                 skill_type_ids,
                 include_skill_text,
                 fit_requirements,
@@ -549,7 +550,12 @@ impl Preview {
                 let attachment = self.profiles()?.get(profile)?;
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
                 (
-                    attachment.inspect_saved_character(character_id, skills, &self.skill_index)?,
+                    attachment.inspect_saved_character(
+                        character_id,
+                        include_implants,
+                        skills,
+                        &self.skill_index,
+                    )?,
                     include_skill_text,
                     fit_requirements,
                 )

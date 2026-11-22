@@ -16,6 +16,7 @@ use crate::{Pilot, TypeId};
 
 const MAX_NAME_BYTES: i64 = 1024;
 const MAX_SKILL_DETAILS: usize = 64;
+const MAX_SAVED_IMPLANTS: i64 = 64;
 // UTF-16 can use two stored bytes for every byte in the returned UTF-8 name.
 const NAME_COLUMNS: &str =
     "ID, CASE WHEN octet_length(name) <= ?2 * 2 THEN name END, octet_length(name), alphaCloneID";
@@ -116,6 +117,9 @@ pub enum InspectPyfaCharacter {
     Saved {
         profile: u64,
         character_id: i64,
+        /// Include the character's committed implant rows.
+        #[serde(default)]
+        include_implants: bool,
         /// Use this saved character's effective levels for the requested fit.
         fit_requirements: Option<super::skill_text::FitTrainingRequest>,
         /// True returns full Pyfa text. Use "super_condensed" to omit implied skills.
@@ -135,6 +139,8 @@ pub struct PyfaCharacter {
     pub preset: Option<CharacterPreset>,
     /// Effective levels for import_skill_text and supported local evaluations.
     pub pilot: Pilot,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implants: Option<Vec<SavedCharacterImplant>>,
     /// The requested text from Pyfa's character editor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_text: Option<String>,
@@ -146,6 +152,15 @@ pub struct PyfaCharacter {
     pub unresolved_skill_type_ids: Vec<TypeId>,
     /// Detail for the requested IDs in input order.
     pub skills: Vec<CharacterSkill>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedCharacterImplant {
+    pub implant_id: i64,
+    /// Raw saved type ID. Null for a missing implant record or type ID.
+    pub type_id: Option<i64>,
+    /// Raw saved enabled state. Null when the saved value is absent.
+    pub active: Option<bool>,
 }
 
 impl PyfaCharacter {
@@ -259,6 +274,7 @@ pub(super) fn preset_character(
             default_skill_level: level,
             skill_levels: BTreeMap::new(),
         },
+        implants: None,
         skill_text: None,
         fit_requirements: None,
         alpha_skill_limits_applied: false,
@@ -325,10 +341,11 @@ impl Attachment {
     pub(super) fn inspect_saved_character(
         &self,
         character_id: i64,
+        include_implants: bool,
         requested: Vec<(TypeId, Arc<str>)>,
         index: &SkillIndex,
     ) -> Result<PyfaCharacter, Issue> {
-        let (character, saved_default, saved_levels, unresolved_skill_type_ids) =
+        let (character, saved_default, saved_levels, unresolved_skill_type_ids, implants) =
             self.read_snapshot(|db| {
                 let sql = format!("SELECT {NAME_COLUMNS}, defaultLevel FROM characters WHERE ID=?1");
                 let (character, saved_default) = db
@@ -352,10 +369,15 @@ impl Attachment {
                         }
                     })?;
                 }
-                Ok((character, saved_default, saved_levels, unresolved))
+                let implants = include_implants
+                    .then(|| read_saved_implants(db, character_id))
+                    .transpose()?;
+                Ok((character, saved_default, saved_levels, unresolved, implants))
             })?;
         if let Some(preset) = character.preset {
-            return Ok(preset_character(preset, Some(character), requested));
+            let mut result = preset_character(preset, Some(character), requested);
+            result.implants = implants;
+            return Ok(result);
         }
 
         let default = level(saved_default, "pilot.default_skill_level")?;
@@ -418,6 +440,7 @@ impl Attachment {
             character: Some(character),
             preset: None,
             pilot,
+            implants,
             skill_text: None,
             fit_requirements: None,
             alpha_skill_limits_applied: caps.is_some(),
@@ -425,4 +448,36 @@ impl Attachment {
             skills,
         })
     }
+}
+
+fn read_saved_implants(
+    db: &rusqlite::Connection,
+    character_id: i64,
+) -> Result<Vec<SavedCharacterImplant>, Issue> {
+    let mut query = db
+        .prepare(
+            "SELECT links.implantID, implants.itemID, implants.active
+         FROM charImplants AS links LEFT JOIN implants ON implants.ID=links.implantID
+         WHERE links.charID=?1 ORDER BY links.implantID LIMIT ?2",
+        )
+        .map_err(db_error)?;
+    let rows = query
+        .query_map(params![character_id, MAX_SAVED_IMPLANTS + 1], |row| {
+            Ok(SavedCharacterImplant {
+                implant_id: row.get(0)?,
+                type_id: row.get(1)?,
+                active: row.get(2)?,
+            })
+        })
+        .map_err(db_error)?;
+    let implants = rows.collect::<Result<Vec<_>, _>>().map_err(db_error)?;
+    if implants.len() as i64 > MAX_SAVED_IMPLANTS {
+        return Err(Issue::new(
+            "resource_limit",
+            "implants",
+            "Character inspection supports up to 64 saved implant rows.",
+            false,
+        ));
+    }
+    Ok(implants)
 }
