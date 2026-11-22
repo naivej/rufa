@@ -179,7 +179,7 @@ const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
-const REFINE_REVISION: &str = "77a5d462570043e5b156b29639681e2699159b7a";
+const REFINE_REVISION: &str = "a188b74fb54064ec44b96066ed8b4c26429a2b03";
 const CAPACITOR_EXAMPLE_EFT: &str = "[Kestrel, Four missiles with active tank]\n\n\
     Ballistic Control System I\nDamage Control I\n\n\
     1MN Afterburner I\nSmall Shield Booster I\nCap Recharger I\nSmall Shield Extender I\n\n\
