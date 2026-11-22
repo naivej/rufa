@@ -202,7 +202,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Find types in the pinned English catalog. The default raw view matches a literal substring of at least three characters. For Pyfa's ship and structure search use view=ships. Space-separated words match in any order and * is a wildcard inside a word. Pyfa checks publication after the first 100 name matches. Results use type ID order. Optional category_id, group_id and published filters select raw fields within the result."
+        description = "Find types in the pinned catalog. The default raw view matches an English literal substring of at least three characters. Use view=ships for Pyfa's ship and structure search with an optional effective game_data_language (defaults to en). That language controls matching and returned names. Space-separated words match in any order and * is a wildcard inside a word. Pyfa checks publication after the first 100 name matches. Results use type ID order. Optional category_id, group_id and published filters select raw fields within the result. Pass type_id to inspect a localized hull."
     )]
     fn browse_catalog(
         &self,
@@ -212,7 +212,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Browse Pyfa's English ship and structure groups. Send {} for the catalog groups or supply group_id for its visible hulls in type ID order. Limited Issue Ships uses -1. Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
+        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Omit either selector for English. From inspect_pyfa_preferences use pyfa_item_name_locale for game_data_language and a supported locale.value for ui_locale. Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
     )]
     async fn browse_ship_groups(
         &self,

@@ -1,5 +1,6 @@
 //! Read-only raw game-data discovery; does not assert fitting support.
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
@@ -90,13 +91,41 @@ pub struct LocalizedNames {
     pub zh: Option<Arc<str>>,
 }
 
+/// Effective Eos game-data language. An omitted selector uses English.
+#[derive(Clone, Copy, Default, Deserialize, JsonSchema, PartialEq)]
+#[serde(rename_all = "lowercase")]
+pub enum GameDataLanguage {
+    #[default]
+    En,
+    Fr,
+    Ja,
+    Ko,
+    Ru,
+    Zh,
+}
+
+impl GameDataLanguage {
+    pub(super) fn translation_index(self) -> Option<usize> {
+        match self {
+            Self::En => None,
+            Self::Fr => Some(0),
+            Self::Ja => Some(1),
+            Self::Ko => Some(2),
+            Self::Ru => Some(3),
+            Self::Zh => Some(4),
+        }
+    }
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseCatalog {
-    /// English name query. Raw lookup needs at least three characters. Ship search accepts * wildcards.
+    /// Raw lookup uses English and needs at least three characters. Ship search accepts * wildcards.
     pub text: String,
     #[serde(default)]
     pub view: CatalogView,
+    /// With view=ships, selects the language for matching and returned names. Defaults to en.
+    pub game_data_language: Option<GameDataLanguage>,
     pub category_id: Option<u32>,
     pub group_id: Option<u32>,
     /// Filter raw database publication, not Pyfa's market visibility overrides.
@@ -432,6 +461,14 @@ impl BrowseIndex {
             .map(|item| (item.name.clone(), item.type_id))
     }
     pub(super) fn browse(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
+        if request.view == CatalogView::Raw && request.game_data_language.is_some() {
+            return Err(Issue::new(
+                "invalid_game_data_language",
+                "game_data_language",
+                "Select view=ships to search names in a game-data language.",
+                false,
+            ));
+        }
         if request.text.len() > 256
             || (request.view == CatalogView::Raw && request.text.chars().count() < 3)
         {
@@ -463,18 +500,40 @@ impl BrowseIndex {
             // Pyfa limits this set before applying its effective publication overrides.
             let needle = request.text.to_ascii_lowercase();
             let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
+            let language = request.game_data_language.unwrap_or_default();
             let visible = self
                 .ship_indices
                 .iter()
                 .filter(|&&index| {
-                    tokens
-                        .iter()
-                        .all(|token| ship_token_matches(&self.folded_names[index], token))
+                    let name = match language.translation_index() {
+                        None => Cow::Borrowed(self.folded_names[index].as_str()),
+                        Some(language) => {
+                            let Some(name) = self.translated_name(index, language) else {
+                                return false;
+                            };
+                            if tokens.is_empty()
+                                || !name.bytes().any(|byte| byte.is_ascii_uppercase())
+                            {
+                                Cow::Borrowed(name)
+                            } else {
+                                Cow::Owned(name.to_ascii_lowercase())
+                            }
+                        }
+                    };
+                    tokens.iter().all(|token| ship_token_matches(&name, token))
                 })
                 .take(100)
                 .map(|&index| &self.items[index])
                 .filter(|item| market_publication(item, false) && request.matches_filters(item));
-            return Ok(request.page(visible));
+            let mut page = request.page(visible);
+            if language != GameDataLanguage::En {
+                for item in &mut page.items {
+                    if let Some(name) = self.translated_type_name(item.type_id, language) {
+                        item.name = Arc::from(name);
+                    }
+                }
+            }
+            return Ok(page);
         }
         let needle = request.text.to_lowercase();
         let matches = self
@@ -485,6 +544,24 @@ impl BrowseIndex {
                 (request.matches_filters(item) && name.contains(&needle)).then_some(item)
             });
         Ok(request.page(matches))
+    }
+
+    fn translated_name(&self, index: usize, language: usize) -> Option<&str> {
+        let (start, end) = self.localized_names[index][language];
+        (end != u32::MAX).then(|| &self.localized_text[start as usize..end as usize])
+    }
+
+    pub(super) fn translated_type_name(
+        &self,
+        type_id: u32,
+        language: GameDataLanguage,
+    ) -> Option<&str> {
+        let language = language.translation_index()?;
+        let index = self
+            .items
+            .binary_search_by_key(&type_id, |item| item.type_id)
+            .ok()?;
+        self.translated_name(index, language)
     }
 }
 
@@ -615,10 +692,8 @@ impl BrowseIndex {
             .binary_search_by_key(&type_id, |item| item.type_id)
             .map(|index| {
                 let item = &self.items[index];
-                let mut names = self.localized_names[index].iter().map(|&(start, end)| {
-                    (end != u32::MAX)
-                        .then(|| Arc::from(&self.localized_text[start as usize..end as usize]))
-                });
+                let mut names =
+                    (0..5).map(|language| self.translated_name(index, language).map(Arc::from));
                 let localized_names = LocalizedNames {
                     fr: names.next().flatten(),
                     ja: names.next().flatten(),

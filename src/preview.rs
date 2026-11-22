@@ -66,7 +66,8 @@ use crate::{
     RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones, refine_fighters,
 };
 pub use catalog_browse::{
-    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, InspectCatalogItem,
+    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, GameDataLanguage,
+    InspectCatalogItem,
 };
 pub use catalog_prices::{
     CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
@@ -158,7 +159,9 @@ pub use saved_browser::{
 pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
-pub use ship_groups::{BrowseShipGroups, ShipGroupHull, ShipGroupPage, ShipGroupSummary};
+pub use ship_groups::{
+    BrowseShipGroups, ShipBrowserUiLocale, ShipGroupHull, ShipGroupPage, ShipGroupSummary,
+};
 pub use skill_text::{
     CatalogSkillDependent, CatalogSkillDependentPage, CatalogSkillInfo, CatalogSkillRequirement,
     ImportSkillText, ImportedSkillText, InspectCatalogSkills,
