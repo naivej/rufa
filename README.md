@@ -30,9 +30,7 @@ Use `browse_recent_market_items` with `{"profile":1}` to read a saved Pyfa Marke
 
 Use `inspect_catalog_item` with `{"type_id":12274,"compare_prices":{"profile":1}}` to read the Item Compare prices for an English variation family from your attached Pyfa profile. The default order follows a fresh Pyfa comparison. Choose `price_ascending` or `price_descending` in `compare_prices.order`. Blank prices sort as infinity in Pyfa. Each row reports the exact ISK value or null for a blank cell. The offline cache receipt distinguishes missing and zero rows and reports the validity of each stored quote.
 
-Add `"include_description":true` to an exact item lookup to read the English game description with its original line breaks and EVE markup. Items without a Description page omit the field.
-
-Add `"include_traits":true` to read the English bonuses shown on the Traits page, including skill-level and role bonuses. The `traits` field appears when the item has this page. You can request both text fields together.
+Add `"include_description":true` or `"include_traits":true` to an exact item lookup for Pyfa's Description text or Traits bonuses, including original line breaks and EVE markup. Both use English by default. For example, `{"type_id":602,"game_data_language":"ja","include_description":true,"include_traits":true}` requests Japanese text. Choose `en`, `fr`, `ja`, `ko`, `ru` or `zh`; use the effective `pyfa_item_name_locale` from `inspect_pyfa_preferences` when following a saved profile. A requested field is omitted if the selected language has no page. Exact name lookup still uses the English name or Pyfa's legacy alias, and the selector does not change the other returned fields.
 
 Add `"skill_info":{}` to `inspect_catalog_item` to read Pyfa's Requirements tree and the selected skill's direct Dependents. Each requirement row names its parent by zero-based row index, with null for direct requirements. Dependents are ordered by required level and English name, and are null for other item types. Pass the returned `next_offset` as `skill_info.dependent_offset` to continue. Set `dependent_limit` to 1–100 or omit it for 50.
 

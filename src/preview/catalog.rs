@@ -39,10 +39,10 @@ pub struct CatalogItemDetails {
     pub item: CatalogItem,
     /// Raw Pyfa catalog Meta Level. Null means the stored value is absent.
     pub meta_level: Option<u8>,
-    /// English item text, including EVE markup. Present when requested and Pyfa has a Description page.
+    /// Item text in the selected game-data language, including EVE markup. Present when requested and Pyfa has a Description page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<Arc<str>>,
-    /// English bonuses from Pyfa's Traits page, including their original markup.
+    /// Bonuses from Pyfa's Traits page in the selected game-data language, including original markup.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub traits: Option<Arc<str>>,
     /// Raw translations from the pinned database.
@@ -105,6 +105,10 @@ pub enum GameDataLanguage {
 }
 
 impl GameDataLanguage {
+    fn item_text_index(self) -> usize {
+        self.translation_index().map_or(0, |index| index + 1)
+    }
+
     pub(super) fn translation_index(self) -> Option<usize> {
         match self {
             Self::En => None,
@@ -160,17 +164,19 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional sections are include_description, include_traits, include_item_columns, replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
         type_id: u32,
-        /// Include the English game text used by Pyfa's Description page.
+        /// Include the game text used by Pyfa's Description page.
         #[serde(default)]
         include_description: bool,
-        /// Include the English bonus text used by Pyfa's Traits page.
+        /// Include the bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
+        /// Game data language for Description and Traits. Defaults to en.
+        game_data_language: Option<GameDataLanguage>,
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
         include_item_columns: bool,
@@ -184,12 +190,14 @@ pub enum InspectCatalogItem {
     Name {
         /// Exact case-sensitive English name or Pyfa legacy name, up to 256 UTF-8 bytes.
         name: String,
-        /// Include the English game text used by Pyfa's Description page.
+        /// Include the game text used by Pyfa's Description page.
         #[serde(default)]
         include_description: bool,
-        /// Include the English bonus text used by Pyfa's Traits page.
+        /// Include the bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
+        /// Game data language for Description and Traits. Defaults to en.
+        game_data_language: Option<GameDataLanguage>,
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
         include_item_columns: bool,
@@ -206,8 +214,8 @@ pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     meta_levels: Box<[u8]>,
-    descriptions: Box<[Option<Arc<str>>]>,
-    traits: HashMap<u32, Arc<str>>,
+    descriptions: Box<[[Option<Arc<str>>; 6]]>,
+    traits: HashMap<u32, [Arc<str>; 6]>,
     ship_indices: Vec<usize>,
     skills_by_name: Box<[usize]>,
     replacements: ReplacementIndex,
@@ -273,7 +281,7 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 
 impl BrowseIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.typeDescription, t.iconID FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
+        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.iconID, t.typeDescription, t.typeDescription_fr, t.typeDescription_ja, t.typeDescription_ko, t.typeDescription_ru, t.typeDescription_zh FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
                 CatalogItem {
@@ -295,14 +303,22 @@ impl BrowseIndex {
                 ],
                 r.get::<_, Option<String>>(13)?,
                 r.get::<_, Option<u8>>(14)?,
-                r.get::<_, Option<String>>(15)?,
-                r.get::<_, Option<u16>>(16)?,
+                r.get::<_, Option<u16>>(15)?,
+                [
+                    r.get::<_, Option<String>>(16)?,
+                    r.get(17)?,
+                    r.get(18)?,
+                    r.get(19)?,
+                    r.get(20)?,
+                    r.get(21)?,
+                ],
             ))
         })?;
         let mut items = Vec::new();
         let mut meta_levels = Vec::new();
         let mut descriptions = Vec::new();
         let mut icon_ids = Vec::new();
+        // Variations often share a description. Intern identical text across all language columns.
         let mut unique_descriptions = HashSet::<Arc<str>>::new();
         let mut ship_indices = Vec::new();
         let mut skills_by_name = Vec::new();
@@ -312,15 +328,16 @@ impl BrowseIndex {
         let mut replacement_rows = Vec::new();
         let mut command_burst_ids = Vec::new();
         for row in rows {
-            let (item, names, replacements, meta_level, description, icon_id) = row?;
-            // Variations often share the entire description. Keep its text once in the verified catalog.
-            descriptions.push(description.filter(|text| !text.is_empty()).map(|text| {
-                if let Some(shared) = unique_descriptions.get(text.as_str()) {
-                    return Arc::clone(shared);
-                }
-                let shared = Arc::<str>::from(text);
-                unique_descriptions.insert(Arc::clone(&shared));
-                shared
+            let (item, names, replacements, meta_level, icon_id, text) = row?;
+            descriptions.push(text.map(|description| {
+                description.filter(|text| !text.is_empty()).map(|text| {
+                    if let Some(shared) = unique_descriptions.get(text.as_str()) {
+                        return Arc::clone(shared);
+                    }
+                    let shared = Arc::<str>::from(text);
+                    unique_descriptions.insert(Arc::clone(&shared));
+                    shared
+                })
             }));
             // Pyfa's Command Fits menu uses the raw Command Burst group.
             if item.group_id == 1770 {
@@ -369,6 +386,7 @@ impl BrowseIndex {
             meta_levels.push(meta_level.unwrap_or(MISSING_META_LEVEL));
             localized_names.push(ranges);
         }
+        drop(unique_descriptions);
         skills_by_name.sort_unstable_by(|&left, &right| items[left].name.cmp(&items[right].name));
         let folded_names = items
             .iter()
@@ -400,7 +418,9 @@ impl BrowseIndex {
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mut traits = HashMap::new();
-        let mut trait_query = db.prepare("SELECT typeID, traitText FROM invtraits")?;
+        let mut trait_query = db.prepare(
+            "SELECT typeID, traitText, traitText_fr, traitText_ja, traitText_ko, traitText_ru, traitText_zh FROM invtraits",
+        )?;
         let mut rows = trait_query.query([])?;
         while let Some(row) = rows.next()? {
             let type_id = row.get(0)?;
@@ -408,7 +428,18 @@ impl BrowseIndex {
                 .binary_search_by_key(&type_id, |item| item.type_id)
                 .is_ok()
             {
-                traits.insert(type_id, Arc::from(row.get::<_, String>(1)?));
+                let trait_text = |column| row.get::<_, String>(column).map(Arc::from);
+                traits.insert(
+                    type_id,
+                    [
+                        trait_text(1)?,
+                        trait_text(2)?,
+                        trait_text(3)?,
+                        trait_text(4)?,
+                        trait_text(5)?,
+                        trait_text(6)?,
+                    ],
+                );
             }
         }
         let market_tree = MarketTree::load(
@@ -683,6 +714,7 @@ impl BrowseIndex {
         rig_ids: Option<&[u32]>,
         include_description: bool,
         include_traits: bool,
+        game_data_language: GameDataLanguage,
         include_item_columns: bool,
     ) -> Result<CatalogItemDetails, Issue> {
         let fitted_sets = rig_ids
@@ -701,16 +733,19 @@ impl BrowseIndex {
                     ru: names.next().flatten(),
                     zh: names.next().flatten(),
                 };
+                let language = game_data_language.item_text_index();
                 CatalogItemDetails {
                     item: item.clone(),
                     meta_level: self.meta_level(index),
                     description: if include_description {
-                        self.descriptions[index].clone()
+                        self.descriptions[index][language].clone()
                     } else {
                         None
                     },
                     traits: if include_traits {
-                        self.traits.get(&type_id).cloned()
+                        self.traits
+                            .get(&type_id)
+                            .map(|text| Arc::clone(&text[language]))
                     } else {
                         None
                     },

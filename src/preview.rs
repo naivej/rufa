@@ -292,61 +292,66 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (type_id, rigs, compare, skill_info, description, traits, item_columns) = match request
-        {
-            InspectCatalogItem::Id {
-                type_id,
-                replacement_rigs,
-                compare_prices,
-                skill_info,
-                include_description,
-                include_traits,
-                include_item_columns,
-            } => (
-                type_id,
-                replacement_rigs,
-                compare_prices,
-                skill_info,
-                include_description,
-                include_traits,
-                include_item_columns,
-            ),
-            InspectCatalogItem::Name {
-                name,
-                replacement_rigs,
-                compare_prices,
-                skill_info,
-                include_description,
-                include_traits,
-                include_item_columns,
-            } => {
-                if name.len() > 256 {
-                    return Err(Issue::new(
-                        "invalid_name",
-                        "name",
-                        "Supply at most 256 UTF-8 bytes.",
-                        false,
-                    ));
-                }
-                let id = self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
-                    Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
-                })?;
-                (
-                    id,
+        let (type_id, rigs, compare, skill_info, description, traits, language, item_columns) =
+            match request {
+                InspectCatalogItem::Id {
+                    type_id,
                     replacement_rigs,
                     compare_prices,
                     skill_info,
                     include_description,
                     include_traits,
+                    game_data_language,
                     include_item_columns,
-                )
-            }
-        };
+                } => (
+                    type_id,
+                    replacement_rigs,
+                    compare_prices,
+                    skill_info,
+                    include_description,
+                    include_traits,
+                    game_data_language,
+                    include_item_columns,
+                ),
+                InspectCatalogItem::Name {
+                    name,
+                    replacement_rigs,
+                    compare_prices,
+                    skill_info,
+                    include_description,
+                    include_traits,
+                    game_data_language,
+                    include_item_columns,
+                } => {
+                    if name.len() > 256 {
+                        return Err(Issue::new(
+                            "invalid_name",
+                            "name",
+                            "Supply at most 256 UTF-8 bytes.",
+                            false,
+                        ));
+                    }
+                    let id = self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
+                    Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
+                })?;
+                    (
+                        id,
+                        replacement_rigs,
+                        compare_prices,
+                        skill_info,
+                        include_description,
+                        include_traits,
+                        game_data_language,
+                        include_item_columns,
+                    )
+                }
+            };
         let mut details = self.browse_index.inspect(
             type_id,
             rigs.as_deref(),
             description,
             traits,
+            language.unwrap_or_default(),
             item_columns,
         )?;
         if let Some(request) = skill_info {
