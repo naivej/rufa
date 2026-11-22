@@ -472,6 +472,12 @@ pub enum ComparisonRequest {
         #[schemars(range(min = 0))]
         range_m: f64,
     },
+    /// Compare incoming targeting effects at 10 km on the capacitor example Kestrel at All 5.
+    IncomingTargeting {
+        /// Supply the qualified projected modules in order. Use an empty list for the ordinary fit.
+        #[schemars(length(max = 3))]
+        projected_modules: Vec<crate::Module>,
+    },
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]
         trace: Option<CapacitorTrace>,
@@ -1189,6 +1195,7 @@ pub enum ComparisonMetrics {
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     IncomingEcm(crate::IncomingEcmEvaluation),
+    IncomingTargeting(crate::IncomingTargetingEvaluation),
     Capacitor(CapacitorEvaluation),
     Profiles(Box<crate::ProfileEvaluation>),
     Graph(crate::GraphEvaluation),

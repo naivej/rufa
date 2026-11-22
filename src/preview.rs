@@ -1584,6 +1584,10 @@ impl Preview {
             crate::refine_incoming_ecm::validate_request(*active_drones, *range_m)
                 .map_err(Issue::from)?;
         }
+        if let ComparisonRequest::IncomingTargeting { projected_modules } = &request.metrics {
+            crate::refine_incoming_targeting::qualify_projections(projected_modules)
+                .map_err(Issue::from)?;
+        }
         if let ComparisonRequest::Graph { graph, .. } = &request.metrics {
             graph.validate().map_err(Issue::from)?;
         }
@@ -1791,6 +1795,10 @@ impl Preview {
                     coverage: "Class 5 Pulsar before and after on the example All 5 Kestrel",
                     ..implementation()
                 },
+                ComparisonRequest::IncomingTargeting { .. } => Implementation {
+                    coverage: "Incoming scripted dampeners and target painter at 10 km on the example All 5 Kestrel",
+                    ..implementation()
+                },
                 ComparisonRequest::IncomingEcm { .. } => Implementation {
                     coverage: "Incoming Hornet EC-300 jam chance on the example All 5 Kestrel",
                     ..implementation()
@@ -1882,6 +1890,7 @@ impl Preview {
                 },
                 ComparisonRequest::BoosterEffects
                 | ComparisonRequest::IncomingEcm { .. }
+                | ComparisonRequest::IncomingTargeting { .. }
                 | ComparisonRequest::Graph { .. }
                 | ComparisonRequest::EcmBurstGraph { .. }
                 | ComparisonRequest::LockGraph { .. }
@@ -2423,6 +2432,16 @@ impl Revision {
         {
             return Err(Issue::new(
                 "unsupported_incoming_ecm_revision",
+                "revision",
+                "Import or register the example Kestrel in a workspace.",
+                false,
+            ));
+        }
+        if matches!(&metrics, ComparisonRequest::IncomingTargeting { .. })
+            && self.has_captured_context()
+        {
+            return Err(Issue::new(
+                "unsupported_incoming_targeting_revision",
                 "revision",
                 "Import or register the example Kestrel in a workspace.",
                 false,

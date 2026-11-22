@@ -45,6 +45,8 @@ enum CalculationRequest<'a> {
         range_m: f64,
     },
     #[cfg(feature = "mcp-preview")]
+    IncomingTargeting([Option<crate::refine_incoming_targeting::TargetingProjection>; 3]),
+    #[cfg(feature = "mcp-preview")]
     Profiles {
         target: refine_core::stats::StatResistsLayer,
         include_ship_geometry: bool,
@@ -101,6 +103,8 @@ enum CalculatedResults {
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     #[cfg(feature = "mcp-preview")]
     IncomingEcm(crate::IncomingEcmEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    IncomingTargeting(crate::IncomingTargetingEvaluation),
     #[cfg(feature = "mcp-preview")]
     Profiles(Box<crate::ProfileEvaluation>),
     Capacitor(crate::CapacitorEvaluation),
@@ -576,6 +580,24 @@ impl RefineEvaluator {
         )? {
             CalculatedResults::IncomingEcm(result) => Ok(result),
             _ => unreachable!("requested incoming ECM"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_incoming_targeting(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        projections: [Option<crate::refine_incoming_targeting::TargetingProjection>; 3],
+    ) -> Result<crate::IncomingTargetingEvaluation, EvaluationError> {
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::IncomingTargeting(projections),
+        )? {
+            CalculatedResults::IncomingTargeting(result) => Ok(result),
+            _ => unreachable!("requested incoming targeting comparison"),
         }
     }
 
@@ -1360,6 +1382,10 @@ impl RefineEvaluator {
             extra_skills.extend(refine_data::EFS_CHARACTER_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::IncomingTargeting(_)) {
+            extra_skills.extend([3428, 3431]);
+        }
+        #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::LockGraph { .. }) {
             extra_skills.insert(3431);
         }
@@ -1726,6 +1752,12 @@ impl RefineEvaluator {
                 range_m,
             )
             .map(CalculatedResults::IncomingEcm);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::IncomingTargeting(projections) = request {
+            let recipient = calculation.get_fit_id();
+            return crate::refine_incoming_targeting::measure(&mut sol, recipient, projections)
+                .map(CalculatedResults::IncomingTargeting);
         }
         if let CalculationRequest::Capacitor(trace) = request {
             let capacitor =

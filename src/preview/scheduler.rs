@@ -71,6 +71,7 @@ enum MetricKey {
     BoosterEffects,
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
+    IncomingTargeting([Option<crate::refine_incoming_targeting::TargetingProjection>; 3]),
     LocalShieldRepair,
     LocalPropulsion,
     LocalMining,
@@ -103,6 +104,10 @@ impl MetricKey {
                 active_drones: *active_drones,
                 range_bits: range_m.to_bits(),
             },
+            ComparisonRequest::IncomingTargeting { projected_modules } => Self::IncomingTargeting(
+                crate::refine_incoming_targeting::qualify_projections(projected_modules)
+                    .map_err(Issue::from)?,
+            ),
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
             }
@@ -390,6 +395,32 @@ impl Scheduler {
                     return evaluator
                         .evaluate_incoming_ecm(fit, &scenario, active_drones, range_m)
                         .map(|result| Arc::new(ComparisonMetrics::IncomingEcm(result)));
+                }
+                if let ComparisonRequest::IncomingTargeting { projected_modules } = metrics {
+                    let projections =
+                        crate::refine_incoming_targeting::qualify_projections(&projected_modules)?;
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_incoming_targeting_pilot",
+                            "pilots",
+                            "Use All 5 for the incoming targeting comparison.",
+                        ));
+                    }
+                    crate::refine_incoming_targeting::check_kestrel(fit)?;
+                    let evaluator = local_evaluator()?;
+                    if cancellation.is_cancelled() {
+                        return Err(EvaluationError::new(
+                            "cancelled",
+                            "evaluation",
+                            "The incoming targeting comparison was cancelled.",
+                        ));
+                    }
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 preset");
+                    return evaluator
+                        .evaluate_incoming_targeting(fit, &scenario, projections)
+                        .map(|result| Arc::new(ComparisonMetrics::IncomingTargeting(result)));
                 }
                 if let ComparisonRequest::Capacitor {
                     trace,

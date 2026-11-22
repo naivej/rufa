@@ -1,0 +1,206 @@
+//! Incoming projected targeting effects for the charged capacitor Kestrel.
+
+use refine_core::{AddMode, FitId, ItemCommon, ModRack, ModuleState, PValue, SolOwned};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::{EvaluationError, Fit, Module, TypeId, refine_data, refine_scenario};
+
+pub(crate) const PAINTER: TypeId = 19806;
+const DAMPENER: TypeId = 1969;
+const RANGE_M: u32 = 10_000;
+
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub(crate) enum TargetingProjection {
+    RangeScriptedDampener,
+    ScanResolutionScriptedDampener,
+    TargetPainter,
+}
+
+impl TargetingProjection {
+    fn equipment(self) -> (TypeId, Option<TypeId>) {
+        match self {
+            Self::RangeScriptedDampener => (DAMPENER, Some(29015)),
+            Self::ScanResolutionScriptedDampener => (DAMPENER, Some(29013)),
+            Self::TargetPainter => (PAINTER, None),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct IncomingTargetingEvaluation {
+    pub range_m: u32,
+    pub target_range_m: f64,
+    pub scan_resolution_mm: f64,
+    pub signature_radius_m: f64,
+}
+
+pub(crate) fn qualify_projections(
+    modules: &[Module],
+) -> Result<[Option<TargetingProjection>; 3], EvaluationError> {
+    if modules.len() > 3 {
+        return Err(EvaluationError::new(
+            "resource_limit",
+            "metrics.projected_modules",
+            "Supply up to three distinct projected modules.",
+        ));
+    }
+    let mut projections = [None; 3];
+    for (index, module) in modules.iter().enumerate() {
+        let unsupported = |field, detail| {
+            EvaluationError::new(
+                "unsupported_targeting_projection",
+                format!("metrics.projected_modules[{index}].{field}"),
+                detail,
+            )
+        };
+        let projection = match (module.type_id, module.charge_type_id) {
+            (DAMPENER, Some(29015)) => TargetingProjection::RangeScriptedDampener,
+            (DAMPENER, Some(29013)) => TargetingProjection::ScanResolutionScriptedDampener,
+            (PAINTER, None) => TargetingProjection::TargetPainter,
+            (DAMPENER, _) => {
+                return Err(unsupported(
+                    "charge_type_id",
+                    "Use a Targeting Range or Scan Resolution Dampening Script.",
+                ));
+            }
+            (PAINTER, _) => {
+                return Err(unsupported(
+                    "charge_type_id",
+                    "Omit charge_type_id for the target painter.",
+                ));
+            }
+            _ => {
+                return Err(unsupported(
+                    "type_id",
+                    "Use Remote Sensor Dampener II (1969) or Target Painter II (19806).",
+                ));
+            }
+        };
+        if projections[..index].contains(&Some(projection)) {
+            return Err(unsupported(
+                "type_id",
+                "Use each scripted dampener and the target painter at most once.",
+            ));
+        }
+        if let Some((field, detail)) = [
+            (
+                module.range_m != Some(f64::from(RANGE_M)),
+                "range_m",
+                "Set range_m to 10000.",
+            ),
+            (
+                !matches!(module.state, None | Some(crate::ModuleState::Active)),
+                "state",
+                "Set the projected module to active.",
+            ),
+            (
+                module.slot_index.is_some(),
+                "slot_index",
+                "Omit slot_index for projected modules.",
+            ),
+            (
+                module.spool.is_some(),
+                "spool",
+                "Omit spool for projected modules.",
+            ),
+            (
+                module.mutation.is_some(),
+                "mutation",
+                "Omit mutation for projected modules.",
+            ),
+        ]
+        .into_iter()
+        .find_map(|(invalid, field, detail)| invalid.then_some((field, detail)))
+        {
+            return Err(unsupported(field, detail));
+        }
+        projections[index] = Some(projection);
+    }
+    Ok(projections)
+}
+
+pub(crate) fn check_kestrel(fit: &Fit) -> Result<(), EvaluationError> {
+    let scope = |field: &str| {
+        EvaluationError::new(
+            "unsupported_incoming_targeting_fit",
+            field,
+            "Use the charged capacitor example Kestrel from describe_environment.",
+        )
+    };
+    if fit.ship_type_id != refine_data::KESTREL {
+        return Err(scope("fit.ship_type_id"));
+    }
+    if let Some(field) = fit.unsupported_equipment(false) {
+        return Err(scope(&format!("fit.{field}")));
+    }
+    if !refine_scenario::check_kestrel_module_layout(fit, false)
+        .map_err(|error| scope(&error.field))?
+    {
+        return Err(scope("fit.modules"));
+    }
+    Ok(())
+}
+
+pub(crate) fn measure(
+    sol: &mut SolOwned,
+    recipient: FitId,
+    projections: [Option<TargetingProjection>; 3],
+) -> Result<IncomingTargetingEvaluation, EvaluationError> {
+    let mut target = sol
+        .get_fit(&recipient)
+        .map_err(|cause| error("target_range_m", cause))?;
+    let ship_id = target
+        .get_ship()
+        .ok_or_else(|| error("target_range_m", "Refine did not fit the Kestrel"))?
+        .get_item_id();
+    let range = PValue::from_f64_checked(f64::from(RANGE_M)).expect("qualified projection range");
+    for (index, projection) in projections.into_iter().flatten().enumerate() {
+        let field = format!("projected_modules[{index}]");
+        let (type_id, charge) = projection.equipment();
+        let mut source = sol.add_fit();
+        source.set_ship(refine_data::item_id(refine_data::KESTREL), None, None);
+        let mut module = source
+            .add_module(
+                ModRack::Mid,
+                AddMode::Append,
+                refine_data::item_id(type_id),
+                ModuleState::Active,
+            )
+            .map_err(|cause| error(&field, cause))?;
+        if let Some(charge) = charge {
+            module.set_charge_type_id(refine_data::item_id(charge));
+        }
+        module
+            .add_proj(&ship_id)
+            .map_err(|cause| error(&field, cause))?
+            .set_range(range);
+    }
+    let mut target = sol
+        .get_fit(&recipient)
+        .map_err(|cause| error("target_range_m", cause))?;
+    let mut stats = target.stats();
+    Ok(IncomingTargetingEvaluation {
+        range_m: RANGE_M,
+        target_range_m: stats
+            .get_stat_lock_range()
+            .map_err(|cause| error("target_range_m", cause))?
+            .into_f64(),
+        scan_resolution_mm: stats
+            .get_stat_scan_res()
+            .map_err(|cause| error("scan_resolution_mm", cause))?
+            .into_f64(),
+        signature_radius_m: stats
+            .get_stat_sig_radius()
+            .map_err(|cause| error("signature_radius_m", cause))?
+            .into_f64(),
+    })
+}
+
+fn error(field: &str, cause: impl std::fmt::Display) -> EvaluationError {
+    EvaluationError::new(
+        "refine_engine_error",
+        format!("metrics.{field}"),
+        cause.to_string(),
+    )
+}
