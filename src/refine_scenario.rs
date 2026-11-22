@@ -1,7 +1,10 @@
 use refine_core::{
     AddMode, Count, Fit as RefineFit, ItemCommon, ModRack, ModuleState as RefineState, PValue,
     SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
-    stats::{StatCapSim, StatCapSimPyfaError, StatCapSimTraceRequest, err::StatFitShipError},
+    stats::{
+        StatCapBlcSrcKinds, StatCapSim, StatCapSimPyfaError, StatCapSimTraceRequest,
+        err::StatFitShipError,
+    },
 };
 use serde::Serialize;
 
@@ -25,6 +28,7 @@ pub(crate) const BOMB_LAUNCHER: TypeId = 27914;
 pub(crate) const VOID_BOMB: TypeId = 27924;
 pub(crate) const TRANSFER: TypeId = 529;
 pub(crate) const NEUTRALIZER: TypeId = 533;
+pub(crate) const NOSFERATU: TypeId = 13001;
 
 #[derive(Clone, Copy)]
 pub(crate) enum CapacitorSchedule {
@@ -33,14 +37,32 @@ pub(crate) enum CapacitorSchedule {
     Simultaneous,
     Disintegrator,
     VoidBomb,
+    LocalNosferatu,
+    ProjectedNosferatu,
 }
 
 impl CapacitorSchedule {
+    pub(crate) fn for_evaluation(fit: &Fit, catalog_profile: bool) -> Option<Self> {
+        Self::for_fit(fit).filter(|schedule| {
+            !catalog_profile || matches!(schedule, Self::LocalNosferatu | Self::ProjectedNosferatu)
+        })
+    }
+
     pub(crate) fn for_fit(fit: &Fit) -> Option<Self> {
         match fit.ship_type_id {
             MERLIN => Some(Self::Railgun),
             VEDMAK => Some(Self::Disintegrator),
             RAVEN => Some(Self::VoidBomb),
+            refine_data::KESTREL
+                if fit.modules.is_empty() && fit.unsupported_equipment(false).is_none() =>
+            {
+                Some(Self::ProjectedNosferatu)
+            }
+            refine_data::KESTREL
+                if fit.modules.iter().any(|module| module.type_id == NOSFERATU) =>
+            {
+                Some(Self::LocalNosferatu)
+            }
             refine_data::KESTREL if fit.modules.len() == 1 && fit.modules[0].type_id == 399 => {
                 Some(Self::Simultaneous)
             }
@@ -62,12 +84,13 @@ impl CapacitorSchedule {
             Self::Railgun => Some((RAILGUN, Some(RAILGUN_CHARGE), ModRack::High)),
             Self::Simultaneous => Some((399, None, ModRack::Mid)),
             Self::Disintegrator => Some((DISINTEGRATOR, Some(PLASMA), ModRack::High)),
-            Self::VoidBomb => None,
+            Self::LocalNosferatu => Some((NOSFERATU, None, ModRack::High)),
+            Self::VoidBomb | Self::ProjectedNosferatu => None,
         }
     }
 
     #[cfg(feature = "mcp-preview")]
-    pub(crate) fn examples() -> [(&'static str, Fit); 5] {
+    pub(crate) fn examples() -> [(&'static str, Fit); 7] {
         [
             (
                 "Kestrel with Warp Core Stabilizer I",
@@ -90,6 +113,16 @@ impl CapacitorSchedule {
                 Self::Disintegrator,
             ),
             ("Raven with no fitted modules", RAVEN, Self::VoidBomb),
+            (
+                "Kestrel with Small Energy Nosferatu II",
+                refine_data::KESTREL,
+                Self::LocalNosferatu,
+            ),
+            (
+                "Bare Kestrel for incoming Nosferatu",
+                refine_data::KESTREL,
+                Self::ProjectedNosferatu,
+            ),
         ]
         .map(|(title, hull, schedule)| {
             let modules = schedule
@@ -112,13 +145,7 @@ impl CapacitorSchedule {
     pub(crate) fn check_fit(self, fit: &Fit) -> Result<(), EvaluationError> {
         let reject =
             |field, detail| EvaluationError::new("unsupported_capacitor_scope", field, detail);
-        if fit.mode_type_id.is_some()
-            || !fit.cargo.is_empty()
-            || !fit.drones.is_empty()
-            || !fit.fighters.is_empty()
-            || !fit.implants.is_empty()
-            || !fit.boosters.is_empty()
-        {
+        if fit.unsupported_equipment(false).is_some() {
             return Err(reject(
                 "fit",
                 "Use only the fitted equipment shown for this capacitor schedule.",
@@ -130,7 +157,12 @@ impl CapacitorSchedule {
             } else {
                 Err(reject(
                     "fit.modules",
-                    "The qualified Raven has no fitted modules. Supply the Void Bomb as a projection.",
+                    match self {
+                        Self::VoidBomb => {
+                            "The qualified Raven has no fitted modules. Supply the Void Bomb as a projection."
+                        }
+                        _ => "Use a bare Kestrel for incoming Nosferatu.",
+                    },
                 ))
             };
         };
@@ -148,7 +180,8 @@ impl CapacitorSchedule {
                     Self::Railgun => "Use 125mm Railgun I (10678).",
                     Self::Simultaneous => "Use Small Shield Booster I (399).",
                     Self::Disintegrator => "Use Heavy Entropic Disintegrator I (47273).",
-                    Self::VoidBomb => unreachable!("no fitted module"),
+                    Self::LocalNosferatu => "Use Small Energy Nosferatu II (13001).",
+                    Self::VoidBomb | Self::ProjectedNosferatu => unreachable!("no fitted module"),
                 },
             ));
         }
@@ -160,7 +193,8 @@ impl CapacitorSchedule {
                     Self::Railgun => "Load Iron Charge S (215).",
                     Self::Simultaneous => "The small shield booster does not load a charge.",
                     Self::Disintegrator => "Load Tetryon Exotic Plasma M (47886).",
-                    Self::VoidBomb => unreachable!("no fitted module"),
+                    Self::LocalNosferatu => "The Nosferatu does not load a charge.",
+                    Self::VoidBomb | Self::ProjectedNosferatu => unreachable!("no fitted module"),
                 },
             ));
         }
@@ -261,9 +295,23 @@ impl CapacitorSchedule {
                 "The Vedmak trace is qualified through 120 seconds.",
             ));
         }
+        let nos_range = scenario
+            .projected_modules
+            .first()
+            .and_then(|module| module.range_m);
+        let nos_projection = [(
+            NOSFERATU,
+            None,
+            if nos_range == Some(7_500.0) {
+                7_500.0
+            } else {
+                5_000.0
+            },
+        )];
         let projections: &[(TypeId, Option<TypeId>, f64)] = match self {
             Self::Simultaneous => &[(NEUTRALIZER, None, 0.0), (TRANSFER, None, 0.0)],
             Self::VoidBomb => &[(BOMB_LAUNCHER, Some(VOID_BOMB), 30_000.0)],
+            Self::ProjectedNosferatu if !scenario.projected_modules.is_empty() => &nos_projection,
             _ => &[],
         };
         if scenario.projected_modules.len() != projections.len() {
@@ -276,6 +324,9 @@ impl CapacitorSchedule {
                     }
                     Self::VoidBomb => {
                         "Use Bomb Launcher I (27914) with Void Bomb (27924) at 30000 m."
+                    }
+                    Self::ProjectedNosferatu => {
+                        "Use at most one Small Energy Nosferatu II (13001) at 5000 or 7500 m."
                     }
                     _ => "Omit projected_modules for this capacitor schedule.",
                 },
@@ -304,9 +355,15 @@ impl CapacitorSchedule {
                     "Use the stated projected distance for this schedule.",
                 ),
                 (
-                    !matches!(input.state, None | Some(ModuleState::Active)),
+                    !matches!(input.state, None | Some(ModuleState::Active))
+                        && !(matches!(self, Self::ProjectedNosferatu)
+                            && input.state == Some(ModuleState::Online)),
                     "state",
-                    "Set the projected module to active.",
+                    if matches!(self, Self::ProjectedNosferatu) {
+                        "Use active, or online for a disabled Nosferatu projection."
+                    } else {
+                        "Set the projected module to active."
+                    },
                 ),
                 (
                     input.slot_index.is_some(),
@@ -358,6 +415,7 @@ impl CapacitorSchedule {
                     EvaluationError::new("refine_engine_error", "scenario.pilot", error.to_string())
                 })?;
         }
+        let mut nosferatu = None;
         if let Some((type_id, charge, rack)) = self.equipment() {
             let mut module = calculation
                 .add_module(
@@ -374,6 +432,22 @@ impl CapacitorSchedule {
             }
             if let Some(spool) = fit.modules[0].spool {
                 module.set_spool_override(Some(native_spool(spool)));
+            }
+            if matches!(self, Self::LocalNosferatu) {
+                let error = |detail: String| {
+                    EvaluationError::new("refine_engine_error", "fit.modules[0]", detail)
+                };
+                nosferatu = Some(NosferatuCapacitor::Local {
+                    capacitor_need_gj: module
+                        .get_pyfa_capacitor_need()
+                        .map_err(|err| error(err.to_string()))?
+                        .into_f64(),
+                    transfer_gj: module
+                        .get_attr(&refine_data::aid(90))
+                        .map_err(|err| error(err.to_string()))?
+                        .modified
+                        .into_f64(),
+                });
             }
         }
         let fit_id = calculation.get_fit_id();
@@ -398,17 +472,37 @@ impl CapacitorSchedule {
             if let Some(charge) = charge {
                 module.set_charge_type_id(refine_data::item_id(charge));
             }
+            if matches!(self, Self::ProjectedNosferatu)
+                && scenario.projected_modules[index].state == Some(ModuleState::Online)
+            {
+                continue;
+            }
             let mut projection = module
                 .add_proj(&ship)
                 .map_err(|err| error(err.to_string()))?;
             projection
                 .set_range(PValue::from_f64_checked(range).expect("qualified projected range"));
         }
-        measure(
-            &mut sol.get_fit(&fit_id).expect("retained capacitor fit"),
-            scenario.factor_reload,
-            trace,
-        )
+        let mut calculation = sol.get_fit(&fit_id).expect("retained capacitor fit");
+        if matches!(self, Self::ProjectedNosferatu) {
+            let balance = calculation
+                .stats()
+                .get_stat_cap_balance(
+                    StatCapBlcSrcKinds::new(false)
+                        .with_incoming_neuts(true)
+                        .with_pyfa_incoming_nosferatu(true),
+                    Default::default(),
+                )
+                .map_err(|err| {
+                    EvaluationError::new("capacitor_simulation", "capacitor", err.to_string())
+                })?;
+            nosferatu = Some(NosferatuCapacitor::Projected {
+                drain_gj_per_s: (-balance.into_f64()).max(0.0),
+            });
+        }
+        let mut result = measure(&mut calculation, scenario.factor_reload, trace)?;
+        result.nosferatu = nosferatu;
+        Ok(result)
     }
 }
 
@@ -433,6 +527,21 @@ pub struct CapacitorEvaluation {
     pub outcome: CapacitorOutcome,
     /// Post-activation points in seconds and GJ, through the inclusive cutoff.
     pub events: Option<Vec<(f64, f64)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nosferatu: Option<NosferatuCapacitor>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NosferatuCapacitor {
+    Local {
+        capacitor_need_gj: f64,
+        transfer_gj: f64,
+    },
+    Projected {
+        drain_gj_per_s: f64,
+    },
 }
 
 impl CapacitorEvaluation {
@@ -610,5 +719,6 @@ pub(crate) fn measure(
     Ok(CapacitorEvaluation {
         outcome,
         events: result.trace,
+        nosferatu: None,
     })
 }

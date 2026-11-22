@@ -1373,6 +1373,10 @@ const CAPACITOR_SCHEDULE_EFFECTS: &[EffectTiming] = &[
         .duration(73)
         .optimal(54)
         .falloff(2044),
+    EffectTiming::new(6197, TARGET)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
 ];
 // Heat effects and source attributes follow Pyfa v2.70.0 eos/effects.py
 // Effect3001, Effect3175 and Effect3201. None is a default cycle effect.
@@ -1608,6 +1612,7 @@ pub(crate) const CAPACITOR_SCHEDULE_MODULES: &[ModuleSupport] = &[
         true,
         &[crate::refine_scenario::PLASMA],
     ),
+    ModuleSupport::new(crate::refine_scenario::NOSFERATU, ModRack::High, true, &[]),
 ];
 
 #[cfg(feature = "mcp-preview")]
@@ -2283,6 +2288,7 @@ fn prepare_slice_inner(
                 crate::refine_scenario::VOID_BOMB,
                 crate::refine_scenario::TRANSFER,
                 crate::refine_scenario::NEUTRALIZER,
+                crate::refine_scenario::NOSFERATU,
             ]);
         }
     }
@@ -2510,6 +2516,10 @@ fn prepare_slice_inner(
                             && !catalog_profile
                             && effect == 6184
                             && id == crate::refine_scenario::TRANSFER)
+                        || (local
+                            && !catalog_profile
+                            && effect == 6197
+                            && id == crate::refine_scenario::NOSFERATU)
                         || (local
                             && !catalog_profile
                             && effect == 2971
