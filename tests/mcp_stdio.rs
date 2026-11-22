@@ -7,6 +7,12 @@ use std::{
     process::{Command, Stdio},
 };
 
+fn fixture_root() -> PathBuf {
+    env::var_os("RUFA_FIXTURES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"))
+}
+
 // Guards stdio negotiation, generated schemas, structured results, tool errors and EOF.
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
@@ -172,9 +178,7 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
     let db = env::var_os("RUFA_EVE_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("C:/Users/Shifu/Downloads/pyfa-v2.70.0-win/app/eve.db"));
-    let fixtures = env::var_os("RUFA_FIXTURES")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"));
+    let fixtures = fixture_root();
     let rows = std::fs::read_to_string(fixtures.join("inputs/haul-family.jsonl")).unwrap();
     let loss: Value = rows
         .lines()
@@ -332,6 +336,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "browse_market_items",
                 "browse_saved_characters",
                 "browse_saved_fits",
+                "browse_saved_implant_sets",
                 "browse_ship_groups",
                 "cancel_job",
                 "capture_fit",
@@ -342,12 +347,14 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "evaluate_local_fits",
                 "export_fit",
                 "export_saved_html",
+                "export_saved_implant_sets",
                 "get_job",
                 "import_fit_files",
                 "import_skill_text",
                 "inspect_catalog_item",
                 "inspect_pyfa_character",
                 "inspect_pyfa_preferences",
+                "inspect_saved_implant_set",
                 "plan_saved_fit_purchase",
                 "recent_saved_fits",
                 "release_job",
@@ -407,15 +414,14 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
 
 // Guards the legacy negotiated stdio cancellation notification and shared process recovery.
 #[test]
-#[ignore = "requires the pinned Pyfa eve.db"]
+#[ignore = "requires the pinned Pyfa eve.db and fixture snapshot"]
 fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
     let db = env::var_os("RUFA_EVE_DB")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("C:/Users/Shifu/Downloads/pyfa-v2.70.0-win/app/eve.db"));
     assert!(db.is_file(), "Set RUFA_EVE_DB to the pinned Pyfa eve.db.");
     let eft = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join("../fixtures/inputs/legacy-eft/inputs/kestrel-insufficient-skills.eft"),
+        fixture_root().join("inputs/legacy-eft/inputs/kestrel-insufficient-skills.eft"),
     )
     .unwrap();
     for _ in 0..3 {
