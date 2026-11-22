@@ -834,7 +834,7 @@ pub struct CapacitorEnvironment {
     pub trace_points_max: usize,
     pub settings: Settings,
     pub example_eft: &'static str,
-    pub schedule_fits: [super::fleet::ExampleFit; 5],
+    pub schedule_fits: [super::fleet::ExampleFit; 7],
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

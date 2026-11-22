@@ -100,7 +100,7 @@ pub use refine_missile_graph::{
 #[cfg(feature = "mcp-preview")]
 pub use refine_profiles::{ProfileEvaluation, ShipGeometry, TargetProfile};
 #[cfg(feature = "refine-engine")]
-pub use refine_scenario::{CapacitorEvaluation, CapacitorOutcome};
+pub use refine_scenario::{CapacitorEvaluation, CapacitorOutcome, NosferatuCapacitor};
 #[cfg(feature = "mcp-preview")]
 pub use refine_spool_graph::{
     SpoolTimeEvaluation, SpoolTimeRequest, SpoolTimeSeries, SpoolTimeTarget,

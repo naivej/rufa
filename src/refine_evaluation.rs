@@ -635,8 +635,8 @@ impl RefineEvaluator {
         trace: Option<crate::CapacitorTrace>,
     ) -> Result<crate::CapacitorEvaluation, EvaluationError> {
         if self.local
-            && !self.catalog_profile
-            && let Some(schedule) = crate::refine_scenario::CapacitorSchedule::for_fit(fit)
+            && let Some(schedule) =
+                crate::refine_scenario::CapacitorSchedule::for_evaluation(fit, self.catalog_profile)
         {
             return schedule.evaluate(&self.source, fit, scenario, trace);
         }

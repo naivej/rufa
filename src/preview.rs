@@ -390,7 +390,7 @@ impl Preview {
             settings: SETTINGS,
             capacitor: CapacitorEnvironment {
                 tool: "evaluate_fits",
-                coverage: "Use the example Kestrel with its afterburner and shield booster active or online. Register a schedule fit for the warp core stabilizer, projected effects or spool at All 5, or the railgun at All 0 or All 5. The railgun accepts factor_reload on or off. The Vedmak trace supports up to 120 seconds.",
+                coverage: "Use the example Kestrel with its afterburner and shield booster active or online. Register a schedule fit for the warp core stabilizer, projected effects or spool at All 5, or the railgun at All 0 or All 5. On an All 5 Kestrel, use one active Small Energy Nosferatu II (13001) locally or project it onto a bare recipient at 5000 or 7500 m. Set projected state to online to disable the link. The railgun accepts factor_reload on or off. The Vedmak trace supports up to 120 seconds.",
                 pilots: &[PilotPreset::All0, PilotPreset::All5],
                 trace_through_s_max: CapacitorEvaluation::MAX_TRACE_SECONDS,
                 trace_points_max: CapacitorEvaluation::MAX_TRACE_POINTS,
