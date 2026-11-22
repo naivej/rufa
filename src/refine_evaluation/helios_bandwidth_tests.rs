@@ -1,17 +1,17 @@
-use std::{collections::BTreeSet, env, fs, path::PathBuf};
+use std::{env, fs, path::PathBuf};
 
 use refine_core::{
     FitId, ItemCommon, ItemId, MinionState,
     OptionExt::Enabled,
-    SecZone, SecZoneCorruption, SkillLevel, SolOwned,
+    SolOwned,
     stats::StatCtlAffectors,
     val::{ValOptions, ValResult},
 };
 use serde_json::{Value, json};
 
-use crate::{EvaluationEngine, Fit, Resource, Scenario, refine_data};
+use crate::{EvaluationEngine, Fit, Resource, Scenario};
 
-use super::{RefineEvaluator, add_module, item_id};
+use super::{RefineEvaluator, fitted_ship_tests::prepare_ship, item_id};
 
 const BANDWIDTH: &str = "drone_bandwidth_mbit_per_s";
 
@@ -27,39 +27,8 @@ fn prepare_native(
     fit: &Fit,
     scenario: &Scenario,
 ) -> (SolOwned, FitId, ItemId) {
-    let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
-    sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
-    let mut native = sol.add_fit();
-    native.set_ship(item_id(fit.ship_type_id), None, None);
-    native.set_character(item_id(refine_data::LOCAL_CHARACTER));
-    for &skill in &evaluator.skills {
-        let level = scenario
-            .pilot
-            .skill_levels
-            .get(&skill)
-            .copied()
-            .unwrap_or(scenario.pilot.default_skill_level);
-        native
-            .add_skill(
-                item_id(skill),
-                SkillLevel::from_i32_checked(i32::from(level)).unwrap(),
-            )
-            .unwrap();
-    }
-    let mut occupied = BTreeSet::new();
-    for (index, module) in fit.modules.iter().enumerate() {
-        add_module(
-            &mut native,
-            index,
-            module,
-            &mut occupied,
-            true,
-            false,
-            evaluator.catalog_modules.get(&module.type_id).copied(),
-        )
-        .unwrap();
-    }
-    let native_fit_id = native.get_fit_id();
+    let (mut sol, native_fit_id, _) = prepare_ship(evaluator, fit, scenario);
+    let mut native = sol.get_fit(&native_fit_id).unwrap();
     let stack = &fit.drones[0];
     assert_eq!(
         stack.quantity, 1,

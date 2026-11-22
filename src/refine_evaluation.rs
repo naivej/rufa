@@ -2874,6 +2874,9 @@ mod fighter_damage_tests;
 mod helios_bandwidth_tests;
 
 #[cfg(test)]
+mod fitted_ship_tests;
+
+#[cfg(test)]
 mod module_validation_tests;
 
 #[cfg(test)]
