@@ -70,6 +70,7 @@ enum MetricKey {
     Fitting,
     BoosterEffects,
     C5Pulsar,
+    IncomingEcm { active_drones: u8, range_bits: u64 },
     LocalShieldRepair,
     LocalPropulsion,
     LocalMining,
@@ -95,6 +96,13 @@ impl MetricKey {
             ComparisonRequest::Fitting => Self::Fitting,
             ComparisonRequest::BoosterEffects => Self::BoosterEffects,
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
+            ComparisonRequest::IncomingEcm {
+                active_drones,
+                range_m,
+            } => Self::IncomingEcm {
+                active_drones: *active_drones,
+                range_bits: range_m.to_bits(),
+            },
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
             }
@@ -354,6 +362,34 @@ impl Scheduler {
                     return evaluator
                         .compare_c5_pulsar(fit, &scenario)
                         .map(|result| Arc::new(ComparisonMetrics::C5Pulsar(result)));
+                }
+                if let ComparisonRequest::IncomingEcm {
+                    active_drones,
+                    range_m,
+                } = metrics
+                {
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_incoming_ecm_pilot",
+                            "pilots",
+                            "Use All 5 for incoming Hornet EC-300 comparison.",
+                        ));
+                    }
+                    crate::refine_incoming_ecm::check_kestrel(fit)?;
+                    let evaluator = local_evaluator()?;
+                    if cancellation.is_cancelled() {
+                        return Err(EvaluationError::new(
+                            "cancelled",
+                            "evaluation",
+                            "The incoming ECM comparison was cancelled.",
+                        ));
+                    }
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 preset");
+                    return evaluator
+                        .evaluate_incoming_ecm(fit, &scenario, active_drones, range_m)
+                        .map(|result| Arc::new(ComparisonMetrics::IncomingEcm(result)));
                 }
                 if let ComparisonRequest::Capacitor {
                     trace,

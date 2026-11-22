@@ -1071,6 +1071,13 @@ impl ed::EveDataHandlerCore for Handler {
             {
                 compact.include_c5_pulsar();
             }
+            #[cfg(feature = "mcp-preview")]
+            if e.catalog_item_effects
+                .iter()
+                .any(|&(id, _)| id == crate::refine_incoming_ecm::HORNET_EC_300 as i32)
+            {
+                compact.include_incoming_ecm();
+            }
             compact.augment(&mut data, &e.catalog_item_effects);
         }
         if e.fleet {
@@ -2071,6 +2078,15 @@ fn prepare_slice_inner(
         ids.extend([STANDARD_BLUE_PILL, C5_PULSAR]);
         ids.extend(BLUE_PILL_SKILLS);
     }
+    #[cfg(feature = "mcp-preview")]
+    let incoming_ecm_types = [
+        crate::refine_incoming_ecm::HORNET_EC_300,
+        crate::refine_incoming_ecm::GRAVIMETRIC_COMPENSATION,
+    ];
+    #[cfg(feature = "mcp-preview")]
+    if local_mcp_effects {
+        ids.extend(incoming_ecm_types);
+    }
     let mut export = GameData {
         items: Vec::new(),
         groups: Vec::new(),
@@ -2181,6 +2197,9 @@ fn prepare_slice_inner(
                         .any(|mining_type| mining_type == id))
             || local_mcp_effects
                 && (matches!(id, STANDARD_BLUE_PILL | C5_PULSAR) || BLUE_PILL_SKILLS.contains(&id));
+        #[cfg(feature = "mcp-preview")]
+        let catalog_effects =
+            catalog_effects || local_mcp_effects && incoming_ecm_types.contains(&id);
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
             if catalog_effects {
