@@ -366,6 +366,8 @@ The result gives per-ship HP, resonance, paper DPS and incoming and outgoing rem
 
 For a Vulture link, use `{"kind":"command_boost","source":"booster","recipient":"combat","active":true}` and include the named ships in the same fleet request.
 
+For the fitted Kestrel, add `{"kind":"generic_command_boost","recipient":"combat","strength":5,"mindlink":true,"active":true}` to compare Pyfa's Shield Harmonizing preset. Select the recipient without a source ship. Set `strength` from 0 through 5 and supply `active`. The optional `mindlink` defaults to false. A fitted Vulture's Shield Command Mindlink (21888) can be absent, disabled or enabled. When the preset overlaps its Harmonizing burst, the strongest applies. The Vulture's Shield Extension remains independent.
+
 For a capacitor transfer from a Basilisk to a qualified Kestrel or another Basilisk, use `{"kind":"capacitor_transfer","source":"donor","recipient":"receiver","active":true,"range_m":10000}`. Read `remote_incoming_capacitor_gj_per_s` on the receiver. Each repair or transfer link applies one effect. To match a Pyfa fit projection when both Basilisk modules are active, supply both links with the same active state and range.
 
 For a directed web comparison, register a typed Kestrel with only Stasis Webifier II (type 527) and use the fitted Kestrel example as recipient. Add `{"kind":"stasis_web","source":"tackle","recipient":"combat","active":true,"range_m":10000}`. Read `max_speed_m_per_s` on each ship in the base and swap variants. You can compare stacked webs from separate sources, keep a reserve ship unlinked, or swap an active web for an online web.

@@ -1,9 +1,77 @@
 //! Shield Harmonizing and Shield Extension for the pinned Vulture fleet.
-use super::{DRAKE, Mod, VULTURE, attr_id, db_item_id, effect_id, modifier};
+use super::{DRAKE, Mod, VULTURE, attr_id, db_item_id, effect_id, float, modifier};
 use refine_core::ed;
 
 pub(crate) const ITEMS: &[u32] = &[22446, 43555, 42695, 42696, 21888];
 pub(crate) const SKILLS: &[u32] = &[3351, 23950, 33096];
+
+const HARMONIZING_CHARGE: i32 = 42695;
+
+// Score represents the ship and mindlink multipliers in units of 1/80.
+// Equal scores share a native charge and a calculation group.
+pub(crate) fn harmonizing_score(strength: u8, mindlink: bool) -> u8 {
+    (20 + strength) * if mindlink { 5 } else { 4 }
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn generic_harmonizing_charge(score: u8) -> refine_core::ItemTypeId {
+    refine_core::ItemTypeId::from_i32(generic_charge_id(score))
+}
+
+fn generic_charge_id(score: u8) -> i32 {
+    -1000 - i32::from(score)
+}
+
+fn add_generic_harmonizing_charges(data: &mut ed::EData) {
+    let original_id = db_item_id(HARMONIZING_CHARGE);
+    let original = data
+        .items
+        .data
+        .iter()
+        .find(|item| item.id == original_id)
+        .expect("pinned Shield Harmonizing Charge");
+    let group_id = original.group_id;
+    let volume = original.volume;
+    let attributes: Vec<_> = data
+        .item_attrs
+        .data
+        .iter()
+        .filter(|attribute| attribute.item_id == original_id)
+        .map(|attribute| (attribute.attr_id, attribute.value))
+        .collect();
+    let scores = (0..=5)
+        .map(|strength| harmonizing_score(strength, false))
+        .chain((1..=5).map(|strength| harmonizing_score(strength, true)));
+    for score in scores {
+        let id = db_item_id(generic_charge_id(score));
+        data.items.data.push(ed::EItem {
+            id,
+            group_id,
+            is_dynamic: false,
+            capacity: None,
+            mass: None,
+            radius: None,
+            volume,
+        });
+        data.item_attrs
+            .data
+            .extend(attributes.iter().map(|&(attr_id, value)| ed::EItemAttr {
+                item_id: id,
+                attr_id,
+                value: if attr_id == super::attr_id(2596) {
+                    // Pyfa's generic link assumes Shield Command Specialist V.
+                    float(value.into_f64() * 1.5 * f64::from(score) / 80.0)
+                } else {
+                    value
+                },
+            }));
+        data.item_effects.data.push(ed::EItemEffect {
+            item_id: id,
+            effect_id: effect_id(6737),
+            is_default: false,
+        });
+    }
+}
 
 /// Complete the narrow data source with the effects used for shield HP and
 /// resonance. Strength, implant bonus, pilot levels and charge multipliers
@@ -61,6 +129,7 @@ pub(crate) fn add_buffs(data: &mut ed::EData) {
     ] {
         add_effect(data, effect, items, mods);
     }
+    add_generic_harmonizing_charges(data);
     add_hull_defense(data, &[VULTURE as i32]);
 }
 

@@ -24,7 +24,9 @@ use crate::{
         ANCILLARY_REMOTE_SHIELD_BOOSTER, APPLICATION_T2_MODULES, BASILISK, EWAR_MODULES,
         FLEET_MODULES, KESTREL, MODULES, ModuleSupport, NAVY_CAP_BOOSTER_200, NEUTRALIZER_II,
         REMOTE_CAPACITOR_TRANSMITTER, REMOTE_SHIELD_BOOSTER, SHIELD_COMMAND_BURST, SHIELD_MINDLINK,
-        SMALL_SHIELD_EXTENDER_I, VULTURE, WEBIFIER_II, item_id,
+        SMALL_SHIELD_EXTENDER_I, VULTURE, WEBIFIER_II,
+        fleet_bursts::{generic_harmonizing_charge, harmonizing_score},
+        item_id,
     },
     refine_evaluation::paper_damage,
     refine_fighter_damage::{self, FighterTarget},
@@ -217,6 +219,17 @@ pub enum FleetLink {
         range_m: f64,
         active: bool,
     },
+    /// Apply the Pyfa Shield Harmonizing preset to the fitted Kestrel recipient without a source ship.
+    GenericCommandBoost {
+        recipient: String,
+        /// Pyfa Shield Harmonizing ship bonus per level, from 0 through 5.
+        strength: u8,
+        /// Include the preset's mindlink bonus. Defaults to false.
+        #[serde(default)]
+        mindlink: bool,
+        /// Whether the preset applies to the recipient.
+        active: bool,
+    },
     CommandBoost {
         source: String,
         recipient: String,
@@ -225,7 +238,7 @@ pub enum FleetLink {
 }
 
 impl FleetLink {
-    fn endpoints(&self) -> (&str, &str) {
+    fn endpoints(&self) -> (Option<&str>, &str) {
         match self {
             Self::FighterAttack {
                 source, recipient, ..
@@ -244,7 +257,8 @@ impl FleetLink {
             }
             | Self::CommandBoost {
                 source, recipient, ..
-            } => (source, recipient),
+            } => (Some(source), recipient),
+            Self::GenericCommandBoost { recipient, .. } => (None, recipient),
         }
     }
 }
@@ -350,7 +364,7 @@ pub struct ExampleFit {
 
 pub(super) fn environment() -> FleetEnvironment {
     FleetEnvironment {
-        coverage: "Basilisks can repair and transfer capacitor to Kestrels and other Basilisks. Each repair or transfer link applies one effect. To match a Pyfa fit projection with both Basilisk modules active, supply both links with the same active state and range. Vultures can boost qualified recipients and themselves. Use All 0 or All 5.",
+        coverage: "Basilisks can repair and transfer capacitor to Kestrels and other Basilisks. Each repair or transfer link applies one effect. To match a Pyfa fit projection with both Basilisk modules active, supply both links with the same active state and range. Vultures can boost qualified recipients and themselves. Use All 0 or All 5. For a fitted Kestrel, generic_command_boost applies the Pyfa Shield Harmonizing preset to that recipient without a source ship. Supply strength 0 through 5 and active. Mindlink defaults to false. The strongest Harmonizing effect applies when presets and fitted Vulture links overlap. The Vulture's Shield Extension remains independent.",
         settings: LOCAL_SETTINGS,
         stasis_web_coverage: "Register a typed Kestrel (602) with only one active or online Stasis Webifier II (527). Use a typed or EFT revision of the fitted Kestrel from fleet.example_fits as recipient. Use All 0 or All 5. A stasis_web link specifies source, recipient, active and range_m from 0 through 300000. Named ships in each qualified Kestrel variant report max_speed_m_per_s. Separate sources may web the same recipient.",
         energy_neutralizer_coverage: "Register a typed Kestrel (602) with only one active or online Medium Energy Neutralizer II (12267). Use the fitted Kestrel from fleet.example_fits as recipient. An energy_neutralizer link specifies source, recipient, active and range_m from 0 through 300000. Separate sources can target the same ship. Capacitor drain is reported independently of incoming capacitor transfer.",
@@ -468,14 +482,10 @@ pub(super) fn normalize_fit(mut fit: Fit) -> Result<Fit, Issue> {
         return Err(invalid("fit"));
     }
     match fit.implants.as_mut_slice() {
-        [implant]
-            if fit.ship_type_id == VULTURE
-                && implant.type_id == SHIELD_MINDLINK
-                && implant.active != Some(false) =>
-        {
-            implant.active = Some(true);
+        [implant] if fit.ship_type_id == VULTURE && implant.type_id == SHIELD_MINDLINK => {
+            implant.active.get_or_insert(true);
         }
-        [] if fit.ship_type_id != VULTURE => {}
+        [] => {}
         _ => return Err(invalid("fit.implants")),
     }
     if fit.modules.len() != expected.len() {
@@ -677,6 +687,10 @@ enum Link {
         recipient: usize,
         range_m: f64,
     },
+    GenericBoost {
+        recipient: usize,
+        score: u8,
+    },
     Boost {
         source: usize,
         recipient: usize,
@@ -693,7 +707,7 @@ fn link_issue(index: usize, detail: &str) -> Issue {
 }
 
 impl FleetScenario {
-    fn check_request(&self) -> Result<Vec<(usize, usize)>, Issue> {
+    fn check_request(&self) -> Result<Vec<(Option<usize>, usize)>, Issue> {
         super::check_length("fleet.ships", self.ships.len(), MAX_SHIPS)?;
         for (field, actual, limit) in [
             ("fleet.links", self.links.len(), MAX_LINKS),
@@ -737,8 +751,13 @@ impl FleetScenario {
             .enumerate()
             .map(|(index, link)| {
                 let (source, recipient) = link.endpoints();
-                match (index_of(source), index_of(recipient)) {
-                    (Some(from), Some(to)) if from != to => Ok((from, to)),
+                let (source, recipient) = (source.map(index_of), index_of(recipient));
+                match (source, recipient) {
+                    (None, Some(to)) => Ok((None, to)),
+                    (Some(Some(from)), Some(to)) if from != to => Ok((Some(from), to)),
+                    (None, None) => {
+                        Err(link_issue(index, "Choose a recipient ID from fleet.ships."))
+                    }
                     _ => Err(link_issue(
                         index,
                         "Choose two distinct ship IDs from fleet.ships.",
@@ -751,7 +770,7 @@ impl FleetScenario {
 
 fn resolve_links(
     links: &[FleetLink],
-    endpoints: &[(usize, usize)],
+    endpoints: &[(Option<usize>, usize)],
     fits: &[Arc<Fit>],
     levels: &[u8],
 ) -> Result<Vec<Link>, Issue> {
@@ -761,7 +780,29 @@ fn resolve_links(
     let mut web_pairs = BTreeSet::new();
     let mut neutralizer_pairs = BTreeSet::new();
     let mut resolved = Vec::new();
+    let mut generic_boosts = BTreeMap::<usize, u8>::new();
     for (index, (link, &(source, recipient))) in links.iter().zip(endpoints).enumerate() {
+        if let FleetLink::GenericCommandBoost {
+            strength,
+            mindlink,
+            active,
+            ..
+        } = *link
+        {
+            if strength > 5 || !is_fitted_kestrel(&fits[recipient]) {
+                return Err(link_issue(
+                    index,
+                    "Use a fitted Kestrel recipient and a Shield Harmonizing strength from 0 through 5.",
+                ));
+            }
+            if active {
+                let score = harmonizing_score(strength, mindlink);
+                let strongest = generic_boosts.entry(recipient).or_insert(score);
+                *strongest = (*strongest).max(score);
+            }
+            continue;
+        }
+        let source = source.expect("directed link has a source");
         let (from, to) = (fits[source].ship_type_id, fits[recipient].ship_type_id);
         match *link {
             FleetLink::FighterAttack {
@@ -904,6 +945,7 @@ fn resolve_links(
                     });
                 }
             }
+            FleetLink::GenericCommandBoost { .. } => unreachable!("handled above"),
             FleetLink::CommandBoost { active, .. } => {
                 if from != VULTURE
                     || is_neutralizer_source(&fits[recipient])
@@ -920,6 +962,11 @@ fn resolve_links(
             }
         }
     }
+    resolved.extend(
+        generic_boosts
+            .into_iter()
+            .map(|(recipient, score)| Link::GenericBoost { recipient, score }),
+    );
     Ok(resolved)
 }
 
@@ -1563,7 +1610,8 @@ fn install_fleet(
                 .map_err(|failure| error(field(), failure.to_string()))?;
         }
         for implant in &fit.implants {
-            calc.add_implant(item_id(implant.type_id)).set_state(true);
+            calc.add_implant(item_id(implant.type_id))
+                .set_state(implant.active.unwrap_or(true));
         }
         let mut repair = None;
         let mut transfer = None;
@@ -1650,6 +1698,7 @@ fn calculate(
     };
     let (mut sol, ships) = install_fleet(engine, fits, levels, cancellation)?;
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
+    let mut generic_boosts = vec![None; fits.len()];
     let mut fighter_damage = None;
     for link in links {
         let (projector, recipient, range_m) = match *link {
@@ -1716,6 +1765,10 @@ fn calculate(
                 recipient,
                 range_m,
             } => (ships[source].neutralizer, recipient, range_m),
+            Link::GenericBoost { recipient, score } => {
+                generic_boosts[recipient] = Some(score);
+                continue;
+            }
             Link::Boost { source, recipient } => {
                 boost_sources[source].insert(source);
                 boost_sources[recipient].insert(source);
@@ -1734,18 +1787,48 @@ fn calculate(
     // command burst strength. A Vulture recipient that is not an explicit
     // source can still emit its own bursts within a native fleet. Measure it
     // alone so those bursts cannot reach other recipients in the group.
-    let mut groups: BTreeMap<(BTreeSet<usize>, Option<usize>), Vec<usize>> = BTreeMap::new();
-    for (index, sources) in boost_sources.into_iter().enumerate() {
+    let mut groups = BTreeMap::<_, Vec<usize>>::new();
+    for (index, (sources, generic)) in boost_sources.into_iter().zip(generic_boosts).enumerate() {
         let isolated = (fits[index].ship_type_id == VULTURE
             && !sources.is_empty()
             && !sources.contains(&index))
         .then_some(index);
-        groups.entry((sources, isolated)).or_default().push(index);
+        groups
+            .entry((sources, isolated, generic))
+            .or_default()
+            .push(index);
     }
     let mut results = vec![None; ships.len()];
-    for ((sources, _), recipients) in groups {
+    let mut generic_sources = BTreeMap::new();
+    for ((sources, _, generic), recipients) in groups {
         check_cancel()?;
-        let group_id = if sources.is_empty() {
+        let generic_source = if let Some(score) = generic {
+            let fit_id = if let Some(&fit_id) = generic_sources.get(&score) {
+                fit_id
+            } else {
+                // A skill-free native source emits the stock preset's calibrated
+                // charge through the same buff as a fitted Vulture.
+                let mut fit = sol.add_fit();
+                fit.set_ship(item_id(KESTREL), None, None);
+                fit.add_module(
+                    module_support(SHIELD_COMMAND_BURST)
+                        .expect("fleet burst")
+                        .rack,
+                    AddMode::Append,
+                    item_id(SHIELD_COMMAND_BURST),
+                    RefineState::Active,
+                )
+                .map_err(|failure| error("fleet.links".into(), failure.to_string()))?
+                .set_charge_type_id(generic_harmonizing_charge(score));
+                let fit_id = fit.get_fit_id();
+                generic_sources.insert(score, fit_id);
+                fit_id
+            };
+            Some(fit_id)
+        } else {
+            None
+        };
+        let group_id = if sources.is_empty() && generic_source.is_none() {
             None
         } else {
             let mut group = sol.add_fleet();
@@ -1757,6 +1840,11 @@ fn calculate(
             for index in members {
                 group
                     .add_fit(&ships[index].fit)
+                    .map_err(|failure| error("fleet.links".into(), failure.to_string()))?;
+            }
+            if let Some(fit_id) = generic_source {
+                group
+                    .add_fit(&fit_id)
                     .map_err(|failure| error("fleet.links".into(), failure.to_string()))?;
             }
             Some(group.get_fleet_id())
@@ -2151,5 +2239,47 @@ pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
             (Slot::Rig, 2),
         ],
         _ => &super::KESTREL_RACKS,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db via RUFA_EVE_DB"]
+    fn shield_harmonizing_competes_with_vulture_bursts_in_the_native_fleet() {
+        let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
+        let refine = crate::RefineEvaluator::open(db).unwrap();
+        let kestrel = Arc::new(normalize_fit(example_fit("Kestrel", KESTREL).fit).unwrap());
+        let vulture = Arc::new(normalize_fit(example_fit("Vulture", VULTURE).fit).unwrap());
+        let fits = [Arc::clone(&kestrel), kestrel, vulture];
+        let cancel = CancellationToken::new();
+        let fitted = Link::Boost {
+            source: 2,
+            recipient: 0,
+        };
+        let weak = Link::GenericBoost {
+            recipient: 0,
+            score: harmonizing_score(0, false),
+        };
+        let strong = Link::GenericBoost {
+            recipient: 0,
+            score: harmonizing_score(5, true),
+        };
+        for (links, kinetic, hp) in [
+            (&[][..], 0.555, 1125.0),
+            (&[weak][..], 0.47175, 1125.0),
+            (&[fitted][..], 0.435328125, 1367.578125),
+            (&[fitted, weak][..], 0.435328125, 1367.578125),
+            (&[fitted, strong][..], 0.424921875, 1367.578125),
+        ] {
+            let metrics =
+                calculate(&refine, &fits, &[5, 5, 5], links, false, false, &cancel).unwrap();
+            assert!((metrics[0].resonance.shield.kinetic - kinetic).abs() < 1e-8);
+            assert!((metrics[0].hp.shield - hp).abs() < 1e-8);
+            assert!((metrics[1].resonance.shield.kinetic - 0.555).abs() < 1e-8);
+            assert!((metrics[1].hp.shield - 1125.0).abs() < 1e-8);
+        }
     }
 }

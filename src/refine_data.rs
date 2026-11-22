@@ -23,7 +23,7 @@ mod catalog;
 #[path = "refine_common.rs"]
 mod common;
 #[path = "refine_fleet_bursts.rs"]
-mod fleet_bursts;
+pub(crate) mod fleet_bursts;
 #[path = "refine_haul.rs"]
 mod haul;
 #[path = "refine_industry.rs"]
