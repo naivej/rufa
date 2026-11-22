@@ -1,7 +1,9 @@
-//! Scoped Damage Stats distance markers for the registered Ishtar and Stormbringer.
+//! Scoped Damage Stats distance markers for the registered Ishtar, Stormbringer and Vedmak.
 use refine_core::{
     AddMode, Direction, ItemCommon, MinionState, ModRack, ModuleState as NativeState, Movement,
-    PValue, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Value, stats::StatCritOptions,
+    PValue, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Spool, UnitInterval, Value,
+    pyfa_graph::{PyfaDamageGraphMotion, PyfaDisintegrator, PyfaDisintegratorGraph},
+    stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,7 @@ use crate::{
     refine_data::{self, PreparedLocal, item_id},
     refine_evaluation::paper_damage,
     refine_missile_graph::MissileTarget,
+    refine_scenario::{CapacitorSchedule, DISINTEGRATOR, PLASMA, VEDMAK},
 };
 
 pub(crate) const ISHTAR: TypeId = 12005;
@@ -90,6 +93,14 @@ pub struct TargetDamagePoint {
     pub dps: Damage,
 }
 
+/// Fitted turret attributes used by the Damage Stats distance graph.
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub struct TargetDamageTurret {
+    pub optimal_m: f64,
+    pub falloff_m: f64,
+    pub tracking: f64,
+}
+
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct TargetDamageGraphEvaluation {
     pub x_unit: &'static str,
@@ -100,16 +111,26 @@ pub struct TargetDamageGraphEvaluation {
     pub drone_control_range_m: f64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub weapon_range_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turret: Option<TargetDamageTurret>,
     pub points: Vec<TargetDamagePoint>,
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum GraphFit {
+    Projected(ProjectedFit),
+    Vedmak,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ProjectedFit {
     Ishtar(u32),
     Stormbringer,
 }
 
-impl GraphFit {
+impl ProjectedFit {
+    pub(crate) const CACHE_ENTRIES: usize = 7;
+
     pub(crate) fn cache_index(self) -> usize {
         match self {
             Self::Ishtar(count) => count as usize,
@@ -120,10 +141,24 @@ impl GraphFit {
 
 pub(crate) fn check_fit(fit: &Fit) -> Result<GraphFit, EvaluationError> {
     let unsupported = |field, detail| EvaluationError::new("unsupported_graph_fit", field, detail);
+    if fit.ship_type_id == VEDMAK {
+        CapacitorSchedule::Disintegrator
+            .check_fit(fit)
+            .map_err(|error| {
+                EvaluationError::new("unsupported_graph_fit", error.field, error.detail)
+            })?;
+        if fit.modules[0].spool.is_some() {
+            return Err(unsupported(
+                "fit.modules[0].spool",
+                "Omit the module spool override for the full-spool Vedmak distance graph.",
+            ));
+        }
+        return Ok(GraphFit::Vedmak);
+    }
     if !matches!(fit.ship_type_id, ISHTAR | STORMBRINGER) {
         return Err(unsupported(
             "fit.ship_type_id",
-            "Use a registered Ishtar or Stormbringer.",
+            "Use a registered Ishtar, Stormbringer or Vedmak.",
         ));
     }
     if let Some(field) = fit.unsupported_equipment(true) {
@@ -160,7 +195,7 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<GraphFit, EvaluationError> {
                 "Fit one active Medium Vorton Projector I in high slot 0, loaded with GalvaSurge Condenser Pack M, with no drones.",
             ));
         }
-        return Ok(GraphFit::Stormbringer);
+        return Ok(GraphFit::Projected(ProjectedFit::Stormbringer));
     }
     if module.type_id != refine_data::DRONE_DAMAGE_AMPLIFIER_II
         || module.charge_type_id.is_some()
@@ -194,7 +229,7 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<GraphFit, EvaluationError> {
             "Deploy zero through five drones.",
         ));
     }
-    Ok(GraphFit::Ishtar(*active_quantity))
+    Ok(GraphFit::Projected(ProjectedFit::Ishtar(*active_quantity)))
 }
 
 pub(crate) fn prepare(path: &std::path::Path) -> Result<PreparedLocal, String> {
@@ -202,16 +237,35 @@ pub(crate) fn prepare(path: &std::path::Path) -> Result<PreparedLocal, String> {
     refine_data::prepare_target_damage_graph(&db).map_err(|error| error.to_string())
 }
 
+fn engine_error(error: &dyn std::fmt::Display) -> EvaluationError {
+    EvaluationError::new("refine_engine_error", FIELD, error.to_string())
+}
+
+fn add_source<'s>(
+    sol: &'s mut SolOwned,
+    hull: TypeId,
+    skills: impl IntoIterator<Item = &'s TypeId>,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<refine_core::Fit<'s>, EvaluationError> {
+    let mut fit = sol.add_fit();
+    fit.set_ship(item_id(hull), None, None);
+    fit.set_character(item_id(refine_data::LOCAL_CHARACTER));
+    let all_five = SkillLevel::from_i32_checked(5).expect("valid skill level");
+    for &skill in skills {
+        check_cancelled(cancelled)?;
+        fit.add_skill(item_id(skill), all_five)
+            .map_err(|e| engine_error(&e))?;
+    }
+    Ok(fit)
+}
+
 pub(crate) fn calculate(
     source: &PreparedLocal,
-    graph_fit: GraphFit,
+    graph_fit: ProjectedFit,
     target_kind: TargetKind,
     request: &TargetDamageGraphRequest,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PreparedDamage, EvaluationError> {
-    let engine_error = |error: &dyn std::fmt::Display| {
-        EvaluationError::new("refine_engine_error", FIELD, error.to_string())
-    };
     check_cancelled(cancelled)?;
     let mut sol = SolOwned::new_with_pyfa_compatibility(&source.source);
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
@@ -230,21 +284,13 @@ pub(crate) fn calculate(
             }),
         )
         .get_item_id();
-    let mut fit = sol.add_fit();
-    let fit_id = fit.get_fit_id();
     let (hull, active_drones) = match graph_fit {
-        GraphFit::Ishtar(count) => (ISHTAR, count),
-        GraphFit::Stormbringer => (STORMBRINGER, 0),
+        ProjectedFit::Ishtar(count) => (ISHTAR, count),
+        ProjectedFit::Stormbringer => (STORMBRINGER, 0),
     };
-    fit.set_ship(item_id(hull), None, None);
-    fit.set_character(item_id(refine_data::LOCAL_CHARACTER));
-    let all_five = SkillLevel::from_i32_checked(5).expect("valid skill level");
-    for &skill in &source.skills {
-        fit.add_skill(item_id(skill), all_five)
-            .map_err(|e| engine_error(&e))?;
-    }
+    let mut fit = add_source(&mut sol, hull, &source.skills, cancelled)?;
     let weapon_range_m = match graph_fit {
-        GraphFit::Ishtar(_) => {
+        ProjectedFit::Ishtar(_) => {
             fit.add_module(
                 ModRack::Low,
                 AddMode::Append,
@@ -254,7 +300,7 @@ pub(crate) fn calculate(
             .map_err(|e| engine_error(&e))?;
             None
         }
-        GraphFit::Stormbringer => {
+        ProjectedFit::Stormbringer => {
             let mut projector = fit
                 .add_module(
                     ModRack::High,
@@ -298,7 +344,6 @@ pub(crate) fn calculate(
         // and zero weapon range. The source ship supplies the separate range cutoffs.
         drone.add_proj(&target).map_err(|e| engine_error(&e))?;
     }
-    let mut fit = sol.get_fit(&fit_id).map_err(|e| engine_error(&e))?;
     let mut stats = fit.stats();
     let lock_range_m = stats
         .get_stat_lock_range()
@@ -343,7 +388,7 @@ pub(crate) fn calculate(
         pure,
         total: em + thermal + kinetic + explosive + pure,
     };
-    if matches!(graph_fit, GraphFit::Stormbringer) {
+    if matches!(graph_fit, ProjectedFit::Stormbringer) {
         if paper_dps.em <= 0.0 {
             return Err(engine_error(
                 &"The loaded Vorton projector has no paper EM damage",
@@ -351,10 +396,7 @@ pub(crate) fn calculate(
         }
         // One native Vorton source shares its application factor across damage components.
         // Pyfa rounds that factor to seven significant decimal digits in Damage Stats.
-        let factor = applied_dps.em / paper_dps.em;
-        let rounded = format!("{factor:.6e}")
-            .parse::<f64>()
-            .expect("formatted finite application factor");
+        let rounded = round_application(applied_dps.em / paper_dps.em);
         applied_dps.em = paper_dps.em * rounded;
         applied_dps.kinetic = paper_dps.kinetic * rounded;
         applied_dps.total = applied_dps.em + applied_dps.kinetic;
@@ -364,10 +406,97 @@ pub(crate) fn calculate(
         active_drones,
         lock_range_m,
         drone_control_range_m,
-        weapon_range_m,
         paper_dps,
-        applied_dps,
+        application: Application::Projected {
+            weapon_range_m,
+            applied_dps,
+        },
     })
+}
+
+pub(crate) fn prepare_vedmak(
+    path: &std::path::Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PreparedDamage, EvaluationError> {
+    check_cancelled(cancelled)?;
+    let db = catalog::open_verified(path).map_err(|error| engine_error(&error))?;
+    let source =
+        refine_data::prepare_vedmak_damage_graph(&db).map_err(|error| engine_error(&error))?;
+    let mut sol = SolOwned::new_with_pyfa_compatibility(&source.source);
+    sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+    let mut fit = add_source(&mut sol, VEDMAK, &source.skills, cancelled)?;
+    let radius_m = fit
+        .get_ship()
+        .ok_or_else(|| engine_error(&"Vedmak hull is missing"))?
+        .get_attr(&refine_data::aid(162))
+        .map_err(|e| engine_error(&e))?
+        .modified
+        .into_f64();
+    let gun = {
+        let mut module = fit
+            .add_module(
+                ModRack::High,
+                AddMode::Append,
+                item_id(DISINTEGRATOR),
+                NativeState::Active,
+            )
+            .map_err(|e| engine_error(&e))?;
+        module.set_charge_type_id(item_id(PLASMA));
+        let mut attribute = |id| {
+            module
+                .get_attr(&refine_data::aid(id))
+                .map(|attr| attr.modified.into_f64())
+                .map_err(|e| engine_error(&e))
+        };
+        PyfaDisintegrator {
+            optimal_m: attribute(54)?,
+            falloff_m: attribute(158)?,
+            tracking: attribute(160)?,
+            signature_resolution_m: attribute(620)?,
+        }
+    };
+    let mut stats = fit.stats();
+    let lock_range_m = stats
+        .get_stat_lock_range()
+        .map_err(|e| engine_error(&e))?
+        .into_f64();
+    let drone_control_range_m = stats
+        .get_stat_drone_control_range()
+        .map_err(|e| engine_error(&e))?
+        .into_f64();
+    let paper_dps = paper_damage(
+        stats
+            .get_stat_dmg(
+                Default::default(),
+                StatTimeOptions::Burst(StatTimeOptionsBurst {
+                    spool: Some(Spool::SpoolScale(UnitInterval::from_f64_clamped(1.0))),
+                }),
+                StatCritOptions::Exclude,
+            )
+            .dps,
+        FIELD,
+    )?;
+    check_cancelled(cancelled)?;
+    Ok(PreparedDamage {
+        active_drones: 0,
+        lock_range_m,
+        drone_control_range_m,
+        paper_dps,
+        application: Application::Turret {
+            gun,
+            source: PyfaDamageGraphMotion {
+                radius_m,
+                speed_m_per_s: 120.0,
+                angle_deg: 25.0,
+            },
+        },
+    })
+}
+
+fn round_application(factor: f64) -> f64 {
+    format!("{factor:.6e}")
+        .parse::<f64>()
+        .expect("formatted application factor")
 }
 
 fn check_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationError> {
@@ -385,9 +514,19 @@ pub(crate) struct PreparedDamage {
     active_drones: u32,
     lock_range_m: f64,
     drone_control_range_m: f64,
-    weapon_range_m: Option<f64>,
     paper_dps: Damage,
-    applied_dps: Damage,
+    application: Application,
+}
+
+enum Application {
+    Projected {
+        weapon_range_m: Option<f64>,
+        applied_dps: Damage,
+    },
+    Turret {
+        gun: PyfaDisintegrator,
+        source: PyfaDamageGraphMotion,
+    },
 }
 
 impl PreparedDamage {
@@ -396,19 +535,71 @@ impl PreparedDamage {
         request: &TargetDamageGraphRequest,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TargetDamageGraphEvaluation, EvaluationError> {
-        let range = self
-            .lock_range_m
-            .min(self.weapon_range_m.unwrap_or(self.drone_control_range_m));
-        let mut points = Vec::with_capacity(request.distances_m.len());
-        for &distance_m in &request.distances_m {
-            check_cancelled(cancelled)?;
-            let dps = if distance_m <= range {
-                self.applied_dps
-            } else {
-                Damage::default()
-            };
-            points.push(TargetDamagePoint { distance_m, dps });
-        }
+        let (points, weapon_range_m, turret) = match self.application {
+            Application::Projected {
+                weapon_range_m,
+                applied_dps,
+            } => (
+                sample_points(
+                    &request.distances_m,
+                    self.lock_range_m
+                        .min(weapon_range_m.unwrap_or(self.drone_control_range_m)),
+                    cancelled,
+                    |_| Ok(applied_dps),
+                )?,
+                weapon_range_m,
+                None,
+            ),
+            Application::Turret { gun, source } => {
+                let target = &request.target;
+                let graph = PyfaDisintegratorGraph::new(
+                    gun,
+                    source,
+                    PyfaDamageGraphMotion {
+                        radius_m: target.radius_m,
+                        speed_m_per_s: target.speed_m_per_s,
+                        angle_deg: target.angle_deg,
+                    },
+                    target.signature_m,
+                )
+                .ok_or_else(|| engine_error(&"Invalid fitted disintegrator or target geometry"))?;
+                (
+                    sample_points(
+                        &request.distances_m,
+                        self.lock_range_m,
+                        cancelled,
+                        |distance_m| {
+                            let factor = graph
+                                .application_at(distance_m)
+                                .ok_or_else(|| engine_error(&"Invalid disintegrator sample"))?;
+                            let paper = self.paper_dps;
+                            let [em, thermal, kinetic, explosive, pure] = [
+                                paper.em,
+                                paper.thermal,
+                                paper.kinetic,
+                                paper.explosive,
+                                paper.pure,
+                            ]
+                            .map(|component| component * factor);
+                            Ok(Damage {
+                                em,
+                                thermal,
+                                kinetic,
+                                explosive,
+                                pure,
+                                total: em + thermal + kinetic + explosive + pure,
+                            })
+                        },
+                    )?,
+                    None,
+                    Some(TargetDamageTurret {
+                        optimal_m: gun.optimal_m,
+                        falloff_m: gun.falloff_m,
+                        tracking: gun.tracking,
+                    }),
+                )
+            }
+        };
         Ok(TargetDamageGraphEvaluation {
             x_unit: "m",
             y_unit: "HP/s",
@@ -416,8 +607,28 @@ impl PreparedDamage {
             active_drones: self.active_drones,
             lock_range_m: self.lock_range_m,
             drone_control_range_m: self.drone_control_range_m,
-            weapon_range_m: self.weapon_range_m,
+            weapon_range_m,
+            turret,
             points,
         })
     }
+}
+
+fn sample_points(
+    distances_m: &[f64],
+    range_m: f64,
+    cancelled: &dyn Fn() -> bool,
+    apply: impl Fn(f64) -> Result<Damage, EvaluationError>,
+) -> Result<Vec<TargetDamagePoint>, EvaluationError> {
+    let mut points = Vec::with_capacity(distances_m.len());
+    for &distance_m in distances_m {
+        check_cancelled(cancelled)?;
+        let dps = if distance_m <= range_m {
+            apply(distance_m)?
+        } else {
+            Damage::default()
+        };
+        points.push(TargetDamagePoint { distance_m, dps });
+    }
+    Ok(points)
 }

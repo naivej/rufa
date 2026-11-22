@@ -299,10 +299,12 @@ impl Scheduler {
         let local = Arc::new(RetryInit::new());
         let missile = RetryInit::new();
         let vedmak_spool = RetryInit::new();
+        let vedmak_distance = RetryInit::new();
         let target_damage = RetryInit::new();
         // Each of the two targets admits six Ishtar deployment counts and one Stormbringer fit.
-        let prepared_target_damage: [[_; 7]; 2] =
-            std::array::from_fn(|_| std::array::from_fn(|_| RetryInit::new()));
+        let prepared_target_damage: [[_;
+            crate::refine_target_damage_graph::ProjectedFit::CACHE_ENTRIES];
+            2] = std::array::from_fn(|_| std::array::from_fn(|_| RetryInit::new()));
         let application_candidates = RetryInit::new();
         // Exactly one T2 fit/pilot/target tuple is admitted, so one bounded prepared state suffices.
         let crossover_prepared = RetryInit::new();
@@ -610,6 +612,7 @@ impl Scheduler {
                     target_damage_graph,
                 } = &metrics
                 {
+                    use crate::refine_target_damage_graph::{self as graph, GraphFit};
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
                         return Err(EvaluationError::new(
                             "unsupported_graph_pilot",
@@ -617,35 +620,42 @@ impl Scheduler {
                             "Use All 5 for the target damage distance graph.",
                         ));
                     }
-                    let graph_fit = crate::refine_target_damage_graph::check_fit(fit)?;
+                    let graph_fit = graph::check_fit(fit)?;
                     let graph_error = |error| {
                         EvaluationError::new("local_engine_unavailable", "evaluation", error)
                     };
                     let cancelled = || cancellation.is_cancelled();
                     let target_kind = target_damage_graph.target_kind()?;
-                    let prepared = prepared_target_damage[target_kind as usize]
-                        [graph_fit.cache_index()]
-                    .get_or_try_init_with(
-                        || {
-                            let source = target_damage
-                                .get_or_try_init(|| {
-                                    crate::refine_target_damage_graph::prepare(&db_path)
-                                })
-                                .map_err(graph_error)?;
-                            crate::refine_target_damage_graph::calculate(
-                                source,
-                                graph_fit,
-                                target_kind,
-                                target_damage_graph,
-                                &cancelled,
-                            )
-                        },
-                        || {
-                            graph_error(
-                                "Target damage graph initialization lock unavailable.".to_owned(),
-                            )
-                        },
-                    )?;
+                    let source = || {
+                        target_damage
+                            .get_or_try_init(|| graph::prepare(&db_path))
+                            .map_err(graph_error)
+                    };
+                    let lock_error = || {
+                        graph_error(
+                            "Target damage graph initialization lock unavailable.".to_owned(),
+                        )
+                    };
+                    let prepared = match graph_fit {
+                        GraphFit::Vedmak => vedmak_distance.get_or_try_init_with(
+                            || graph::prepare_vedmak(&db_path, &cancelled),
+                            lock_error,
+                        )?,
+                        GraphFit::Projected(projected_fit) => prepared_target_damage
+                            [target_kind as usize][projected_fit.cache_index()]
+                        .get_or_try_init_with(
+                            || {
+                                graph::calculate(
+                                    source()?,
+                                    projected_fit,
+                                    target_kind,
+                                    target_damage_graph,
+                                    &cancelled,
+                                )
+                            },
+                            lock_error,
+                        )?,
+                    };
                     return prepared
                         .sample(target_damage_graph, &cancelled)
                         .map(|value| Arc::new(ComparisonMetrics::TargetDamageGraph(value)));
