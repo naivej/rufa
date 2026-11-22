@@ -55,7 +55,7 @@ pub struct GameData {
     #[serde(skip)]
     industrial_drone: Vec<i32>,
     catalog: Option<catalog::CatalogDogma>,
-    #[serde(skip)]
+    #[serde(default)]
     catalog_item_effects: Vec<(i32, i32)>,
 }
 

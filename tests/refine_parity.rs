@@ -16,7 +16,7 @@ use adapter::{
 };
 use refine_core::{
     AddMode, FitId, ItemCommon, ItemId, ModRack, ModuleState, Op, OptionExt, PValue, SecZone,
-    SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
+    SecZoneCorruption, ServiceState, SkillLevel, SolOwned, Src, UnitInterval,
     stats::{StatCapBlcSrcKinds, StatCapSim, StatCapSimTraceRequest},
 };
 use rufa::{Evaluation, EvaluationEngine};
@@ -761,6 +761,93 @@ fn structure_hit_points_match_pinned_pyfa() {
         &inputs.probes["structure_hp"],
         &json!(actual),
     );
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa parity inputs"]
+fn astrahus_service_state_matches_pinned_pyfa() {
+    let inputs = Inputs::load();
+    let case_id = "astrahus-service-fuel";
+    let expected = &inputs.probes[case_id];
+    let directory = PathBuf::from(env::var_os("RUFA_REFINE_PARITY_INPUTS").unwrap());
+    let export = read_json(&directory.join("pyfa-refine-structure-service.json"));
+    let adapter = FixtureAdapter::new(&Arc::new(export), MissileEffects::Pyfa);
+    let mut sol = SolOwned::new(&adapter.source);
+    sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+    let bare = serde_json::from_value(json!({"ship_type_id": 35832})).unwrap();
+    let (fit_id, ship_id, _) = adapter.add_participant(&mut sol, &bare, 5);
+    let check_bare = |sol: &mut SolOwned| {
+        let mut fit = sol.get_fit(&fit_id).unwrap();
+        let mut stats = fit.stats();
+        let hp = stats.get_stat_hp().unwrap();
+        assert_eq!(stats.get_stat_service_slots().used.into_u32(), 0);
+        assert_eq!(stats.get_stat_cpu().used.into_f64(), 0.0);
+        assert_eq!(stats.get_stat_powergrid().used.into_f64(), 0.0);
+        check(
+            "bare Astrahus shield, armor and hull",
+            &inputs.probes["structure_hp"],
+            &json!([hp.shield.buffer, hp.armor.buffer, hp.hull.buffer].map(|hp| hp.into_f64())),
+        );
+    };
+    check_bare(&mut sol);
+    let service_id = sol
+        .get_fit(&fit_id)
+        .unwrap()
+        .add_service(item_id(35878), ServiceState::Offline)
+        .get_item_id();
+
+    for (state, name) in [
+        (ServiceState::Offline, "offline"),
+        (ServiceState::Online, "online"),
+        (ServiceState::Offline, "offline"),
+    ] {
+        let mut service = sol.get_service(&service_id).unwrap();
+        service.set_state(state);
+        let module_state = service.get_state().to_string();
+        let fuel_blocks_per_cycle = service.get_attr(&aid(2109)).unwrap().modified.into_f64();
+        let fuel_blocks_to_online = service.get_attr(&aid(2110)).unwrap().modified.into_f64();
+        let power_state_hp_multiplier = sol
+            .get_ship(&ship_id)
+            .unwrap()
+            .get_attr(&aid(2743))
+            .unwrap()
+            .modified
+            .into_f64();
+        let mut fit = sol.get_fit(&fit_id).unwrap();
+        let mut stats = fit.stats();
+        let slots = stats.get_stat_service_slots();
+        let hp = stats.get_stat_hp().unwrap();
+        let actual = json!({
+            "module_state": module_state,
+            "used_service_slots": slots.used.into_u32(),
+            "total_service_slots": slots.total.unwrap().into_u32(),
+            "used_cpu_tf": stats.get_stat_cpu().used.into_f64(),
+            "used_powergrid_mw": stats.get_stat_powergrid().used.into_f64(),
+            "power_state_hp_multiplier": power_state_hp_multiplier,
+            "shield_hp": hp.shield.buffer.into_f64(),
+            "armor_hp": hp.armor.buffer.into_f64(),
+            "fuel_blocks_per_cycle": fuel_blocks_per_cycle,
+            "fuel_blocks_to_online": fuel_blocks_to_online,
+        });
+        let actual = actual.as_object().unwrap();
+        let expected = expected[name].as_object().unwrap();
+        assert_eq!(
+            actual.keys().collect::<Vec<_>>(),
+            expected.keys().collect::<Vec<_>>()
+        );
+        for (field, value) in actual {
+            check(
+                &format!("{case_id}.{name}.{field}"),
+                &expected[field],
+                value,
+            );
+        }
+    }
+    // Remove the plant while it is applying the full-power effect.
+    let mut service = sol.get_service(&service_id).unwrap();
+    service.set_state(ServiceState::Online);
+    service.remove();
+    check_bare(&mut sol);
 }
 
 /// Compare directed repair between named fits using the fixture-only adapter.
