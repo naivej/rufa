@@ -2868,6 +2868,9 @@ fn applied_damage(damage: refine_core::stats::StatDmgEntryApplied) -> Damage {
 }
 
 #[cfg(test)]
+mod activation_mechanics_tests;
+
+#[cfg(test)]
 mod fighter_damage_tests;
 
 #[cfg(test)]
