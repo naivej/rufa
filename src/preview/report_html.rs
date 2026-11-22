@@ -135,9 +135,11 @@ impl Preview {
                             &entry.title,
                             entry.rack_rows,
                         )),
-                        HtmlReportMode::Minimal => {
-                            super::dna::export(&entry.fit, self.engine.dna_charges())?
-                        }
+                        HtmlReportMode::Minimal => super::dna::export(
+                            &entry.fit,
+                            &entry.fit.modules,
+                            self.engine.dna_charges(),
+                        )?,
                     };
                     writeln!(
                         text,

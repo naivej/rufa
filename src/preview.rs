@@ -782,6 +782,7 @@ impl Preview {
             ExportFormat::HtmlSafe => Some("HTML"),
             _ => None,
         };
+        let dna = matches!(request.format, ExportFormat::Dna | ExportFormat::ChatLink);
         let supports_esi_origin = matches!(
             request.format,
             ExportFormat::Eft | ExportFormat::Esi | ExportFormat::Xml | ExportFormat::HtmlSafe
@@ -793,10 +794,12 @@ impl Preview {
             }
             RevisionSource::Esi(_) => supports_esi_origin,
             RevisionSource::Purchase(_) => matches!(request.format, ExportFormat::MultiBuy),
-            RevisionSource::Saved(_) => matches!(
-                request.format,
-                ExportFormat::Eft | ExportFormat::MultiBuy | ExportFormat::Esi
-            ),
+            RevisionSource::Saved(_) => {
+                dna || matches!(
+                    request.format,
+                    ExportFormat::Eft | ExportFormat::MultiBuy | ExportFormat::Esi
+                )
+            }
             RevisionSource::Created => {
                 matches!(request.format, ExportFormat::Eft | ExportFormat::HtmlSafe)
             }
@@ -814,7 +817,7 @@ impl Preview {
                         "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports captured saved Kestrels."
                     )
                 } else {
-                    "Export supports Kestrel EFT imports and their edits and forks only.".to_owned()
+                    "DNA export supports ordinary Kestrel EFT imports and saved captures, including their edits and forks.".to_owned()
                 },
                 false,
             ));
@@ -856,12 +859,18 @@ impl Preview {
             &[]
         };
         Ok(match request.format {
-            ExportFormat::Dna => dna::export(&revision.fit, quantities)?,
-            ExportFormat::ChatLink => format!(
-                "<url=fitting:{}>{}</url>",
-                dna::export(&revision.fit, quantities)?,
-                revision.title
-            ),
+            ExportFormat::Dna | ExportFormat::ChatLink => {
+                let text = dna::export(
+                    &revision.fit,
+                    admitted.iter().map(|(_, module)| *module),
+                    quantities,
+                )?;
+                if matches!(request.format, ExportFormat::ChatLink) {
+                    format!("<url=fitting:{text}>{}</url>", revision.title)
+                } else {
+                    text
+                }
+            }
             ExportFormat::Eft => self.catalog.export(
                 &revision.fit,
                 &admitted,

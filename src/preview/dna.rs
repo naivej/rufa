@@ -214,7 +214,8 @@ pub(super) fn validate_export<'a>(
     saved_positions: Option<&SavedModulePositions>,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
     let eft = matches!(format, ExportFormat::Eft);
-    let allow_cargo = !matches!(format, ExportFormat::Dna | ExportFormat::ChatLink);
+    let dna = matches!(format, ExportFormat::Dna | ExportFormat::ChatLink);
+    let allow_cargo = !dna || saved_positions.is_some();
     let hull = fit.ship_type_id;
     let kestrel = hull == refine_data::KESTREL;
     let hull_name = match hull {
@@ -250,6 +251,21 @@ pub(super) fn validate_export<'a>(
         return Err(unsupported(
             format!("fit.{field}"),
             format!("{field} is outside the ordinary {hull_name} scope."),
+        ));
+    }
+    if dna
+        && let Some(stack) = fit.cargo.iter().find(|stack| {
+            !refine_data::MODULES
+                .iter()
+                .any(|module| module.charges.contains(&stack.type_id))
+        })
+    {
+        return Err(unsupported(
+            "fit.cargo",
+            format!(
+                "Item type {} is outside the qualified ammunition scope.",
+                stack.type_id
+            ),
         ));
     }
     let rack_count = if eft { 4 } else { 3 };
@@ -335,10 +351,10 @@ pub(super) fn validate_export<'a>(
         admitted.push((slot, module));
     }
     if let Some(saved_positions) = saved_positions {
-        // Pyfa EFT groups racks, while ESI visits saved items in physical order.
+        // Pyfa DNA and ESI visit saved items in physical order.
         let position = |(slot, module): &(Slot, &Module)| {
             let index = module.slot_index.expect("admitted module position");
-            if matches!(format, ExportFormat::Esi) {
+            if dna || matches!(format, ExportFormat::Esi) {
                 saved_positions.export_order(*slot, index)
             } else {
                 (0, super::ordinary_rack_order(*slot), index)
@@ -358,13 +374,14 @@ pub(super) fn validate_export<'a>(
     Ok(admitted)
 }
 
-pub(super) fn export(
+pub(super) fn export<'a>(
     fit: &Fit,
+    fitted_modules: impl IntoIterator<Item = &'a Module>,
     quantities: &HashMap<(TypeId, TypeId), u32>,
 ) -> Result<String, Issue> {
     let mut modules = Vec::new();
     let mut charges = Vec::new();
-    for module in &fit.modules {
+    for module in fitted_modules {
         add_quantity(&mut modules, module.type_id, 1);
         if let Some(charge) = module.charge_type_id {
             let count = quantities.get(&(module.type_id, charge)).ok_or_else(|| {
