@@ -282,6 +282,46 @@ fn fixed_local_fit_results_match_pinned_pyfa() {
     assert!(differences.is_empty(), "{}", differences.join("\n"));
 }
 
+#[test]
+#[ignore = "requires the pinned Pyfa parity inputs"]
+fn local_scrambler_fitting_and_range_match_pyfa_across_mutation_rolls() {
+    let inputs = Inputs::load();
+    for roll in ["base", "minimum", "rolled", "maximum"] {
+        let id = format!("kestrel-local-abyssal-scrambler-{roll}");
+        let case = &inputs.cases[&id];
+        let mut prepared = inputs.adapter.prepare(&case.fit, &case.scenario).unwrap();
+        let [(module_id, _)] = prepared.modules.as_slice() else {
+            panic!("{id} requires one fitted scrambler");
+        };
+        let mut module = prepared.sol.get_module(module_id).unwrap();
+        assert_eq!(
+            json!(module.get_type_id().into_i32()),
+            case.expected["type_id"],
+            "{id}"
+        );
+        for (field, attribute) in [("optimal_m", 54), ("scramble_strength", 105)] {
+            let value = module.get_attr(&aid(attribute)).unwrap().modified;
+            check(
+                &format!("{id}.{field}"),
+                &case.expected[field],
+                &json!(value.into_f64()),
+            );
+        }
+        let cpu = prepared
+            .sol
+            .get_fit(&prepared.fit_id)
+            .unwrap()
+            .stats()
+            .get_stat_cpu();
+        let values = [cpu.used.into_f64(), cpu.output.unwrap().into_f64()];
+        check(
+            &format!("{id}.cpu_tf"),
+            &case.expected["cpu_tf"],
+            &json!(values),
+        );
+    }
+}
+
 fn local_case_differences<'a>(inputs: &Inputs, lookup: impl Fn(&str) -> &'a Case) -> Vec<String> {
     let ids: Vec<_> = LOCAL_CASES
         .lines()
