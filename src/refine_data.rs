@@ -37,6 +37,9 @@ pub(crate) mod tempest;
 #[path = "refine_weapon.rs"]
 mod weapon;
 
+#[path = "refine_golem.rs"]
+pub(crate) mod golem;
+
 pub(crate) use catalog::CatalogModule;
 
 #[derive(Debug, Deserialize)]
@@ -222,6 +225,7 @@ impl ed::EveDataHandlerCore for Handler {
                 high_is_good: attr.high_is_good.unwrap_or_default(),
                 // Pyfa's boost calls identify the stacking rules for these fixtures.
                 stackable: !(e.catalog.is_some() && matches!(attr.id, 114 | 116 | 117 | 118))
+                    && (!e.local || !matches!(attr.id, 109..=111 | 113 | 267..=270))
                     && e.catalog
                         .as_ref()
                         .and_then(|data| data.stackable(attr.id))
@@ -366,6 +370,17 @@ impl ed::EveDataHandlerCore for Handler {
                         modifier("ItemModifier", "itemID", 1206, 73, 6, None),
                         modifier("ItemModifier", "itemID", 1231, 68, 6, None),
                     ],
+                    CYCLONE_SHIELD_SKILL_EFFECT => {
+                        vec![modifier("ItemModifier", "shipID", 280, 748, 0, None)]
+                    }
+                    CYCLONE_SHIELD_BONUS => vec![modifier(
+                        "LocationRequiredSkillModifier",
+                        "shipID",
+                        748,
+                        68,
+                        6,
+                        Some(crate::refine_tank::SHIELD_OPERATION as i32),
+                    )],
                     6556 => std::iter::once(owner_skill(1255, 64, 6, 3436))
                         .chain(fighter_damage(1255, 6))
                         .collect(),
@@ -791,6 +806,34 @@ impl ed::EveDataHandlerCore for Handler {
                 )
             }))
             .chain(rocket_damage)
+            .chain(
+                (e.local && e.catalog.is_none())
+                    .then_some([
+                        // Pyfa effects 1851 and 668, scoped to the Cruise skills.
+                        (
+                            3_100_185,
+                            golem::CRUISE_SPECIALIZATION as i32,
+                            293,
+                            vec![scope(293, 51, golem::CRUISE_SPECIALIZATION as i32)],
+                        ),
+                        (
+                            3_100_668,
+                            golem::CRUISE_MISSILES as i32,
+                            292,
+                            vec![scope(292, 117, golem::CRUISE_MISSILES as i32)],
+                        ),
+                        // Pyfa effect 4974 scales the hull's repair bonus by Marauders.
+                        (
+                            3_100_497,
+                            golem::MARAUDERS as i32,
+                            0,
+                            vec![modifier("ItemModifier", "shipID", 280, 1266, 0, None)],
+                        ),
+                        (4974, golem::GOLEM as i32, 0, vec![scope(1266, 68, 3416)]),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(drone_limit)
             .chain(local_fitting_skills)
             .chain(report_skills)
@@ -1223,6 +1266,17 @@ const ENERGY_NEUTRALIZER_EFFECT: EffectTiming = EffectTiming::new(6187, TARGET)
     .duration(73)
     .optimal(54)
     .falloff(2044);
+const ANCILLARY_SHIELD_EFFECT: i32 = 4936;
+const CYCLONE_SHIELD_BONUS: i32 = 5351;
+const CYCLONE_SHIELD_SKILL_EFFECT: i32 = 5290;
+const CYCLONE_SHIELD_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(ANCILLARY_SHIELD_EFFECT, ACTIVE)
+        .capacitor(6)
+        .duration(73),
+    EffectTiming::new(CYCLONE_SHIELD_BONUS, PASSIVE),
+    // Minmatar Battlecruiser skill scales the hull's shield boost bonus.
+    EffectTiming::new(CYCLONE_SHIELD_SKILL_EFFECT, PASSIVE),
+];
 const FLEET_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(213, PASSIVE),
     EffectTiming::new(214, PASSIVE),
@@ -2070,6 +2124,13 @@ fn prepare_slice_inner(
     if vedmak_spool {
         ids.extend([47870, 47871]);
     }
+    if local_catalog_effects {
+        ids.extend([
+            crate::refine_tank::ANCILLARY_SHIELD_BOOSTER,
+            crate::refine_tank::NAVY_CAP_BOOSTER_400,
+            crate::refine_tank::SHIELD_OPERATION,
+        ]);
+    }
     if crystal_repair {
         // Crystal prerequisites are installed only for a requested fit with implants.
         ids.extend(HIGH_GRADE_CRYSTALS);
@@ -2078,6 +2139,9 @@ fn prepare_slice_inner(
     if local_catalog_effects {
         ids.extend(crate::refine_tengu::SUBSYSTEMS.iter().map(|&(id, _)| id));
         ids.extend(crate::refine_procurer::catalog_types());
+        ids.extend(golem::MODULES.iter().map(|module| module.id));
+        ids.extend(golem::SKILLS);
+        ids.insert(golem::SCOURGE_FURY);
     }
     if local_mcp_effects {
         ids.extend([STANDARD_BLUE_PILL, C5_PULSAR]);
@@ -2155,6 +2219,11 @@ fn prepare_slice_inner(
                     .iter()
                     .filter(|_| fleet || local && !catalog_profile),
             )
+            .chain(
+                CYCLONE_SHIELD_EFFECTS
+                    .iter()
+                    .filter(|_| local_catalog_effects),
+            )
             .chain(fleet.then_some(&DRONE_AMPLIFIER_EFFECT))
             .chain(CRYSTAL_EFFECTS.iter().filter(|_| crystal_repair))
             .chain(
@@ -2201,6 +2270,7 @@ fn prepare_slice_inner(
         let catalog_effects = catalog_profile
             || local_catalog_effects
                 && (crate::refine_tengu::uses_catalog_effects(id)
+                    || matches!(id, golem::GOLEM | golem::BASTION)
                     || crate::refine_procurer::catalog_types()
                         .any(|mining_type| mining_type == id))
             || local_mcp_effects
@@ -2227,6 +2297,12 @@ fn prepare_slice_inner(
             {
                 continue;
             }
+            if (effect == ANCILLARY_SHIELD_EFFECT
+                && id != crate::refine_tank::ANCILLARY_SHIELD_BOOSTER)
+                || (effect == CYCLONE_SHIELD_BONUS && id != crate::refine_tank::CYCLONE)
+            {
+                continue;
+            }
             if effect_ids.contains(&effect)
                 && (effect != 804
                     || matches!(
@@ -2245,6 +2321,7 @@ fn prepare_slice_inner(
                             && !catalog_profile
                             && effect == archived_missile::MISSILE_GUIDANCE_EFFECT)
                         || (local && !catalog_profile && effect == tempest::ARMOR_REPAIR_EFFECT)
+                        || effect == ANCILLARY_SHIELD_EFFECT
                         || DEFAULT_EFFECTS.contains(&effect)
                         || (local
                             && !catalog_profile

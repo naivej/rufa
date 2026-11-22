@@ -426,6 +426,8 @@ Set `metrics` to `shield_repair` to add `effective_shield_repair_hp_per_s` for a
 ]}
 ```
 
+For an inline or registered All 5 Golem (28710), fit Bastion Module I (33400), Cruise Missile Launcher II (19739) with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). You can add one Damage Control I (2046). Use unheated modules and keep the rest of the fit empty. Register or supply variants with Bastion online and active. Use `metrics: "shield_repair"` for effective burst shield repair against uniform incoming damage. Set `factor_reload: true` to include the missile reload in paper DPS. Volley stays the same when reload factoring changes.
+
 Set `metrics` to `mining` for an inline or registered All 5 Procurer (17480) with reload off. Fit an active Strip Miner I (17482), an online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) across one or two stacks. You can also use one active Modulated Strip Miner II (17912), with no drones or other modules. Leave it unloaded or load a Simple Asteroid Mining Crystal Type A, B or C I (60276, 60279 or 60280). Use rack position zero.
 
 The result reports module and drone ore yield and asteroid drain in m³/s, plus the miner's cycle in milliseconds, residue chance and residue volume multiplier. Pyfa includes the entire quantity of an individual drone stack once any of its drones are active. Registration and evaluation preserve the authored active quantity.

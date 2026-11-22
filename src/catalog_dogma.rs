@@ -68,6 +68,10 @@ impl CatalogDogma {
         local.effects.extend(procurer.effects);
         local.defaults.extend(procurer.defaults);
         local.modules.extend(procurer.modules);
+        let golem: Self = serde_json::from_str(include_str!("catalog_golem_dogma.json"))
+            .expect("valid pinned Golem catalog metadata");
+        local.effects.extend(golem.effects);
+        local.defaults.extend(golem.defaults);
         local
     }
 

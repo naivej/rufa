@@ -215,6 +215,7 @@ impl RefineEvaluator {
         "paper_volley_hp",
     ];
     pub const FIGHTER_SQUADRONS_METRIC: &str = "fighter_squadrons";
+    pub const SUSTAINED_SHIELD_REPAIR_METRIC: &str = "effective_sustained_shield_repair_hp_per_s";
     pub const SHIELD_REPAIR_METRIC: &str = "effective_shield_repair_hp_per_s";
     pub const ARMOR_REPAIR_METRIC: &str = "effective_armor_repair_hp_per_s";
     pub const SUBSYSTEM_ATTRIBUTES_METRIC: &str = "subsystem_attributes";
@@ -319,6 +320,7 @@ impl RefineEvaluator {
                 field,
                 Self::FIGHTER_SQUADRONS_METRIC
                     | Self::SHIELD_REPAIR_METRIC
+                    | Self::SUSTAINED_SHIELD_REPAIR_METRIC
                     | Self::ARMOR_REPAIR_METRIC
                     | Self::SUBSYSTEM_ATTRIBUTES_METRIC
                     | "hp"
@@ -413,7 +415,11 @@ impl RefineEvaluator {
         }
         if scenario.pilot.default_skill_level != 5
             || !scenario.pilot.skill_levels.is_empty()
-            || scenario.factor_reload
+            || (scenario.factor_reload
+                && !matches!(
+                    fit.ship_type_id,
+                    refine_data::golem::GOLEM | crate::refine_tank::CYCLONE
+                ))
             || scenario.system_security != SystemSecurity::Hisec
             || scenario.implant_source != ImplantSource::Fit
             || scenario.damage_pattern != [25.0; 4]
@@ -421,7 +427,7 @@ impl RefineEvaluator {
             return Err(EvaluationError::new(
                 "unsupported_shield_repair_scenario",
                 "scenario",
-                "Use All 5, high security, fit implants, uniform incoming damage and reload off.",
+                "Use All 5, high security, fit implants and uniform incoming damage. Reload factoring supports the qualified Golem and Cyclone.",
             ));
         }
         self.evaluate_with_pilot(
@@ -1112,6 +1118,7 @@ impl RefineEvaluator {
             ));
         }
         let shield_repair = matches!(request, CalculationRequest::ShieldRepair { .. });
+        let cyclone_repair = shield_repair && fit.ship_type_id == crate::refine_tank::CYCLONE;
         #[cfg(feature = "mcp-preview")]
         let propulsion = matches!(request, CalculationRequest::Propulsion);
         #[cfg(not(feature = "mcp-preview"))]
@@ -1137,7 +1144,17 @@ impl RefineEvaluator {
                 "Use a Tempest with unheated Large Armor Repairer II or 1400mm Howitzer Artillery II and optional EMP L.",
             ));
         }
-        if shield_repair {
+        let golem = self.local
+            && !self.catalog_profile
+            && fit.ship_type_id == refine_data::golem::GOLEM
+            && (shield_repair
+                || matches!(request, CalculationRequest::Fitting)
+                    && refine_data::golem::applies(fit));
+        if golem {
+            refine_data::golem::check_fit(fit)?;
+        } else if cyclone_repair {
+            crate::refine_tank::check_cyclone_repair(fit)?;
+        } else if shield_repair {
             crate::refine_tank::check_crystal_repair(fit)?;
         }
         if self.local && !qualified_fighter && !fit.fighters.is_empty() {
@@ -1245,6 +1262,8 @@ impl RefineEvaluator {
         if !kestrel
             && !self.catalog_profile
             && !tengu_assembly
+            && !golem
+            && !cyclone_repair
             && fit.modules.iter().any(|module| {
                 !(refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
                     || rocket_family && module.type_id == refine_data::ROCKET_LAUNCHER_I)
@@ -1321,7 +1340,7 @@ impl RefineEvaluator {
         if (!kestrel || mixed || !fit.drones.is_empty() || !fit.cargo.is_empty())
             && (!(self.catalog_profile && matches!(scenario.pilot.default_skill_level, 0 | 3 | 5)
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
-                || (scenario.factor_reload && !fighter_reload)
+                || (scenario.factor_reload && !fighter_reload && !golem && !cyclone_repair)
                 || scenario.system_security != SystemSecurity::Hisec
                 || scenario.implant_source != ImplantSource::Fit
                 || scenario.damage_pattern != [25.0; 4])
@@ -1338,9 +1357,15 @@ impl RefineEvaluator {
             bare_skills.unwrap()
         };
         let mut extra_skills = BTreeSet::new();
+        if golem {
+            extra_skills.extend(refine_data::golem::SKILLS);
+        }
         #[cfg(feature = "mcp-preview")]
         if propulsion {
             extra_skills.insert(crate::refine_propulsion::CLOAKING);
+        }
+        if cyclone_repair {
+            extra_skills.insert(crate::refine_tank::SHIELD_OPERATION);
         }
         if shield_repair && !fit.implants.is_empty() {
             extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
@@ -1588,7 +1613,10 @@ impl RefineEvaluator {
             let report_module = report_request && module.type_id == refine_data::REPORT_MWD;
             #[cfg(not(feature = "mcp-preview"))]
             let report_module = false;
-            let catalog = if report_module {
+            let catalog = if report_module
+                || (cyclone_repair
+                    && module.type_id == crate::refine_tank::ANCILLARY_SHIELD_BOOSTER)
+            {
                 Some(refine_data::CatalogModule {
                     rack: 13,
                     active: true,
@@ -1617,6 +1645,8 @@ impl RefineEvaluator {
                     rack: 12,
                     active: true,
                 })
+            } else if golem {
+                refine_data::golem::catalog_module(module.type_id)
             } else {
                 self.catalog_modules.get(&module.type_id).copied()
             };
@@ -1907,6 +1937,18 @@ impl RefineEvaluator {
                 )
             })
             .transpose()?;
+        let effective_sustained_shield_repair_hp_per_s = if cyclone_repair && scenario.factor_reload
+        {
+            Some(crate::refine_tank::effective_sustained_shield_repair(
+                &mut stats,
+                scenario.damage_pattern,
+            )?)
+        } else if cyclone_repair {
+            // Its one charged booster runs cap-free, so reload off sustains the burst rate.
+            effective_shield_repair_hp_per_s
+        } else {
+            None
+        };
         let effective_armor_repair_hp_per_s = tempest_fitting
             .then(|| {
                 crate::refine_tank::effective_repair(
@@ -1970,7 +2012,7 @@ impl RefineEvaluator {
         .collect::<Result<_, _>>()?;
         let damage = stats.get_stat_dmg(
             Default::default(),
-            if (self.local || captured_fitting) && scenario.factor_reload {
+            if (self.local || captured_fitting) && scenario.factor_reload && !cyclone_repair {
                 StatTimeOptions::Sim(StatTimeOptionsSim {
                     rearm_minions: fighter_reload.then_some(RearmMinion::OnFirstEmpty),
                     ..Default::default()
@@ -2099,6 +2141,7 @@ impl RefineEvaluator {
                 paper_volley_hp: paper_damage(damage.volley, "paper_volley_hp")?,
                 fighter_squadrons,
                 effective_shield_repair_hp_per_s,
+                effective_sustained_shield_repair_hp_per_s,
                 effective_armor_repair_hp_per_s,
                 propulsion,
                 subsystem_attributes,

@@ -636,7 +636,7 @@ pub enum LocalVariant {
         pilot: Pilot,
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
-        metrics: LocalMetrics,
+        metrics: Box<LocalMetrics>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fitting_diagnostics: Vec<Issue>,
     },

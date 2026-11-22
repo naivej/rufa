@@ -198,6 +198,8 @@ pub struct Evaluation {
     /// Effective local shield repair for the qualified Crystal implant comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_shield_repair_hp_per_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_sustained_shield_repair_hp_per_s: Option<f64>,
     /// Effective local armor repair for the qualified Tempest comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_armor_repair_hp_per_s: Option<f64>,
@@ -363,6 +365,7 @@ impl EvaluationEngine for Evaluator<'_> {
             paper_volley_hp: volley,
             fighter_squadrons: Vec::new(),
             effective_shield_repair_hp_per_s: None,
+            effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,
             propulsion: None,
             subsystem_attributes: None,

@@ -1,8 +1,8 @@
 //! Shared tank statistics and the bounded Kestrel shield repair comparison.
-use crate::EvaluationError;
+use crate::{EvaluationError, ModuleState, TypeId};
 use refine_core::{
-    DpsProfile, Fit, PValue,
-    stats::{FitStats, StatResistsLayer},
+    DpsProfile, Fit, OptionalReload, PValue,
+    stats::{FitStats, StatResistsLayer, StatTimeOptions, StatTimeOptionsSim},
 };
 use serde::Serialize;
 
@@ -24,6 +24,58 @@ pub struct Resonance {
 }
 
 pub type ResonanceLayers = LayerValues<Resonance>;
+
+pub(crate) const CYCLONE: TypeId = 16231;
+pub(crate) const ANCILLARY_SHIELD_BOOSTER: TypeId = 32780;
+pub(crate) const NAVY_CAP_BOOSTER_400: TypeId = 32006;
+pub(crate) const SHIELD_OPERATION: TypeId = 3416;
+
+pub(crate) fn check_cyclone_repair(fit: &crate::Fit) -> Result<(), EvaluationError> {
+    let issue =
+        |field, detail| EvaluationError::new("unsupported_shield_repair_fit", field, detail);
+    if let Some(field) = fit.unsupported_equipment(false) {
+        return Err(EvaluationError::new(
+            "unsupported_shield_repair_fit",
+            format!("fit.{field}"),
+            "Use only the Cyclone's loaded X-Large Ancillary Shield Booster.",
+        ));
+    }
+    match fit.modules.as_slice() {
+        [module]
+            if module.type_id == ANCILLARY_SHIELD_BOOSTER
+                && module.charge_type_id == Some(NAVY_CAP_BOOSTER_400)
+                && module.state != Some(ModuleState::Overheated)
+                && module.slot_index.is_none_or(|index| index < 5) =>
+        {
+            Ok(())
+        }
+        _ => Err(issue(
+            "fit.modules",
+            "Use one unheated X-Large Ancillary Shield Booster loaded with Navy Cap Booster 400 in medium position 0 through 4.",
+        )),
+    }
+}
+
+pub(crate) fn effective_sustained_shield_repair(
+    stats: &mut FitStats<'_>,
+    weights: [f64; 4],
+) -> Result<f64, EvaluationError> {
+    let field = "effective_sustained_shield_repair_hp_per_s";
+    let result = stats
+        .get_stat_erps(
+            Some(damage_profile(weights)?),
+            StatTimeOptions::Sim(StatTimeOptionsSim {
+                optional_reloads: Some(OptionalReload::OnEmpty),
+                ..Default::default()
+            }),
+            refine_core::UnitInterval::from_f64_clamped(0.25),
+        )
+        .map_err(|e| error(field, e))?;
+    result
+        .shield
+        .map(|repair| repair.local.into_f64())
+        .ok_or_else(|| error(field, "Missing local repair result"))
+}
 
 pub(crate) fn check_crystal_repair(fit: &crate::Fit) -> Result<(), EvaluationError> {
     let issue =
