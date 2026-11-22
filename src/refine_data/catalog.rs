@@ -72,6 +72,11 @@ impl CatalogDogma {
         graph
     }
 
+    pub(super) fn open_vedmak_damage() -> Self {
+        serde_json::from_str(include_str!("../catalog_vedmak_dogma.json"))
+            .expect("valid pinned Vedmak graph metadata")
+    }
+
     pub(super) fn open_local() -> Self {
         let mut local: Self = serde_json::from_str(include_str!("../catalog_tengu_dogma.json"))
             .expect("valid pinned Tengu catalog metadata");

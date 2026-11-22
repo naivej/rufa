@@ -47,7 +47,7 @@ pub struct GameData {
     #[serde(skip)]
     crossover: bool,
     #[serde(skip)]
-    target_damage_graph: bool,
+    target_damage_graph: Option<DamageGraphCatalog>,
     #[serde(skip)]
     bare_cargo: Vec<(i32, i32, i32)>,
     #[serde(skip)]
@@ -57,6 +57,12 @@ pub struct GameData {
     catalog: Option<catalog::CatalogDogma>,
     #[serde(default)]
     catalog_item_effects: Vec<(i32, i32)>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DamageGraphCatalog {
+    Projected,
+    Vedmak,
 }
 
 // The exporter writes positional rows in this field order.
@@ -714,18 +720,19 @@ impl ed::EveDataHandlerCore for Handler {
             .into_iter()
             .flatten();
         // Pyfa Effect6663 applies Drone Interfacing to both owned drones and fighters.
-        let drone_interfacing = (e.local || e.fleet || e.target_damage_graph).then(|| {
-            (
-                6663,
-                refine_drones::DRONE_INTERFACING as i32,
-                292,
-                std::iter::once(owner_skill(292, 64, 8, 3436))
-                    .chain(fighter_damage(292, 8))
-                    // The catalog's Effect389 already scales miningAmountBonus by the skill level.
-                    .chain(e.local.then(|| owner_skill(434, 77, 6, 3438)))
-                    .collect(),
-            )
-        });
+        let drone_interfacing =
+            (e.local || e.fleet || e.target_damage_graph.is_some()).then(|| {
+                (
+                    6663,
+                    refine_drones::DRONE_INTERFACING as i32,
+                    292,
+                    std::iter::once(owner_skill(292, 64, 8, 3436))
+                        .chain(fighter_damage(292, 8))
+                        // The catalog's Effect389 already scales miningAmountBonus by the skill level.
+                        .chain(e.local.then(|| owner_skill(434, 77, 6, 3438)))
+                        .collect(),
+                )
+            });
         let drone_effects = e
             .local
             .then(|| {
@@ -1150,10 +1157,10 @@ impl ed::EveDataHandlerCore for Handler {
                 }
             }
         } else if !e.catalog_item_effects.is_empty() {
-            let mut compact = if e.target_damage_graph {
-                catalog::CatalogDogma::open_target_damage()
-            } else {
-                catalog::CatalogDogma::open_local()
+            let mut compact = match e.target_damage_graph {
+                Some(DamageGraphCatalog::Projected) => catalog::CatalogDogma::open_target_damage(),
+                Some(DamageGraphCatalog::Vedmak) => catalog::CatalogDogma::open_vedmak_damage(),
+                None => catalog::CatalogDogma::open_local(),
             };
             if e.catalog_item_effects
                 .iter()
@@ -1877,17 +1884,17 @@ pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =
     ModuleSupport::new(REPORT_MWD, ModRack::Mid, true, &[]);
 
 pub(crate) fn prepare(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, false, false, false, false)
+    prepare_slice_inner(db, false, None, false, false, false, None)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_missile_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, true, false, false, false)
+    prepare_slice_inner(db, false, None, true, false, false, None)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_t2_crossover(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, true, true, false, false)
+    prepare_slice_inner(db, false, None, true, true, false, None)
 }
 
 pub(crate) struct PreparedLocal {
@@ -1923,7 +1930,7 @@ pub(crate) fn confessor_mode(fit: &Fit) -> TypeId {
 }
 
 pub(crate) fn prepare_local(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, None, false, false, false, false)
+    prepare_slice_inner(db, true, None, false, false, false, None)
 }
 
 fn collect_required_skills(
@@ -1954,17 +1961,38 @@ pub(crate) fn prepare_catalog(
     db: &Connection,
     types: &LocalTypeCatalog,
 ) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, Some(types), false, false, false, false)
+    prepare_slice_inner(db, true, Some(types), false, false, false, None)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_vedmak_spool_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, None, false, false, true, false)
+    prepare_slice_inner(db, true, None, false, false, true, None)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_target_damage_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, false, false, false, true)
+    prepare_slice_inner(
+        db,
+        false,
+        None,
+        false,
+        false,
+        false,
+        Some(DamageGraphCatalog::Projected),
+    )
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn prepare_vedmak_damage_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(
+        db,
+        false,
+        None,
+        false,
+        false,
+        false,
+        Some(DamageGraphCatalog::Vedmak),
+    )
 }
 
 const ISHTAR_GRAPH_ITEMS: &[TypeId] = &[12005, 2446, DRONE_DAMAGE_AMPLIFIER_II];
@@ -1976,6 +2004,15 @@ pub(crate) const VORTON_PROJECTOR: TypeId = 54745;
 pub(crate) const VORTON_CHARGE: TypeId = 54773;
 const STORMBRINGER_GRAPH_ITEMS: &[TypeId] = &[STORMBRINGER, VORTON_PROJECTOR, VORTON_CHARGE];
 const STORMBRINGER_GRAPH_SKILLS: &[TypeId] = &[54840, 54841, 55032, 55033, 55035, 55511];
+const VEDMAK_GRAPH_ITEMS: &[TypeId] = &[
+    crate::refine_scenario::VEDMAK,
+    crate::refine_scenario::DISINTEGRATOR,
+    crate::refine_scenario::PLASMA,
+];
+const VEDMAK_GRAPH_SKILLS: &[TypeId] = &[
+    3300, 3310, 3311, 3312, 3315, 3317, 3428, 3437, 3449, 23566, 47868, 47871,
+];
+const VEDMAK_GRAPH_CATALOG_SKILLS: &[TypeId] = &[3311, 3312, 3317, 3437, 23566, 47868];
 
 fn prepare_slice_inner(
     db: &Connection,
@@ -1984,10 +2021,13 @@ fn prepare_slice_inner(
     missile_graph: bool,
     crossover: bool,
     vedmak_spool: bool,
-    target_damage_graph: bool,
+    target_damage_graph: Option<DamageGraphCatalog>,
 ) -> Result<PreparedLocal, CatalogError> {
     let catalog_profile = catalog_types.is_some();
-    let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph && !target_damage_graph;
+    let projected_damage_graph = target_damage_graph == Some(DamageGraphCatalog::Projected);
+    let vedmak_damage_graph = target_damage_graph == Some(DamageGraphCatalog::Vedmak);
+    let fleet =
+        cfg!(feature = "mcp-preview") && !local && !missile_graph && target_damage_graph.is_none();
     let crystal_repair = local && !catalog_profile && !vedmak_spool;
     let local_catalog_effects = local && !catalog_profile && !vedmak_spool;
     let local_mcp_effects = cfg!(feature = "mcp-preview") && local_catalog_effects;
@@ -2003,14 +2043,20 @@ fn prepare_slice_inner(
     if local {
         skills.insert(3436); // Drones: a fixture override and the active-drone limit.
     }
-    if target_damage_graph {
+    if projected_damage_graph {
         skills.extend(ISHTAR_GRAPH_SKILLS);
         skills.extend(STORMBRINGER_GRAPH_SKILLS);
     }
+    if vedmak_damage_graph {
+        skills.extend(VEDMAK_GRAPH_SKILLS);
+    }
     let mut ids = skills.clone();
-    if target_damage_graph {
+    if projected_damage_graph {
         ids.extend(ISHTAR_GRAPH_ITEMS);
         ids.extend(STORMBRINGER_GRAPH_ITEMS);
+    }
+    if vedmak_damage_graph {
+        ids.extend(VEDMAK_GRAPH_ITEMS);
     }
     ids.insert(KESTREL);
     if missile_graph {
@@ -2305,7 +2351,7 @@ fn prepare_slice_inner(
         export.items.push((LOCAL_CHARACTER as i32, 1));
         export.item_attrs.push((LOCAL_CHARACTER as i32, 352, 0.0));
     }
-    if fleet || target_damage_graph {
+    if fleet || target_damage_graph.is_some() {
         // Pyfa ship.extraAttributes supplies these character defaults. The
         // matching game database has the skill bonuses but omits character 1373.
         export.items.push((LOCAL_CHARACTER as i32, 1));
@@ -2320,54 +2366,53 @@ fn prepare_slice_inner(
     )?;
     let mut effects =
         db.prepare("SELECT effectID FROM dgmtypeeffects WHERE typeID=?1 ORDER BY effectID")?;
-    let timings = || {
-        EFFECTS
-            .iter()
-            .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
-            .chain(local_mcp_effects.then_some(&TARGET_PAINTER_EFFECT))
-            .chain(
-                EWAR_DAMP_EFFECTS
-                    .iter()
-                    .filter(|_| local && !catalog_profile),
-            )
-            .chain(
-                CAPACITOR_SCHEDULE_EFFECTS
-                    .iter()
-                    .filter(|_| local && !catalog_profile),
-            )
-            .chain(
-                FIRBOLG_EFFECTS
-                    .iter()
-                    .filter(|_| fleet || local && !catalog_profile),
-            )
-            .chain(
-                CYCLONE_SHIELD_EFFECTS
-                    .iter()
-                    .filter(|_| local_catalog_effects),
-            )
-            .chain((fleet || target_damage_graph).then_some(&DRONE_AMPLIFIER_EFFECT))
-            .chain(
-                LOCAL_EFFECTS
-                    .iter()
-                    .filter(|effect| target_damage_graph && matches!(effect.id, 10 | 146 | 1730)),
-            )
-            .chain(CRYSTAL_EFFECTS.iter().filter(|_| crystal_repair))
-            .chain(
-                LOCAL_EFFECTS
-                    .iter()
-                    .chain(
-                        archived_missile::EFFECTS
-                            .iter()
-                            .filter(|_| !catalog_profile),
-                    )
-                    .chain(common::EFFECTS)
-                    .chain(haul::EFFECTS)
-                    .chain(industry::EFFECTS)
-                    .chain(scout::EFFECTS)
-                    .chain(tempest::EFFECTS.iter().filter(|_| !catalog_profile))
-                    .filter(|_| local),
-            )
-    };
+    let timings =
+        || {
+            EFFECTS
+                .iter()
+                .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
+                .chain(local_mcp_effects.then_some(&TARGET_PAINTER_EFFECT))
+                .chain(
+                    EWAR_DAMP_EFFECTS
+                        .iter()
+                        .filter(|_| local && !catalog_profile),
+                )
+                .chain(
+                    CAPACITOR_SCHEDULE_EFFECTS
+                        .iter()
+                        .filter(|_| local && !catalog_profile),
+                )
+                .chain(
+                    FIRBOLG_EFFECTS
+                        .iter()
+                        .filter(|_| fleet || local && !catalog_profile),
+                )
+                .chain(
+                    CYCLONE_SHIELD_EFFECTS
+                        .iter()
+                        .filter(|_| local_catalog_effects),
+                )
+                .chain((fleet || projected_damage_graph).then_some(&DRONE_AMPLIFIER_EFFECT))
+                .chain(LOCAL_EFFECTS.iter().filter(|effect| {
+                    projected_damage_graph && matches!(effect.id, 10 | 146 | 1730)
+                }))
+                .chain(CRYSTAL_EFFECTS.iter().filter(|_| crystal_repair))
+                .chain(
+                    LOCAL_EFFECTS
+                        .iter()
+                        .chain(
+                            archived_missile::EFFECTS
+                                .iter()
+                                .filter(|_| !catalog_profile),
+                        )
+                        .chain(common::EFFECTS)
+                        .chain(haul::EFFECTS)
+                        .chain(industry::EFFECTS)
+                        .chain(scout::EFFECTS)
+                        .chain(tempest::EFFECTS.iter().filter(|_| !catalog_profile))
+                        .filter(|_| local),
+                )
+        };
     let effect_ids: HashSet<_> = timings().map(|effect| effect.id).collect();
     #[cfg(feature = "mcp-preview")]
     let mut dna_attrs = HashMap::new();
@@ -2393,11 +2438,13 @@ fn prepare_slice_inner(
             }
         }
         export.item_attrs.extend(item_attrs);
-        let catalog_effects = target_damage_graph
+        let catalog_effects = projected_damage_graph
             && (ISHTAR_GRAPH_ITEMS.contains(&id)
                 || (ISHTAR_GRAPH_SKILLS.contains(&id) && id != 3428)
                 || STORMBRINGER_GRAPH_ITEMS.contains(&id)
                 || STORMBRINGER_GRAPH_SKILLS.contains(&id))
+            || vedmak_damage_graph
+                && (VEDMAK_GRAPH_ITEMS.contains(&id) || VEDMAK_GRAPH_CATALOG_SKILLS.contains(&id))
             || catalog_profile
             || local_catalog_effects
                 && (refine_breacher::uses_catalog_effects(id)
@@ -2418,11 +2465,11 @@ fn prepare_slice_inner(
             }
             if (effect == 10
                 && !refine_drones::ACTIVE_TYPES.contains(&id)
-                && !(target_damage_graph && id == 2446)
+                && !(projected_damage_graph && id == 2446)
                 && !scout::uses_intrinsic_turret_damage(id))
                 || (matches!(effect, 146 | 1730)
                     && !refine_drones::DAMAGE_SKILLS.contains(&id)
-                    && !(target_damage_graph && id == 3441))
+                    && !(projected_damage_graph && id == 3441))
                 || (matches!(effect, 394 | 395 | 446 | 485) && !is_local_rig(id))
                 || (matches!(
                     effect,
@@ -2502,7 +2549,7 @@ fn prepare_slice_inner(
             })
         })?);
     }
-    if missile_graph || target_damage_graph {
+    if missile_graph || projected_damage_graph {
         // Target-only types are private to this focused source. Never insert
         // them into Rufa's public catalog or ordinary fitting sources.
         for (id, radius, signature, speed) in
