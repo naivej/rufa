@@ -1,6 +1,149 @@
 // Draft MCP application-profile slice; the wider ammunition family remains open.
-use refine_core::pyfa_application_profile::{self, Candidate, LoadedModifiers};
+use refine_core::pyfa_application_profile::{ChargeAttributes, ChargePreparation, LoadedModifiers, PreparedCharge};
 use rusqlite::OptionalExtension;
+
+#[derive(Clone)]
+pub(crate) struct Candidate {
+    name: String,
+    attrs: ChargeAttributes,
+}
+
+#[derive(PartialEq)]
+struct ApplicationLauncher {
+    charge_modifiers: LoadedModifiers,
+    cycle_ms: f64,
+}
+
+struct PreparedAmmunition {
+    name: String,
+    priority: u8,
+    charge: PreparedCharge,
+}
+
+fn optional_charge_attribute(q: &mut rusqlite::Statement<'_>, id: i64, attribute: i64) -> rusqlite::Result<Option<f64>> {
+    q.query_row(rusqlite::params![id, attribute], |row| row.get(0)).optional()
+}
+
+fn load_charge_attributes(q: &mut rusqlite::Statement<'_>, id: i64) -> rusqlite::Result<ChargeAttributes> {
+    let mut values = [0.0; 11];
+    for (value, attribute) in values.iter_mut().zip([37, 281, 4, 70, 654, 653, 1353, 114, 118, 117, 116]) {
+        *value = optional_charge_attribute(q, id, attribute)?.unwrap_or_default();
+    }
+    let [velocity, flight_time_ms, mass, agility, explosion_radius, explosion_velocity, damage_reduction_factor,
+        em, thermal, kinetic, explosive] = values;
+    Ok(ChargeAttributes {
+        velocity,
+        flight_time_ms,
+        mass,
+        agility,
+        explosion_radius,
+        explosion_velocity,
+        damage_reduction_factor,
+        damage: [em, thermal, kinetic, explosive],
+    })
+}
+
+fn prepare_ammunition(
+    candidates: &[Candidate],
+    loaded: &ApplicationLauncher,
+    target: (f64, f64),
+    resistances: [f64; 4],
+) -> Result<Vec<PreparedAmmunition>, &'static str> {
+    if !loaded.cycle_ms.is_finite() || loaded.cycle_ms <= 0.0 {
+        return Err("invalid loaded modifiers");
+    }
+    let preparation = ChargePreparation::new(&loaded.charge_modifiers, target.0, target.1, resistances)?;
+    candidates.iter().map(|candidate| {
+        let priority = ["Mjolnir", "Inferno", "Scourge", "Nova"]
+            .iter()
+            .position(|damage_name| candidate.name.contains(*damage_name))
+            .ok_or("unknown candidate damage type")? as u8;
+        Ok(PreparedAmmunition {
+            name: candidate.name.clone(),
+            priority,
+            charge: preparation.prepare(&candidate.attrs)?,
+        })
+    }).collect()
+}
+
+fn best_ammunition(charges: &[PreparedAmmunition], distance: f64) -> (f64, Option<usize>) {
+    let mut maximum = 0.0;
+    let mut winner = None;
+    let mut priority = u8::MAX;
+    for (index, ammo) in charges.iter().enumerate() {
+        let value = ammo.charge.applied_volley(distance);
+        if value > maximum || (value == maximum && value > 0.0 && ammo.priority < priority) {
+            maximum = value;
+            winner = Some(index);
+            priority = ammo.priority;
+        }
+    }
+    (maximum, winner)
+}
+
+#[derive(Debug)]
+struct SingleWinnerProfile {
+    ammo: String,
+    marker_dps: Vec<f64>,
+    segment: Option<Vec<(f64, f64)>>,
+}
+
+fn single_winner_profile(
+    candidates: &[Candidate],
+    loaded: &ApplicationLauncher,
+    target: (f64, f64),
+    resistances: [f64; 4],
+    markers: &[f64],
+    include_plot: bool,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<SingleWinnerProfile, &'static str> {
+    if candidates.is_empty() || candidates.len() > 25 {
+        return Err("outside qualified Kestrel profile scope");
+    }
+    let charges = prepare_ammunition(candidates, loaded, target, resistances)?;
+    let geometry = charges[0].charge.geometry();
+    if charges.iter().any(|ammo| ammo.charge.geometry() != geometry) {
+        return Err("unqualified candidate geometry or crossover");
+    }
+    let (_, winner) = best_ammunition(&charges, 0.0);
+    let ammo = &charges[winner.ok_or("no positive ammunition")?];
+    let dps = |volley: f64| volley / (loaded.cycle_ms / 1000.0) * 4.0;
+    let segment = if include_plot {
+        let mut points = Vec::with_capacity(251);
+        for index in 0..251 {
+            if is_cancelled() {
+                return Err("cancelled");
+            }
+            let distance = f64::from(index) * 400.0;
+            let winner = ammo.charge.applied_volley(distance);
+            if charges.iter().any(|other| other.charge.applied_volley(distance) > winner + 1e-10) {
+                return Err("unqualified ammunition crossover");
+            }
+            // Preserve the public coordinate after the Pyfa plot's km conversion.
+            points.push((distance / 1000.0 * 1000.0, dps(winner)));
+        }
+        Some(points)
+    } else {
+        None
+    };
+    let mut marker_dps = Vec::with_capacity(markers.len());
+    for distance in markers {
+        if is_cancelled() {
+            return Err("cancelled");
+        }
+        marker_dps.push(dps(ammo.charge.applied_volley(distance / 1000.0 * 1000.0)));
+    }
+    if segment.iter().flatten().any(|(_, value)| !value.is_finite())
+        || marker_dps.iter().any(|value| !value.is_finite())
+    {
+        return Err("profile arithmetic overflow");
+    }
+    Ok(SingleWinnerProfile {
+        ammo: ammo.name.clone(),
+        marker_dps,
+        segment,
+    })
+}
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -108,10 +251,7 @@ pub(crate) fn prepare_application_candidates(
 ) -> Result<[Vec<Candidate>; 3], CatalogError> {
     let mut aq =
         db.prepare("SELECT value FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=?2")?;
-    let attr = |q: &mut rusqlite::Statement<'_>, id: i64, attr: i64| {
-        q.query_row(rusqlite::params![id, attr], |r| r.get::<_, f64>(0))
-            .optional()
-    };
+    let attr = optional_charge_attribute;
     let mut groups = Vec::new();
     for a in [604, 605, 606, 609, 610] {
         if let Some(v) = attr(&mut aq, 499, a)?
@@ -141,13 +281,7 @@ pub(crate) fn prepare_application_candidates(
         {
             continue;
         }
-        let mut attrs = [0.0; 11];
-        for (i, a) in [37, 281, 4, 70, 654, 653, 1353, 114, 118, 117, 116]
-            .into_iter()
-            .enumerate()
-        {
-            attrs[i] = attr(&mut aq, id, a)?.unwrap_or(0.0);
-        }
+        let attrs = load_charge_attributes(&mut aq, id)?;
         let t1 = meta.is_none() || meta == Some(1);
         let navy = t1
             || meta == Some(2)
@@ -294,28 +428,22 @@ impl MissileGraphEvaluator {
                     .map_err(|e| err(&e))?
                     .into_f64();
             }
-            let current = LoadedModifiers {
-                damage: [values[0], values[1], values[2], values[3]],
-                flight: [values[4], values[5]],
-                application: [values[6], values[7], values[8]],
-                launcher_damage,
+            let current = ApplicationLauncher {
+                charge_modifiers: LoadedModifiers {
+                    damage: [values[0], values[1], values[2], values[3]],
+                    flight: [values[4], values[5]],
+                    application: [values[6], values[7], values[8]],
+                    launcher_damage,
+                    ship_radius: radius,
+                },
                 cycle_ms,
-                ship_radius: radius,
             };
-            if let Some(previous) = &loaded {
-                let p: &LoadedModifiers = previous;
-                if p.damage != current.damage
-                    || p.flight != current.flight
-                    || p.application != current.application
-                    || p.cycle_ms != current.cycle_ms
-                    || p.launcher_damage != current.launcher_damage
-                {
-                    return Err(EvaluationError::new(
-                        "unsupported_graph_fit",
-                        "fit.modules",
-                        "The four launcher modifiers must match.",
-                    ));
-                }
+            if loaded.as_ref().is_some_and(|previous| previous != &current) {
+                return Err(EvaluationError::new(
+                    "unsupported_graph_fit",
+                    "fit.modules",
+                    "The four launcher modifiers must match.",
+                ));
             }
             loaded = Some(current);
         }
@@ -331,7 +459,7 @@ impl MissileGraphEvaluator {
             ApplicationTier::Navy => 1,
             ApplicationTier::All => 2,
         };
-        let result = pyfa_application_profile::kestrel_profile(
+        let result = single_winner_profile(
             &application_candidates[tier],
             loaded.as_ref().expect("four launchers"),
             (request.target.speed_m_per_s, request.target.signature_m),
@@ -378,13 +506,103 @@ impl MissileGraphEvaluator {
             marker_ammunition: None,
             transitions: None,
             segments: None,
-            segment: request.include_plot.then(|| {
-                result
-                    .segment
-                    .into_iter()
-                    .map(|(x, y)| (x * 1000.0, y))
-                    .collect()
-            }),
+            segment: result.segment,
         })
+    }
+}
+
+#[cfg(test)]
+mod application_profile_presentation_tests {
+    use std::cell::Cell;
+
+    use super::*;
+
+    fn matching_candidates() -> (Vec<Candidate>, ApplicationLauncher) {
+        let attrs = ChargeAttributes {
+            velocity: 3750.0,
+            flight_time_ms: 5000.0,
+            mass: 700.0,
+            agility: 0.000144498003785,
+            explosion_radius: 40.0,
+            explosion_velocity: 170.0,
+            damage_reduction_factor: 0.604,
+            damage: [83.0, 0.0, 0.0, 0.0],
+        };
+        let candidates = ["Scourge Light Missile", "Mjolnir Light Missile", "Inferno Light Missile"]
+            .map(|name| Candidate { name: name.into(), attrs });
+        let loaded = ApplicationLauncher {
+            charge_modifiers: LoadedModifiers {
+                damage: [1.8390625; 4],
+                flight: [2.25, 1.5],
+                application: [0.75, 1.5, 1.0],
+                launcher_damage: 1.0,
+                ship_radius: 45.98,
+            },
+            cycle_ms: 11260.8,
+        };
+        (candidates.into(), loaded)
+    }
+
+    #[test]
+    fn marker_only_profile_uses_pyfa_tie_order_and_omits_plot() {
+        let (candidates, loaded) = matching_candidates();
+        let profile = single_winner_profile(
+            &candidates, &loaded, (350.0, 38.0), [0.0; 4], &[0.0], false, &|| false,
+        ).unwrap();
+        assert_eq!(profile.ammo, "Mjolnir Light Missile");
+        assert_eq!(profile.marker_dps.len(), 1);
+        assert!(profile.segment.is_none());
+    }
+
+    #[test]
+    fn single_winner_marker_and_plot_loops_check_cancellation() {
+        let (candidates, loaded) = matching_candidates();
+        for (include_plot, check_limit) in [(false, 2), (true, 3)] {
+            let checks = Cell::new(0);
+            let cancel = || {
+                checks.set(checks.get() + 1);
+                checks.get() == check_limit
+            };
+            let error = single_winner_profile(
+                &candidates, &loaded, (350.0, 38.0), [0.0; 4], &[0.0, 1000.0], include_plot, &cancel,
+            ).unwrap_err();
+            assert_eq!(error, "cancelled");
+            assert_eq!(checks.get(), check_limit);
+        }
+    }
+
+    #[test]
+    fn invalid_cycle_time_is_rejected_before_sampling() {
+        let (candidates, mut loaded) = matching_candidates();
+        loaded.cycle_ms = f64::NAN;
+        assert_eq!(
+            single_winner_profile(&candidates, &loaded, (350.0, 38.0), [0.0; 4], &[0.0], false, &|| false)
+                .unwrap_err(),
+            "invalid loaded modifiers",
+        );
+    }
+
+    #[test]
+    fn both_profile_views_reject_nonfinite_and_out_of_scope_markers() {
+        for include_plot in [false, true] {
+            let mut request = ApplicationProfileRequest {
+                tier: ApplicationTier::All,
+                target: MissileTarget {
+                    radius_m: 250.0,
+                    signature_m: 400.0,
+                    speed_m_per_s: 60.0,
+                    angle_deg: 90.0,
+                },
+                target_resistances: [0.0; 4],
+                distances_m: vec![0.0],
+                include_plot,
+            };
+            for marker in [-1.0, f64::NAN, f64::INFINITY, 100001.0] {
+                request.distances_m[0] = marker;
+                let error = request.validate().unwrap_err();
+                assert_eq!(error.code, "invalid_graph_samples");
+                assert_eq!(error.field, "metrics.application_profile.distances_m");
+            }
+        }
     }
 }

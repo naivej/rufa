@@ -134,6 +134,7 @@ fn registered_firbolg_damage_graph_matches_pyfa() {
             ranges_m: witness.points.iter().map(|point| point.0).collect(),
             ignore_lock_range: witness.ignore_lock_range,
             apply_target_resists: !witness.ignore_resists,
+            factor_reload: false,
             target_speed_percent: witness.target_speed_percent,
         };
         let graph = evaluator

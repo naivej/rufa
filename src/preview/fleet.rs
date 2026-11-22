@@ -183,6 +183,9 @@ pub enum FleetLink {
         target_speed_percent: f64,
         #[serde(default)]
         apply_target_resists: bool,
+        /// Use Pyfa Factor Reload for the attacking Thanatos.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        factor_reload: bool,
         active: bool,
     },
     /// Apply a single Kestrel Stasis Webifier II to the named fitted Kestrel.
@@ -310,6 +313,8 @@ pub struct FleetFighterDamage {
     pub target_speed_m_per_s: f64,
     pub applied_dps: f64,
     pub applied_volley_hp: f64,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub factor_reload: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -349,7 +354,7 @@ pub(super) fn environment() -> FleetEnvironment {
         settings: LOCAL_SETTINGS,
         stasis_web_coverage: "Register a typed Kestrel (602) with only one active or online Stasis Webifier II (527). Use a typed or EFT revision of the fitted Kestrel from fleet.example_fits as recipient. Use All 0 or All 5. A stasis_web link specifies source, recipient, active and range_m from 0 through 300000. Named ships in each qualified Kestrel variant report max_speed_m_per_s. Separate sources may web the same recipient.",
         energy_neutralizer_coverage: "Register a typed Kestrel (602) with only one active or online Medium Energy Neutralizer II (12267). Use the fitted Kestrel from fleet.example_fits as recipient. An energy_neutralizer link specifies source, recipient, active and range_m from 0 through 300000. Separate sources can target the same ship. Capacitor drain is reported independently of incoming capacitor transfer.",
-        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel or one with a single online or offline Small Shield Extender I as recipient. Set the Kestrel pilot to All 0 or All 5. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. The source's outgoing_fighter_damage shows applied DPS and volley.",
+        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel or one with a single online or offline Small Shield Extender I as recipient. Set the Kestrel pilot to All 0 or All 5. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. Set factor_reload to true to include the attacker's reload in paper and applied DPS. The source's outgoing_fighter_damage shows applied DPS and volley.",
         max_ships: MAX_SHIPS,
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
@@ -648,6 +653,8 @@ enum Link {
         range_m: f64,
         target_speed_percent: f64,
         apply_target_resists: bool,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        factor_reload: bool,
         active: bool,
     },
     Web {
@@ -761,6 +768,7 @@ fn resolve_links(
                 range_m,
                 target_speed_percent,
                 apply_target_resists,
+                factor_reload,
                 active,
                 ..
             } => {
@@ -795,6 +803,7 @@ fn resolve_links(
                     range_m,
                     target_speed_percent,
                     apply_target_resists,
+                    factor_reload,
                     active,
                 });
             }
@@ -1090,6 +1099,7 @@ impl Preview {
                         &installed[0].fighters,
                         target,
                         true,
+                        request.factor_reload,
                     )
                     .map_err(|failure| {
                         EvaluationError::new(
@@ -1112,10 +1122,11 @@ impl Preview {
     ) -> Result<FleetEvaluation, Issue> {
         let mut fleet = request.fleet;
         let endpoints = fleet.check_request()?;
-        let fighter_damage_requested = fleet
-            .links
-            .iter()
-            .any(|link| matches!(link, FleetLink::FighterAttack { .. }));
+        let fighter_reload = fleet.links.iter().find_map(|link| match link {
+            FleetLink::FighterAttack { factor_reload, .. } => Some(*factor_reload),
+            _ => None,
+        });
+        let fighter_damage_requested = fighter_reload.is_some();
         let _permit = self.comparisons.try_acquire().map_err(|_| {
             Issue::new(
                 "resource_limit",
@@ -1286,7 +1297,10 @@ impl Preview {
                     ..implementation()
                 }
             },
-            settings: LOCAL_SETTINGS,
+            settings: Settings {
+                factor_reload: fighter_reload.unwrap_or_default(),
+                ..LOCAL_SETTINGS
+            },
             links: fleet.links,
             variants,
         })
@@ -1645,6 +1659,7 @@ fn calculate(
                 range_m,
                 target_speed_percent,
                 apply_target_resists,
+                factor_reload,
                 active,
             } => {
                 check_cancel()?;
@@ -1663,6 +1678,7 @@ fn calculate(
                     &from.fighters,
                     target,
                     active,
+                    factor_reload,
                 )
                 .map_err(|failure| error("fleet.links".into(), failure))?;
                 let (applied_dps, applied_volley_hp) = application.at(range_m, false);
@@ -1675,6 +1691,7 @@ fn calculate(
                         target_speed_m_per_s: application.target_speed_m_per_s,
                         applied_dps,
                         applied_volley_hp,
+                        factor_reload,
                     },
                 ));
                 continue;
@@ -1750,11 +1767,14 @@ fn calculate(
             let mut fit = sol.get_fit(&fit_id).expect("installed fleet fit");
             let mut stats = fit.stats();
             let (hp, resonance) = hp_and_resonance(&mut stats)?;
+            let factor_reload = fighter_damage
+                .as_ref()
+                .is_some_and(|(source, damage)| *source == index && damage.factor_reload);
             let paper_dps = paper_damage(
                 stats
                     .get_stat_dmg(
                         Default::default(),
-                        Default::default(),
+                        refine_fighter_damage::time_options(factor_reload),
                         StatCritOptions::Exclude,
                     )
                     .dps,
