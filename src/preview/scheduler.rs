@@ -300,8 +300,8 @@ impl Scheduler {
         let missile = RetryInit::new();
         let vedmak_spool = RetryInit::new();
         let target_damage = RetryInit::new();
-        // The fixed source, pilot, and target leave six fitted deployment counts.
-        let ishtar_application: [[_; 6]; 2] =
+        // Each of the two targets admits six Ishtar deployment counts and one Stormbringer fit.
+        let prepared_target_damage: [[_; 7]; 2] =
             std::array::from_fn(|_| std::array::from_fn(|_| RetryInit::new()));
         let application_candidates = RetryInit::new();
         // Exactly one T2 fit/pilot/target tuple is admitted, so one bounded prepared state suffices.
@@ -614,37 +614,38 @@ impl Scheduler {
                         return Err(EvaluationError::new(
                             "unsupported_graph_pilot",
                             "pilots",
-                            "Use All 5 for the Ishtar distance graph.",
+                            "Use All 5 for the target damage distance graph.",
                         ));
                     }
-                    let active_drones = crate::refine_target_damage_graph::check_fit(fit)?;
+                    let graph_fit = crate::refine_target_damage_graph::check_fit(fit)?;
                     let graph_error = |error| {
                         EvaluationError::new("local_engine_unavailable", "evaluation", error)
                     };
                     let cancelled = || cancellation.is_cancelled();
                     let target_kind = target_damage_graph.target_kind()?;
-                    let prepared = ishtar_application[target_kind as usize][active_drones as usize]
-                        .get_or_try_init_with(
-                            || {
-                                let source = target_damage
-                                    .get_or_try_init(|| {
-                                        crate::refine_target_damage_graph::prepare(&db_path)
-                                    })
-                                    .map_err(graph_error)?;
-                                crate::refine_target_damage_graph::calculate(
-                                    source,
-                                    active_drones,
-                                    target_kind,
-                                    target_damage_graph,
-                                    &cancelled,
-                                )
-                            },
-                            || {
-                                graph_error(
-                                    "Ishtar graph initialization lock unavailable.".to_owned(),
-                                )
-                            },
-                        )?;
+                    let prepared = prepared_target_damage[target_kind as usize]
+                        [graph_fit.cache_index()]
+                    .get_or_try_init_with(
+                        || {
+                            let source = target_damage
+                                .get_or_try_init(|| {
+                                    crate::refine_target_damage_graph::prepare(&db_path)
+                                })
+                                .map_err(graph_error)?;
+                            crate::refine_target_damage_graph::calculate(
+                                source,
+                                graph_fit,
+                                target_kind,
+                                target_damage_graph,
+                                &cancelled,
+                            )
+                        },
+                        || {
+                            graph_error(
+                                "Target damage graph initialization lock unavailable.".to_owned(),
+                            )
+                        },
+                    )?;
                     return prepared
                         .sample(target_damage_graph, &cancelled)
                         .map(|value| Arc::new(ComparisonMetrics::TargetDamageGraph(value)));

@@ -60,9 +60,16 @@ impl CatalogDogma {
             .expect("valid pinned catalog metadata")
     }
 
-    pub(super) fn open_ishtar() -> Self {
-        serde_json::from_str(include_str!("catalog_ishtar_dogma.json"))
-            .expect("valid pinned Ishtar graph metadata")
+    pub(super) fn open_target_damage() -> Self {
+        let mut graph: Self = serde_json::from_str(include_str!("catalog_ishtar_dogma.json"))
+            .expect("valid pinned Ishtar graph metadata");
+        let stormbringer: Self =
+            serde_json::from_str(include_str!("catalog_stormbringer_dogma.json"))
+                .expect("valid pinned Stormbringer graph metadata");
+        graph.effects.extend(stormbringer.effects);
+        graph.defaults.extend(stormbringer.defaults);
+        graph.modules.extend(stormbringer.modules);
+        graph
     }
 
     pub(super) fn open_local() -> Self {

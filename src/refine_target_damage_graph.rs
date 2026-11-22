@@ -1,4 +1,4 @@
-//! Scoped Damage Stats distance markers for the registered Ishtar.
+//! Scoped Damage Stats distance markers for the registered Ishtar and Stormbringer.
 use refine_core::{
     AddMode, Direction, ItemCommon, MinionState, ModRack, ModuleState as NativeState, Movement,
     PValue, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Value, stats::StatCritOptions,
@@ -6,6 +6,8 @@ use refine_core::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+pub(crate) use crate::refine_data::STORMBRINGER;
+use crate::refine_data::{VORTON_CHARGE, VORTON_PROJECTOR};
 use crate::{
     Damage, DroneStack, EvaluationError, Fit, ModuleState, TypeId, catalog,
     refine_data::{self, PreparedLocal, item_id},
@@ -16,6 +18,8 @@ use crate::{
 pub(crate) const ISHTAR: TypeId = 12005;
 pub(crate) const OGRE_II: TypeId = 2446;
 const FIELD: &str = "metrics.target_damage_graph";
+pub(crate) const VORTON_PROJECTOR_SUPPORT: refine_data::ModuleSupport =
+    refine_data::ModuleSupport::new(VORTON_PROJECTOR, ModRack::High, true, &[VORTON_CHARGE]);
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -94,33 +98,70 @@ pub struct TargetDamageGraphEvaluation {
     pub active_drones: u32,
     pub lock_range_m: f64,
     pub drone_control_range_m: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub weapon_range_m: Option<f64>,
     pub points: Vec<TargetDamagePoint>,
 }
 
-pub(crate) fn check_fit(fit: &Fit) -> Result<u32, EvaluationError> {
+#[derive(Clone, Copy)]
+pub(crate) enum GraphFit {
+    Ishtar(u32),
+    Stormbringer,
+}
+
+impl GraphFit {
+    pub(crate) fn cache_index(self) -> usize {
+        match self {
+            Self::Ishtar(count) => count as usize,
+            Self::Stormbringer => 6,
+        }
+    }
+}
+
+pub(crate) fn check_fit(fit: &Fit) -> Result<GraphFit, EvaluationError> {
     let unsupported = |field, detail| EvaluationError::new("unsupported_graph_fit", field, detail);
-    if fit.ship_type_id != ISHTAR {
-        return Err(unsupported("fit.ship_type_id", "Use a registered Ishtar."));
+    if !matches!(fit.ship_type_id, ISHTAR | STORMBRINGER) {
+        return Err(unsupported(
+            "fit.ship_type_id",
+            "Use a registered Ishtar or Stormbringer.",
+        ));
     }
     if let Some(field) = fit.unsupported_equipment(true) {
         return Err(EvaluationError::new(
             "unsupported_graph_fit",
             format!("fit.{field}"),
-            "The Ishtar has one amplifier and one Ogre II stack.",
+            "Use only the equipment in the qualified graph fit.",
         ));
     }
     if fit.mode_type_id.is_some() || !fit.cargo.is_empty() {
         return Err(unsupported(
             "fit",
-            "The Ishtar graph uses no mode or cargo.",
+            "The qualified graph fits use no mode or cargo.",
         ));
     }
     let [module] = fit.modules.as_slice() else {
         return Err(unsupported(
             "fit.modules",
-            "Fit one Drone Damage Amplifier II.",
+            "Use the single module in the qualified graph fit.",
         ));
     };
+    if fit.ship_type_id == STORMBRINGER {
+        if module.type_id != VORTON_PROJECTOR
+            || module.charge_type_id != Some(VORTON_CHARGE)
+            || !matches!(module.state, None | Some(ModuleState::Active))
+            || !matches!(module.slot_index, None | Some(0))
+            || module.mutation.is_some()
+            || module.range_m.is_some()
+            || module.spool.is_some()
+            || !fit.drones.is_empty()
+        {
+            return Err(unsupported(
+                "fit.modules",
+                "Fit one active Medium Vorton Projector I in high slot 0, loaded with GalvaSurge Condenser Pack M, with no drones.",
+            ));
+        }
+        return Ok(GraphFit::Stormbringer);
+    }
     if module.type_id != refine_data::DRONE_DAMAGE_AMPLIFIER_II
         || module.charge_type_id.is_some()
         || !matches!(module.state, None | Some(ModuleState::Online))
@@ -153,17 +194,17 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<u32, EvaluationError> {
             "Deploy zero through five drones.",
         ));
     }
-    Ok(*active_quantity)
+    Ok(GraphFit::Ishtar(*active_quantity))
 }
 
 pub(crate) fn prepare(path: &std::path::Path) -> Result<PreparedLocal, String> {
     let db = catalog::open_verified(path).map_err(|error| error.to_string())?;
-    refine_data::prepare_ishtar_graph(&db).map_err(|error| error.to_string())
+    refine_data::prepare_target_damage_graph(&db).map_err(|error| error.to_string())
 }
 
 pub(crate) fn calculate(
     source: &PreparedLocal,
-    active_drones: u32,
+    graph_fit: GraphFit,
     target_kind: TargetKind,
     request: &TargetDamageGraphRequest,
     cancelled: &dyn Fn() -> bool,
@@ -191,20 +232,51 @@ pub(crate) fn calculate(
         .get_item_id();
     let mut fit = sol.add_fit();
     let fit_id = fit.get_fit_id();
-    fit.set_ship(item_id(ISHTAR), None, None);
+    let (hull, active_drones) = match graph_fit {
+        GraphFit::Ishtar(count) => (ISHTAR, count),
+        GraphFit::Stormbringer => (STORMBRINGER, 0),
+    };
+    fit.set_ship(item_id(hull), None, None);
     fit.set_character(item_id(refine_data::LOCAL_CHARACTER));
     let all_five = SkillLevel::from_i32_checked(5).expect("valid skill level");
     for &skill in &source.skills {
         fit.add_skill(item_id(skill), all_five)
             .map_err(|e| engine_error(&e))?;
     }
-    fit.add_module(
-        ModRack::Low,
-        AddMode::Append,
-        item_id(refine_data::DRONE_DAMAGE_AMPLIFIER_II),
-        NativeState::Online,
-    )
-    .map_err(|e| engine_error(&e))?;
+    let weapon_range_m = match graph_fit {
+        GraphFit::Ishtar(_) => {
+            fit.add_module(
+                ModRack::Low,
+                AddMode::Append,
+                item_id(refine_data::DRONE_DAMAGE_AMPLIFIER_II),
+                NativeState::Online,
+            )
+            .map_err(|e| engine_error(&e))?;
+            None
+        }
+        GraphFit::Stormbringer => {
+            let mut projector = fit
+                .add_module(
+                    ModRack::High,
+                    AddMode::Append,
+                    item_id(VORTON_PROJECTOR),
+                    NativeState::Active,
+                )
+                .map_err(|e| engine_error(&e))?;
+            projector.set_charge_type_id(item_id(VORTON_CHARGE));
+            projector
+                .add_proj(&target)
+                .map_err(|e| engine_error(&e))?
+                .set_range(PValue::from_f64_checked(0.0).expect("valid zero distance"));
+            Some(
+                projector
+                    .get_attr(&refine_data::aid(54))
+                    .map_err(|e| engine_error(&e))?
+                    .modified
+                    .into_f64(),
+            )
+        }
+    };
     for _ in 0..active_drones {
         let mut drone = fit.add_drone(item_id(OGRE_II), MinionState::Engaging, None, None);
         let speed = drone
@@ -263,7 +335,7 @@ pub(crate) fn calculate(
         applied.breacher,
     ]
     .map(PValue::into_f64);
-    let applied_dps = Damage {
+    let mut applied_dps = Damage {
         em,
         thermal,
         kinetic,
@@ -271,11 +343,28 @@ pub(crate) fn calculate(
         pure,
         total: em + thermal + kinetic + explosive + pure,
     };
+    if matches!(graph_fit, GraphFit::Stormbringer) {
+        if paper_dps.em <= 0.0 {
+            return Err(engine_error(
+                &"The loaded Vorton projector has no paper EM damage",
+            ));
+        }
+        // One native Vorton source shares its application factor across damage components.
+        // Pyfa rounds that factor to seven significant decimal digits in Damage Stats.
+        let factor = applied_dps.em / paper_dps.em;
+        let rounded = format!("{factor:.6e}")
+            .parse::<f64>()
+            .expect("formatted finite application factor");
+        applied_dps.em = paper_dps.em * rounded;
+        applied_dps.kinetic = paper_dps.kinetic * rounded;
+        applied_dps.total = applied_dps.em + applied_dps.kinetic;
+    }
     check_cancelled(cancelled)?;
     Ok(PreparedDamage {
         active_drones,
         lock_range_m,
         drone_control_range_m,
+        weapon_range_m,
         paper_dps,
         applied_dps,
     })
@@ -296,6 +385,7 @@ pub(crate) struct PreparedDamage {
     active_drones: u32,
     lock_range_m: f64,
     drone_control_range_m: f64,
+    weapon_range_m: Option<f64>,
     paper_dps: Damage,
     applied_dps: Damage,
 }
@@ -306,7 +396,9 @@ impl PreparedDamage {
         request: &TargetDamageGraphRequest,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TargetDamageGraphEvaluation, EvaluationError> {
-        let range = self.lock_range_m.min(self.drone_control_range_m);
+        let range = self
+            .lock_range_m
+            .min(self.weapon_range_m.unwrap_or(self.drone_control_range_m));
         let mut points = Vec::with_capacity(request.distances_m.len());
         for &distance_m in &request.distances_m {
             check_cancelled(cancelled)?;
@@ -324,6 +416,7 @@ impl PreparedDamage {
             active_drones: self.active_drones,
             lock_range_m: self.lock_range_m,
             drone_control_range_m: self.drone_control_range_m,
+            weapon_range_m: self.weapon_range_m,
             points,
         })
     }

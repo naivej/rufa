@@ -348,6 +348,8 @@ The missile time graph uses the registered Kestrel to show damage, volley and DP
 
 For an Ishtar drone application graph, register an All 5 Ishtar (12005) with one online Drone Damage Amplifier II (4405) in low slot 0 and a stack of five Ogre II (2446). Set `active_quantity` from zero through five and request `target_damage_graph` for either supported target in `describe_environment`. The result includes paper and applied DPS at the requested distances, plus the 75 km lock and 85 km drone control ranges. Applied DPS is zero beyond the shorter range.
 
+The same graph accepts a registered All 5 Stormbringer (54732) with one active Medium Vorton Projector I (54745) in high slot 0 loaded with GalvaSurge Condenser Pack M (54773). Compare both recorded targets. `weapon_range_m` is 44,550 m, the inclusive cutoff for this fit. The Vorton readout covers damage applied to the selected target.
+
 For Vedmak spool time markers, register the Vedmak fit from `describe_environment.capacitor.schedule_fits`. Use All 5, an active Heavy Entropic Disintegrator I with Tetryon Exotic Plasma M, and no spool override. The qualified stationary target has a 100 m radius and 400 m signature at 10,000 m. Use zero resistance and ignore lock range. The graph starts at zero spool, includes the initial volley and returns markers through 600 seconds.
 
 ```json
