@@ -217,6 +217,9 @@ pub struct Pilot {
 pub struct Scenario {
     pub pilot: Pilot,
     pub factor_reload: bool,
+    /// Total target HP for the qualified Tholos paper damage comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_hp: Option<u32>,
     /// Incoming EM, thermal, kinetic and explosive damage weights.
     pub damage_pattern: [f64; 4],
     pub implant_source: ImplantSource,

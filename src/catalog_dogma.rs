@@ -60,6 +60,11 @@ impl CatalogDogma {
             .expect("valid pinned catalog metadata")
     }
 
+    pub(super) fn open_ishtar() -> Self {
+        serde_json::from_str(include_str!("catalog_ishtar_dogma.json"))
+            .expect("valid pinned Ishtar graph metadata")
+    }
+
     pub(super) fn open_local() -> Self {
         let mut local: Self = serde_json::from_str(include_str!("catalog_tengu_dogma.json"))
             .expect("valid pinned Tengu catalog metadata");
@@ -75,6 +80,11 @@ impl CatalogDogma {
         let confessor: Self = serde_json::from_str(include_str!("catalog_confessor_dogma.json"))
             .expect("valid pinned Confessor stance metadata");
         local.effects.extend(confessor.effects);
+        let tholos: Self = serde_json::from_str(include_str!("catalog_tholos_dogma.json"))
+            .expect("valid pinned Tholos catalog metadata");
+        local.effects.extend(tholos.effects);
+        local.defaults.extend(tholos.defaults);
+        local.modules.extend(tholos.modules);
         local
     }
 

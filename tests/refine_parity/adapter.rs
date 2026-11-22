@@ -472,6 +472,7 @@ impl PreparedFit {
             fitting_issues,
             paper_dps: damage_entry(damage.dps)?,
             paper_volley_hp: damage_entry(damage.volley)?,
+            breacher: None,
             fighter_squadrons: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,

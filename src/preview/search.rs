@@ -591,6 +591,7 @@ mod tests {
                     fitting_issues: vec![],
                     paper_dps: crate::Damage::default(),
                     paper_volley_hp: crate::Damage::default(),
+                    breacher: None,
                     fighter_squadrons: Vec::new(),
                     tactical_mode: None,
                     effective_shield_repair_hp_per_s: None,

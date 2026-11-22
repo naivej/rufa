@@ -10,6 +10,8 @@ pub mod preview;
 #[cfg(feature = "mcp-preview")]
 mod refine_booster;
 #[cfg(feature = "refine-engine")]
+mod refine_breacher;
+#[cfg(feature = "refine-engine")]
 mod refine_cargo;
 #[cfg(feature = "refine-engine")]
 #[doc(hidden)]
@@ -48,6 +50,8 @@ mod refine_scenario;
 mod refine_spool_graph;
 #[cfg(feature = "refine-engine")]
 mod refine_tank;
+#[cfg(feature = "mcp-preview")]
+mod refine_target_damage_graph;
 #[cfg(feature = "refine-engine")]
 mod refine_tengu;
 #[cfg(feature = "mcp-preview")]
@@ -57,8 +61,9 @@ pub use catalog::{Build, Catalog, CatalogError, PYFA_BUILD};
 #[cfg(feature = "refine-engine")]
 pub use evaluation::TacticalModeMetrics;
 pub use evaluation::{
-    Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator, FighterSquadron,
-    PropulsionMetrics, PropulsionModule, ResolvedModule, Resource, SubsystemAttributes,
+    BreacherMetrics, Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator,
+    FighterSquadron, PropulsionMetrics, PropulsionModule, ResolvedModule, Resource,
+    SubsystemAttributes,
 };
 pub use fit::{
     CapacitorTrace, CargoStack, DroneStack, FighterStack, Fit, FitBooster, FitImplant,
@@ -102,6 +107,10 @@ pub use refine_spool_graph::{
 };
 #[cfg(feature = "refine-engine")]
 pub use refine_tank::{LayerValues, Resonance, ResonanceLayers, TankEvaluation};
+#[cfg(feature = "mcp-preview")]
+pub use refine_target_damage_graph::{
+    TargetDamageGraphEvaluation, TargetDamageGraphRequest, TargetDamagePoint,
+};
 
 /// Rufa's Cargo package version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

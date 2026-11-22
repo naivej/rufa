@@ -4,7 +4,7 @@ use crate::ModuleState;
 use crate::catalog::CatalogError;
 use crate::refine_cargo::LocalTypeCatalog;
 use crate::{Fit, Pilot, Slot, TypeId};
-use crate::{refine_drones, refine_fighters};
+use crate::{refine_breacher, refine_drones, refine_fighters};
 use refine_core::{
     AttrId, EveAttrId, ItemTypeId, ModRack, Src,
     ed::{self, err::EveDataHandlerError},
@@ -58,6 +58,8 @@ pub struct GameData {
     fleet: bool,
     #[serde(skip)]
     crossover: bool,
+    #[serde(skip)]
+    ishtar_graph: bool,
     #[serde(skip)]
     bare_cargo: Vec<(i32, i32, i32)>,
     #[serde(skip)]
@@ -701,7 +703,7 @@ impl ed::EveDataHandlerCore for Handler {
             .into_iter()
             .flatten();
         // Pyfa Effect6663 applies Drone Interfacing to both owned drones and fighters.
-        let drone_interfacing = (e.local || e.fleet).then(|| {
+        let drone_interfacing = (e.local || e.fleet || e.ishtar_graph).then(|| {
             (
                 6663,
                 refine_drones::DRONE_INTERFACING as i32,
@@ -1101,7 +1103,11 @@ impl ed::EveDataHandlerCore for Handler {
                 }
             }
         } else if !e.catalog_item_effects.is_empty() {
-            let mut compact = catalog::CatalogDogma::open_local();
+            let mut compact = if e.ishtar_graph {
+                catalog::CatalogDogma::open_ishtar()
+            } else {
+                catalog::CatalogDogma::open_local()
+            };
             if e.catalog_item_effects
                 .iter()
                 .any(|&(type_id, _)| type_id == STANDARD_BLUE_PILL as i32)
@@ -1810,17 +1816,17 @@ pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =
     ModuleSupport::new(REPORT_MWD, ModRack::Mid, true, &[]);
 
 pub(crate) fn prepare(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, false, false, false)
+    prepare_slice_inner(db, false, None, false, false, false, false)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_missile_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, true, false, false)
+    prepare_slice_inner(db, false, None, true, false, false, false)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_t2_crossover(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, true, true, false)
+    prepare_slice_inner(db, false, None, true, true, false, false)
 }
 
 pub(crate) struct PreparedLocal {
@@ -1856,7 +1862,7 @@ pub(crate) fn confessor_mode(fit: &Fit) -> TypeId {
 }
 
 pub(crate) fn prepare_local(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, None, false, false, false)
+    prepare_slice_inner(db, true, None, false, false, false, false)
 }
 
 fn collect_required_skills(
@@ -1887,13 +1893,23 @@ pub(crate) fn prepare_catalog(
     db: &Connection,
     types: &LocalTypeCatalog,
 ) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, Some(types), false, false, false)
+    prepare_slice_inner(db, true, Some(types), false, false, false, false)
 }
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) fn prepare_vedmak_spool_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, None, false, false, true)
+    prepare_slice_inner(db, true, None, false, false, true, false)
 }
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn prepare_ishtar_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice_inner(db, false, None, false, false, false, true)
+}
+
+const ISHTAR_GRAPH_ITEMS: &[TypeId] = &[12005, 2446, DRONE_DAMAGE_AMPLIFIER_II];
+const ISHTAR_GRAPH_SKILLS: &[TypeId] = &[
+    3332, 16591, 3428, 3436, 3437, 3441, 3442, 3449, 12305, 12486, 23566,
+];
 
 fn prepare_slice_inner(
     db: &Connection,
@@ -1902,9 +1918,10 @@ fn prepare_slice_inner(
     missile_graph: bool,
     crossover: bool,
     vedmak_spool: bool,
+    ishtar_graph: bool,
 ) -> Result<PreparedLocal, CatalogError> {
     let catalog_profile = catalog_types.is_some();
-    let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph;
+    let fleet = cfg!(feature = "mcp-preview") && !local && !missile_graph && !ishtar_graph;
     let crystal_repair = local && !catalog_profile && !vedmak_spool;
     let local_catalog_effects = local && !catalog_profile && !vedmak_spool;
     let local_mcp_effects = cfg!(feature = "mcp-preview") && local_catalog_effects;
@@ -1920,7 +1937,13 @@ fn prepare_slice_inner(
     if local {
         skills.insert(3436); // Drones: a fixture override and the active-drone limit.
     }
+    if ishtar_graph {
+        skills.extend(ISHTAR_GRAPH_SKILLS);
+    }
     let mut ids = skills.clone();
+    if ishtar_graph {
+        ids.extend(ISHTAR_GRAPH_ITEMS);
+    }
     ids.insert(KESTREL);
     if missile_graph {
         ids.insert(WEBIFIER_II);
@@ -1937,6 +1960,10 @@ fn prepare_slice_inner(
     }
     if local {
         ids.extend(LOCAL_LIGHT_CHARGES);
+        if local_catalog_effects {
+            ids.extend([refine_breacher::LAUNCHER, refine_breacher::POD]);
+            ids.extend(refine_breacher::SKILLS);
+        }
         ids.extend(CONFESSOR_MODES);
         // Antimatter Charge S is the pinned focused incompatible-charge input.
         ids.insert(222);
@@ -2190,6 +2217,7 @@ fn prepare_slice_inner(
         local,
         fleet,
         crossover,
+        ishtar_graph,
         bare_cargo,
         bare_drone,
         industrial_drone,
@@ -2204,7 +2232,7 @@ fn prepare_slice_inner(
         export.items.push((LOCAL_CHARACTER as i32, 1));
         export.item_attrs.push((LOCAL_CHARACTER as i32, 352, 0.0));
     }
-    if fleet {
+    if fleet || ishtar_graph {
         // Pyfa ship.extraAttributes supplies these character defaults. The
         // matching game database has the skill bonuses but omits character 1373.
         export.items.push((LOCAL_CHARACTER as i32, 1));
@@ -2244,7 +2272,12 @@ fn prepare_slice_inner(
                     .iter()
                     .filter(|_| local_catalog_effects),
             )
-            .chain(fleet.then_some(&DRONE_AMPLIFIER_EFFECT))
+            .chain((fleet || ishtar_graph).then_some(&DRONE_AMPLIFIER_EFFECT))
+            .chain(
+                LOCAL_EFFECTS
+                    .iter()
+                    .filter(|effect| ishtar_graph && matches!(effect.id, 10 | 146 | 1730)),
+            )
             .chain(CRYSTAL_EFFECTS.iter().filter(|_| crystal_repair))
             .chain(
                 LOCAL_EFFECTS
@@ -2287,9 +2320,13 @@ fn prepare_slice_inner(
             }
         }
         export.item_attrs.extend(item_attrs);
-        let catalog_effects = catalog_profile
+        let catalog_effects = ishtar_graph
+            && (ISHTAR_GRAPH_ITEMS.contains(&id)
+                || (ISHTAR_GRAPH_SKILLS.contains(&id) && id != 3428))
+            || catalog_profile
             || local_catalog_effects
-                && (crate::refine_tengu::uses_catalog_effects(id)
+                && (refine_breacher::uses_catalog_effects(id)
+                    || crate::refine_tengu::uses_catalog_effects(id)
                     || CONFESSOR_MODES.contains(&id)
                     || matches!(id, golem::GOLEM | golem::BASTION)
                     || crate::refine_procurer::catalog_types()
@@ -2306,8 +2343,11 @@ fn prepare_slice_inner(
             }
             if (effect == 10
                 && !refine_drones::ACTIVE_TYPES.contains(&id)
+                && !(ishtar_graph && id == 2446)
                 && !scout::uses_intrinsic_turret_damage(id))
-                || (matches!(effect, 146 | 1730) && !refine_drones::DAMAGE_SKILLS.contains(&id))
+                || (matches!(effect, 146 | 1730)
+                    && !refine_drones::DAMAGE_SKILLS.contains(&id)
+                    && !(ishtar_graph && id == 3441))
                 || (matches!(effect, 394 | 395 | 446 | 485) && !is_local_rig(id))
                 || (matches!(
                     effect,
@@ -2387,7 +2427,7 @@ fn prepare_slice_inner(
             })
         })?);
     }
-    if missile_graph {
+    if missile_graph || ishtar_graph {
         // Target-only types are private to this focused source. Never insert
         // them into Rufa's public catalog or ordinary fitting sources.
         for (id, radius, signature, speed) in
@@ -2436,6 +2476,36 @@ fn prepare_slice_inner(
                 .unwrap_or(0.0) as u32;
             dna_charges.insert((module, charge), count.max(1));
         }
+    }
+    if local_catalog_effects {
+        use crate::refine_breacher::{
+            HULL_HP, MAX_TARGET_HP, TARGET, TARGET_MUTATED, TARGET_MUTATOR,
+        };
+        let [target, mutated, mutator] =
+            [TARGET, TARGET_MUTATED, TARGET_MUTATOR].map(|id| id as i32);
+        for id in [target, mutated, mutator] {
+            if db.query_row(
+                "SELECT EXISTS(SELECT 1 FROM invtypes WHERE typeID=?1)",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )? {
+                return Err(CatalogError::Refine(format!(
+                    "Private breacher target type {id} collides with game data"
+                )));
+            }
+        }
+        export
+            .items
+            .extend([(target, 100), (mutated, 100), (mutator, 100)]);
+        export.item_attrs.extend([
+            (target, HULL_HP, 1.0),
+            (target, 263, 0.0),
+            (target, 265, 0.0),
+        ]);
+        export.mutations.push((mutator, target, mutated));
+        export
+            .mutation_attrs
+            .push((mutator, HULL_HP, 0.0, f64::from(MAX_TARGET_HP)));
     }
     let source = make_source(Arc::new(export), MissileEffects::Pyfa)?;
     Ok(PreparedLocal {

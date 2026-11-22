@@ -346,6 +346,8 @@ The missile time graph uses the registered Kestrel to show damage, volley and DP
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_time_graph","missile_time_graph":{"series":"damage","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0,0],"distance_m":10000,"ignore_lock_range":false,"apply_projected":true,"samples_s":[0,80,455],"plot_range_s":[0,480]}}}
 ```
 
+For an Ishtar drone application graph, register an All 5 Ishtar (12005) with one online Drone Damage Amplifier II (4405) in low slot 0 and a stack of five Ogre II (2446). Set `active_quantity` from zero through five and request `target_damage_graph` for either supported target in `describe_environment`. The result includes paper and applied DPS at the requested distances, plus the 75 km lock and 85 km drone control ranges. Applied DPS is zero beyond the shorter range.
+
 For Vedmak spool time markers, register the Vedmak fit from `describe_environment.capacitor.schedule_fits`. Use All 5, an active Heavy Entropic Disintegrator I with Tetryon Exotic Plasma M, and no spool override. The qualified stationary target has a 100 m radius and 400 m signature at 10,000 m. Use zero resistance and ignore lock range. The graph starts at zero spool, includes the initial volley and returns markers through 600 seconds.
 
 ```json
@@ -435,6 +437,15 @@ The result reports module and drone ore yield and asteroid drain in m³/s, plus 
 ```json
 {"metrics":"mining","candidates":[{"fit":{"ship_type_id":17480,"modules":[{"type_id":17912,"state":"active","charge_type_id":60279}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
 ```
+
+For an inline or registered All 5 Tholos (85087) with one Small Breacher Pod Launcher (85084), use the default fitting metrics and leave reload off. Load SCARAB Breacher Pod S (85088) or leave the launcher unloaded. Use launcher state active, online or offline. Each candidate can supply an integer `target_hp` from 0 to 100,000. Omit it for the unbounded Pyfa default.
+
+```json
+{"candidates":[{"fit":{"ship_type_id":85087,"modules":[{"type_id":85084,"charge_type_id":85088}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"target_hp":500}]}
+```
+
+At 500 HP the active fit returns 3.75 in `metrics.paper_dps.pure`. `metrics.breacher.launcher_paper_dps` reports the launcher's target-independent 250 DPS and `metrics.breacher.target_hp` echoes the target selection.
+
 
 The scoped Thanatos workflow supports up to four ordered Firbolg I squadrons with one to six fighters each under All 5, with reload off or on. The fit can include one online Drone Damage Amplifier II. Reload affects paper DPS; paper volley and fighter mobility remain available under either setting. Use `set_fighter_ability` or supply `active_effect_ids` to select the two attacks and Microwarpdrive effect `6441`. Omitting the selection defaults to both attacks. An explicit empty selection enables none.
 

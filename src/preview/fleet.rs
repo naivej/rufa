@@ -2193,6 +2193,12 @@ pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
             (Slot::Low, 7),
             (Slot::Rig, 3),
         ],
+        crate::refine_target_damage_graph::ISHTAR => &[
+            (Slot::High, 4),
+            (Slot::Med, 4),
+            (Slot::Low, 6),
+            (Slot::Rig, 2),
+        ],
         crate::refine_drones::HELIOS => &[
             (Slot::High, 3),
             (Slot::Med, 5),

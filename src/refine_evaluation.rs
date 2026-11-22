@@ -19,6 +19,7 @@ use crate::{
     Module, ModuleState, ResolvedModule, Resource, Scenario, Slot, SpoolKind, SystemSecurity,
     TypeId, catalog,
     evaluation::unknown_type,
+    refine_breacher,
     refine_cargo::LocalTypeCatalog,
     refine_data::{self, item_id},
     refine_drones, refine_fighters,
@@ -1052,6 +1053,20 @@ impl RefineEvaluator {
         let allow_hisec =
             self.local || (report_request && scenario.implant_source == ImplantSource::Fit);
         let default_level = check_scenario(scenario, captured, self.local, allow_hisec)?;
+        let breacher = self.local
+            && !self.catalog_profile
+            && matches!(request, CalculationRequest::Fitting)
+            && refine_breacher::has_launcher(fit);
+        if breacher {
+            refine_breacher::check_fit(fit)?;
+            refine_breacher::check_scenario(scenario)?;
+        } else if scenario.target_hp.is_some() {
+            return Err(EvaluationError::new(
+                "unsupported_target_hp",
+                "target_hp",
+                "Supply target HP for the qualified Tholos with a Small Breacher Pod Launcher.",
+            ));
+        }
         let thanatos_fitting = self.local
             && (matches!(request, CalculationRequest::Fitting) || fighter_range_graph)
             && fit.ship_type_id == refine_fighters::THANATOS;
@@ -1283,6 +1298,7 @@ impl RefineEvaluator {
             && !tengu_assembly
             && !golem
             && !cyclone_repair
+            && !breacher
             && fit.modules.iter().any(|module| {
                 !(refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
                     || rocket_family && module.type_id == refine_data::ROCKET_LAUNCHER_I)
@@ -1378,6 +1394,9 @@ impl RefineEvaluator {
         let mut extra_skills = BTreeSet::new();
         if golem {
             extra_skills.extend(refine_data::golem::SKILLS);
+        }
+        if breacher {
+            extra_skills.extend(refine_breacher::SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
         if propulsion {
@@ -1544,6 +1563,10 @@ impl RefineEvaluator {
             )?);
         }
         let tactical_mode = matches!(request, CalculationRequest::TacticalMode);
+        let breacher_target = scenario
+            .target_hp
+            .map(|hp| refine_breacher::add_target(&mut sol, hp))
+            .transpose()?;
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         #[cfg(feature = "mcp-preview")]
@@ -1667,6 +1690,11 @@ impl RefineEvaluator {
                 })
             } else if golem {
                 refine_data::golem::catalog_module(module.type_id)
+            } else if breacher {
+                Some(refine_data::CatalogModule {
+                    rack: 12,
+                    active: true,
+                })
             } else {
                 self.catalog_modules.get(&module.type_id).copied()
             };
@@ -2134,6 +2162,27 @@ impl RefineEvaluator {
                 },
             )));
         }
+        let breacher_metrics = breacher.then_some(crate::evaluation::BreacherMetrics {
+            target_hp: scenario.target_hp,
+            launcher_paper_dps: damage.dps.breacher.absolute_max.into_f64(),
+        });
+        let (paper_dps, paper_volley_hp) = if let Some(target) = breacher_target {
+            let applied = calculation
+                .stats()
+                .get_stat_dmg_applied(
+                    Default::default(),
+                    Default::default(),
+                    StatCritOptions::Exclude,
+                    &target,
+                )
+                .map_err(|error| engine_error("target_hp", error))?;
+            (applied_damage(applied.dps), applied_damage(applied.volley))
+        } else {
+            (
+                paper_damage(damage.dps, "paper_dps")?,
+                paper_damage(damage.volley, "paper_volley_hp")?,
+            )
+        };
         let tank = if matches!(
             request,
             CalculationRequest::Tank | CalculationRequest::ShieldRepair { include_tank: true }
@@ -2172,8 +2221,9 @@ impl RefineEvaluator {
                 modules,
                 missing_skills,
                 fitting_issues,
-                paper_dps: paper_damage(damage.dps, "paper_dps")?,
-                paper_volley_hp: paper_damage(damage.volley, "paper_volley_hp")?,
+                paper_dps,
+                paper_volley_hp,
+                breacher: breacher_metrics,
                 fighter_squadrons,
                 effective_shield_repair_hp_per_s,
                 effective_sustained_shield_repair_hp_per_s,
@@ -2796,6 +2846,25 @@ pub(crate) fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage,
         pure: damage.breacher.absolute_max.into_f64(),
         total: em + thermal + kinetic + explosive + damage.breacher.absolute_max.into_f64(),
     })
+}
+
+fn applied_damage(damage: refine_core::stats::StatDmgEntryApplied) -> Damage {
+    let [em, thermal, kinetic, explosive, pure] = [
+        damage.em,
+        damage.thermal,
+        damage.kinetic,
+        damage.explosive,
+        damage.breacher,
+    ]
+    .map(|value| value.into_f64());
+    Damage {
+        em,
+        thermal,
+        kinetic,
+        explosive,
+        pure,
+        total: em + thermal + kinetic + explosive + pure,
+    }
 }
 
 #[cfg(test)]

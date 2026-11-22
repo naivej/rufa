@@ -87,6 +87,7 @@ enum MetricKey {
     EwarGraph([u8; 32]),
     MissileGraph([u8; 32]),
     FighterRangeGraph([u8; 32]),
+    TargetDamageGraph([u8; 32]),
     MissileTimeGraph([u8; 32]),
     SpoolTimeGraph([u8; 32]),
     ApplicationProfile([u8; 32]),
@@ -171,6 +172,11 @@ impl MetricKey {
                 application_profile,
             } => Self::ApplicationProfile(
                 super::content_hash(application_profile, "metrics.application_profile")?.into(),
+            ),
+            ComparisonRequest::TargetDamageGraph {
+                target_damage_graph,
+            } => Self::TargetDamageGraph(
+                super::content_hash(target_damage_graph, "metrics.target_damage_graph")?.into(),
             ),
             ComparisonRequest::SpoolTimeGraph { spool_time_graph } => Self::SpoolTimeGraph(
                 super::content_hash(spool_time_graph, "metrics.spool_time_graph")?.into(),
@@ -293,6 +299,10 @@ impl Scheduler {
         let local = Arc::new(RetryInit::new());
         let missile = RetryInit::new();
         let vedmak_spool = RetryInit::new();
+        let target_damage = RetryInit::new();
+        // The fixed source, pilot, and target leave six fitted deployment counts.
+        let ishtar_application: [[_; 6]; 2] =
+            std::array::from_fn(|_| std::array::from_fn(|_| RetryInit::new()));
         let application_candidates = RetryInit::new();
         // Exactly one T2 fit/pilot/target tuple is admitted, so one bounded prepared state suffices.
         let crossover_prepared = RetryInit::new();
@@ -595,6 +605,49 @@ impl Scheduler {
                             &|| cancellation.is_cancelled(),
                         )
                         .map(|value| Arc::new(ComparisonMetrics::ApplicationProfile(value)));
+                }
+                if let ComparisonRequest::TargetDamageGraph {
+                    target_damage_graph,
+                } = &metrics
+                {
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_graph_pilot",
+                            "pilots",
+                            "Use All 5 for the Ishtar distance graph.",
+                        ));
+                    }
+                    let active_drones = crate::refine_target_damage_graph::check_fit(fit)?;
+                    let graph_error = |error| {
+                        EvaluationError::new("local_engine_unavailable", "evaluation", error)
+                    };
+                    let cancelled = || cancellation.is_cancelled();
+                    let target_kind = target_damage_graph.target_kind()?;
+                    let prepared = ishtar_application[target_kind as usize][active_drones as usize]
+                        .get_or_try_init_with(
+                            || {
+                                let source = target_damage
+                                    .get_or_try_init(|| {
+                                        crate::refine_target_damage_graph::prepare(&db_path)
+                                    })
+                                    .map_err(graph_error)?;
+                                crate::refine_target_damage_graph::calculate(
+                                    source,
+                                    active_drones,
+                                    target_kind,
+                                    target_damage_graph,
+                                    &cancelled,
+                                )
+                            },
+                            || {
+                                graph_error(
+                                    "Ishtar graph initialization lock unavailable.".to_owned(),
+                                )
+                            },
+                        )?;
+                    return prepared
+                        .sample(target_damage_graph, &cancelled)
+                        .map(|value| Arc::new(ComparisonMetrics::TargetDamageGraph(value)));
                 }
                 if let ComparisonRequest::SpoolTimeGraph { spool_time_graph } = &metrics {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
@@ -1407,6 +1460,7 @@ mod tests {
             fitting_issues: vec![],
             paper_dps: Damage::default(),
             paper_volley_hp: Damage::default(),
+            breacher: None,
             fighter_squadrons: Vec::new(),
             tactical_mode: None,
             effective_shield_repair_hp_per_s: None,

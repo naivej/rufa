@@ -195,6 +195,8 @@ pub struct Evaluation {
     pub fitting_issues: Vec<String>,
     pub paper_dps: Damage,
     pub paper_volley_hp: Damage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub breacher: Option<BreacherMetrics>,
     /// Effective local shield repair for the qualified Crystal implant comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_shield_repair_hp_per_s: Option<f64>,
@@ -215,6 +217,15 @@ pub struct Evaluation {
     #[cfg(feature = "refine-engine")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tactical_mode: Option<Box<TacticalModeMetrics>>,
+}
+
+/// The target selection and launcher readout for a qualified Tholos.
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct BreacherMetrics {
+    /// Null for the unbounded stock default.
+    pub target_hp: Option<u32>,
+    pub launcher_paper_dps: f64,
 }
 
 #[cfg(feature = "refine-engine")]
@@ -377,6 +388,7 @@ impl EvaluationEngine for Evaluator<'_> {
             fitting_issues,
             paper_dps: dps,
             paper_volley_hp: volley,
+            breacher: None,
             fighter_squadrons: Vec::new(),
             #[cfg(feature = "refine-engine")]
             tactical_mode: None,

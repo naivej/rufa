@@ -556,6 +556,9 @@ pub enum ComparisonRequest {
     MissileGraph {
         missile_graph: Box<crate::MissileGraphRequest>,
     },
+    TargetDamageGraph {
+        target_damage_graph: Box<crate::TargetDamageGraphRequest>,
+    },
     FighterRangeGraph {
         fighter_range_graph: Box<crate::FighterRangeGraphRequest>,
     },
@@ -605,11 +608,17 @@ pub enum LocalCandidate {
     Inline {
         fit: Box<Fit>,
         pilot: Pilot,
+        /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
+        #[schemars(range(max = 100_000))]
+        target_hp: Option<u32>,
     },
     Revision {
         workspace: u64,
         revision: u64,
         pilot: Pilot,
+        /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
+        #[schemars(range(max = 100_000))]
+        target_hp: Option<u32>,
     },
 }
 
@@ -632,16 +641,28 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             #[serde(default, deserialize_with = "present")]
             revision: Option<u64>,
             pilot: Pilot,
+            target_hp: Option<u32>,
         }
 
         let input = Input::deserialize(deserializer)?;
-        let pilot = input.pilot;
-        match (input.fit, input.workspace, input.revision) {
-            (Some(fit), None, None) => Ok(Self::Inline { fit, pilot }),
+        let Input {
+            fit,
+            workspace,
+            revision,
+            pilot,
+            target_hp,
+        } = input;
+        match (fit, workspace, revision) {
+            (Some(fit), None, None) => Ok(Self::Inline {
+                fit,
+                pilot,
+                target_hp,
+            }),
             (None, Some(workspace), Some(revision)) => Ok(Self::Revision {
                 workspace,
                 revision,
                 pilot,
+                target_hp,
             }),
             _ => Err(serde::de::Error::custom(
                 "Provide either fit or both workspace and revision, along with a pilot.",
@@ -799,6 +820,7 @@ pub struct GraphEnvironment {
     pub ewar_coverage: &'static str,
     pub missile_graph_coverage: &'static str,
     pub fighter_range_graph_coverage: &'static str,
+    pub target_damage_graph_coverage: &'static str,
     pub missile_time_graph_coverage: &'static str,
     pub spool_time_graph_coverage: &'static str,
     pub application_profile_coverage: &'static str,
@@ -891,6 +913,7 @@ impl Settings {
             },
             projected_modules: Vec::new(),
             capacitor_trace: None,
+            target_hp: None,
         }
     }
 }
@@ -1275,6 +1298,7 @@ pub enum ComparisonMetrics {
     EwarGraph(crate::EwarGraphEvaluation),
     MissileGraph(crate::MissileGraphEvaluation),
     FighterRangeGraph(crate::FighterRangeGraphEvaluation),
+    TargetDamageGraph(crate::TargetDamageGraphEvaluation),
     MissileTimeGraph(crate::MissileTimeGraphEvaluation),
     SpoolTimeGraph(crate::SpoolTimeEvaluation),
     ApplicationProfile(crate::ApplicationProfileEvaluation),
