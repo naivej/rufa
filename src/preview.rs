@@ -19,6 +19,7 @@ mod fit_file_backup;
 mod fit_files;
 mod fitting_restrictions;
 mod fleet;
+mod implant_library;
 #[cfg(windows)]
 pub mod live_client;
 #[cfg(windows)]
@@ -85,6 +86,10 @@ pub(crate) use fleet::RemoteRepairTimeSeries;
 pub use fleet::{
     EvaluateFleet, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, FleetEvaluation,
     FleetPilot, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+};
+pub use implant_library::{
+    BrowseSavedImplantSets, ExportSavedImplantSets, ExportedSavedImplantSets,
+    InspectSavedImplantSet, SavedImplantSetDetail, SavedImplantSetPage,
 };
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;

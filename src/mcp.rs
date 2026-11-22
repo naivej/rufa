@@ -22,9 +22,10 @@ use rufa::preview::{
     SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
-    BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, ExportCombatProfiles,
-    ExportedCombatProfiles, InspectPyfaCharacter, MarketGroupPage, MarketItemPage, PyfaCharacter,
-    SavedCharacterPage,
+    BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, BrowseSavedImplantSets,
+    ExportCombatProfiles, ExportSavedImplantSets, ExportedCombatProfiles, ExportedSavedImplantSets,
+    InspectPyfaCharacter, InspectSavedImplantSet, MarketGroupPage, MarketItemPage, PyfaCharacter,
+    SavedCharacterPage, SavedImplantSetDetail, SavedImplantSetPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -248,6 +249,47 @@ impl Server {
     ) -> Result<Json<ExportedCombatProfiles>, Json<Issue>> {
         self.preview
             .export_combat_profiles(request, context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "List named sets from the attached Pyfa implant library in saved ID order. Continue with next_after_id. Pass a returned ID to inspect_saved_implant_set."
+    )]
+    fn browse_saved_implant_sets(
+        &self,
+        Parameters(request): Parameters<BrowseSavedImplantSets>,
+    ) -> Result<Json<SavedImplantSetPage>, Json<Issue>> {
+        self.preview
+            .browse_saved_implant_sets(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Read a saved set’s committed implant links in saved implant ID order, including disabled and unresolved links. Use profile and set_id from browse_saved_implant_sets. Continue with next_after_implant_id. Pass resolved type_id and active values in fit.implants to try them on a supported inline fit."
+    )]
+    fn inspect_saved_implant_set(
+        &self,
+        Parameters(request): Parameters<InspectSavedImplantSet>,
+    ) -> Result<Json<SavedImplantSetDetail>, Json<Issue>> {
+        self.preview
+            .inspect_saved_implant_set(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Export all sets from the attached Pyfa implant library as English clipboard text, up to 64 KiB. An unresolved implant link blocks export. Use browse_saved_implant_sets and inspect_saved_implant_set to read saved rows."
+    )]
+    async fn export_saved_implant_sets(
+        &self,
+        Parameters(request): Parameters<ExportSavedImplantSets>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ExportedSavedImplantSets>, Json<Issue>> {
+        self.preview
+            .export_saved_implant_sets(request, context.ct)
             .await
             .map(Json)
             .map_err(Json)
