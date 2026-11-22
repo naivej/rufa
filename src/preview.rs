@@ -108,10 +108,11 @@ pub use market_tree::{
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
 use model::{
-    AdjustedState, CapacitorEnvironment, Change, EftRackObservations, ExportFormat, FitEdit,
-    FitEdits, FittedModule, GraphEnvironment, Implementation, Imported, LOCAL_SETTINGS, Limits,
-    LocalCandidate, LocalFittingEnvironment, LocalRevisionReference, LocalVariant, PilotPreset,
-    RevisionOrigin, RevisionView, SETTINGS, Settings, SupportedModule, Variant,
+    AdjustedState, CapacitorEnvironment, Change, CrystalImplantContext, EftRackObservations,
+    ExportFormat, FitEdit, FitEdits, FittedModule, GraphEnvironment, Implementation, Imported,
+    LOCAL_SETTINGS, Limits, LocalCandidate, LocalFittingEnvironment, LocalRevisionReference,
+    LocalVariant, PilotPreset, RevisionOrigin, RevisionView, SETTINGS, Settings, SupportedModule,
+    Variant,
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
@@ -606,7 +607,21 @@ impl Preview {
 
     pub fn capture_fit(&self, request: CaptureFit) -> Result<CaptureResult, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
-        let loaded = if request.combat_profiles {
+        let loaded = if request.crystal_implants {
+            if request.combat_profiles {
+                return Err(Issue::new(
+                    "unsupported_capture_scope",
+                    "combat_profiles",
+                    "Capture the Crystal Kestrel with the default incoming damage pattern and target.",
+                    false,
+                ));
+            }
+            attachment.capture_scoped(
+                request.profile,
+                request.fit_id,
+                profile_storage::SnapshotScope::CrystalImplants,
+            )?
+        } else if request.combat_profiles {
             attachment.capture_with_profiles(request.profile, request.fit_id, true)?
         } else {
             attachment.capture(request.profile, request.fit_id)?
@@ -676,6 +691,14 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.crystal_implants().is_some() {
+            return Err(Issue::new(
+                "unsupported_capture_scope",
+                "revision",
+                "Use evaluate_fits to compare the saved Crystal Kestrel.",
+                false,
+            ));
+        }
         if !revision.fit.boosters.is_empty() {
             return Err(Issue::new(
                 "unsupported_export_equipment",
@@ -1386,6 +1409,7 @@ impl Preview {
         };
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
+        let mut source = original.source.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
@@ -1417,6 +1441,18 @@ impl Preview {
                     false,
                 ));
             }
+            let saved_crystal = match &mut source {
+                RevisionSource::Saved(saved) if saved.crystal_implants.is_some() => Some(saved),
+                _ => None,
+            };
+            if saved_crystal.is_some() && !matches!(edit, FitEdit::AddImplant { .. }) {
+                return Err(Issue::new(
+                    "unsupported_implant_edit_fit",
+                    format!("edits[{index}].edit"),
+                    "Use add_implant for the saved Crystal Kestrel.",
+                    false,
+                ));
+            }
             if edit.is_direct_implant() {
                 let invalid = |detail| {
                     Issue::new(
@@ -1426,7 +1462,7 @@ impl Preview {
                         false,
                     )
                 };
-                if !matches!(original.source, RevisionSource::Typed) {
+                if saved_crystal.is_none() && !matches!(original.source, RevisionSource::Typed) {
                     return Err(invalid(
                         "Register the typed Crystal Kestrel before editing its fit implants."
                             .into(),
@@ -1434,8 +1470,25 @@ impl Preview {
                 }
                 crate::refine_tank::check_crystal_repair(&fit)
                     .map_err(|issue| invalid(issue.detail))?;
-                let change =
-                    implant_library::edit_fit_implants(Arc::make_mut(&mut fit), edit, index)?;
+                let source_before = saved_crystal
+                    .as_ref()
+                    .and_then(|saved| saved.crystal_implants.as_ref())
+                    .map(|context| context.source);
+                let change = implant_library::edit_fit_implants(
+                    Arc::make_mut(&mut fit),
+                    edit,
+                    index,
+                    source_before,
+                )?;
+                if let Some(saved) = saved_crystal
+                    && source_before == Some(crate::ImplantSource::Character)
+                {
+                    Arc::make_mut(saved)
+                        .crystal_implants
+                        .as_mut()
+                        .expect("Crystal capture")
+                        .source = crate::ImplantSource::Fit;
+                }
                 checked_hash = None;
                 changes.push(change);
                 continue;
@@ -1613,7 +1666,9 @@ impl Preview {
                 Change::Implants {
                     implants_before,
                     implants_after,
-                } => implants_before == implants_after,
+                    source_before,
+                    source_after,
+                } => implants_before == implants_after && source_before == source_after,
                 _ => false,
             })
         {
@@ -1657,7 +1712,7 @@ impl Preview {
         let updated = Revision {
             parent: Some(base),
             title: original.title.clone(),
-            source: original.source.clone(),
+            source,
             fit,
             content_hash: fit_hash,
             authored_rifter_small_extender,
@@ -1837,6 +1892,14 @@ impl Preview {
                             match input.resolve_profiles(request.metrics.clone()) {
                                 Ok((requested, profiles)) => {
                                     let outcome = match (&fighter_target, &requested) {
+                                        (_, ComparisonRequest::ShieldRepair) => {
+                                            self.evaluate_saved_crystal_repair(
+                                                input,
+                                                scheduled,
+                                                cancellation,
+                                            )
+                                            .await
+                                        }
                                         (
                                             Some(target),
                                             ComparisonRequest::FighterRangeGraph {
@@ -1904,6 +1967,10 @@ impl Preview {
         Ok(EvaluationResult {
             implementation: match &request.metrics {
                 ComparisonRequest::Fitting => implementation(),
+                ComparisonRequest::ShieldRepair => Implementation {
+                    coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants",
+                    ..implementation()
+                },
                 ComparisonRequest::BoosterEffects => Implementation {
                     coverage: "The example All 5 Kestrel with no booster or one Standard Blue Pill Booster",
                     ..implementation()
@@ -1980,6 +2047,10 @@ impl Preview {
             workspace: request.workspace,
             settings: match &request.metrics {
                 ComparisonRequest::Fitting | ComparisonRequest::Profiles { .. } => SETTINGS,
+                ComparisonRequest::ShieldRepair => Settings {
+                    implant_source: "per_revision",
+                    ..LOCAL_SETTINGS
+                },
                 ComparisonRequest::C5Pulsar => model::Settings {
                     security: "wspace",
                     ..LOCAL_SETTINGS
@@ -2022,6 +2093,46 @@ impl Preview {
             requested_metrics: request.metrics,
             variants,
         })
+    }
+
+    async fn evaluate_saved_crystal_repair(
+        &self,
+        revision: &Revision,
+        pilot: ScheduledPilot,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        let context = revision
+            .crystal_implants()
+            .expect("qualified Crystal capture");
+        let ScheduledPilot::Saved { scenario, .. } = pilot else {
+            return Err(Issue::new(
+                "unsupported_pilot",
+                "pilots",
+                "Use captured for the saved Crystal Kestrel.",
+                false,
+            ));
+        };
+        let mut scenario = (*scenario).clone();
+        // The private evaluator accepts an effective fit-local list. Preserve the
+        // original lists and selected source on the workspace revision.
+        scenario.implant_source = crate::ImplantSource::Fit;
+        scenario.pilot.skill_levels.clear();
+        let (fit, hash) = if context.source == crate::ImplantSource::Character {
+            let mut fit = (*revision.fit).clone();
+            fit.implants.clone_from(&context.character_implants);
+            let hash = content_hash(&fit, "fit")?.into();
+            (Arc::new(fit), hash)
+        } else {
+            (revision.fit.clone(), revision.content_hash)
+        };
+        self.local_fitting(
+            fit,
+            hash,
+            scenario,
+            LocalFitMetrics::ShieldRepair,
+            cancellation,
+        )
+        .await
     }
 
     pub async fn evaluate_local(
@@ -2451,6 +2562,14 @@ enum RevisionSource {
 
 impl Revision {
     fn check_calculation_origin(&self) -> Result<(), Issue> {
+        if self.crystal_implants().is_some() {
+            return Err(Issue::new(
+                "unsupported_capture_scope",
+                "revision",
+                "Use evaluate_fits with shield_repair for the saved Crystal Kestrel.",
+                false,
+            ));
+        }
         if matches!(self.source, RevisionSource::Purchase(_)) {
             return Err(Issue::new(
                 "unsupported_calculation_origin",
@@ -2489,6 +2608,13 @@ impl Revision {
         ))
     }
 
+    fn crystal_implants(&self) -> Option<&CrystalImplantContext> {
+        match &self.source {
+            RevisionSource::Saved(saved) => saved.crystal_implants.as_ref(),
+            _ => None,
+        }
+    }
+
     fn has_saved_hisec_fit_implants(&self) -> bool {
         matches!(&self.source, RevisionSource::Saved(source)
             if source.provenance.settings.security == "hisec" && source.provenance.settings.implant_source == "fit")
@@ -2498,6 +2624,18 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(&metrics, ComparisonRequest::ShieldRepair) {
+            return if self.crystal_implants().is_some() {
+                Ok((metrics, None))
+            } else {
+                Err(Issue::new(
+                    "unsupported_capture_scope",
+                    "metrics",
+                    "Capture a saved Crystal Kestrel with crystal_implants=true.",
+                    false,
+                ))
+            };
+        }
         self.check_calculation_origin()?;
         if matches!(
             &metrics,
@@ -2749,6 +2887,7 @@ impl Revision {
                 .then(|| refine_data::confessor_mode(&self.fit)),
             racks,
             implants: self.fit.implants.clone(),
+            implant_context: self.crystal_implants().cloned(),
             boosters: self.fit.boosters.clone(),
             cargo: self.fit.cargo.clone(),
             drones: self.fit.drones.clone(),
@@ -2797,6 +2936,11 @@ impl Revision {
         pilot: PilotPreset,
         comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if self.crystal_implants().is_some()
+            && !matches!(comparison, Some(ComparisonRequest::ShieldRepair))
+        {
+            self.check_calculation_origin()?;
+        }
         if pilot != PilotPreset::Captured || !matches!(comparison, Some(ComparisonRequest::Fitting))
         {
             self.require_saved_reload_off()?;

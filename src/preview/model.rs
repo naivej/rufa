@@ -493,6 +493,8 @@ pub struct EvaluateFits {
 pub enum ComparisonRequest {
     #[default]
     Fitting,
+    /// Shield repair for the captured saved Crystal Kestrel and its selected implant source.
+    ShieldRepair,
     BoosterEffects,
     C5Pulsar,
     /// Compare incoming Hornet EC-300 projections on the capacitor example Kestrel at All 5.
@@ -744,6 +746,9 @@ pub struct CaptureFit {
     /// Capture the fit's selected damage pattern and target library IDs and values.
     #[serde(default)]
     pub combat_profiles: bool,
+    /// Capture both implant lists on the supported saved Crystal Kestrel.
+    #[serde(default)]
+    pub crystal_implants: bool,
     pub workspace: Option<u64>,
 }
 
@@ -1004,6 +1009,8 @@ pub struct RevisionView {
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub implants: Vec<FitImplant>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implant_context: Option<CrystalImplantContext>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub boosters: Vec<crate::FitBooster>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1014,6 +1021,14 @@ pub struct RevisionView {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fighters: Vec<crate::FighterStack>,
     pub source: RevisionOrigin,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CrystalImplantContext {
+    /// Effective implant source on this revision.
+    pub source: crate::ImplantSource,
+    /// Committed clone implants, including disabled rows.
+    pub character_implants: Vec<FitImplant>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -1178,6 +1193,10 @@ pub enum Change {
     Implants {
         implants_before: Vec<FitImplant>,
         implants_after: Vec<FitImplant>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_before: Option<crate::ImplantSource>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source_after: Option<crate::ImplantSource>,
     },
     ImplantSet {
         set_id: i64,

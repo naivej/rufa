@@ -468,6 +468,8 @@ The returned revision has `saved` provenance with the fit and pilot revisions an
 
 The captured fitting calculation supports the Kestrel loadout and this charge variant with default compatible settings. The saved custom pilot has default skill level 3 and Missile Launcher Operation (type `3319`) at level 4 or 5. Other captured calculation and save workflows may have narrower pilot requirements. The handoff reads committed profile state.
 
+For the qualified saved Crystal Kestrel with a custom All 5 pilot and character implants, capture with `{"profile":1,"fit_id":1,"crystal_implants":true}`. Use high security, default combat profiles and Factor Reload off. `revision.implants` contains the fit-local rows. `revision.implant_context` contains the selected source and captured character rows. Compare the captured pilot's shield repair with `{"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"shield_repair"}}`. An `add_implant` edit creates a child using the fit-local rows, even when that implant was already fitted. Reuse the parent to restore the captured character-source comparison. This workflow changes workspace revisions only.
+
 
 ## Capturing the live desktop
 

@@ -39,6 +39,7 @@ pub(super) struct ProfileStorage {
 pub(super) enum SnapshotScope {
     Fit,
     CombatProfiles,
+    CrystalImplants,
     #[cfg(windows)]
     Replacement {
         undo_history: bool,
@@ -48,6 +49,7 @@ pub(super) enum SnapshotScope {
 pub(super) struct PersistedFit {
     /// Hisec and fit implants are admitted together for a saved missile target capture.
     pub(super) hisec_fit_implants: bool,
+    pub(super) crystal_implants: Option<super::model::CrystalImplantContext>,
     pub(super) title: String,
     pub(super) notes: Result<Option<String>, Issue>,
     pub(super) fit: Fit,
@@ -149,6 +151,9 @@ impl ProfileStorage {
         let tx = db.transaction().map_err(db_error)?;
         check_schema(&tx)?;
         let fit = match scope {
+            SnapshotScope::CrystalImplants => {
+                read_versioned_fit_scoped(&tx, fit_id, false, false, true)?
+            }
             SnapshotScope::Fit => read_fit_with_revisions(&tx, fit_id)?,
             SnapshotScope::CombatProfiles => read_fit_snapshot(&tx, fit_id, true)?,
             #[cfg(windows)]
@@ -180,25 +185,44 @@ fn read_versioned_fit(
     include_profiles: bool,
     omit_modified: bool,
 ) -> Result<PersistedFit, Issue> {
-    let mut fit = read_fit(db, fit_id, include_profiles)?;
-    let (raw_fit, history_fit) = revision_rows(
-        db,
-        fit_id,
+    read_versioned_fit_scoped(db, fit_id, include_profiles, omit_modified, false)
+}
+
+fn read_versioned_fit_scoped(
+    db: &Connection,
+    fit_id: i64,
+    include_profiles: bool,
+    omit_modified: bool,
+    crystal_implants: bool,
+) -> Result<PersistedFit, Issue> {
+    let mut fit = read_fit(db, fit_id, include_profiles, crystal_implants)?;
+    let fit_queries = if crystal_implants {
         &[
             "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
             "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
-        ],
-        omit_modified,
-    )?;
-    let (raw_pilot, history_pilot) = revision_rows(
-        db,
-        fit.pilot_id as i64,
+            "SELECT links.implantID, implants.itemID, implants.active FROM fitImplants AS links LEFT JOIN implants ON implants.ID=links.implantID WHERE links.fitID=?1 ORDER BY links.implantID",
+        ][..]
+    } else {
+        &[
+            "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
+        ][..]
+    };
+    let (raw_fit, history_fit) = revision_rows(db, fit_id, fit_queries, omit_modified)?;
+    let pilot_queries = if crystal_implants {
         &[
             "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
             "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
-        ],
-        omit_modified,
-    )?;
+            "SELECT links.implantID, implants.itemID, implants.active FROM charImplants AS links LEFT JOIN implants ON implants.ID=links.implantID WHERE links.charID=?1 ORDER BY links.implantID",
+        ][..]
+    } else {
+        &[
+            "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
+        ][..]
+    };
+    let (raw_pilot, history_pilot) =
+        revision_rows(db, fit.pilot_id as i64, pilot_queries, omit_modified)?;
     fit.raw_fit_revision = raw_fit;
     fit.raw_pilot_revision = raw_pilot;
     fit.undo_rows = history_fit.zip(history_pilot);
@@ -297,7 +321,12 @@ fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), I
     Ok(())
 }
 
-fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<PersistedFit, Issue> {
+fn read_fit(
+    db: &Connection,
+    id: i64,
+    include_profiles: bool,
+    crystal_implants: bool,
+) -> Result<PersistedFit, Issue> {
     // UTF-16 can use two storage bytes for one UTF-8 byte. Bound the SQLite value
     // before fetching it, then check the size of the UTF-8 text returned by SQLite.
     let root = db
@@ -367,7 +396,11 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
             || builtin_target.is_some()))
         || mode.is_some()
         || booster != 0
-        || !(hisec_fit_implants || (implants == 1 && matches!(security, None | Some(2))))
+        || if crystal_implants {
+            security != Some(0) || implants != 1
+        } else {
+            !(hisec_fit_implants || (implants == 1 && matches!(security, None | Some(2))))
+        }
         || !matches!(ignore, None | Some(0))
         || pilot_security.is_some()
     {
@@ -399,10 +432,6 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
             "boosters",
         ),
         (
-            "SELECT EXISTS(SELECT 1 FROM fitImplants WHERE fitID=?1)",
-            "fit implants",
-        ),
-        (
             "SELECT EXISTS(SELECT 1 FROM projectedFits WHERE victimID=?1)",
             "projected fits",
         ),
@@ -429,7 +458,15 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
     ] {
         reject_rows(db, sql, id, label)?;
     }
-    if !hisec_fit_implants {
+    if !crystal_implants {
+        reject_rows(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM fitImplants WHERE fitID=?1)",
+            id,
+            "fit implants",
+        )?;
+    }
+    if !hisec_fit_implants && !crystal_implants {
         reject_rows(
             db,
             "SELECT EXISTS(SELECT 1 FROM charImplants WHERE charID=?1)",
@@ -492,11 +529,78 @@ fn read_fit(db: &Connection, id: i64, include_profiles: bool) -> Result<Persiste
     } else {
         None
     };
+    let mut fit = Fit::from_modules(KESTREL, modules);
+    let crystal_implants = if crystal_implants {
+        if default != 5 || skills.values().any(|&level| level != 5) {
+            return Err(problem(
+                "unsupported_pilot",
+                "fit.pilot",
+                "Use a custom saved All 5 pilot for the Crystal Kestrel.",
+            ));
+        }
+        let unresolved = || {
+            problem(
+                "unresolved_implant",
+                "fit.implants",
+                "A committed implant link has no type or active state.",
+            )
+        };
+        let character_implants = super::characters::read_saved_implants(db, pilot_id)?
+            .into_iter()
+            .map(|row| {
+                Ok(crate::FitImplant {
+                    type_id: row
+                        .type_id
+                        .and_then(|id| TypeId::try_from(id).ok())
+                        .ok_or_else(unresolved)?,
+                    active: Some(row.active.ok_or_else(unresolved)?),
+                })
+            })
+            .collect::<Result<Vec<_>, Issue>>()?;
+        if character_implants.is_empty() {
+            return Err(problem(
+                "unsupported_pilot",
+                "fit.pilot",
+                "Use a saved pilot with Crystal implants.",
+            ));
+        }
+        let mut query = db
+            .prepare(
+                "SELECT implants.itemID, implants.active FROM fitImplants AS links
+             LEFT JOIN implants ON implants.ID=links.implantID
+             WHERE links.fitID=?1 ORDER BY links.implantID LIMIT 7",
+            )
+            .map_err(db_error)?;
+        let rows = query
+            .query_map([id], |row| {
+                Ok((
+                    row.get::<_, Option<TypeId>>(0)?,
+                    row.get::<_, Option<bool>>(1)?,
+                ))
+            })
+            .map_err(db_error)?;
+        for row in rows {
+            let (type_id, active) = row.map_err(db_error)?;
+            fit.implants.push(crate::FitImplant {
+                type_id: type_id.ok_or_else(unresolved)?,
+                active: Some(active.ok_or_else(unresolved)?),
+            });
+        }
+        crate::refine_tank::check_crystal_repair(&fit).map_err(Issue::from)?;
+        crate::refine_tank::check_crystal_implants(&character_implants).map_err(Issue::from)?;
+        Some(super::model::CrystalImplantContext {
+            source: crate::ImplantSource::Character,
+            character_implants,
+        })
+    } else {
+        None
+    };
     Ok(PersistedFit {
         hisec_fit_implants,
+        crystal_implants,
         title,
         notes,
-        fit: Fit::from_modules(KESTREL, modules),
+        fit,
         module_positions,
         pilot: Pilot {
             default_skill_level: default,
@@ -710,6 +814,7 @@ pub(super) fn visit_pilot_skills(
 
 // Each captured Kestrel rack has at most four positions. Pyfa fills missing rows
 // after the stored layout, in low-to-high rack order, when it opens the fit.
+#[derive(Clone)]
 pub(super) struct SavedModulePositions([[u8; 4]; 4]);
 
 impl SavedModulePositions {

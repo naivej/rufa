@@ -450,7 +450,7 @@ impl Attachment {
     }
 }
 
-fn read_saved_implants(
+pub(super) fn read_saved_implants(
     db: &rusqlite::Connection,
     character_id: i64,
 ) -> Result<Vec<SavedCharacterImplant>, Issue> {

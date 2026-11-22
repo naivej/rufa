@@ -75,7 +75,9 @@ pub(super) struct Captured {
     pub origin: Arc<SavedSource>,
 }
 
+#[derive(Clone)]
 pub(super) struct SavedSource {
+    pub crystal_implants: Option<super::model::CrystalImplantContext>,
     pub module_positions: SavedModulePositions,
     pub all_five: bool,
     pub notes: Result<Option<String>, Issue>,
@@ -135,7 +137,7 @@ impl Attachment {
         scope: SnapshotScope,
     ) -> Result<Captured, Issue> {
         let capture = match scope {
-            SnapshotScope::Fit => Some(CaptureSettings::Fit),
+            SnapshotScope::Fit | SnapshotScope::CrystalImplants => Some(CaptureSettings::Fit),
             SnapshotScope::CombatProfiles => Some(CaptureSettings::CombatProfiles),
             #[cfg(windows)]
             SnapshotScope::Replacement { .. } => None,
@@ -157,6 +159,14 @@ impl Attachment {
                 true,
             ));
         }
+        if loaded.crystal_implants.is_some() && before.factor_reload {
+            return Err(Issue::new(
+                "unsupported_reload",
+                "fit.settings",
+                "Disable Factor Reload in Pyfa and capture the Crystal Kestrel again.",
+                false,
+            ));
+        }
         let settings = super::model::Settings {
             spool: None,
             factor_reload: before.factor_reload,
@@ -164,6 +174,11 @@ impl Attachment {
             strict_skill_levels: before.strict_skill_levels,
             ..if loaded.hisec_fit_implants {
                 super::model::LOCAL_SETTINGS
+            } else if loaded.crystal_implants.is_some() {
+                super::model::Settings {
+                    security: "hisec",
+                    ..SETTINGS
+                }
             } else {
                 SETTINGS
             }
@@ -179,6 +194,7 @@ impl Attachment {
             title: loaded.title,
             fit: loaded.fit,
             origin: Arc::new(SavedSource {
+                crystal_implants: loaded.crystal_implants,
                 module_positions: loaded.module_positions,
                 all_five: loaded.pilot.default_skill_level == 5
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),

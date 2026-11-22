@@ -77,7 +77,7 @@ fn graph_copy_preserves_source_and_rolls_back_with_constraint_failure() {
     let profile = Disposable::new();
     let mut db = Connection::open(profile.0.join("saveddata.db")).unwrap();
     check_schema(&db).unwrap();
-    let original = read_fit(&db, 1, false).unwrap();
+    let original = read_fit(&db, 1, false, false).unwrap();
     assert_eq!(original.fit.modules[6].charge_type_id, Some(210));
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -105,8 +105,8 @@ fn graph_copy_preserves_source_and_rolls_back_with_constraint_failure() {
         OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
-    let source = read_fit(&fresh, 1, false).unwrap();
-    let copy = read_fit(&fresh, new_id, false).unwrap();
+    let source = read_fit(&fresh, 1, false, false).unwrap();
+    let copy = read_fit(&fresh, new_id, false, false).unwrap();
     assert_eq!(
         serde_json::to_value(&source.fit).unwrap(),
         serde_json::to_value(&original.fit).unwrap()

@@ -96,6 +96,7 @@ impl MetricKey {
     fn new(request: &ComparisonRequest) -> Result<Self, Issue> {
         Ok(match request {
             ComparisonRequest::Fitting => Self::Fitting,
+            ComparisonRequest::ShieldRepair => Self::LocalShieldRepair,
             ComparisonRequest::BoosterEffects => Self::BoosterEffects,
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
             ComparisonRequest::IncomingEcm {

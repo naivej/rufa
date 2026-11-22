@@ -139,6 +139,7 @@ pub(super) fn edit_fit_implants(
     fit: &mut Fit,
     edit: FitEdit,
     index: usize,
+    source_before: Option<crate::ImplantSource>,
 ) -> Result<Change, Issue> {
     let field = |name| format!("edits[{index}].{name}");
     let selected_positions = |ids: &[TypeId], implants: &[FitImplant]| {
@@ -214,6 +215,8 @@ pub(super) fn edit_fit_implants(
     Ok(Change::Implants {
         implants_before,
         implants_after: fit.implants.clone(),
+        source_before,
+        source_after: source_before.map(|_| crate::ImplantSource::Fit),
     })
 }
 
