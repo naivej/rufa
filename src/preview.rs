@@ -432,6 +432,7 @@ impl Preview {
                     "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. A disabled Low-grade Crystal Omega (33928) can occupy slot six instead. Apply a committed saved set using derive_fit on the registered example Kestrel. Keep reload off. ",
                     "Use inline or registered Golem (28710) fits with All 5, Bastion Module I (33400), Cruise Missile Launcher II (19739) loaded with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). Optionally add one Damage Control I (2046). Use unheated modules and set Bastion active or online to compare its effect. Select metrics=shield_repair to report reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. ",
                     "Supply the Cyclone inline. For an All 5 Cyclone (16231), fit one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006), in active, online or offline state, with uniform damage and local defaults. The shield_repair result includes effective_shield_repair_hp_per_s (reinforced) and effective_sustained_shield_repair_hp_per_s (sustained), in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online or offline returns zero repair. ",
+                    "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
                     "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
@@ -954,6 +955,9 @@ impl Preview {
                 validate_fit_title(&title)?;
                 let fit = if fit.ship_type_id == refine_data::KESTREL && !fit.implants.is_empty() {
                     implant_library::normalize_crystal_kestrel(*fit)?
+                } else if fit.ship_type_id == refine_data::CONFESSOR {
+                    check_bare_confessor(&fit, "fit")?;
+                    *fit
                 } else if fit.ship_type_id == crate::refine_procurer::PROCURER {
                     crate::refine_procurer::check_fit(&fit)?;
                     let mut fit = *fit;
@@ -1388,6 +1392,26 @@ impl Preview {
         let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if matches!(edit, FitEdit::SetTacticalMode { .. })
+                && !matches!(original.source, RevisionSource::Typed)
+            {
+                return Err(Issue::new(
+                    "unsupported_edit_origin",
+                    "base",
+                    "Register a bare Confessor before changing tactical mode.",
+                    false,
+                ));
+            }
+            if refine_data::bare_confessor(&original.fit)
+                && !matches!(edit, FitEdit::SetTacticalMode { .. })
+            {
+                return Err(Issue::new(
+                    "unsupported_mode_fit",
+                    format!("edits[{index}].edit"),
+                    "The bare Confessor revision supports set_tactical_mode.",
+                    false,
+                ));
+            }
             if let FitEdit::ApplySavedImplantSet { profile, set_id } = edit {
                 let invalid = |detail| {
                     Issue::new(
@@ -2131,14 +2155,17 @@ impl Preview {
                             }))
                             .chain(powergrid_limits::diagnostic(&fit, metrics))
                             .collect();
-                            (LocalMetrics::Fitting(metrics.clone()), diagnostics)
+                            (
+                                LocalMetrics::Fitting(Box::new(metrics.clone())),
+                                diagnostics,
+                            )
                         }
                     };
                     LocalVariant::Complete {
                         index,
                         pilot,
                         source,
-                        metrics: Box::new(metrics),
+                        metrics,
                         fitting_diagnostics,
                     }
                 }
@@ -2685,6 +2712,8 @@ impl Revision {
             notes,
             notes_issue,
             ship_type_id: self.fit.ship_type_id,
+            mode_type_id: refine_data::bare_confessor(&self.fit)
+                .then(|| refine_data::confessor_mode(&self.fit)),
             racks,
             implants: self.fit.implants.clone(),
             boosters: self.fit.boosters.clone(),
@@ -2918,6 +2947,26 @@ fn edit_booster(
     })
 }
 
+fn check_bare_confessor(fit: &Fit, field: &str) -> Result<(), Issue> {
+    if !refine_data::bare_confessor(fit) {
+        return Err(Issue::new(
+            "unsupported_mode_fit",
+            field,
+            "Use a bare Confessor (34317).",
+            false,
+        ));
+    }
+    if !refine_data::CONFESSOR_MODES.contains(&refine_data::confessor_mode(fit)) {
+        return Err(Issue::new(
+            "invalid_ship_mode",
+            format!("{field}.mode_type_id"),
+            "Use Confessor Defense (34319), Sharpshooter (34321) or Propulsion (34323).",
+            false,
+        ));
+    }
+    Ok(())
+}
+
 fn apply_edit(
     fit: &mut Fit,
     index: usize,
@@ -2926,6 +2975,16 @@ fn apply_edit(
     catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let field = |name: &str| format!("edits[{index}].{name}");
+    if let FitEdit::SetTacticalMode { mode_type_id } = edit {
+        check_bare_confessor(fit, "base")?;
+        let before_mode_type_id = refine_data::confessor_mode(fit);
+        fit.mode_type_id = Some(mode_type_id);
+        check_bare_confessor(fit, &format!("edits[{index}]"))?;
+        return Ok(Change::TacticalMode {
+            before_mode_type_id,
+            after_mode_type_id: mode_type_id,
+        });
+    }
     if edit.is_booster() {
         return edit_booster(fit, edit, field);
     }
@@ -2933,6 +2992,7 @@ fn apply_edit(
         return tengu::edit(fit, edit, field);
     }
     let (slot, slot_index) = match edit {
+        FitEdit::SetTacticalMode { .. } => unreachable!("applied tactical mode edit"),
         FitEdit::SetCharge {
             slot, slot_index, ..
         }
@@ -3130,6 +3190,7 @@ fn apply_edit(
         | FitEdit::SetBoosterActive { .. }
         | FitEdit::SetBoosterSideEffect { .. }
         | FitEdit::ApplySavedImplantSet { .. }
+        | FitEdit::SetTacticalMode { .. }
         | FitEdit::SplitDroneStack { .. }
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }

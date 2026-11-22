@@ -27,6 +27,7 @@ use crate::{
 #[derive(Clone, Copy)]
 enum CalculationRequest<'a> {
     Fitting,
+    TacticalMode,
     #[cfg(feature = "mcp-preview")]
     Propulsion,
     Tank,
@@ -323,6 +324,7 @@ impl RefineEvaluator {
                     | Self::SUSTAINED_SHIELD_REPAIR_METRIC
                     | Self::ARMOR_REPAIR_METRIC
                     | Self::SUBSYSTEM_ATTRIBUTES_METRIC
+                    | "tactical_mode"
                     | "hp"
                     | "resonance"
                     | "ehp"
@@ -347,6 +349,23 @@ impl EvaluationEngine for RefineEvaluator {
 }
 
 impl RefineEvaluator {
+    /// Read the effective tactical mode of a bare Confessor.
+    pub fn evaluate_tactical_mode(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<Evaluation, EvaluationError> {
+        if !self.local || !refine_data::bare_confessor(fit) {
+            return Err(EvaluationError::new(
+                "unsupported_mode_fit",
+                "fit",
+                "Use a bare Confessor (34317) for tactical mode metrics.",
+            ));
+        }
+        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::TacticalMode)
+            .map(|result| result.fitting().0)
+    }
+
     /// Evaluate the bounded development tank comparison with the same fit state.
     pub fn evaluate_with_tank(
         &self,
@@ -1084,7 +1103,7 @@ impl RefineEvaluator {
             refine_drones::check_helios(fit)?;
         }
         let hull_modes = match fit.ship_type_id {
-            34317 => &[34319, 34321, 34323][..],
+            refine_data::CONFESSOR => refine_data::CONFESSOR_MODES,
             34562 => &[34564, 34566, 34570],
             34828 => &[35676, 35677, 35678],
             35683 => &[35686, 35687, 35688],
@@ -1524,6 +1543,7 @@ impl RefineEvaluator {
                 scenario.damage_pattern,
             )?);
         }
+        let tactical_mode = matches!(request, CalculationRequest::TacticalMode);
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         #[cfg(feature = "mcp-preview")]
@@ -1535,7 +1555,7 @@ impl RefineEvaluator {
         let mut empty_fighter_error = None;
         if self.local {
             calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
-            if self.catalog_profile
+            if (self.catalog_profile || tactical_mode)
                 && let Some(mode) = fit.mode_type_id.or_else(|| hull_modes.first().copied())
             {
                 calculation.set_stance(item_id(mode));
@@ -2125,6 +2145,21 @@ impl RefineEvaluator {
         } else {
             None
         };
+        let tactical_mode = if tactical_mode {
+            let mut stats = calculation.stats();
+            let signature_radius_m = stats
+                .get_stat_sig_radius()
+                .map_err(|error| engine_error("metrics.tactical_mode.signature_radius_m", error))?
+                .into_f64();
+            let (_, resonance) = crate::refine_tank::hp_and_resonance(&mut stats)?;
+            Some(Box::new(crate::TacticalModeMetrics {
+                mode_type_id: refine_data::confessor_mode(fit),
+                signature_radius_m,
+                armor_resonance: resonance.armor,
+            }))
+        } else {
+            None
+        };
         let fighter_squadrons = fighter_ids
             .iter()
             .zip(&fit.fighters)
@@ -2145,6 +2180,7 @@ impl RefineEvaluator {
                 effective_armor_repair_hp_per_s,
                 propulsion,
                 subsystem_attributes,
+                tactical_mode,
             },
             tank,
         ))

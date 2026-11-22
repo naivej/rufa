@@ -211,6 +211,20 @@ pub struct Evaluation {
     /// Ordered squadron state and mobility for the qualified Thanatos comparison.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fighter_squadrons: Vec<FighterSquadron>,
+    /// Effective stance and fitted attributes of a bare Confessor.
+    #[cfg(feature = "refine-engine")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tactical_mode: Option<Box<TacticalModeMetrics>>,
+}
+
+#[cfg(feature = "refine-engine")]
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct TacticalModeMetrics {
+    pub mode_type_id: TypeId,
+    pub signature_radius_m: f64,
+    /// Fractions of incoming EM, thermal, kinetic and explosive damage taken.
+    pub armor_resonance: crate::Resonance,
 }
 
 #[derive(Clone, Debug, Error, Serialize)]
@@ -364,6 +378,8 @@ impl EvaluationEngine for Evaluator<'_> {
             paper_dps: dps,
             paper_volley_hp: volley,
             fighter_squadrons: Vec::new(),
+            #[cfg(feature = "refine-engine")]
+            tactical_mode: None,
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,

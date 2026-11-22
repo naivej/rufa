@@ -54,6 +54,8 @@ mod refine_tengu;
 mod time_graph;
 
 pub use catalog::{Build, Catalog, CatalogError, PYFA_BUILD};
+#[cfg(feature = "refine-engine")]
+pub use evaluation::TacticalModeMetrics;
 pub use evaluation::{
     Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator, FighterSquadron,
     PropulsionMetrics, PropulsionModule, ResolvedModule, Resource, SubsystemAttributes,

@@ -1838,6 +1838,23 @@ pub(crate) struct PreparedLocal {
     pub catalog_modules: HashMap<TypeId, CatalogModule>,
 }
 
+pub(crate) const CONFESSOR: TypeId = 34317;
+pub(crate) const CONFESSOR_MODES: &[TypeId] = &[34319, 34321, 34323];
+
+pub(crate) fn bare_confessor(fit: &Fit) -> bool {
+    fit.ship_type_id == CONFESSOR
+        && fit.modules.is_empty()
+        && fit.drones.is_empty()
+        && fit.cargo.is_empty()
+        && fit.fighters.is_empty()
+        && fit.implants.is_empty()
+        && fit.boosters.is_empty()
+}
+
+pub(crate) fn confessor_mode(fit: &Fit) -> TypeId {
+    fit.mode_type_id.unwrap_or(CONFESSOR_MODES[0])
+}
+
 pub(crate) fn prepare_local(db: &Connection) -> Result<PreparedLocal, CatalogError> {
     prepare_slice_inner(db, true, None, false, false, false)
 }
@@ -1920,6 +1937,7 @@ fn prepare_slice_inner(
     }
     if local {
         ids.extend(LOCAL_LIGHT_CHARGES);
+        ids.extend(CONFESSOR_MODES);
         // Antimatter Charge S is the pinned focused incompatible-charge input.
         ids.insert(222);
     }
@@ -2272,6 +2290,7 @@ fn prepare_slice_inner(
         let catalog_effects = catalog_profile
             || local_catalog_effects
                 && (crate::refine_tengu::uses_catalog_effects(id)
+                    || CONFESSOR_MODES.contains(&id)
                     || matches!(id, golem::GOLEM | golem::BASTION)
                     || crate::refine_procurer::catalog_types()
                         .any(|mining_type| mining_type == id))

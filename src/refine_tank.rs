@@ -4,7 +4,7 @@ use refine_core::{
     DpsProfile, Fit, OptionalReload, PValue,
     stats::{FitStats, StatResistsLayer, StatTimeOptions, StatTimeOptionsSim},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
@@ -14,7 +14,7 @@ pub struct LayerValues<T> {
     pub hull: T,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct Resonance {
     pub em: f64,

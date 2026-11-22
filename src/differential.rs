@@ -217,6 +217,7 @@ fn run_refine(options: &Options) -> Result<(), String> {
                     | RefineEvaluator::SUSTAINED_SHIELD_REPAIR_METRIC
                     | RefineEvaluator::ARMOR_REPAIR_METRIC
                     | RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC
+                    | "tactical_mode"
             )
         {
             return Err(EvaluationError {
@@ -247,7 +248,16 @@ fn run_refine(options: &Options) -> Result<(), String> {
         .any(|field| matches!(*field, "hp" | "resonance" | "ehp"));
     let wants_shield_repair = fields.contains(&RefineEvaluator::SHIELD_REPAIR_METRIC)
         || fields.contains(&RefineEvaluator::SUSTAINED_SHIELD_REPAIR_METRIC);
-    let evaluate: Box<EvaluationFn<'_>> = if wants_shield_repair {
+    if fields.contains(&"tactical_mode") && (wants_tank || wants_shield_repair) {
+        return Err("Compare tactical_mode separately from tank or shield repair metrics.".into());
+    }
+    let evaluate: Box<EvaluationFn<'_>> = if fields.contains(&"tactical_mode") {
+        Box::new(|fit, scenario| {
+            evaluator
+                .evaluate_tactical_mode(fit, scenario)
+                .map(|result| (result, None))
+        })
+    } else if wants_shield_repair {
         Box::new(|fit, scenario| {
             evaluator
                 .evaluate_shield_repair(fit, scenario, wants_tank)
@@ -729,6 +739,9 @@ fn compare(
 }
 
 fn approximate(path: &str) -> bool {
+    if path == "expected.tactical_mode.signature_radius_m" {
+        return true;
+    }
     if path.starts_with("expected.fighter_squadrons[") {
         return path.ends_with(".max_velocity_m_per_s") || path.ends_with(".signature_radius_m");
     }
@@ -736,6 +749,7 @@ fn approximate(path: &str) -> bool {
         "expected.hp.",
         "expected.subsystem_attributes.",
         "expected.resonance.",
+        "expected.tactical_mode.armor_resonance.",
         "expected.ehp.",
         "expected.paper_dps.",
         "expected.paper_volley_hp.",

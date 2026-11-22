@@ -323,6 +323,10 @@ impl<'de> Deserialize<'de> for FitEdits {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "edit", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FitEdit {
+    /// Select Defense (34319), Sharpshooter (34321) or Propulsion (34323) on a bare Confessor.
+    SetTacticalMode {
+        mode_type_id: TypeId,
+    },
     SetCharge {
         slot: Slot,
         /// Zero-based position within the rack.
@@ -552,7 +556,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting metrics, shield repair or propulsion for qualified Kestrels, or ore mining for qualified Procurers.
+    /// Request fitting, shield repair, propulsion, tactical mode or mining for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -567,6 +571,7 @@ pub enum LocalFitMetrics {
     Fitting,
     ShieldRepair,
     Propulsion,
+    TacticalMode,
     Mining,
 }
 
@@ -642,7 +647,7 @@ pub enum LocalVariant {
         pilot: Pilot,
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
-        metrics: Box<LocalMetrics>,
+        metrics: LocalMetrics,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fitting_diagnostics: Vec<Issue>,
     },
@@ -658,7 +663,7 @@ pub enum LocalVariant {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum LocalMetrics {
-    Fitting(Evaluation),
+    Fitting(Box<Evaluation>),
     Mining(crate::refine_procurer::MiningMetrics),
 }
 
@@ -970,6 +975,9 @@ pub struct RevisionView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes_issue: Option<Issue>,
     pub ship_type_id: TypeId,
+    /// Effective tactical mode for the bare Confessor. Defaults to Defense.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode_type_id: Option<TypeId>,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1116,6 +1124,10 @@ pub struct FittedModule {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Change {
+    TacticalMode {
+        before_mode_type_id: TypeId,
+        after_mode_type_id: TypeId,
+    },
     Slot {
         slot: Slot,
         slot_index: u32,

@@ -592,6 +592,7 @@ mod tests {
                     paper_dps: crate::Damage::default(),
                     paper_volley_hp: crate::Damage::default(),
                     fighter_squadrons: Vec::new(),
+                    tactical_mode: None,
                     effective_shield_repair_hp_per_s: None,
                     effective_sustained_shield_repair_hp_per_s: None,
                     effective_armor_repair_hp_per_s: None,

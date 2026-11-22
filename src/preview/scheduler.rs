@@ -74,6 +74,7 @@ enum MetricKey {
     IncomingTargeting([Option<crate::refine_incoming_targeting::TargetingProjection>; 3]),
     LocalShieldRepair,
     LocalPropulsion,
+    LocalTacticalMode,
     LocalMining,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
@@ -861,6 +862,9 @@ impl Scheduler {
                         LocalFitMetrics::Propulsion => {
                             local_evaluator()?.evaluate_propulsion(fit, &scenario)
                         }
+                        LocalFitMetrics::TacticalMode => {
+                            local_evaluator()?.evaluate_tactical_mode(fit, &scenario)
+                        }
                         LocalFitMetrics::Mining => {
                             crate::refine_procurer::check_fit(fit)?;
                             crate::refine_procurer::check_pilot(&scenario.pilot)?;
@@ -965,6 +969,10 @@ impl Scheduler {
                 metrics: LocalFitMetrics::Propulsion,
                 ..
             } => MetricKey::LocalPropulsion,
+            ScheduledPilot::Local {
+                metrics: LocalFitMetrics::TacticalMode,
+                ..
+            } => MetricKey::LocalTacticalMode,
             ScheduledPilot::Local {
                 metrics: LocalFitMetrics::Mining,
                 ..
@@ -1399,6 +1407,7 @@ mod tests {
             paper_dps: Damage::default(),
             paper_volley_hp: Damage::default(),
             fighter_squadrons: Vec::new(),
+            tactical_mode: None,
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,

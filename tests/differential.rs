@@ -1141,6 +1141,26 @@ fn refine_ordinary_light_drones_match_industrial_damage_and_stack_limits() {
 fn refine_mode_hulls_match_six_pyfa_groups_and_guard_unqualified_fits() {
     let fixtures = Fixtures::load();
     compare_local_family(&fixtures, "mode-family");
+    let output = fixtures
+        .comparison(
+            &fixtures.expected("mode-family/manifest.json"),
+            &fixtures.inputs("mode-family.jsonl"),
+            &fixtures.expected("mode-family/mode-family.jsonl"),
+            &[
+                "mode-bare-34317-default",
+                "mode-bare-34317-34319",
+                "mode-bare-34317-34321",
+                "mode-bare-34317-34323",
+            ],
+        )
+        .args(["--engine", "refine-local", "--metric", "tactical_mode"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     let case = row(
         &fixtures.inputs("mode-family.jsonl"),
         "mode-bare-34828-default",
