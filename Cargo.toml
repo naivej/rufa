@@ -12,7 +12,7 @@ mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:
 esi-development-vault = ["mcp-preview", "windows-sys/Win32_Security_Cryptography", "windows-sys/Win32_System_Com", "windows-sys/Win32_UI_Shell"]
 
 [dependencies]
-refine-core = { git = "https://github.com/naivej/refine", rev = "20f7d03d5fe530afb67e82c6871d200c06b2931f", optional = true }
+refine-core = { git = "https://github.com/naivej/refine", rev = "77a5d462570043e5b156b29639681e2699159b7a", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }
 roxmltree = { version = "0.21.1", optional = true }
 rusqlite = { version = "0.38", features = ["bundled", "collation", "serialize"] }

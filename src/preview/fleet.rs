@@ -5,7 +5,7 @@ use std::{
 
 use refine_core::{
     AddMode, FitId, ItemCommon, ItemId, ModuleState as RefineState, PValue, SecZone,
-    SecZoneCorruption, SkillLevel, SolOwned, UnitInterval,
+    SecZoneCorruption, SkillLevel, SolOwned, Spool, UnitInterval,
     stats::{StatCapBlcSrcKinds, StatCritOptions, StatOutRepItemKinds},
 };
 use schemars::JsonSchema;
@@ -21,17 +21,18 @@ use crate::{
     Damage, EvaluationError, FighterRangeGraphRequest, Fit, FitImplant, LayerValues, Module,
     ModuleState, ResonanceLayers, Slot, TypeId,
     refine_data::{
-        ANCILLARY_REMOTE_SHIELD_BOOSTER, APPLICATION_T2_MODULES, BASILISK, EWAR_MODULES,
-        FLEET_MODULES, KESTREL, MODULES, ModuleSupport, NAVY_CAP_BOOSTER_200, NEUTRALIZER_II,
+        ANCILLARY_REMOTE_SHIELD_BOOSTER, APPLICATION_T2_MODULES, BASILISK,
+        CAPITAL_ARMOR_REPAIRER_I, EWAR_MODULES, FLEET_MODULES, KESTREL, MODULES, MOROS,
+        MUTADAPTIVE_ARMOR_REPAIRER, ModuleSupport, NAVY_CAP_BOOSTER_200, NEUTRALIZER_II,
         REMOTE_CAPACITOR_TRANSMITTER, REMOTE_SHIELD_BOOSTER, SHIELD_COMMAND_BURST, SHIELD_MINDLINK,
-        SMALL_SHIELD_EXTENDER_I, VULTURE, WEBIFIER_II,
+        SIEGE_MODULE_I, SMALL_SHIELD_EXTENDER_I, VULTURE, WEBIFIER_II, ZARMAZD, aid,
         fleet_bursts::{generic_harmonizing_charge, harmonizing_score},
         item_id,
     },
     refine_evaluation::paper_damage,
     refine_fighter_damage::{self, FighterTarget},
     refine_fighters,
-    refine_tank::hp_and_resonance,
+    refine_tank::{RepairLayer, effective_repair, hp_and_resonance},
 };
 
 const MAX_SHIPS: usize = 6;
@@ -197,6 +198,13 @@ pub enum FleetLink {
         range_m: f64,
         active: bool,
     },
+    /// Project stock Mutadaptive armor repair from a Zarmazd to the fitted Kestrel at 7,500 m.
+    ArmorRepair {
+        source: String,
+        recipient: String,
+        range_m: f64,
+        active: bool,
+    },
     ShieldRepair {
         source: String,
         recipient: String,
@@ -241,6 +249,9 @@ impl FleetLink {
     fn endpoints(&self) -> (Option<&str>, &str) {
         match self {
             Self::FighterAttack {
+                source, recipient, ..
+            }
+            | Self::ArmorRepair {
                 source, recipient, ..
             }
             | Self::ShieldRepair {
@@ -309,13 +320,30 @@ pub struct FleetMetrics {
     pub hp: LayerValues<f64>,
     pub resonance: ResonanceLayers,
     pub paper_dps: Damage,
+    /// Incoming repair in HP/s. The Zarmazd and Moros comparisons report
+    /// Pyfa's displayed rate before recipient HP capacity and repair impedance.
+    /// Range, spool, diminishing returns and recipient assistance blocks apply.
     pub remote_incoming_per_s: LayerValues<f64>,
-    /// Incoming capacitor transfer in GJ/s.
+    /// Incoming capacitor transfer in GJ/s. For the Moros, this includes the
+    /// exact fitted capacitor impedance, including a tiny nonzero multiplier.
     pub remote_incoming_capacitor_gj_per_s: f64,
     /// Capacitor removed by incoming neutralizers, expressed as a nonnegative rate.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub remote_capacitor_drain_gj_per_s: Option<f64>,
     pub remote_outgoing_per_s: RemoteOutgoing,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub siege: Option<SiegeAssistance>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct SiegeAssistance {
+    /// Fitted repair impedance. Pyfa's displayed incoming HP/s omits it.
+    pub remote_repair_impedance: f64,
+    /// Fitted assistance impedance. Capacitor transfer uses its own impedance.
+    pub remote_assistance_impedance: f64,
+    /// Fitted capacitor impedance applied to incoming capacitor transfer.
+    pub remote_capacitor_impedance: f64,
+    pub effective_local_armor_repair_hp_per_s: f64,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -349,6 +377,7 @@ pub struct FleetEnvironment {
     pub max_links: usize,
     pub max_swaps: usize,
     pub shield_repair_range_m_max: f64,
+    pub incoming_repair_coverage: &'static str,
     pub remote_repair_graph_coverage: &'static str,
     pub remote_repair_graph_max_samples: usize,
     pub remote_repair_time_graph_coverage: &'static str,
@@ -373,6 +402,7 @@ pub(super) fn environment() -> FleetEnvironment {
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
         shield_repair_range_m_max: MAX_RANGE_M,
+        incoming_repair_coverage: "At All 5, register a Zarmazd (49713) with only a Heavy Mutadaptive Remote Armor Repairer I (49770) and use the fitted Kestrel example. Set the repairer's spool to kind spool_scale, amount 0 or 1. Use one armor_repair link at 7500 m. For the fitted Basilisk example and a Moros (19724) with Siege Module I (20280) online or active, optionally fit one active Capital Armor Repairer I (20701) on the Moros. Use shield_repair and capacitor_transfer links at 5000 m. Use one pair at a time. For these pairs, remote_incoming_per_s shows Pyfa's displayed HP/s before recipient HP capacity and repair impedance. The Moros capacitor result includes its exact capacitor impedance. The siege result exposes all three fitted impedance values.",
         remote_repair_graph_coverage: "Active Basilisk example with All 0 or All 5. Average shield HP/s from 0 to 300000 m with an explicit lock range option.",
         remote_repair_graph_max_samples: 201,
         remote_repair_time_graph_coverage: "Use the ordinary Basilisk example or register fleet.ancillary_repair_fit. Use All 0 or All 5 and set the repairer active or online. Supply up to 201 marker times, a step plot, or both, from 0 through 2500 seconds. Optional distance is 0 through 300000 metres. Ancillary reload defaults on.",
@@ -442,6 +472,8 @@ fn equipment(hull: TypeId) -> &'static [(TypeId, Option<TypeId>)] {
             (REMOTE_SHIELD_BOOSTER, None),
             (REMOTE_CAPACITOR_TRANSMITTER, None),
         ],
+        ZARMAZD => &[(MUTADAPTIVE_ARMOR_REPAIRER, None)],
+        MOROS => &[(SIEGE_MODULE_I, None)],
         VULTURE => &[
             (SHIELD_COMMAND_BURST, Some(42695)),
             (SHIELD_COMMAND_BURST, Some(42696)),
@@ -461,7 +493,11 @@ pub(super) fn module_support(id: TypeId) -> Option<&'static ModuleSupport> {
 }
 
 pub(super) fn normalize_fit(mut fit: Fit) -> Result<Fit, Issue> {
-    let expected = equipment(fit.ship_type_id);
+    let expected = if fit.ship_type_id == MOROS && fit.modules.len() == 2 {
+        &[(SIEGE_MODULE_I, None), (CAPITAL_ARMOR_REPAIRER_I, None)]
+    } else {
+        equipment(fit.ship_type_id)
+    };
     let invalid = |field| {
         Issue::new(
             "unsupported_fleet_fit",
@@ -505,11 +541,19 @@ pub(super) fn normalize_fit(mut fit: Fit) -> Result<Fit, Issue> {
         let state = *module.state.get_or_insert(default);
         let inactive_repair = matches!(
             module.type_id,
-            REMOTE_SHIELD_BOOSTER | REMOTE_CAPACITOR_TRANSMITTER | SHIELD_COMMAND_BURST
+            REMOTE_SHIELD_BOOSTER
+                | REMOTE_CAPACITOR_TRANSMITTER
+                | SHIELD_COMMAND_BURST
+                | SIEGE_MODULE_I
         ) && state == ModuleState::Online;
         if (!inactive_repair && state != default)
             || module.range_m.is_some()
-            || module.spool.is_some()
+            || module.spool.is_some_and(|spool| {
+                fit.ship_type_id != ZARMAZD
+                    || spool.kind != crate::SpoolKind::SpoolScale
+                    || !matches!(spool.amount, 0.0 | 1.0)
+                    || spool.force
+            })
             || module.mutation.is_some()
         {
             return Err(invalid("fit.modules"));
@@ -774,6 +818,25 @@ fn resolve_links(
     fits: &[Arc<Fit>],
     levels: &[u8],
 ) -> Result<Vec<Link>, Issue> {
+    if fits
+        .iter()
+        .any(|fit| matches!(fit.ship_type_id, MOROS | ZARMAZD))
+    {
+        let qualified_pair = fits.len() == 2
+            && levels == [5, 5]
+            && (fits.iter().any(|fit| fit.ship_type_id == MOROS)
+                && fits.iter().any(|fit| fit.ship_type_id == BASILISK)
+                || fits.iter().any(|fit| fit.ship_type_id == ZARMAZD)
+                    && fits.iter().any(|fit| is_fitted_kestrel(fit)));
+        if !qualified_pair {
+            return Err(Issue::new(
+                "unsupported_fleet_fit",
+                "fleet.ships",
+                "Use the fitted Kestrel and Zarmazd or the Basilisk and Moros comparison pair with both pilots at All 5.",
+                false,
+            ));
+        }
+    }
     let mut repair_pairs = BTreeSet::new();
     let mut boost_pairs = BTreeSet::new();
     let mut transfer_pairs = BTreeSet::new();
@@ -871,17 +934,39 @@ fn resolve_links(
                     });
                 }
             }
+            FleetLink::ArmorRepair {
+                range_m, active, ..
+            } => {
+                if from != ZARMAZD
+                    || !is_fitted_kestrel(&fits[recipient])
+                    || range_m != 7500.0
+                    || !repair_pairs.insert((source, recipient))
+                {
+                    return Err(link_issue(
+                        index,
+                        "Use one Zarmazd-to-Kestrel armor repair link at 7500 metres.",
+                    ));
+                }
+                if active {
+                    resolved.push(Link::Repair {
+                        source,
+                        recipient,
+                        range_m,
+                    });
+                }
+            }
             FleetLink::ShieldRepair {
                 range_m, active, ..
             } => {
                 if from != BASILISK
-                    || !matches!(to, KESTREL | BASILISK)
+                    || !matches!(to, KESTREL | BASILISK | MOROS)
+                    || to == MOROS && range_m != 5000.0
                     || is_neutralizer_source(&fits[recipient])
                     || !repair_pairs.insert((source, recipient))
                 {
                     return Err(link_issue(
                         index,
-                        "Use one shield repair link per Basilisk-to-Kestrel or Basilisk-to-Basilisk pair.",
+                        "Use one Basilisk shield repair link per Kestrel or Basilisk recipient, or one to a Moros at 5000 metres.",
                     ));
                 }
                 if !range_m.is_finite() || !(0.0..=MAX_RANGE_M).contains(&range_m) {
@@ -899,7 +984,8 @@ fn resolve_links(
                 range_m, active, ..
             } => {
                 if from != BASILISK
-                    || !matches!(to, KESTREL | BASILISK)
+                    || !matches!(to, KESTREL | BASILISK | MOROS)
+                    || to == MOROS && range_m != 5000.0
                     || is_neutralizer_source(&fits[recipient])
                     || !transfer_pairs.insert((source, recipient))
                 {
@@ -1640,9 +1726,16 @@ fn install_fleet(
             if let Some(charge) = module.charge_type_id {
                 fitted.set_charge_type_id(item_id(charge));
             }
+            if let Some(spool) = module.spool {
+                fitted.set_spool_override(Some(Spool::SpoolScale(UnitInterval::from_f64_clamped(
+                    spool.amount,
+                ))));
+            }
             if matches!(
                 module.type_id,
-                REMOTE_SHIELD_BOOSTER | ANCILLARY_REMOTE_SHIELD_BOOSTER
+                REMOTE_SHIELD_BOOSTER
+                    | ANCILLARY_REMOTE_SHIELD_BOOSTER
+                    | MUTADAPTIVE_ARMOR_REPAIRER
             ) {
                 repair = Some(fitted.get_item_id());
             }
@@ -1700,6 +1793,9 @@ fn calculate(
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
     let mut generic_boosts = vec![None; fits.len()];
     let mut fighter_damage = None;
+    let pyfa_repairs = fits
+        .iter()
+        .any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS));
     for link in links {
         let (projector, recipient, range_m) = match *link {
             Link::Fighter {
@@ -1853,6 +1949,20 @@ fn calculate(
             check_cancel()?;
             let fit_id = ships[index].fit;
             let mut fit = sol.get_fit(&fit_id).expect("installed fleet fit");
+            let moros = fits[index].ship_type_id == MOROS;
+            let impedance = if moros {
+                let mut ship = fit.get_ship().expect("installed fleet ship");
+                let [repair, assistance, capacitor] = [2116, 2135, 6463].map(|attribute| {
+                    ship.get_attr(&aid(attribute))
+                        .map(|entry| entry.modified.into_f64())
+                        .map_err(|failure| {
+                            error(format!("fleet.ships[{index}].siege"), failure.to_string())
+                        })
+                });
+                Some((repair?, assistance?, capacitor?))
+            } else {
+                None
+            };
             let mut stats = fit.stats();
             let (hp, resonance) = hp_and_resonance(&mut stats)?;
             let factor_reload = fighter_damage
@@ -1868,12 +1978,13 @@ fn calculate(
                     .dps,
                 "paper_dps",
             )?;
-            let incoming = stats
-                .get_stat_rps(
-                    Default::default(),
-                    UnitInterval::from_f64_checked(0.25).unwrap(),
-                )
-                .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
+            let threshold = UnitInterval::from_f64_clamped(0.25);
+            let incoming = if pyfa_repairs {
+                stats.get_stat_rps_pyfa(Default::default(), threshold)
+            } else {
+                stats.get_stat_rps(Default::default(), threshold)
+            }
+            .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
             let outgoing = stats.get_stat_outgoing_rps(Default::default(), Default::default());
             let result = FleetMetrics {
                 outgoing_fighter_damage: fighter_damage
@@ -1899,7 +2010,8 @@ fn calculate(
                     .get_stat_cap_balance(
                         StatCapBlcSrcKinds::new(false)
                             .with_incoming_transfers(true)
-                            .with_uncapped_incoming_transfers(true),
+                            .with_uncapped_incoming_transfers(true)
+                            .with_exact_incoming_transfer_resistance(moros),
                         Default::default(),
                     )
                     .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
@@ -1921,6 +2033,20 @@ fn calculate(
                     shield: incoming.shield.remote_penalized.into_f64(),
                     armor: incoming.armor.remote_penalized.into_f64(),
                     hull: incoming.hull.remote_penalized.into_f64(),
+                },
+                siege: if let Some((repair, assistance, capacitor)) = impedance {
+                    Some(SiegeAssistance {
+                        remote_repair_impedance: repair,
+                        remote_assistance_impedance: assistance,
+                        remote_capacitor_impedance: capacitor,
+                        effective_local_armor_repair_hp_per_s: effective_repair(
+                            &mut stats,
+                            [25.0; 4],
+                            RepairLayer::Armor,
+                        )?,
+                    })
+                } else {
+                    None
                 },
                 remote_outgoing_per_s: RemoteOutgoing {
                     repair: LayerValues {
@@ -2150,6 +2276,18 @@ fn calculate_remote_time_graph(
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
     match hull {
+        ZARMAZD => &[
+            (Slot::High, 4),
+            (Slot::Med, 4),
+            (Slot::Low, 6),
+            (Slot::Rig, 2),
+        ],
+        MOROS => &[
+            (Slot::High, 5),
+            (Slot::Med, 4),
+            (Slot::Low, 8),
+            (Slot::Rig, 3),
+        ],
         crate::refine_data::VEXOR => &crate::refine_data::VEXOR_RACKS,
         crate::refine_data::DRAKE => &[
             (Slot::High, 7),

@@ -364,6 +364,29 @@ impl ed::EveDataHandlerCore for Handler {
                         vec![modifier("ItemModifier", "otherID", 1313, 309, 8, None)]
                     }
                     6426 => vec![modifier("ItemModifier", "targetID", 20, 37, 6, None)],
+                    // Pyfa Effect6582 applies the fitted Siege assistance
+                    // attributes and its local Capital Armor Repairer modifiers.
+                    6582 if e.fleet => vec![
+                        modifier("ItemModifier", "shipID", 2342, 2116, 6, None),
+                        modifier("ItemModifier", "shipID", 2352, 2135, 6, None),
+                        modifier("ItemModifier", "shipID", 6464, 6463, 6, None),
+                        modifier(
+                            "LocationRequiredSkillModifier",
+                            "shipID",
+                            2347,
+                            84,
+                            6,
+                            Some(21803),
+                        ),
+                        modifier(
+                            "LocationRequiredSkillModifier",
+                            "shipID",
+                            2346,
+                            73,
+                            6,
+                            Some(21803),
+                        ),
+                    ],
                     5934 => vec![modifier("ItemModifier", "targetID", 105, 104, 2, None)],
                     2865 => vec![modifier("ItemModifier", "shipID", 1076, 37, 6, None)],
                     3001 => vec![modifier("ItemModifier", "itemID", 1205, 51, 6, None)],
@@ -876,6 +899,42 @@ impl ed::EveDataHandlerCore for Handler {
                 )
             }))
             .chain(fleet_effects)
+            .chain(
+                e.fleet
+                    .then_some([
+                        // Pyfa effects 7171 through 7173 scale the Zarmazd's bonuses
+                        // before applying them to Mutadaptive repairers.
+                        (
+                            3_017_171,
+                            47868,
+                            0,
+                            vec![modifier("ItemModifier", "shipID", 280, 2764, 0, None)],
+                        ),
+                        (
+                            3_017_172,
+                            12096,
+                            0,
+                            vec![
+                                modifier("ItemModifier", "shipID", 280, 678, 0, None),
+                                modifier("ItemModifier", "shipID", 280, 679, 0, None),
+                            ],
+                        ),
+                        (7171, 49713, 0, vec![group(2764, 54, 2018)]),
+                        (7172, 49713, 0, vec![group(678, 6, 2018)]),
+                        (7173, 49713, 0, vec![group(679, 84, 2018)]),
+                        // Capital Repair Systems and the Moros hull both reduce cycle time.
+                        (1635, 21803, 312, vec![scope(312, 73, 21803)]),
+                        (
+                            3_016_508,
+                            20531,
+                            0,
+                            vec![modifier("ItemModifier", "shipID", 280, 2291, 0, None)],
+                        ),
+                        (6508, 19724, 0, vec![scope(2291, 73, 21803)]),
+                    ])
+                    .into_iter()
+                    .flatten(),
+            )
             .chain(e.local.then(weapon::skill_effects).into_iter().flatten())
             .chain(e.local.then(weapon::hull_effects).into_iter().flatten())
             .chain(
@@ -1288,6 +1347,12 @@ const FLEET_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(214, PASSIVE),
     EffectTiming::new(448, PASSIVE),
     EffectTiming::new(504, PASSIVE),
+    EffectTiming::new(27, ACTIVE).capacitor(6).duration(73),
+    EffectTiming::new(6582, ACTIVE).duration(73),
+    EffectTiming::new(7166, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54),
     ENERGY_NEUTRALIZER_EFFECT,
     EffectTiming::new(6652, TARGET)
         .capacitor(6)
@@ -1421,6 +1486,11 @@ pub(crate) const MAGNATE_EFT_MODULES: &[TypeId] = &[
 ];
 pub(crate) const TEMPEST_EFT_MODULES: &[TypeId] = &[LARGE_ARMOR_REPAIRER_II, HOWITZER_ARTILLERY_II];
 pub(crate) const REMOTE_SHIELD_BOOSTER: TypeId = 3608;
+pub(crate) const ZARMAZD: TypeId = 49713;
+pub(crate) const MOROS: TypeId = 19724;
+pub(crate) const MUTADAPTIVE_ARMOR_REPAIRER: TypeId = 49770;
+pub(crate) const SIEGE_MODULE_I: TypeId = 20280;
+pub(crate) const CAPITAL_ARMOR_REPAIRER_I: TypeId = 20701;
 pub(crate) const STANDARD_BLUE_PILL: TypeId = 9950;
 // Target Navigation Prediction gives the charge's baseline velocity. Neurotoxin
 // Control modifies the selected penalties before they are applied.
@@ -1554,6 +1624,9 @@ pub(crate) const EWAR_MODULES: &[ModuleSupport] = &[
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) const FLEET_MODULES: &[ModuleSupport] = &[
+    ModuleSupport::new(MUTADAPTIVE_ARMOR_REPAIRER, ModRack::High, true, &[]),
+    ModuleSupport::new(SIEGE_MODULE_I, ModRack::High, true, &[]),
+    ModuleSupport::new(CAPITAL_ARMOR_REPAIRER_I, ModRack::Low, true, &[]),
     ModuleSupport::new(REMOTE_SHIELD_BOOSTER, ModRack::High, true, &[]),
     ModuleSupport::new(
         ANCILLARY_REMOTE_SHIELD_BOOSTER,
@@ -2093,6 +2166,11 @@ fn prepare_slice_inner(
         ids.insert(MJOLNIR_ROCKET);
         let fleet_ids: Vec<_> = [
             BASILISK,
+            ZARMAZD,
+            MUTADAPTIVE_ARMOR_REPAIRER,
+            MOROS,
+            SIEGE_MODULE_I,
+            CAPITAL_ARMOR_REPAIRER_I,
             REMOTE_SHIELD_BOOSTER,
             ANCILLARY_REMOTE_SHIELD_BOOSTER,
             NAVY_CAP_BOOSTER_200,
@@ -2401,7 +2479,7 @@ fn prepare_slice_inner(
                             && !catalog_profile
                             && effect == 2971
                             && id == crate::refine_scenario::VOID_BOMB)
-                        || (fleet && matches!(effect, 6184 | 6186 | 6652))
+                        || (fleet && matches!(effect, 27 | 6184 | 6186 | 6582 | 6652 | 7166))
                         || (local
                             && [
                                 haul::DEFAULT_EFFECTS,
