@@ -8,7 +8,7 @@ use super::{
     model::Issue,
     profile_settings::{
         DEFAULT_SPOOL_SCALE, EOS, FACTOR_RELOAD, FITTING, GLOBAL_CHARACTER, GLOBAL_DAMAGE_PATTERN,
-        STRICT_SKILL_LEVELS, Value, read_primitive_settings,
+        STRICT_SKILL_LEVELS, Value, read_id_list_settings, read_primitive_settings,
     },
     profiles::Attachment,
 };
@@ -17,6 +17,8 @@ const HTML: &str = "pyfaServiceHTMLExportSettings";
 const UPDATE: &str = "pyfaServiceUpdateSettings";
 const CONTEXT: &str = "pyfaContextMenuSettings";
 const STAT_VIEWS: &str = "pyfaServiceStatViewSettings";
+const PREVIOUS_OPEN_FITS: &str = "pyfaPrevOpenFits";
+const REMEMBERED_FITS_KEY: &str = "pyfaOpenFits";
 const CONTEXT_ACTIONS: [&str; 8] = [
     "ammoPattern",
     "changeAffectingSkills",
@@ -70,6 +72,9 @@ pub struct InspectPyfaPreferences {
     /// Include the General page's saved fitting controls and Additions tab label choice.
     #[serde(default)]
     pub include_general_controls: bool,
+    /// Include saved reopening preference and remembered fit IDs.
+    #[serde(default)]
+    pub include_reopen_fits: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
@@ -101,6 +106,8 @@ pub struct PyfaPreferences {
     pub fitting: FittingPreferences,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub general_controls: Option<GeneralFittingControls>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reopen_fits: Option<ReopenFitsPreferences>,
     /// Price view components included in the total when this profile is loaded.
     pub price_includes: PriceIncludes,
     pub locale: Preference<String>,
@@ -109,6 +116,34 @@ pub struct PyfaPreferences {
     pub effective_eos_locale: String,
     /// Language Pyfa selects for game-data names, including its English fallback.
     pub pyfa_item_name_locale: &'static str,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ReopenFitsPreferences {
+    pub enabled: Preference<bool>,
+    /// Stored order, including IDs that may no longer refer to saved fits.
+    pub remembered_fit_ids: Preference<Vec<i64>>,
+}
+
+impl ReopenFitsPreferences {
+    fn read(directory: &Path, files: &mut BTreeMap<String, Option<String>>) -> Result<Self, Issue> {
+        let (hash, settings) =
+            read_id_list_settings(directory, PREVIOUS_OPEN_FITS, REMEMBERED_FITS_KEY)?;
+        files.insert(PREVIOUS_OPEN_FITS.to_owned(), hash);
+        Ok(Self {
+            enabled: value(&settings, PREVIOUS_OPEN_FITS, "enabled", false, checkbox)?,
+            remembered_fit_ids: value(
+                &settings,
+                PREVIOUS_OPEN_FITS,
+                REMEMBERED_FITS_KEY,
+                Vec::new(),
+                |raw| match raw {
+                    Value::IntegerList(ids) => Some(ids.clone()),
+                    _ => None,
+                },
+            )?,
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
@@ -149,10 +184,6 @@ impl AdditionsTabLabels {
 
 impl GeneralFittingControls {
     fn read(map: &BTreeMap<String, Value>) -> Result<Self, Issue> {
-        let checkbox = |raw: &Value| match raw {
-            Value::Int(number) => Some(*number != 0),
-            _ => boolean(raw),
-        };
         // Four wx controls receive the expression "setting or False" in Pyfa.
         let fallback = |raw: &Value| match raw {
             Value::None | Value::Float(0.0) => Some(false),
@@ -336,6 +367,13 @@ fn boolean(raw: &Value) -> Option<bool> {
     }
 }
 
+fn checkbox(raw: &Value) -> Option<bool> {
+    match raw {
+        Value::Int(number) => Some(*number != 0),
+        _ => boolean(raw),
+    }
+}
+
 // Pyfa ships these switches as 0/1 and its context-menu handlers save bools.
 fn switch(raw: &Value) -> Option<bool> {
     match raw {
@@ -443,6 +481,10 @@ fn read(request: &InspectPyfaPreferences, directory: &Path) -> Result<PyfaPrefer
         "zh" => "zh",
         _ => "en",
     };
+    let reopen_fits = request
+        .include_reopen_fits
+        .then(|| ReopenFitsPreferences::read(directory, &mut files))
+        .transpose()?;
     Ok(PyfaPreferences {
         profile: request.profile,
         source_state: "persisted",
@@ -485,6 +527,7 @@ fn read(request: &InspectPyfaPreferences, directory: &Path) -> Result<PyfaPrefer
             .include_general_controls
             .then(|| GeneralFittingControls::read(fitting))
             .transpose()?,
+        reopen_fits,
         price_includes: PriceIncludes::parse(&settings[PRICES])?,
         locale,
         eos_locale,

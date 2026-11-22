@@ -124,7 +124,8 @@ pub use offline_mcp::{
     EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
 };
 pub use preferences::{
-    AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences, StatViewMode,
+    AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences,
+    ReopenFitsPreferences, StatViewMode,
 };
 #[cfg(windows)]
 #[doc(hidden)]

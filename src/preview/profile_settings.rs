@@ -16,10 +16,9 @@ use sha2::{Digest, Sha256};
 use super::model::Issue;
 
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
-#[cfg(windows)]
-const MAX_RECENT_MARKET_BYTES: u64 = 4096;
-const MAX_RECENT_MARKET_ITEMS: usize = 64;
-const RECENT_MARKET_LIMIT: &str = "recent items exceed the 64-entry limit";
+const MAX_ID_LIST_FILE_BYTES: u64 = 4096;
+const MAX_SETTING_IDS: usize = 64;
+const SETTING_IDS_LIMIT: &str = "settings ID list exceeds the 64-entry limit";
 #[cfg(windows)]
 const RECENT_MARKET: &str = "pyfaMarketRecentlyUsedModules";
 pub(super) const FITTING: &str = "pyfaServiceFittingOptions";
@@ -139,36 +138,37 @@ pub(super) fn read_primitive_settings(
 pub(super) fn read_recent_market_settings(
     save_dir: &Path,
 ) -> Result<(Option<String>, Option<Vec<i64>>), Issue> {
-    let bytes = read_settings_bytes(save_dir, RECENT_MARKET, true, MAX_RECENT_MARKET_BYTES)?;
-    let ids = match &bytes {
-        Some(bytes) => {
-            let mut settings =
-                decode_settings(bytes, true, Some(RECENT_MARKET)).map_err(|why| {
-                    if why == RECENT_MARKET_LIMIT {
-                        Issue::new(
-                            "resource_limit",
-                            format!("settings/{RECENT_MARKET}"),
-                            why,
-                            false,
-                        )
-                    } else {
-                        unsupported(RECENT_MARKET, why)
-                    }
-                })?;
-            match settings.remove(RECENT_MARKET) {
-                Some(Value::IntegerList(ids)) => Some(ids),
-                None => None,
-                _ => {
-                    return Err(unsupported(
-                        RECENT_MARKET,
-                        "recent items must be an integer list",
-                    ));
-                }
-            }
-        }
+    let (hash, mut settings) = read_id_list_settings(save_dir, RECENT_MARKET, RECENT_MARKET)?;
+    let ids = match settings.remove(RECENT_MARKET) {
+        Some(Value::IntegerList(ids)) => Some(ids),
         None => None,
+        _ => {
+            return Err(unsupported(
+                RECENT_MARKET,
+                "recent items must be an integer list",
+            ));
+        }
     };
-    Ok((settings_hash(bytes.as_deref()), ids))
+    Ok((hash, ids))
+}
+
+pub(super) fn read_id_list_settings(
+    save_dir: &Path,
+    name: &str,
+    list_key: &str,
+) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
+    let bytes = read_settings_bytes(save_dir, name, true, MAX_ID_LIST_FILE_BYTES)?;
+    let settings = match &bytes {
+        Some(bytes) => decode_settings(bytes, true, Some(list_key)).map_err(|why| {
+            if why == SETTING_IDS_LIMIT {
+                Issue::new("resource_limit", format!("settings/{name}"), why, false)
+            } else {
+                unsupported(name, why)
+            }
+        })?,
+        None => BTreeMap::new(),
+    };
+    Ok((settings_hash(bytes.as_deref()), settings))
 }
 
 /// Revalidate a settings file already decoded for the operation.
@@ -418,15 +418,15 @@ impl<'a> Parser<'a> {
 
     fn integer_list(&mut self) -> Result<Vec<i64>, &'static str> {
         if self.byte()? != b']' {
-            return Err("recent items must be an integer list");
+            return Err("setting must be an integer list");
         }
         self.memo();
         let mut ids = Vec::new();
         if self.peek()? == b'(' {
             self.pos += 1;
             while self.peek()? != b'e' {
-                if ids.len() == MAX_RECENT_MARKET_ITEMS {
-                    return Err(RECENT_MARKET_LIMIT);
+                if ids.len() == MAX_SETTING_IDS {
+                    return Err(SETTING_IDS_LIMIT);
                 }
                 ids.push(self.integer()?);
             }
@@ -434,7 +434,7 @@ impl<'a> Parser<'a> {
         } else if matches!(self.peek()?, b'K' | b'M' | b'J' | 0x8a) {
             ids.push(self.integer()?);
             if self.byte()? != b'a' {
-                return Err("invalid recent item append");
+                return Err("invalid settings ID list append");
             }
         }
         Ok(ids)
@@ -444,13 +444,13 @@ impl<'a> Parser<'a> {
         if self.peek()? != 0x8a {
             return match self.value()? {
                 Value::Int(id) => Ok(id),
-                _ => Err("recent item ID is not an integer"),
+                _ => Err("settings ID is not an integer"),
             };
         }
         self.pos += 1;
         let size = self.byte()? as usize;
         if size > 8 {
-            return Err("recent item ID exceeds the signed integer range");
+            return Err("settings ID exceeds the signed integer range");
         }
         let bytes = self.take(size)?;
         let fill = if bytes.last().is_some_and(|last| last & 0x80 != 0) {
