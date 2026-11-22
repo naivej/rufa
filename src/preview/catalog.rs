@@ -62,6 +62,9 @@ pub struct CatalogItemDetails {
     /// Present when include_item_columns was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_columns: Option<MarketItemColumns>,
+    /// Capacity per container as shown in Pyfa cargo labels, when item columns are requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cargo_container_capacity_m3: Option<f64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -139,7 +142,7 @@ pub enum InspectCatalogItem {
         /// Include the English bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
-        /// Include the Omega indicator, item icon ID, base powergrid and base CPU.
+        /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
         include_item_columns: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
@@ -158,7 +161,7 @@ pub enum InspectCatalogItem {
         /// Include the English bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
-        /// Include the Omega indicator, item icon ID, base powergrid and base CPU.
+        /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
         include_item_columns: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
@@ -187,6 +190,7 @@ pub(super) struct BrowseIndex {
     variation_edges: Vec<(u32, u32)>,
     variation_groups: HashMap<u32, Vec<u32>>,
     booster_slots: HashMap<u32, f64>,
+    cargo_container_capacities: HashMap<u32, f64>,
     command_burst_ids: Vec<i64>,
 }
 
@@ -357,6 +361,15 @@ impl BrowseIndex {
         let booster_slots = slot_query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
+        // BaseName appends capacity for cargo, secure, audit-log and freight containers.
+        let mut container_query = db.prepare(
+            "SELECT t.typeID, a.value FROM invtypes t
+             JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 38
+             WHERE t.groupID IN (12, 340, 448, 649) AND a.value != 0",
+        )?;
+        let cargo_container_capacities = container_query
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
         let mut traits = HashMap::new();
         let mut trait_query = db.prepare("SELECT typeID, traitText FROM invtraits")?;
         let mut rows = trait_query.query([])?;
@@ -401,6 +414,7 @@ impl BrowseIndex {
             variation_edges,
             variation_groups,
             booster_slots,
+            cargo_container_capacities,
             command_burst_ids,
         })
     }
@@ -632,6 +646,11 @@ impl BrowseIndex {
                     skill_info: None,
                     item_columns: include_item_columns
                         .then(|| market_item_columns(type_id, self.market_icon_ids[index])),
+                    cargo_container_capacity_m3: if include_item_columns {
+                        self.cargo_container_capacities.get(&type_id).copied()
+                    } else {
+                        None
+                    },
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
                             type_ids: Vec::new(),
