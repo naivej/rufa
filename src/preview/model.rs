@@ -371,6 +371,12 @@ pub enum FitEdit {
         type_id: TypeId,
         quantity: u32,
     },
+    /// Apply a committed Pyfa set of High-grade Crystals to a registered Crystal Kestrel.
+    ApplySavedImplantSet {
+        /// Attachment ID from browse_saved_implant_sets.
+        profile: u64,
+        set_id: i64,
+    },
     /// Add an active Standard Blue Pill Booster to the example Kestrel with no selected side effects.
     AddBooster {
         type_id: TypeId,
@@ -1134,6 +1140,12 @@ pub enum Change {
         booster_type_id: TypeId,
         before: Option<crate::FitBooster>,
         after: Option<crate::FitBooster>,
+    },
+    ImplantSet {
+        set_id: i64,
+        added_type_ids: Vec<TypeId>,
+        already_fitted_type_ids: Vec<TypeId>,
+        replaced_implants: Vec<FitImplant>,
     },
     DroneSplit {
         stack_index: usize,

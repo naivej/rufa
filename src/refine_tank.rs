@@ -83,20 +83,7 @@ pub(crate) fn check_crystal_repair(fit: &crate::Fit) -> Result<(), EvaluationErr
     if fit.ship_type_id != crate::refine_data::KESTREL {
         return Err(issue("fit.ship_type_id", "Use a Kestrel (602)."));
     }
-    let ids = crate::refine_data::HIGH_GRADE_CRYSTALS;
-    if fit.implants.len() > ids.len()
-        || !fit.implants.iter().enumerate().all(|(index, implant)| {
-            ids.contains(&implant.type_id)
-                && fit.implants[..index]
-                    .iter()
-                    .all(|previous| previous.type_id != implant.type_id)
-        })
-    {
-        return Err(issue(
-            "fit.implants",
-            "Use up to six distinct High-grade Crystal implants.",
-        ));
-    }
+    check_crystal_implants(&fit.implants)?;
     if let Some(field) = [
         ("fit.cargo", !fit.cargo.is_empty()),
         ("fit.drones", !fit.drones.is_empty()),
@@ -132,6 +119,38 @@ pub(crate) fn check_crystal_repair(fit: &crate::Fit) -> Result<(), EvaluationErr
             "fit.modules",
             "Use one Small Shield Booster I and at most one Damage Control I.",
         ));
+    }
+    Ok(())
+}
+
+pub(crate) fn crystal_slot(type_id: crate::TypeId) -> Option<usize> {
+    use crate::refine_data::{HIGH_GRADE_CRYSTALS, LOW_GRADE_CRYSTAL_OMEGA};
+    if type_id == LOW_GRADE_CRYSTAL_OMEGA {
+        return Some(5);
+    }
+    HIGH_GRADE_CRYSTALS.iter().position(|&id| id == type_id)
+}
+
+pub(crate) fn check_crystal_implants(
+    implants: &[crate::FitImplant],
+) -> Result<(), EvaluationError> {
+    let invalid = || {
+        EvaluationError::new(
+            "unsupported_shield_repair_fit",
+            "fit.implants",
+            "Use distinct High-grade Crystal implants or an inactive Low-grade Omega in slot six.",
+        )
+    };
+    let mut occupied = [false; 6];
+    for implant in implants {
+        let slot = crystal_slot(implant.type_id).ok_or_else(invalid)?;
+        if occupied[slot]
+            || (implant.type_id == crate::refine_data::LOW_GRADE_CRYSTAL_OMEGA
+                && implant.active != Some(false))
+        {
+            return Err(invalid());
+        }
+        occupied[slot] = true;
     }
     Ok(())
 }

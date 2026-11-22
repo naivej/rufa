@@ -6,8 +6,10 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Issue, Preview, eft::is_pyfa_whitespace, fit_files::MAX_FILE_BYTES, profile_storage::db_error,
+    Change, Issue, Preview, eft::is_pyfa_whitespace, fit_files::MAX_FILE_BYTES,
+    profile_storage::db_error,
 };
+use crate::{Fit, FitImplant, refine_data::HIGH_GRADE_CRYSTALS, refine_tank::crystal_slot};
 
 const NAME_BYTES: usize = 4096;
 const IMPLANT_CATEGORY_ID: u32 = 20;
@@ -95,6 +97,17 @@ fn check_limit(limit: usize) -> Result<(), Issue> {
     Ok(())
 }
 
+pub(super) fn normalize_crystal_kestrel(mut fit: Fit) -> Result<Fit, Issue> {
+    crate::refine_tank::check_crystal_repair(&fit).map_err(Issue::from)?;
+    let mut implants = std::mem::take(&mut fit.implants);
+    let mut normalized = super::fleet::normalize_fit(fit)?;
+    for implant in &mut implants {
+        implant.active.get_or_insert(true);
+    }
+    normalized.implants = implants;
+    Ok(normalized)
+}
+
 fn read_set(row: &Row<'_>) -> rusqlite::Result<SavedImplantSet> {
     let id = row.get(0)?;
     let name = row
@@ -118,6 +131,99 @@ fn read_set(row: &Row<'_>) -> rusqlite::Result<SavedImplantSet> {
 }
 
 impl Preview {
+    pub(super) fn apply_saved_implant_set(
+        &self,
+        fit: &mut Fit,
+        profile: u64,
+        set_id: i64,
+        index: usize,
+    ) -> Result<Change, Issue> {
+        let field = |name: &str| format!("edits[{index}].{name}");
+        let set = self
+            .inspect_saved_implant_set(InspectSavedImplantSet {
+                profile,
+                set_id,
+                after_implant_id: None,
+                limit: HIGH_GRADE_CRYSTALS.len(),
+            })
+            .map_err(|mut issue| {
+                issue.field = field(if issue.code == "implant_set_not_found" {
+                    "set_id"
+                } else {
+                    "profile"
+                });
+                issue
+            })?;
+        if set.next_after_implant_id.is_some() {
+            return Err(Issue::new(
+                "unsupported_implant_set",
+                field("set_id"),
+                "Use a saved set with up to six distinct High-grade Crystal implants.",
+                false,
+            ));
+        }
+        let mut types = Vec::with_capacity(set.implants.len());
+        for row in set.implants {
+            let id = row.type_id.and_then(|id| id.try_into().ok());
+            let Some(id) = id.filter(|_| row.name.is_some()) else {
+                return Err(Issue::new(
+                    "implant_type_unavailable",
+                    field("set_id"),
+                    format!(
+                        "Saved implant link {} has no resolved implant type.",
+                        row.implant_id
+                    ),
+                    false,
+                ));
+            };
+            if !HIGH_GRADE_CRYSTALS.contains(&id) || types.contains(&id) {
+                return Err(Issue::new(
+                    "unsupported_implant_set",
+                    field("set_id"),
+                    format!(
+                        "Saved implant link {} must be a distinct High-grade Crystal.",
+                        row.implant_id
+                    ),
+                    false,
+                ));
+            }
+            types.push(id);
+        }
+
+        let mut added_type_ids = Vec::new();
+        let mut already_fitted_type_ids = Vec::new();
+        let mut replaced_implants = Vec::new();
+        for type_id in types {
+            if fit
+                .implants
+                .iter()
+                .any(|implant| implant.type_id == type_id)
+            {
+                already_fitted_type_ids.push(type_id);
+                continue;
+            }
+            let slot = crystal_slot(type_id);
+            if let Some(position) = fit
+                .implants
+                .iter()
+                .position(|implant| crystal_slot(implant.type_id) == slot)
+            {
+                replaced_implants.push(fit.implants.remove(position));
+            }
+            fit.implants.push(FitImplant {
+                type_id,
+                active: Some(true),
+            });
+            added_type_ids.push(type_id);
+        }
+        Ok(Change::ImplantSet {
+            set_id,
+            added_type_ids,
+            already_fitted_type_ids,
+            replaced_implants,
+        })
+    }
+
     pub fn browse_saved_implant_sets(
         &self,
         request: BrowseSavedImplantSets,

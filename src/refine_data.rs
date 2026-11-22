@@ -1393,6 +1393,7 @@ pub(crate) const SCOURGE_FURY_HEAVY_MISSILE: TypeId = 2629;
 pub(crate) const MULTISPECTRUM_SHIELD_HARDENER_II: TypeId = 2281;
 pub(crate) const AFTERBURNER_10MN_II: TypeId = 12058;
 pub(crate) const HIGH_GRADE_CRYSTALS: [TypeId; 6] = [20121, 20157, 20158, 20159, 20160, 20161];
+pub(crate) const LOW_GRADE_CRYSTAL_OMEGA: TypeId = 33928;
 pub(crate) const CRYSTAL_PREREQUISITES: [TypeId; 2] = [3402, 3411]; // Science and Cybernetics.
 pub(crate) const BASILISK: TypeId = 11985;
 pub(crate) const VULTURE: TypeId = 22446;
@@ -2134,6 +2135,7 @@ fn prepare_slice_inner(
     if crystal_repair {
         // Crystal prerequisites are installed only for a requested fit with implants.
         ids.extend(HIGH_GRADE_CRYSTALS);
+        ids.insert(LOW_GRADE_CRYSTAL_OMEGA);
         ids.extend(CRYSTAL_PREREQUISITES);
     }
     if local_catalog_effects {
