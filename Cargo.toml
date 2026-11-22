@@ -9,6 +9,8 @@ default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
 mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
 
+esi-development-vault = ["mcp-preview", "windows-sys/Win32_Security_Cryptography", "windows-sys/Win32_System_Com", "windows-sys/Win32_UI_Shell"]
+
 [dependencies]
 refine-core = { git = "https://github.com/naivej/refine", rev = "20f7d03d5fe530afb67e82c6871d200c06b2931f", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }

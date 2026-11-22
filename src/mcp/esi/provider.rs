@@ -80,14 +80,16 @@ pub(crate) struct Grant {
 }
 
 type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
+pub(super) type BeforeRefresh<'a> = dyn FnMut() -> Result<(), Issue> + Send + 'a;
+
 pub(crate) trait EsiProvider: Send + Sync {
     fn exchange<'a>(&'a self, code: &'a str, verifier: &'a str) -> ProviderFuture<'a, Grant>;
-    /// Sets `dispatched` before sending the token request. Dropping the future
+    /// Calls `before_dispatch` before sending the token request. Dropping the future
     /// after that point may leave the previous refresh token consumed.
     fn refresh<'a>(
         &'a self,
         refresh_token: &'a str,
-        dispatched: &'a mut bool,
+        before_dispatch: &'a mut BeforeRefresh<'a>,
     ) -> ProviderFuture<'a, Grant>;
     fn read<'a>(
         &'a self,
@@ -368,9 +370,9 @@ impl EveProvider {
     async fn grant(
         &self,
         params: &[(&str, &str)],
-        dispatched: Option<&mut bool>,
+        before_dispatch: Option<&mut BeforeRefresh<'_>>,
     ) -> Result<Grant, Issue> {
-        let is_refresh = dispatched.is_some();
+        let is_refresh = before_dispatch.is_some();
         let keys = self.fetch_keys(None).await.map_err(|error| {
             if is_refresh {
                 issue(
@@ -389,8 +391,8 @@ impl EveProvider {
             .form(params)
             .build()
             .map_err(|_| upstream())?;
-        if let Some(dispatched) = dispatched {
-            *dispatched = true;
+        if let Some(before_dispatch) = before_dispatch {
+            before_dispatch()?;
         }
         let response = self.client.execute(request).await.map_err(|_| upstream())?;
         if !response.status().is_success() {
@@ -486,7 +488,7 @@ impl EsiProvider for EveProvider {
     fn refresh<'a>(
         &'a self,
         refresh_token: &'a str,
-        dispatched: &'a mut bool,
+        before_dispatch: &'a mut BeforeRefresh<'a>,
     ) -> ProviderFuture<'a, Grant> {
         Box::pin(async move {
             if refresh_token.is_empty() || refresh_token.len() > 16384 {
@@ -505,7 +507,7 @@ impl EsiProvider for EveProvider {
                         ("client_id", &self.client_id),
                         ("refresh_token", refresh_token),
                     ],
-                    Some(dispatched),
+                    Some(before_dispatch),
                 ),
             )
             .await
@@ -691,7 +693,10 @@ mod tests {
             .build()
             .unwrap();
         let mut dispatched = false;
-        let error = match runtime.block_on(provider.refresh("synthetic-refresh", &mut dispatched)) {
+        let error = match runtime.block_on(provider.refresh("synthetic-refresh", &mut || {
+            dispatched = true;
+            Ok(())
+        })) {
             Ok(_) => panic!("TLS discovery unexpectedly succeeded"),
             Err(error) => error,
         };

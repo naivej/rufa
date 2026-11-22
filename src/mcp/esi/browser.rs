@@ -40,15 +40,23 @@ async fn start_page(
     if !esi.start_page_is_pending(start) {
         return unavailable();
     }
-    let mut response = page(
-        StatusCode::OK,
-        concat!(
-            "<h1>Connect an EVE character to Rufa</h1>",
-            "<p>Rufa requests permission to read this character’s skills and saved fittings.</p>",
-            "<p>Continue to EVE Online to sign in and choose a character.</p>",
-            "<form method=post><button type=submit>Continue to EVE Online</button></form>",
-        ),
-    );
+    #[cfg(feature = "esi-development-vault")]
+    let mut response = if esi.remembers_grant() {
+        page(
+            StatusCode::OK,
+            concat!(
+                "<h1>Connect an EVE character and remember access</h1>",
+                "<p>Rufa requests permission to read this character’s trained skills and saved fittings.</p>",
+                "<p>Continuing also allows Rufa to protect a refresh grant for this Windows user so a later development process can reconnect without opening the browser.</p>",
+                "<p>Continue only if you want Rufa to remember this access. Close this page to decline. You can ask Rufa to forget the grant later.</p>",
+                "<form method=post><button type=submit>Continue to EVE Online</button></form>",
+            ),
+        )
+    } else {
+        session_start_page()
+    };
+    #[cfg(not(feature = "esi-development-vault"))]
+    let mut response = session_start_page();
     // `no-referrer` makes browsers submit this form with `Origin: null`.
     // Keep the origin for this loopback POST and suppress cross-origin referrals.
     response.headers_mut().insert(
@@ -56,6 +64,18 @@ async fn start_page(
         HeaderValue::from_static("same-origin"),
     );
     response
+}
+
+fn session_start_page() -> Response {
+    page(
+        StatusCode::OK,
+        concat!(
+            "<h1>Connect an EVE character to Rufa</h1>",
+            "<p>Rufa requests permission to read this character’s skills and saved fittings.</p>",
+            "<p>Continue to EVE Online to sign in and choose a character.</p>",
+            "<form method=post><button type=submit>Continue to EVE Online</button></form>",
+        ),
+    )
 }
 
 async fn start(

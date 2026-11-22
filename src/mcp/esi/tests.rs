@@ -76,13 +76,17 @@ impl EsiProvider for FakeEve {
         })
     }
 
-    fn refresh<'a>(&'a self, refresh: &'a str, dispatched: &'a mut bool) -> Reply<'a, Grant> {
+    fn refresh<'a>(
+        &'a self,
+        refresh: &'a str,
+        before_dispatch: &'a mut provider::BeforeRefresh<'a>,
+    ) -> Reply<'a, Grant> {
         Box::pin(async move {
             if self.pause_refresh_discovery.load(Ordering::SeqCst) {
                 self.refresh_discovery_started.notify_one();
                 std::future::pending::<()>().await;
             }
-            *dispatched = true;
+            before_dispatch()?;
             let prior = self.refreshes.fetch_add(1, Ordering::SeqCst);
             assert_eq!(
                 refresh,
@@ -640,4 +644,240 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         write.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
     });
+}
+
+#[cfg(feature = "esi-development-vault")]
+mod development_vault {
+    use std::{
+        fs,
+        path::{Path, PathBuf},
+        process::Command,
+    };
+
+    use super::*;
+
+    const CALLBACK: &str = "http://127.0.0.1:12345/esi/callback";
+    const CLIENT: &str = "fixture-client";
+    const SLOT: &str = "fixture-slot";
+    const TEST_DIRECTORY: &str = "RUFA_E2E_SYNTHETIC_VAULT_DIRECTORY";
+    const TEST_PHASE: &str = "RUFA_E2E_SYNTHETIC_VAULT_PHASE";
+    const TEST_NAME: &str = "mcp::esi::tests::development_vault::child_process";
+
+    fn vault(path: &Path) -> vault::Vault {
+        vault::Vault::open_directory(path, CLIENT, CALLBACK, SLOT).unwrap()
+    }
+
+    fn service(path: &Path, provider: Arc<FakeEve>) -> Arc<Esi> {
+        let esi = Arc::try_unwrap(setup(12345, provider)).ok().unwrap();
+        Arc::new(Esi {
+            remembered: Some(remembered::Remembered::new(vault(path))),
+            ..esi
+        })
+    }
+
+    struct DisposableDirectory(PathBuf);
+
+    impl DisposableDirectory {
+        fn new() -> Self {
+            let path = std::env::temp_dir().join(format!("rufa-synthetic-esi-{}", Uuid::new_v4()));
+            fs::create_dir(&path).unwrap();
+            fs::write(path.join("rufa-synthetic-only"), []).unwrap();
+            Self(path)
+        }
+    }
+
+    impl Drop for DisposableDirectory {
+        fn drop(&mut self) {
+            if self.0.join("rufa-synthetic-only").is_file() {
+                for entry in fs::read_dir(&self.0).into_iter().flatten().flatten() {
+                    let _ = fs::remove_file(entry.path());
+                }
+                let _ = fs::remove_dir(&self.0);
+            }
+        }
+    }
+
+    async fn consent(esi: &Esi) -> String {
+        let begin = esi.begin().unwrap();
+        let state = browser_start(esi, &begin);
+        assert!(
+            esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                .await
+                .unwrap()
+        );
+        connected(esi.status(&begin.attempt, false).unwrap())
+    }
+
+    fn connected(status: AttemptStatus) -> String {
+        let AttemptStatus::Connected {
+            connection,
+            character,
+            ..
+        } = status
+        else {
+            panic!("expected a connected handle");
+        };
+        assert_eq!(character.id, 123);
+        connection
+    }
+
+    async fn read(esi: &Esi, connection: String) -> Result<ReadResult, Issue> {
+        esi.read(ReadRequest {
+            connection,
+            resource: ReadResource::Fittings,
+        })
+        .await
+    }
+
+    fn expect_issue<T>(result: Result<T, Issue>, expected: &str) {
+        assert_eq!(result.err().expect("expected an ESI issue").code, expected);
+    }
+
+    #[test]
+    fn remembered_grant_rotates_across_processes_and_forget_survives_restart() {
+        let directory = DisposableDirectory::new();
+        let binary = std::env::current_exe().unwrap();
+        for phase in ["connect", "resume", "confirm-forgotten"] {
+            let output = Command::new(&binary)
+                .args(["--exact", TEST_NAME])
+                .env(TEST_DIRECTORY, &directory.0)
+                .env(TEST_PHASE, phase)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{phase}: {}",
+                String::from_utf8_lossy(&output.stdout)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+        }
+    }
+
+    #[test]
+    fn child_process() {
+        let (Some(path), Ok(phase)) = (std::env::var_os(TEST_DIRECTORY), std::env::var(TEST_PHASE))
+        else {
+            return;
+        };
+        let path = PathBuf::from(path);
+        assert!(path.starts_with(std::env::temp_dir()));
+        assert!(path.join("rufa-synthetic-only").is_file());
+        test_runtime().block_on(async {
+            let provider = Arc::new(FakeEve::default());
+            let esi = service(&path, provider.clone());
+            match phase.as_str() {
+                "connect" => {
+                    let denied = esi.begin().unwrap();
+                    let state = browser_start(&esi, &denied);
+                    assert!(!esi.callback(&state, ConsentCallback::Denied).await.unwrap());
+                    expect_issue(esi.resume().await, "esi_remembered_grant_missing");
+                    let handle = consent(&esi).await;
+                    read(&esi, handle.clone()).await.unwrap();
+                    esi.release(&handle).await.unwrap();
+                    fs::write(path.join("synthetic-handle"), handle).unwrap();
+                }
+                "resume" => {
+                    // This fresh provider expects the already rotated synthetic grant.
+                    provider.refreshes.store(1, Ordering::SeqCst);
+                    let old = fs::read_to_string(path.join("synthetic-handle")).unwrap();
+                    expect_issue(read(&esi, old.clone()).await, "esi_unknown_handle");
+                    expect_issue(esi.begin(), "esi_remembered_grant_exists");
+                    let current = connected(esi.resume().await.unwrap());
+                    assert_ne!(current, old);
+                    read(&esi, current.clone()).await.unwrap();
+                    assert_eq!(provider.exchanges.load(Ordering::SeqCst), 0);
+                    assert_eq!(provider.refreshes.load(Ordering::SeqCst), 2);
+                    assert_eq!(
+                        serde_json::to_value(esi.forget().await.unwrap()).unwrap(),
+                        json!({"forgotten": true})
+                    );
+                    expect_issue(read(&esi, current).await, "esi_unknown_handle");
+                }
+                "confirm-forgotten" => {
+                    expect_issue(esi.resume().await, "esi_remembered_grant_missing");
+                    assert_eq!(provider.refreshes.load(Ordering::SeqCst), 0);
+                }
+                _ => panic!("unknown test phase"),
+            }
+        });
+    }
+
+    #[test]
+    fn revoked_or_interrupted_dispatched_refresh_cannot_be_resumed() {
+        let directory = DisposableDirectory::new();
+        test_runtime().block_on(async {
+            let provider = Arc::new(FakeEve::default());
+            let esi = service(&directory.0, provider.clone());
+            let handle = consent(&esi).await;
+            esi.release(&handle).await.unwrap();
+            provider
+                .pause_refresh_discovery
+                .store(true, Ordering::SeqCst);
+            let resume = tokio::spawn({
+                let esi = esi.clone();
+                async move { esi.resume().await }
+            });
+            provider.refresh_discovery_started.notified().await;
+            expect_issue(esi.resume().await, "esi_busy");
+            resume.abort();
+            assert!(resume.await.is_err());
+            provider
+                .pause_refresh_discovery
+                .store(false, Ordering::SeqCst);
+            provider.pause_refresh.store(true, Ordering::SeqCst);
+
+            let resume = tokio::spawn({
+                let esi = esi.clone();
+                async move { esi.resume().await }
+            });
+            provider.refresh_started.notified().await;
+            resume.abort();
+            assert!(resume.await.is_err());
+            expect_issue(esi.resume().await, "esi_remembered_grant_missing");
+
+            provider.pause_refresh.store(false, Ordering::SeqCst);
+            provider.refreshes.store(0, Ordering::SeqCst);
+            provider.revoke.store(true, Ordering::SeqCst);
+            let handle = consent(&esi).await;
+            expect_issue(read(&esi, handle).await, "esi_reauth_required");
+            expect_issue(esi.resume().await, "esi_remembered_grant_missing");
+        });
+    }
+
+    #[test]
+    fn slot_exclusivity_is_bound_to_registration_and_windows_protection() {
+        let directory = DisposableDirectory::new();
+        let opened = vault(&directory.0);
+        assert!(vault::Vault::open_directory(&directory.0, CLIENT, CALLBACK, SLOT).is_err());
+        let token = format!("synthetic-token-{}", Uuid::new_v4());
+        opened.write(123, &token).unwrap();
+
+        let different =
+            vault::Vault::open_directory(&directory.0, CLIENT, CALLBACK, "other-slot").unwrap();
+        assert!(!different.exists().unwrap());
+        let different =
+            vault::Vault::open_directory(&directory.0, "other-client", CALLBACK, SLOT).unwrap();
+        assert!(!different.exists().unwrap());
+
+        let protected: Vec<_> = fs::read_dir(&directory.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                path.extension()
+                    .is_some_and(|extension| extension == "dpapi")
+            })
+            .collect();
+        assert_eq!(protected.len(), 1);
+        let protected = &protected[0];
+        assert!(
+            !fs::read(protected)
+                .unwrap()
+                .windows(token.len())
+                .any(|bytes| bytes == token.as_bytes())
+        );
+        fs::write(protected, b"malformed synthetic credential").unwrap();
+        assert!(opened.load().is_err());
+        assert!(opened.clear().unwrap());
+        assert!(opened.load().unwrap().is_none());
+    }
 }

@@ -137,6 +137,24 @@ enum EvaluateResponse {
     Fitting(EvaluationResult),
 }
 
+#[cfg(all(windows, feature = "esi-development-vault"))]
+#[tool_router(router = development_esi_router)]
+impl Server {
+    #[tool(
+        description = "Resume the remembered EVE grant for the configured development slot. No browser is required. Use the fresh connection handle to read the returned character. If the slot has no grant or EVE requires authorization again, ask the player to start a new sign-in."
+    )]
+    async fn resume_esi_connection(&self) -> Result<Json<esi::AttemptStatus>, Json<Issue>> {
+        self.esi()?.resume().await.map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "With the player's approval, remove the remembered EVE grant from this Windows user's configured development slot and disconnect its active handle. The player can revoke EVE application consent through EVE Online."
+    )]
+    async fn forget_esi_connection(&self) -> Result<Json<esi::ForgetResult>, Json<Issue>> {
+        self.esi()?.forget().await.map(Json).map_err(Json)
+    }
+}
+
 #[tool_router]
 impl Server {
     #[cfg(windows)]
@@ -1097,8 +1115,22 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     }
     let eve_db = PathBuf::from(path);
     let remaining: Vec<_> = args.collect();
+    #[cfg(all(windows, feature = "esi-development-vault"))]
+    let (remaining, esi_remember) = match remaining.as_slice() {
+        [previous @ .., registration_flag, _, flag, slot]
+            if registration_flag == "--esi-registration" && flag == "--esi-remember" =>
+        {
+            (
+                &remaining[..previous.len() + 2],
+                Some(slot.to_str().ok_or("Invalid ESI development slot")?),
+            )
+        }
+        previous => (previous, None),
+    };
+    #[cfg(all(windows, not(feature = "esi-development-vault")))]
+    let remaining = remaining.as_slice();
     #[cfg(windows)]
-    let (remaining, esi_registration) = match remaining.as_slice() {
+    let (remaining, esi_registration) = match remaining {
         [previous @ .., flag, path] if flag == "--esi-registration" => {
             (previous, Some(PathBuf::from(path)))
         }
@@ -1145,11 +1177,22 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         .build()?;
     runtime.block_on(async move {
         #[cfg(windows)]
-        let esi =
-            esi_registration.map(|path| esi::Registration::load(&path).and_then(esi::Esi::launch));
+        let esi = esi_registration.map(|path| {
+            esi::Registration::load(&path).and_then(|registration| {
+                esi::Esi::launch(
+                    registration,
+                    #[cfg(feature = "esi-development-vault")]
+                    esi_remember,
+                )
+            })
+        });
         #[cfg(windows)]
         let tool_router = {
             let mut router = Server::tool_router();
+            #[cfg(feature = "esi-development-vault")]
+            if esi_remember.is_some() {
+                router.merge(Server::development_esi_router());
+            }
             if esi.is_none() {
                 for tool in ESI_TOOLS {
                     router.remove_route(tool);
