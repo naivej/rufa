@@ -1,4 +1,4 @@
-//! Bounded hauling equipment translated from pinned Pyfa v2.70.0.
+//! Bounded hauling equipment translated from pinned Pyfa.
 use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier};
 use crate::{Fit, Pilot};
 use refine_core::ed;
@@ -246,7 +246,7 @@ mod tests {
     use super::super::{aid, item_id, prepare_local};
     use refine_core::{ItemCommon, SkillLevel, SolOwned};
 
-    // Pinned Pyfa v2.70.0: tools/pyfa/shield_recharge.py --check.
+    // Pinned Pyfa: tools/pyfa/shield_recharge.py --check.
     // Guards the shared rig and Shield Operation effect from applying the
     // skill bonus only once, or scaling the rig bonus by skill level.
     #[test]

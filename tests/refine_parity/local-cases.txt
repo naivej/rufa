@@ -1,4 +1,4 @@
-# Cases that matched the selected fields in the pinned Pyfa v2.70.0 Kestrel shard.
+# Cases that matched the selected fields in the pinned Pyfa Kestrel shard.
 # Keep these cases required across replays. Update the list when qualifying additional cases.
 kestrel-afterburner-count-0
 kestrel-afterburner-count-1

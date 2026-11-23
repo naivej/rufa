@@ -1,4 +1,4 @@
-//! Local Tempest repair and projectile attributes from pinned Pyfa v2.70.0.
+//! Local Tempest repair and projectile attributes from pinned Pyfa.
 
 use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, PASSIVE, TypeId, modifier};
 

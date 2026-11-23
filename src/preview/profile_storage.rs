@@ -1,4 +1,4 @@
-//! Read committed data from a Pyfa 2.70.0 saved-data database.
+//! Read committed data from the pinned Pyfa saved-data schema.
 //!
 //! Offline settings and attachment file identity are checked by the caller.
 use std::{

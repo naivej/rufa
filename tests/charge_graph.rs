@@ -40,7 +40,7 @@ fn charge_graph_samples_match_registered_pyfa_views() {
         ("charge-graph.jsonl", GraphAxis::Percentage),
         ("charge-amount-graph.jsonl", GraphAxis::Amount),
     ] {
-        let expected = fs::read_to_string(root.join("expected/pyfa-v2.70.0").join(file)).unwrap();
+        let expected = fs::read_to_string(root.join("expected").join(file)).unwrap();
         assert_eq!(expected.lines().count(), 80);
         for line in expected.lines() {
             let row: Expected = serde_json::from_str(line).unwrap();

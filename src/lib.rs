@@ -57,6 +57,8 @@ mod refine_tengu;
 #[cfg(feature = "mcp-preview")]
 mod time_graph;
 
+#[doc(hidden)]
+pub use catalog::PYFA_ORACLE_SOURCE_SHA256;
 pub use catalog::{Build, Catalog, CatalogError, PYFA_BUILD};
 #[cfg(feature = "refine-engine")]
 pub use evaluation::TacticalModeMetrics;

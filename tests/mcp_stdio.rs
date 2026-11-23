@@ -7,6 +7,10 @@ use std::{
     process::{Command, Stdio},
 };
 
+fn pinned_database() -> PathBuf {
+    PathBuf::from(env::var_os("RUFA_EVE_DB").expect("Set RUFA_EVE_DB to the pinned Pyfa eve.db"))
+}
+
 fn fixture_root() -> PathBuf {
     env::var_os("RUFA_FIXTURES")
         .map(PathBuf::from)
@@ -17,9 +21,7 @@ fn fixture_root() -> PathBuf {
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
 fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
-    let db = env::var_os("RUFA_EVE_DB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:/Users/Shifu/Downloads/pyfa-v2.70.0-win/app/eve.db"));
+    let db = pinned_database();
     assert!(db.is_file(), "Set RUFA_EVE_DB to the pinned Pyfa eve.db.");
     let mut child = Command::new(env!("CARGO_BIN_EXE_rufa"))
         .args(["mcp", "--eve-db"])
@@ -173,9 +175,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and fixture snapshot"]
 fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
-    let db = env::var_os("RUFA_EVE_DB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:/Users/Shifu/Downloads/pyfa-v2.70.0-win/app/eve.db"));
+    let db = pinned_database();
     let fixtures = fixture_root();
     let rows = std::fs::read_to_string(fixtures.join("inputs/haul-family.jsonl")).unwrap();
     let loss: Value = rows
@@ -184,7 +184,9 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
         .find(|row| row["id"] == "zkill-139953985")
         .unwrap();
     let rows = std::fs::read_to_string(
-        fixtures.join("expected/pyfa-v2.70.0/haul-family/haul-family.jsonl"),
+        fixtures
+            .join("expected")
+            .join("haul-family/haul-family.jsonl"),
     )
     .unwrap();
     let expected: Value = rows
@@ -265,9 +267,7 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
 fn stdio_discovery_and_inline_requests_close_cleanly() {
-    let db = env::var_os("RUFA_EVE_DB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:/Users/Shifu/Downloads/pyfa-v2.70.0-win/app/eve.db"));
+    let db = pinned_database();
     assert!(db.is_file(), "Set RUFA_EVE_DB to the pinned Pyfa eve.db.");
     for inline_call in [false, true] {
         let mut child = Command::new(env!("CARGO_BIN_EXE_rufa"))
@@ -409,9 +409,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and fixture snapshot"]
 fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
-    let db = env::var_os("RUFA_EVE_DB")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("C:/Users/Shifu/Downloads/pyfa-v2.70.0-win/app/eve.db"));
+    let db = pinned_database();
     assert!(db.is_file(), "Set RUFA_EVE_DB to the pinned Pyfa eve.db.");
     let eft = std::fs::read_to_string(
         fixture_root().join("inputs/legacy-eft/inputs/kestrel-insufficient-skills.eft"),

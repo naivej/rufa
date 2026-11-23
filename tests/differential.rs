@@ -207,12 +207,12 @@ impl Fixtures {
         );
         let eve_db = env::var_os("RUFA_EVE_DB")
             .map(PathBuf::from)
-            .expect("set RUFA_EVE_DB to the pinned v2.70.0 eve.db");
+            .expect("set RUFA_EVE_DB to the pinned Pyfa eve.db");
         Self { root, eve_db }
     }
 
     fn expected(&self, name: &str) -> PathBuf {
-        self.root.join("expected/pyfa-v2.70.0").join(name)
+        self.root.join("expected").join(name)
     }
 
     fn inputs(&self, name: &str) -> PathBuf {
@@ -296,7 +296,7 @@ fn pinned_kestrel_fixtures_match_through_the_differential_cli() {
         assert!(output.status.success(), "{output:?}");
         let stdout = String::from_utf8(output.stdout).unwrap();
         assert!(stdout.contains(&format!("Matched {} case(s)", cases.len())));
-        assert!(stdout.contains("build 3682781"));
+        assert!(stdout.contains(&format!("build {}", rufa::PYFA_BUILD.eve_client_build)));
     }
 }
 
@@ -826,7 +826,7 @@ fn differential_reports_changed_and_missing_fields_and_rows() {
     assert_failure(
         output,
         &[
-            "build 3682781",
+            &format!("build {}", rufa::PYFA_BUILD.eve_client_build),
             "case kestrel-all-5 expected.paper_dps.total",
             "case kestrel-all-5 expected.modules[0].state",
             "case kestrel-all-5 expected.resources.cpu_tf: expected <missing>",
@@ -867,7 +867,7 @@ fn differential_verifies_both_artifact_pins_and_the_oracle_source() {
         &[
             "unverified-inputs.jsonl",
             "SHA-256 mismatch",
-            "build 3682781",
+            &format!("build {}", rufa::PYFA_BUILD.eve_client_build),
         ],
     );
     fs::write(&inputs.0, &original_inputs).unwrap();
@@ -877,7 +877,7 @@ fn differential_verifies_both_artifact_pins_and_the_oracle_source() {
         &[
             "unverified-expected.jsonl",
             "SHA-256 mismatch",
-            "build 3682781",
+            &format!("build {}", rufa::PYFA_BUILD.eve_client_build),
         ],
     );
     fs::write(&expected.0, &original_expected).unwrap();
@@ -946,10 +946,8 @@ fn catalog_rejects_same_size_database_with_changed_bytes() {
     drop(file);
     assert!(matches!(
         Catalog::open(&mutated.0),
-        Err(CatalogError::Digest {
-            expected_build: 3682781,
-            ..
-        })
+        Err(CatalogError::Digest { expected_build, .. })
+            if expected_build == rufa::PYFA_BUILD.eve_client_build
     ));
 }
 

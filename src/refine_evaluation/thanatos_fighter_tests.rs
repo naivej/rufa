@@ -41,7 +41,7 @@ fn catalog_stowed_fighter_fallback_counts_each_carried_fighter() {
         || Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures"),
         Into::into,
     );
-    let cases = read_fixtures(&fixtures.join("expected/pyfa-v2.70.0/activation-mechanics.jsonl"));
+    let cases = read_fixtures(&fixtures.join("expected").join("activation-mechanics.jsonl"));
     let id = "thanatos-mixed-stowed-fighter-volume";
     let case = &cases[id];
     let mut fit: Fit = serde_json::from_value(case["inputs"]["fit"].clone()).unwrap();
@@ -116,7 +116,7 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
         Into::into,
     );
     let inputs = read_fixtures(&fixtures.join("inputs/scenarios.jsonl"));
-    let expected_dir = fixtures.join("expected/pyfa-v2.70.0");
+    let expected_dir = fixtures.join("expected");
     let expectations = read_fixtures(&expected_dir.join("scenarios.jsonl"));
     let abilities = read_fixtures(&expected_dir.join("equipment-mechanics.jsonl"));
     let commands = read_fixtures(&expected_dir.join("fighter-ability-commands.jsonl"));

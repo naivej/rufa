@@ -1,4 +1,4 @@
-//! Narrow weapon data translated from pinned Pyfa v2.70.0.
+//! Narrow weapon data translated from pinned Pyfa.
 use super::{
     DRAKE, HEAVY_MISSILE_LAUNCHER_I, HEAVY_MISSILE_LAUNCHER_II, Mod, ModuleSupport,
     SCOURGE_FURY_HEAVY_MISSILE, SCOURGE_HEAVY_MISSILE, TypeId, VULTURE, modifier,

@@ -1,4 +1,4 @@
-//! Persisted prices and refresh eligibility from Pyfa v2.70.0.
+//! Persisted prices and refresh eligibility from Pyfa.
 use std::{
     collections::BTreeSet,
     path::Path,

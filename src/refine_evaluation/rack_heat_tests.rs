@@ -17,7 +17,9 @@ const SCOURGE_LIGHT_MISSILE: u32 = 210;
 fn kestrel_rack_burnout_matches_pinned_pyfa() {
     let fixtures =
         env::var_os("RUFA_FIXTURES").expect("set RUFA_FIXTURES to the fixture directory");
-    let path = PathBuf::from(fixtures).join("expected/pyfa-v2.70.0/equipment-mechanics.jsonl");
+    let path = PathBuf::from(fixtures)
+        .join("expected")
+        .join("equipment-mechanics.jsonl");
     let case = fs::read_to_string(path)
         .unwrap()
         .lines()

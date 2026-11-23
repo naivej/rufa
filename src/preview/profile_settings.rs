@@ -1,4 +1,4 @@
-//! Bounded, non-executing reader for the primitive Pyfa 2.70.0 settings shape.
+//! Bounded, non-executing reader for the pinned Pyfa settings format.
 //!
 //! Call `read` on both sides of the SQLite capture and compare the results. The
 //! hashes include absent files, so creation, deletion and content changes count.

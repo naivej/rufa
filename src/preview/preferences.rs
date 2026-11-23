@@ -488,7 +488,7 @@ fn read(request: &InspectPyfaPreferences, directory: &Path) -> Result<PyfaPrefer
     Ok(PyfaPreferences {
         profile: request.profile,
         source_state: "persisted",
-        pyfa_defaults_release: "v2.70.0",
+        pyfa_defaults_release: crate::PYFA_BUILD.pyfa_release,
         files,
         html_minimal: value(html, HTML, "minimal", false, boolean)?,
         html_path: value(html, HTML, "path", default_path, text)?,

@@ -1,6 +1,6 @@
 //! Bounded EFT import for qualified ordinary hulls and equipment.
 //!
-//! Section and stub handling follows Pyfa v2.70.0 `service/port/eft.py`.
+//! Section and stub handling follows Pyfa `service/port/eft.py`.
 use std::{
     collections::{HashMap, HashSet, VecDeque},
     fmt::Write,
@@ -61,7 +61,7 @@ pub(super) fn supports_rig(hull: TypeId, id: TypeId) -> bool {
         || (archived_eft_modules(hull).contains(&id) && is_local_rig(id))
 }
 
-// Combined Pyfa v2.70.0 service.conversions.all, verified by the file matrix pilot.
+// Combined Pyfa service.conversions.all, verified by the file matrix pilot.
 static PORT_ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
     include_str!("pyfa_port_aliases.tsv")
         .lines()

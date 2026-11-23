@@ -1,4 +1,4 @@
-//! Loss-derived mining equipment qualified against Pyfa v2.70.0.
+//! Loss-derived mining equipment qualified against Pyfa.
 use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier};
 
 pub(super) const MODULES: &[ModuleSupport] = &[

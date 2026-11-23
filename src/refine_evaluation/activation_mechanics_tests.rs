@@ -16,7 +16,7 @@ fn fixture(id: &str) -> Value {
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"),
         PathBuf::from,
     );
-    fs::read_to_string(root.join("expected/pyfa-v2.70.0/activation-mechanics.jsonl"))
+    fs::read_to_string(root.join("expected").join("activation-mechanics.jsonl"))
         .unwrap()
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())

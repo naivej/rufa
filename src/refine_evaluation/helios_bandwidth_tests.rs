@@ -50,8 +50,7 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
         PathBuf::from,
     );
     let recorded =
-        fs::read_to_string(fixtures.join("expected/pyfa-v2.70.0/activation-mechanics.jsonl"))
-            .unwrap();
+        fs::read_to_string(fixtures.join("expected").join("activation-mechanics.jsonl")).unwrap();
     let case = recorded
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
@@ -59,7 +58,7 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
         .expect("missing Helios fixture");
     let inputs = &case["inputs"];
     let scenario: Scenario = serde_json::from_value(inputs["scenario"].clone()).unwrap();
-    let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned v2.70.0 eve.db");
+    let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned Pyfa eve.db");
     let evaluator = RefineEvaluator::open_catalog(eve_db).unwrap();
     let validation_options = ValOptions::new(false)
         .with_drone_bandwidth_current(Enabled)

@@ -1,4 +1,4 @@
-//! Common module families, checked against Pyfa v2.70.0 and its FSD data.
+//! Common module families, checked against Pyfa and its FSD data.
 use super::{
     ACTIVE, AFTERBURNER_10MN_II, COMPACT_5MN_MICROWARPDRIVE, EffectTiming, LARGE_SHIELD_EXTENDER_I,
     LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE,

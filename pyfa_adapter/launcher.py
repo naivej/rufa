@@ -25,8 +25,28 @@ import types
 MAX_REQUEST_LINE = 4_096
 MAX_REPLY_LINE = 16_384  # Match the Rust client's bounded reply reader.
 LEASE = "rufa-profile.lease"
-SOURCE_HASH = "d04f30e0b009c96cfa7157dc8d398b37f68aed79c8a0b88d66b5f95cce66662b"
-GAME_HASH = "995cf52041ace2dadac2d21f14fe2e474ac607678def95ab4e6e38cb55fd5245"
+# Keep this block valid JSON. Cargo and the development tools read the same
+# pin that the installed launcher uses before importing Pyfa.
+PYFA_PIN = {
+    "release": "v2.70.1",
+    "commit": "7e6b50c096e73da9bd9ef3e2a2f6075412e643b3",
+    "client_build": 3724492,
+    "dump_time": 1795370001,
+    "db_schema": 4,
+    "db_bytes": 102629376,
+    "db_sha256": "cb29f0c57704e886ecf07485740cf4d36398b20cddf92aadc6549b53dde0ad23",
+    "oracle_source_sha256": "233f479c20c4045f08546e7f3ea8a240b4279f9a3c7224788074c0a41a9758bb",
+    "desktop_source_sha256": "ea15b272a48edf5167a037ae9643ae3ccd98526947fd3f752aa7433f7739771e",
+    "windows_zip_sha256": "da7566e9d0e286665dcd0471eef150d22a2aa986af8e76c68688c880d0da074c",
+    "windows_exe_sha256": "5786bc65155eebd790312ef2b2894083f901b9e50d81bf2c058849f6ed07031d",
+    "static_sha256": {
+        "typedogma.0.json": "2340e3b8eed58b75f4600b0d21a46ce8137b5e4cd533161e37bc1d4a6b78177e",
+        "typedogma.1.json": "11d15eaa82135f4e816e8af134cb865b850f1835f04b86fe1fc2b5007d1ddc22",
+        "typedogma.2.json": "c2c9028f0bc1654cb71cd47ad835d67b5d15450439f27dd1da7c8164cc6e5228",
+        "dogmaeffects.0.json": "fb0fa84348bd9e66c5f409b0e5def143b2b2c700fee22ab313556bd735bdba11",
+        "dogmaattributes.0.json": "e794ac543883696326b80cff049fb021f6b5f06a81e89874d2a753813fa154a9"
+    }
+}
 
 
 class FileTime(ctypes.Structure):
@@ -89,7 +109,7 @@ def verify_pin(source, game):
         digest.update(hashlib.sha256(path.read_bytes().replace(b"\r\n", b"\n")).digest())
     with game.open("rb") as stream:
         game_hash = hashlib.file_digest(stream, "sha256").hexdigest()
-    return digest.hexdigest() == SOURCE_HASH and game_hash == GAME_HASH
+    return digest.hexdigest() == PYFA_PIN["desktop_source_sha256"] and game_hash == PYFA_PIN["db_sha256"]
 
 
 def descendants(window):

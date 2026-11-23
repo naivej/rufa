@@ -33,7 +33,7 @@ fn cases() -> Vec<Case> {
         || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"),
         PathBuf::from,
     );
-    fs::read_to_string(fixtures.join("expected/pyfa-v2.70.0/firbolg-damage-range.jsonl"))
+    fs::read_to_string(fixtures.join("expected").join("firbolg-damage-range.jsonl"))
         .expect("read the registered Pyfa Firbolg graph fixtures")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

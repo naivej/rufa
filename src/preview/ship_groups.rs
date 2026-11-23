@@ -53,7 +53,7 @@ pub enum ShipBrowserUiLocale {
 
 impl ShipBrowserUiLocale {
     fn limited_issue_name(self) -> Option<&'static str> {
-        // The installed Pyfa v2.70.0 lang.mo files translate this UI string independently of Eos.
+        // The installed Pyfa lang.mo files translate this UI string independently of Eos.
         match self {
             Self::Spanish => Some("Nave de emision limitada"),
             Self::Japanese => Some("限定艦艇"),

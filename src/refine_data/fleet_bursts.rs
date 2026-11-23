@@ -77,7 +77,7 @@ fn add_generic_harmonizing_charges(data: &mut ed::EData) {
 /// resonance. Strength, implant bonus, pilot levels and charge multipliers
 /// all come from the fit and the pinned database.
 pub(crate) fn add_buffs(data: &mut ed::EData) {
-    // Pyfa v2.70.0 Fit.__runCommandBoosts and Fit.addCommandBonus. The
+    // Pyfa Fit.__runCommandBoosts and Fit.addCommandBonus. The
     // largest magnitude wins for each buff. Resistance values are negative.
     for (id, aggregate, attributes) in [
         (10, "Minimum", &[271, 272, 273, 274][..]),
@@ -117,7 +117,7 @@ pub(crate) fn add_buffs(data: &mut ed::EData) {
             Some(3350),
         )
     };
-    // Skill and ship modifiers from Phobos build 3682781 and the matching Pyfa handlers.
+    // Skill and ship modifiers from Phobos and the matching Pyfa handlers.
     for (effect, items, mods) in [
         (6733, &[43555][..], vec![]),
         (6737, &[42695, 42696], charge),

@@ -2,7 +2,7 @@
 
 This Windows workflow supports the bounded M6 Kestrel save. The first effective fit capture slice is qualified for the scope in the product README. Use a disposable profile to verify a new installation. [Saving a fit](../README.md#saving-a-fit)
 
-The managed desktop uses the archived exact Pyfa v2.70.0 source and the matching release `app/eve.db`. Its private runtime must contain Python 3.12.12, wxPython 4.3.1 with wxWidgets 3.3.3, and SQLAlchemy 2.0.51. The launcher verifies the pinned source and game database, executable hashes and runtime versions. The operator is responsible for the integrity and privacy of the full Python runtime and its dependencies.
+The managed desktop uses the archived exact Pyfa source and the matching release `app/eve.db`. Its private runtime must contain Python 3.12.12, wxPython 4.3.1 with wxWidgets 3.3.3, and SQLAlchemy 2.0.51. The launcher verifies the pinned source and game database, executable hashes and runtime versions. The operator is responsible for the integrity and privacy of the full Python runtime and its dependencies.
 
 Build the executable and the native library separately in the Rufa source directory.
 
@@ -26,8 +26,8 @@ Create `registration.json` in the protected installation with absolute paths and
 ```json
 {
   "version": 1,
-  "source": "C:/private/pyfa-v2.70.0-source",
-  "game_db": "C:/private/pyfa-v2.70.0/app/eve.db",
+  "source": "C:/private/pyfa-source",
+  "game_db": "C:/private/pyfa/app/eve.db",
   "profile": "C:/private/pyfa-profile",
   "backup": "C:/private/rufa-backups",
   "native_sha256": "<installed rufa.dll SHA-256>",
@@ -43,14 +43,14 @@ Create `registration.json` in the protected installation with absolute paths and
 Compute the hash of the completed `registration.json`. Configure the MCP client to start the installed executable over stdio with that trusted hash. Rufa starts the registered Python launcher with private inherited control pipes.
 
 ```powershell
-C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa-v2.70.0/app/eve.db --live-registration C:/private/rufa-install/registration.json --registration-sha256 <registration-sha256>
+C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa/app/eve.db --live-registration C:/private/rufa-install/registration.json --registration-sha256 <registration-sha256>
 ```
 
 For live capture, show the Ammo, Base Name and State columns and select the supported stored Kestrel with the scoped pilot and settings. Call `attach_profile` for the registered profile and inspect `access.effective_fit_capture`. Use the returned profile handle and `access.profile_generation` in `capture_live_fit`. The capture reads effective desktop state and creates an immutable workspace revision. It adds no profile writes. Pyfa commits the charge and undo commands before posting `FitChanged`. [Capture scope and example](../README.md#capturing-the-live-desktop)
 For an offline server, close all Pyfa processes using the profile. Start the server with the operator-selected profile and protected backup root instead.
 
 ```powershell
-C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa-v2.70.0/app/eve.db --offline-profile C:/private/pyfa-profile --offline-backup C:/private/rufa-backups
+C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa/app/eve.db --offline-profile C:/private/pyfa-profile --offline-backup C:/private/rufa-backups
 ```
 
 The same MCP `save_fit` tool uses the startup registration. Each save creates a verified pre-write backup. For receipt recovery, omit `apply_to_desktop` to read the receipt without waiting for a busy desktop. Set it to true to apply the recorded open choice on the registered desktop. After a coordinator disconnect, a clean managed desktop closes gracefully. If human work is pending, the desktop stays open and retains the lease so that work is not discarded.

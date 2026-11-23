@@ -174,7 +174,11 @@ fn fighter_damage(source: i32, operation: i32) -> impl Iterator<Item = Mod> {
 
 impl ed::EveDataHandlerCore for Handler {
     fn get_data_version(&self) -> Result<String, EveDataHandlerError> {
-        Ok("Pyfa v2.70.0 build 3682781 parity fixtures".into())
+        Ok(format!(
+            "Pyfa {} build {} parity fixtures",
+            crate::PYFA_BUILD.pyfa_release,
+            crate::PYFA_BUILD.eve_client_build
+        ))
     }
 
     fn get_data(&self) -> Result<ed::EData, EveDataHandlerError> {
@@ -339,7 +343,7 @@ impl ed::EveDataHandlerCore for Handler {
                     // Scale a drone skill's per-level value before Refine's
                     // native self-skill modifier (effect 1730) applies it.
                     146 => vec![modifier("ItemModifier", "itemID", 280, 292, 0, None)],
-                    // Phobos build 3682781 modifierInfo, checked against Pyfa's handlers.
+                    // Phobos modifierInfo, checked against Pyfa's handlers.
                     58 => vec![modifier("ItemModifier", "shipID", 147, 482, 4, None)],
                     59 => vec![modifier("ItemModifier", "shipID", 149, 38, 4, None)],
                     60 | 3047 => vec![modifier("ItemModifier", "shipID", 150, 9, 4, None)],
@@ -1226,7 +1230,7 @@ fn make_source(
     Src::new(&handler, None).map_err(|error| CatalogError::Refine(format!("{error:?}")))
 }
 
-// Pyfa v2.70.0 eos/effects.py defines effect behavior and active/passive timing
+// Pyfa eos/effects.py defines effect behavior and active/passive timing
 // (for example Effect4 and Effect101). Attribute IDs come from the pinned
 // eve.db dgmattribs table. The fixture exporter uses the same mapping and
 // default-effect set: tools/refine_parity/pyfa_slice.py.
@@ -1378,7 +1382,7 @@ const CAPACITOR_SCHEDULE_EFFECTS: &[EffectTiming] = &[
         .optimal(54)
         .falloff(2044),
 ];
-// Heat effects and source attributes follow Pyfa v2.70.0 eos/effects.py
+// Heat effects and source attributes follow Pyfa eos/effects.py
 // Effect3001, Effect3175 and Effect3201. None is a default cycle effect.
 const EWAR_DAMP_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(3597, PASSIVE),
@@ -1421,7 +1425,7 @@ const LOCAL_EFFECTS: &[EffectTiming] = &[
     DRONE_AMPLIFIER_EFFECT,
 ];
 const DRONE_AMPLIFIER_EFFECT: EffectTiming = EffectTiming::new(6556, ONLINE);
-// Pyfa v2.70.0 supplies distinct timing attributes for each Firbolg ability.
+// Pyfa supplies distinct timing attributes for each Firbolg ability.
 const FIRBOLG_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(refine_fighters::MISSILES, TARGET)
         .duration(2182)

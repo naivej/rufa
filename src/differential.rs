@@ -10,7 +10,10 @@ use std::{
 use rufa::EvaluationEngine;
 #[cfg(feature = "refine-engine")]
 use rufa::RefineEvaluator;
-use rufa::{Build, Catalog, Evaluation, EvaluationError, Evaluator, Fit, PYFA_BUILD, Scenario};
+use rufa::{
+    Build, Catalog, Evaluation, EvaluationError, Evaluator, Fit, PYFA_BUILD,
+    PYFA_ORACLE_SOURCE_SHA256, Scenario,
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -19,8 +22,6 @@ const ABSOLUTE_TOLERANCE: f64 = 1e-8;
 const RELATIVE_TOLERANCE: f64 = 1e-9;
 const MAX_BATCH_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_BATCH_CASES: usize = 8_192;
-const ORACLE_SOURCE_SHA256: &str =
-    "e9f1640036d1977985098c3b65ec29070b621c8450b1c4cf1d31bd64aed3f9b2";
 const CALCULATED_FIELDS: &[&str] = &[
     "resources",
     "modules",
@@ -441,7 +442,7 @@ fn read_manifest(path: &Path, build: Build) -> Result<Manifest, String> {
         "eve_client_build": build.eve_client_build,
         "eve_db_schema": build.eve_db_schema,
         "eve_db_sha256": build.eve_db_sha256,
-        "oracle_source_sha256": ORACLE_SOURCE_SHA256,
+        "oracle_source_sha256": PYFA_ORACLE_SOURCE_SHA256,
     });
     if manifest.provenance.get("eve_dump_unix_s").is_some() {
         declared["eve_dump_unix_s"] = json!(build.eve_dump_unix_s);

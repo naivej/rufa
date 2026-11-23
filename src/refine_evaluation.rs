@@ -2904,7 +2904,8 @@ mod passive_hull_mobility_tests {
             std::path::PathBuf::from,
         );
         let fixture = std::fs::read_to_string(
-            root.join("expected/pyfa-v2.70.0/passive-hulls/passive-hulls.jsonl"),
+            root.join("expected")
+                .join("passive-hulls/passive-hulls.jsonl"),
         )
         .unwrap();
         let rows: Vec<serde_json::Value> = fixture
@@ -2987,7 +2988,7 @@ mod vedmak_spool_proof {
         let path = std::env::var_os("RUFA_EVE_DB").unwrap();
         let fixtures =
             std::path::PathBuf::from(std::env::var_os("RUFA_FIXTURES").expect("set RUFA_FIXTURES"));
-        let fixture = fixtures.join("expected/pyfa-v2.70.0/vedmak-spool-time.jsonl");
+        let fixture = fixtures.join("expected").join("vedmak-spool-time.jsonl");
         let recorded = std::fs::read_to_string(fixture).expect("read the pinned Vedmak fixture");
         let row: serde_json::Value =
             serde_json::from_str(recorded.lines().next().unwrap()).unwrap();

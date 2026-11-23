@@ -1,5 +1,5 @@
 #![cfg(feature = "refine-engine")]
-use rufa::{CapacitorTrace, Fit, RefineEvaluator, Scenario};
+use rufa::{CapacitorTrace, Fit, PYFA_BUILD, PYFA_ORACLE_SOURCE_SHA256, RefineEvaluator, Scenario};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{env, fs};
@@ -9,43 +9,43 @@ use std::{env, fs};
 fn kestrel_capacitor_trace_matches_pinned_pyfa() {
     let root = env::var("RUFA_FIXTURES").unwrap();
     let db = env::var("RUFA_EVE_DB").unwrap();
+    let expected_root = format!("{root}/expected");
     let read = |path: &str| -> Vec<Value> {
-        fs::read_to_string(format!("{root}/{path}"))
+        fs::read_to_string(path)
             .unwrap()
             .lines()
             .map(|line| serde_json::from_str::<Value>(line).unwrap())
             .collect()
     };
     let manifest: Value = serde_json::from_slice(
-        &fs::read(format!(
-            "{root}/expected/pyfa-v2.70.0/capacitor-kestrel-manifest.json"
-        ))
-        .unwrap(),
+        &fs::read(format!("{expected_root}/capacitor-kestrel-manifest.json")).unwrap(),
     )
     .unwrap();
-    let canonical: Value = serde_json::from_slice(
-        &fs::read(format!("{root}/expected/pyfa-v2.70.0/manifest.json")).unwrap(),
-    )
-    .unwrap();
+    let canonical: Value =
+        serde_json::from_slice(&fs::read(format!("{expected_root}/manifest.json")).unwrap())
+            .unwrap();
     assert_eq!(manifest["fixture_schema"], 2);
     assert_eq!(manifest["provenance"], canonical["provenance"]);
     assert_eq!(
         manifest["provenance"]["pyfa_commit"],
-        "e5483f8666ed2eda99c98985c59a29b07e3bb844"
+        PYFA_BUILD.pyfa_commit
     );
     assert_eq!(
         manifest["provenance"]["eve_db_sha256"],
-        "995cf52041ace2dadac2d21f14fe2e474ac607678def95ab4e6e38cb55fd5245"
+        PYFA_BUILD.eve_db_sha256
     );
     assert_eq!(
         manifest["provenance"]["oracle_source_sha256"],
-        "e9f1640036d1977985098c3b65ec29070b621c8450b1c4cf1d31bd64aed3f9b2"
+        PYFA_ORACLE_SOURCE_SHA256
     );
     for (path, section) in [
-        ("inputs/capacitor-kestrel.jsonl", "input_files"),
-        ("expected/pyfa-v2.70.0/capacitor-kestrel.jsonl", "files"),
+        (
+            format!("{root}/inputs/capacitor-kestrel.jsonl"),
+            "input_files",
+        ),
+        (format!("{expected_root}/capacitor-kestrel.jsonl"), "files"),
     ] {
-        let data = fs::read(format!("{root}/{path}")).unwrap();
+        let data = fs::read(path).unwrap();
         let pin = &manifest[section]["capacitor-kestrel.jsonl"];
         assert_eq!(pin["sha256"], format!("{:x}", Sha256::digest(&data)));
         assert_eq!(
@@ -55,8 +55,8 @@ fn kestrel_capacitor_trace_matches_pinned_pyfa() {
                 .count()
         );
     }
-    let inputs = read("inputs/capacitor-kestrel.jsonl");
-    let expected = read("expected/pyfa-v2.70.0/capacitor-kestrel.jsonl");
+    let inputs = read(&format!("{root}/inputs/capacitor-kestrel.jsonl"));
+    let expected = read(&format!("{expected_root}/capacitor-kestrel.jsonl"));
     assert!(!inputs.is_empty(), "The capacitor fixture shard is empty");
     assert_eq!(
         inputs.len(),

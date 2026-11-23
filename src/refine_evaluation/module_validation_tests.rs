@@ -50,15 +50,14 @@ fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
         PathBuf::from,
     );
     let recorded =
-        fs::read_to_string(fixtures.join("expected/pyfa-v2.70.0/activation-mechanics.jsonl"))
-            .unwrap();
+        fs::read_to_string(fixtures.join("expected").join("activation-mechanics.jsonl")).unwrap();
     let case = recorded
         .lines()
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .find(|row| row["id"] == "kestrel-charge-size-and-activation")
         .expect("missing charge size and activation fixture");
     let hull: u32 = serde_json::from_value(case["inputs"]["ship_type_id"].clone()).unwrap();
-    let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned v2.70.0 eve.db");
+    let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned Pyfa eve.db");
     let evaluator = RefineEvaluator::open_catalog(eve_db).unwrap();
     let fit = |module| -> Fit {
         serde_json::from_value(json!({"ship_type_id": hull, "modules": [module]})).unwrap()

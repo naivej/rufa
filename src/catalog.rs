@@ -24,16 +24,7 @@ pub struct Build {
     pub eve_db_sha256: &'static str,
 }
 
-pub const PYFA_BUILD: Build = Build {
-    pyfa_release: "v2.70.0",
-    pyfa_commit: "e5483f8666ed2eda99c98985c59a29b07e3bb844",
-    eve_client_build: 3682781,
-    eve_dump_unix_s: 1_794_321_139,
-    eve_db_schema: 4,
-    eve_db_sha256: "995cf52041ace2dadac2d21f14fe2e474ac607678def95ab4e6e38cb55fd5245",
-};
-
-const PINNED_DB_BYTES: u64 = 102_535_168;
+include!(concat!(env!("OUT_DIR"), "/pyfa_pin.rs"));
 
 #[derive(Debug, Error)]
 pub enum CatalogError {
