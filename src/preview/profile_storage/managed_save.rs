@@ -28,9 +28,12 @@ use super::{
 };
 use crate::{
     preview::{content_hash, profile_settings::ProfileSettings, profiles::saved_revisions},
+    refine_data::CARACAL,
     refine_evaluation::{check_captured_fit, supported_captured_pilot},
 };
 
+#[path = "managed_caracal_copy.rs"]
+mod caracal_copy;
 #[path = "managed_metadata.rs"]
 mod metadata;
 pub(in crate::preview) use metadata::{MetadataWrite, OfflineEditNotes, OfflineRename};
@@ -243,7 +246,7 @@ impl ManagedLiveProfile {
                 "The command does not match the registered profile generation.",
             ));
         }
-        validate_command(command)?;
+        validate_command(command, effective_revision.is_some())?;
         let profile = CoordinatedOfflineProfile::open(&self.directory, &self.backup_directory)?;
         profile.check_identity()?;
         if command.profile_generation != profile.generation {
@@ -288,6 +291,9 @@ pub struct OfflineSaveCommand {
     pub expected_pilot_revision: String,
     pub name: String,
     pub candidate: Fit,
+    /// Original Caracal high-slot index at each candidate physical slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caracal_high_order: Option<[u8; 5]>,
     /// Presentation intent is part of durable idempotency identity.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open_after_save: bool,
@@ -507,11 +513,20 @@ impl CoordinatedOfflineProfile {
                 "The original receipt belongs to another generation.",
             ));
         }
-        if original.renamed.is_some()
-            || original.notes_edited
-            || original.copied_from.is_some()
-            || original.history_step.is_some()
-        {
+        if original.copied_from.is_some() {
+            let detail = if caracal_copy::is_receipt(&tx, &original, original.saved_fit_id as i64)?
+            {
+                "Use recover_save_receipt to verify or present this Caracal copy. Its preimage is a whole-profile backup. Selective restoration for this source fit is outside the supported scope."
+            } else {
+                "Selective restoration requires a qualified delete, create or replacement receipt."
+            };
+            return Err(problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                detail,
+            ));
+        }
+        if original.renamed.is_some() || original.notes_edited || original.history_step.is_some() {
             return Err(problem(
                 "unsupported_recovery",
                 "original_operation_id",
@@ -796,7 +811,15 @@ impl CoordinatedOfflineProfile {
         cancellation: &CancellationToken,
         _lease: &File,
     ) -> Result<ManagedWrite, Issue> {
-        let source_fit_id = validate_command(command)?;
+        let source_fit_id = validate_command(command, replacement.is_some())?;
+        let caracal = command.candidate.ship_type_id == CARACAL;
+        if caracal && captured.is_none() {
+            return Err(problem(
+                "unsupported_save",
+                "candidate",
+                "Use save_fit with a committed Caracal capture or a workspace edit derived from it.",
+            ));
+        }
         let request_hash = write_request_hash(command, replacement.map(|guard| guard.expected))?;
         let key = format!("rufa.operation.v1/{}", command.operation_id);
         check_cancel(cancellation)?;
@@ -846,6 +869,36 @@ impl CoordinatedOfflineProfile {
                     "The candidate was captured from a different pilot revision.",
                 ));
             }
+        }
+        if caracal {
+            let (receipt, backup) = self.stage_caracal_copy(
+                &tx,
+                command,
+                source_fit_id,
+                &key,
+                request_hash,
+                cancellation,
+            )?;
+            check_cancel(cancellation)?;
+            let backup = backup.publish_for_commit().map_err(backup_error)?;
+            if let Err(issue) = check_commit(tx.commit(), &db) {
+                if issue.code == "profile_busy" {
+                    backup.remove_after_rollback().map_err(backup_error)?;
+                }
+                return Err(issue);
+            }
+            drop(backup);
+            let observed = verify_offline_save(profile, &command.operation_id)
+                .map_err(unknown_outcome_issue)?;
+            if observed != receipt {
+                return Err(unknown_outcome(
+                    "The fresh reader could not confirm the Caracal copy receipt.",
+                ));
+            }
+            return Ok(ManagedWrite {
+                receipt,
+                newly_committed: true,
+            });
         }
         if let Some(guard) = replacement {
             if guard.captured != guard.expected {
@@ -1067,6 +1120,18 @@ impl CoordinatedOfflineProfile {
         settings: &ProfileSettings,
         cancellation: &CancellationToken,
     ) -> Result<(String, Option<BackupAttestation>), Issue> {
+        let (id, attestation, file) = self.prepare_backup(tx, guard, settings, cancellation)?;
+        file.publish().map_err(backup_error)?;
+        Ok((id, attestation))
+    }
+
+    fn prepare_backup(
+        &self,
+        tx: &Connection,
+        guard: BackupGuard<'_>,
+        settings: &ProfileSettings,
+        cancellation: &CancellationToken,
+    ) -> Result<(String, Option<BackupAttestation>, ManagedBackup), Issue> {
         let pages: i64 = tx
             .query_row("PRAGMA page_count", [], |row| row.get(0))
             .map_err(backup_error)?;
@@ -1169,8 +1234,17 @@ impl CoordinatedOfflineProfile {
                 source,
                 fit_revision,
                 pilot_revision,
+            }
+            | BackupGuard::Caracal {
+                source,
+                fit_revision,
+                pilot_revision,
             } => {
-                let loaded = read_fit_with_revisions(&backup_db, source)?;
+                let loaded = if matches!(guard, BackupGuard::Caracal { .. }) {
+                    caracal_copy::read(&backup_db, source)?
+                } else {
+                    read_fit_with_revisions(&backup_db, source)?
+                };
                 let (revision, pilot) = saved_revisions(source as u64, &loaded, settings)?;
                 if revision != fit_revision || pilot != pilot_revision {
                     return Err(problem(
@@ -1219,13 +1293,17 @@ impl CoordinatedOfflineProfile {
             None
         };
         check_cancel(cancellation)?;
-        file.publish().map_err(backup_error)?;
-        Ok((id, attestation))
+        Ok((id, attestation, file))
     }
 }
 
 enum BackupGuard<'a> {
     Existing {
+        source: i64,
+        fit_revision: &'a str,
+        pilot_revision: &'a str,
+    },
+    Caracal {
         source: i64,
         fit_revision: &'a str,
         pilot_revision: &'a str,
@@ -1615,6 +1693,14 @@ pub fn read_offline_receipt(
     Ok(receipt)
 }
 
+pub(in crate::preview) fn receipt_is_caracal(
+    profile: &Path,
+    receipt: &OfflineSaveReceipt,
+) -> Result<bool, Issue> {
+    let id = i64::try_from(receipt.saved_fit_id).map_err(storage_error)?;
+    caracal_copy::is_receipt(&connect(profile)?, receipt, id)
+}
+
 /// Recheck a receipt and its saved revision while a cooperating desktop owns the lease.
 pub fn verify_offline_save(
     profile: &Path,
@@ -1664,10 +1750,27 @@ pub fn verify_offline_save(
         return Ok(receipt);
     }
     let settings = ProfileSettings::read(profile)?;
-    if receipt.renamed.is_some() || receipt.notes_edited || receipt.copied_from.is_some() {
-        metadata::check_independent_local_fit(&snapshot, id)?;
-    }
-    let loaded = read_fit_with_revisions(&snapshot, id)?;
+    let loaded = if caracal_copy::is_receipt(&snapshot, &receipt, id)? {
+        caracal_copy::read(&snapshot, id).map_err(|issue| {
+            if issue.retryable || matches!(issue.code, "profile_database_error" | "save_failed") {
+                issue
+            } else {
+                problem(
+                    "saved_revision_changed",
+                    "saved_revision",
+                    format!(
+                        "The saved Caracal copy differs from the attested graph. {}",
+                        issue.detail
+                    ),
+                )
+            }
+        })?
+    } else {
+        if receipt.renamed.is_some() || receipt.notes_edited || receipt.copied_from.is_some() {
+            metadata::check_independent_local_fit(&snapshot, id)?;
+        }
+        read_fit_with_revisions(&snapshot, id)?
+    };
     let (revision, _) = saved_revisions(receipt.saved_fit_id, &loaded, &settings)?;
     if revision != receipt.saved_revision
         || ProfileSettings::read(profile)? != settings
@@ -1698,7 +1801,7 @@ pub(in crate::preview) fn validate_operation_id(id: &str) -> Result<(), Issue> {
     Ok(())
 }
 
-fn validate_command(command: &OfflineSaveCommand) -> Result<i64, Issue> {
+fn validate_command(command: &OfflineSaveCommand, replacing: bool) -> Result<i64, Issue> {
     validate_operation_id(&command.operation_id)?;
     if command.name.trim().is_empty()
         || command.name.len() > MAX_NEW_TITLE_BYTES
@@ -1710,7 +1813,25 @@ fn validate_command(command: &OfflineSaveCommand) -> Result<i64, Issue> {
             "Use a fit name of 1 to 128 bytes.",
         ));
     }
-    check_captured_fit(&command.candidate).map_err(Issue::from)?;
+    if command.candidate.ship_type_id == CARACAL {
+        if replacing {
+            return Err(problem(
+                "unsupported_captured_fit",
+                "candidate",
+                "Caracal saves create named committed copies.",
+            ));
+        }
+        caracal_copy::check_candidate(command)?;
+    } else {
+        if command.caracal_high_order.is_some() {
+            return Err(problem(
+                "invalid_input",
+                "candidate",
+                "Caracal high-slot order requires a Caracal candidate.",
+            ));
+        }
+        check_captured_fit(&command.candidate).map_err(Issue::from)?;
+    }
     i64::try_from(command.source_fit_id).map_err(storage_error)
 }
 

@@ -483,11 +483,14 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
-        if revision.is_captured_caracal() {
+        if revision.is_captured_caracal()
+            && (!matches!(&revision.source, RevisionSource::Saved(_))
+                || request.mode != SaveMode::Create)
+        {
             return Err(Issue::new(
                 "unsupported_captured_fit",
                 "revision",
-                "Captured Caracal revisions support comparison and workspace edits only.",
+                "Create a named copy from a committed Caracal capture. Caracal writes from live captures and replacements are outside this scope.",
                 false,
             ));
         }
@@ -582,6 +585,10 @@ impl Preview {
                     request.name
                 },
                 candidate: (*revision.fit).clone(),
+                caracal_high_order: match &revision.source {
+                    RevisionSource::Saved(source) => source.caracal_high_order,
+                    _ => None,
+                },
                 open_after_save: request.open_after_save,
             },
             source_revision,

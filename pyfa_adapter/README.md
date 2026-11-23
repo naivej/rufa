@@ -1,6 +1,6 @@
 # Managed Pyfa desktop setup
 
-This Windows workflow supports the bounded M6 Kestrel save. The first effective fit capture slice is qualified for the scope in the product README. Use a disposable profile to verify a new installation. [Saving a fit](../README.md#saving-a-fit)
+This Windows workflow supports the qualified Kestrel save and committed Caracal create-copy. The first effective fit capture slice is qualified for the scope in the product README. Use a disposable profile to verify a new installation. [Saving a fit](../README.md#saving-a-fit)
 
 The managed desktop uses the archived exact Pyfa source and the matching release `app/eve.db`. Its private runtime must contain Python 3.12.12, wxPython 4.3.1 with wxWidgets 3.3.3, and SQLAlchemy 2.0.51. The launcher verifies the pinned source and game database, executable hashes and runtime versions. The operator is responsible for the integrity and privacy of the full Python runtime and its dependencies.
 

@@ -756,6 +756,8 @@ pub enum ProfileAccess {
         effective_fit_capture: bool,
         /// Effective fitted ammunition capture on a qualified active Caracal.
         live_caracal_ammunition_capture: bool,
+        /// Create and present named copies from committed Caracal revisions.
+        live_caracal_copy: bool,
         temporary_skill_capture: bool,
         replace_active_fit: bool,
         live_tab_inventory: bool,

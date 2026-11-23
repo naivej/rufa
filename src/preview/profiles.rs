@@ -75,10 +75,13 @@ pub(super) struct Captured {
     pub origin: Arc<SavedSource>,
 }
 
+pub(super) const CARACAL_HIGH_ORDER: [u8; 5] = [0, 1, 2, 3, 4];
+
 #[derive(Clone)]
 pub(super) struct SavedSource {
     pub crystal_implants: Option<super::model::CrystalImplantContext>,
     pub module_positions: SavedModulePositions,
+    pub caracal_high_order: Option<[u8; 5]>,
     pub all_five: bool,
     pub rack_heat_settings: bool,
     pub captured_overheat: bool,
@@ -215,12 +218,15 @@ impl Attachment {
         };
         let scenario = settings.scenario(loaded.pilot.clone());
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
+        let caracal_high_order =
+            (loaded.fit.ship_type_id == crate::refine_data::CARACAL).then_some(CARACAL_HIGH_ORDER);
         Ok(Captured {
             title: loaded.title,
             fit: loaded.fit,
             origin: Arc::new(SavedSource {
                 crystal_implants: loaded.crystal_implants,
                 module_positions: loaded.module_positions,
+                caracal_high_order,
                 all_five: loaded.pilot.default_skill_level == 5
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),
                 rack_heat_settings,

@@ -208,6 +208,23 @@ def caracal_capture_has_pending_work(session, pilot):
     return len(persisted) > 1000 or any(persisted.get(item_id) != 5 for item_id in dirty_ids)
 
 
+def save_session_has_pending_work(session, frame, caracal):
+    if not caracal:
+        return session_has_pending_work(session)
+    pilot = None
+    if frame is not None:
+        view = frame.fitMultiSwitch.GetSelectedPage()
+        fit_id = frame.getActiveFit()
+        for module in getattr(view, "mods", None) or ():
+            owner = getattr(module, "owner", None)
+            if owner is not None and getattr(owner, "ID", None) == fit_id:
+                if owner.shipID == 621:
+                    pilot = owner._Fit__character
+                break
+    with session.no_autoflush:
+        return caracal_capture_has_pending_work(session, pilot)
+
+
 def capture_skill_levels(pilot):
     """Copy effective levels and the saved values masked by temporary edits."""
     levels = {}
@@ -723,6 +740,7 @@ def inspect_live_history(app, steps_enabled=False):
 def serve(reader, writer, wx, app, profile, verifier, library):
     """Serve one bounded request at a time and dispatch on the wx lane."""
     history_steps = all(hasattr(library, f"rufa_live_v1_{name}") for name in ("resolve_history_step", "write_history_step"))
+    caracal_copy = hasattr(library, "rufa_live_v1_supports_caracal_copy")
     fit_selection = LiveFitSelection()
     def respond(request):
         frame = app.GetTopWindow()
@@ -839,6 +857,8 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
                     if history_steps:
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
+                    if caracal_copy:
+                        result["capabilities"].append("save_caracal_copy")
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
                 elif request["method"] == "inspect_tab_selection":
@@ -1441,7 +1461,10 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
                 return
             receipt = resolved["result"]
             frame = app.GetTopWindow()
-            pending = session_has_pending_work(eos.db.saveddata_session)
+            caracal = command["candidate"]["ship_type_id"] == 621
+            if caracal and not hasattr(library, "rufa_live_v1_supports_caracal_copy"):
+                raise CaptureIssue("desktop_unavailable", "profile", "The native adapter does not support Caracal copies.")
+            pending = save_session_has_pending_work(eos.db.saveddata_session, frame, caracal)
             notes_pending = frame is None or notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx)
             if pending or notes_pending:
                 error = ({"code":"desktop_busy", "field":"profile", "detail":"The Pyfa session has pending work.", "retryable":True} if pending
@@ -1524,17 +1547,29 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
             if receipt.get("replacement") is not None:
                 finish_replacement(receipt, None, profile, verifier, library, wx, app, result, done)
                 return
+            fit_id = receipt["saved_fit_id"]
+            with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
+                row = db.execute("SELECT shipID FROM fits WHERE ID=?", (fit_id,)).fetchone()
+            if row not in ((602,), (621,)):
+                fail("desktop_mismatch", "The verified fit hull is outside the managed copy scope.")
+                return
+            ship_id, = row
+            caracal = ship_id == 621
+            if caracal and (receipt.get("copied_from") is None
+                            or not hasattr(library, "rufa_live_v1_supports_caracal_copy")):
+                fail("desktop_presentation_unsupported", "The managed installation does not support this Caracal copy.")
+                return
+            module_count = 17 if caracal else 13
+            frame = app.GetTopWindow()
             session = eos.db.saveddata_session
-            if session_has_pending_work(session):
+            if save_session_has_pending_work(session, frame, caracal):
                 fail("desktop_busy", "The Pyfa session has pending edits.")
                 return
-            if notes_have_pending_edit(app.GetTopWindow(), profile) or other_editors_open(app.GetTopWindow(), wx):
+            if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
                 fail("desktop_pending_edit", "Pyfa has a pending notes edit.")
                 return
             if select is None:
                 select = receipt.get("open_after_save", False)
-            fit_id = receipt["saved_fit_id"]
-            frame = app.GetTopWindow()
             if frame is None or not frame.IsShownOnScreen():
                 fail("desktop_unavailable", "The Pyfa window is not visible.")
                 return
@@ -1548,13 +1583,13 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                                any(type(v).__name__ == "FitItem" and v.IsShownOnScreen() and v.fitID == fit_id
                                    for v in descendants(frame.shipBrowser)))
             if not select:
-                frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=602))
+                frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=ship_id))
             elif not already_visible:
                 if selection_would_rewrite_null_notes(frame, profile):
                     fail("desktop_pending_edit", "Opening would rewrite the current fit's empty notes.")
                     return
-                frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=602))
-                if session_has_pending_work(session):
+                frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=ship_id))
+                if save_session_has_pending_work(session, frame, caracal):
                     fail("desktop_busy", "The Pyfa session has pending edits.")
                     return
                 frame.GetEventHandler().ProcessEvent(FitSelected(fitID=fit_id))
@@ -1566,7 +1601,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
 
             def observe_locked():
                 try:
-                    if session_has_pending_work(session):
+                    if save_session_has_pending_work(session, frame, caracal):
                         fail("desktop_busy", "The Pyfa session has pending edits.")
                         return
                     if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
@@ -1584,22 +1619,24 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                         else:
                             wx.CallLater(100, observe)
                         return
-                    with sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True) as db:
-                        fit = db.execute("SELECT name,characterID,systemSecurity,implantLocation,ignoreRestrictions FROM fits WHERE ID=?", (fit_id,)).fetchone()
+                    with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
+                        fit = db.execute("SELECT name,characterID,systemSecurity,implantLocation,ignoreRestrictions,notes FROM fits WHERE ID=? AND shipID=?", (fit_id, ship_id)).fetchone()
                         modules = db.execute("SELECT position,itemID,chargeID,state FROM modules WHERE fitID=? AND itemID IS NOT NULL ORDER BY position", (fit_id,)).fetchall()
                         all_modules = db.execute("SELECT position,itemID,chargeID,state,dummySlot FROM modules WHERE fitID=? ORDER BY position,ID", (fit_id,)).fetchall()
+                        cargo = (db.execute("SELECT itemID,amount FROM cargo WHERE fitID=? ORDER BY ID", (fit_id,)).fetchall()
+                                 if caracal else None)
                     if not select:
-                        if fit is None or browser[0].fitName != fit[0] or len(all_modules) != 13 or frame.getActiveFit() != prior_active:
+                        if fit is None or browser[0].fitName != fit[0] or len(all_modules) != module_count or frame.getActiveFit() != prior_active:
                             fail("desktop_mismatch", "The browser differs from persisted rows.")
                             return
-                        if verify() != receipt or session_has_pending_work(session) or notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
+                        if verify() != receipt or save_session_has_pending_work(session, frame, caracal) or notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
                             fail("presentation_pending", "The persisted revision or desktop changed during refresh.")
                             return
                         result.update(receipt=receipt, visibility="applied", opened=False)
                         done.set()
                         return
                     from service.fit import Fit
-                    if session_has_pending_work(session):
+                    if save_session_has_pending_work(session, frame, caracal):
                         fail("desktop_busy", "The Pyfa session has pending edits.")
                         return
                     if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
@@ -1611,14 +1648,16 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                                      for mod in views[0].mods if mod is not None and not getattr(mod, "isEmpty", True))
                     loaded_modules = sorted((mod.position, mod.itemID, mod.chargeID, int(mod.state), mod.dummySlot)
                                             for mod in opened.modules)
-                    if (current != fit or visible != modules or loaded_modules != all_modules
-                            or len(all_modules) != 13 or browser[0].fitName != opened.name):
+                    if (fit is None or current != fit[:5] or visible != modules or loaded_modules != all_modules
+                            or len(all_modules) != module_count or browser[0].fitName != opened.name
+                            or (caracal and (opened.notes != fit[5]
+                                             or [(stack.itemID, stack.amount) for stack in opened.cargo] != cargo))):
                         fail("desktop_mismatch", "The visible fit differs from persisted rows.")
                         return
                     if verify() != receipt:
                         fail("revision_changed", "The saved revision changed during presentation.")
                         return
-                    if session_has_pending_work(session):
+                    if save_session_has_pending_work(session, frame, caracal):
                         fail("desktop_busy", "The Pyfa session has pending edits.")
                         return
                     if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):

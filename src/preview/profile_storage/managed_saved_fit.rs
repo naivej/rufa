@@ -273,7 +273,7 @@ fn verified_copy(
     settings: &ProfileSettings,
     pilot_revision: &str,
 ) -> Result<(u64, String), Issue> {
-    let copied = insert_copy(tx, source, title)?;
+    let copied = insert_copy(tx, source, title, MODULE_ROWS as usize)?;
     let saved_fit_id = u64::try_from(copied).map_err(storage_error)?;
     let written = read_fit_with_revisions(tx, copied)?;
     let (saved_revision, written_pilot_revision) =
@@ -316,7 +316,12 @@ fn delete_graph(tx: &Connection, source: i64) -> Result<(), Issue> {
     Ok(())
 }
 
-fn insert_copy(tx: &Connection, source: i64, title: &str) -> Result<i64, Issue> {
+pub(super) fn insert_copy(
+    tx: &Connection,
+    source: i64,
+    title: &str,
+    module_rows: usize,
+) -> Result<i64, Issue> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(storage_error)?
@@ -346,7 +351,7 @@ fn insert_copy(tx: &Connection, source: i64, title: &str) -> Result<i64, Issue> 
          FROM modules WHERE fitID=?3 ORDER BY position, ID",
         params![copied, created, source],
     ).map_err(storage_error)?;
-    if modules != MODULE_ROWS as usize {
+    if modules != module_rows {
         return Err(problem(
             "source_conflict",
             "fit.modules",

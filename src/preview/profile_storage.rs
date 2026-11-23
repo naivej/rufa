@@ -205,6 +205,12 @@ fn read_versioned_fit_scoped(
             "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
             "SELECT links.implantID, implants.itemID, implants.active FROM fitImplants AS links LEFT JOIN implants ON implants.ID=links.implantID WHERE links.fitID=?1 ORDER BY links.implantID",
         ][..]
+    } else if fit.fit.ship_type_id == CARACAL {
+        &[
+            "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
+            "SELECT * FROM cargo WHERE fitID=?1 ORDER BY ID",
+        ][..]
     } else {
         &[
             "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
@@ -385,7 +391,7 @@ fn read_fit(
     ) = root;
     let title = bounded_name(title, title_too_long, "fit.name")?;
     let hisec_fit_implants = include_profiles && security == Some(0) && implants == 0;
-    // Only the public combat-profile snapshot can admit the read-only Caracal.
+    // Admit a Caracal only in the combat-profile snapshot used for fitted ammunition and create-copy.
     let caracal = include_profiles && !crystal_implants && ship == i64::from(CARACAL);
     if ship != i64::from(KESTREL) && !caracal {
         return Err(problem(

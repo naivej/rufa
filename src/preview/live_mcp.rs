@@ -19,7 +19,7 @@ use super::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
     offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
-    profile_storage::managed_save::validate_operation_id,
+    profile_storage::managed_save::{receipt_is_caracal, validate_operation_id},
     profiles::Attachment,
 };
 use crate::{
@@ -61,6 +61,7 @@ pub struct LiveDesktop {
     generation: String,
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
+    caracal_copy: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
@@ -374,6 +375,7 @@ impl LiveDesktop {
             generation: client.generation().to_owned(),
             capture_enabled: client.capture_enabled(),
             caracal_ammunition_capture: client.caracal_ammunition_capture(),
+            caracal_copy: client.caracal_copy(),
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
@@ -412,6 +414,7 @@ impl LiveDesktop {
                 profile_generation: self.generation.clone(),
                 effective_fit_capture: self.capture_enabled,
                 live_caracal_ammunition_capture: self.caracal_ammunition_capture,
+                live_caracal_copy: self.caracal_copy,
                 temporary_skill_capture: self.temporary_skill_capture,
                 replace_active_fit: self.replace_enabled,
                 live_tab_inventory: self.live_tab_inventory,
@@ -929,6 +932,14 @@ impl LiveDesktop {
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
         let capture = preview.resolve_save(request)?;
+        if capture.command.candidate.ship_type_id == CARACAL && !self.caracal_copy {
+            return Err(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "This desktop lacks Caracal copy support. Use a managed desktop that advertises live_caracal_copy.",
+                false,
+            ));
+        }
         let desktop = self.clone();
         run_desktop_request(
             deadline,
@@ -988,7 +999,7 @@ impl LiveDesktop {
         self.check(&attachment, &request.profile_generation)?;
         let apply = request.apply_to_desktop;
         let mut stored =
-            Preview::recover_attached_receipt(attachment, request, cancellation).await?;
+            Preview::recover_attached_receipt(attachment.clone(), request, cancellation).await?;
         if apply
             && (stored.receipt.deleted.is_some()
                 || stored.receipt.history_step.is_some()
@@ -1029,6 +1040,17 @@ impl LiveDesktop {
                         true,
                     )
                 })?;
+                if !desktop.caracal_copy
+                    && receipt.copied_from.is_some()
+                    && receipt_is_caracal(attachment.directory_checked()?, &receipt)?
+                {
+                    return Err(Issue::new(
+                        "desktop_presentation_unsupported",
+                        "presentation",
+                        "The receipt is verified. Present this Caracal copy with a desktop that advertises live_caracal_copy.",
+                        false,
+                    ));
+                }
                 let reply = client.present(
                     &receipt.operation_id,
                     deadline.saturating_duration_since(Instant::now()),

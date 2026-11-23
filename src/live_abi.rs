@@ -233,6 +233,12 @@ fn active_cancellation(id: &str) -> Result<CancellationToken, Failure> {
     Ok(token.clone())
 }
 
+/// The existing create ABI also supports committed Caracal copies.
+#[unsafe(no_mangle)]
+pub extern "C" fn rufa_live_v1_supports_caracal_copy() -> u32 {
+    1
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LiveWrite {

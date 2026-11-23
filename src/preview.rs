@@ -1661,6 +1661,18 @@ impl Preview {
                 can_edit_heat,
                 &self.catalog,
             )?;
+            if let Change::Move {
+                slot_index,
+                to_slot_index,
+                ..
+            } = &change
+                && let RevisionSource::Saved(saved) = &mut source
+                && saved.caracal_high_order.is_some()
+                && let Some(order) = &mut Arc::make_mut(saved).caracal_high_order
+            {
+                // Workspace edits keep the identity of the source row at every physical slot.
+                order.swap(*slot_index as usize, *to_slot_index as usize);
+            }
             if let Change::DroneStow { stack, .. } = &change {
                 drones_in_bay += u64::from(stack.quantity);
                 drone_stacks::check_total(drones_in_bay, || format!("edits[{index}].quantity"))?;

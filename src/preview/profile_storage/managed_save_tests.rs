@@ -68,6 +68,7 @@ fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
             name: "Recovery original".into(),
             candidate,
             open_after_save: false,
+            caracal_high_order: None,
         };
         let cancellation = CancellationToken::new();
         // Existing create supports a source projecting at another fit. Recovery must
@@ -367,6 +368,7 @@ fn burst_retains_each_attested_checkpoint_and_rejects_ninth_write() {
             name: "Burst".into(),
             candidate,
             open_after_save: false,
+            caracal_high_order: None,
         };
         let cancellation = CancellationToken::new();
         let before = count_fits(&db);
@@ -481,6 +483,7 @@ fn replacement_from(
         candidate,
         name: snapshot.title,
         open_after_save: true,
+        caracal_high_order: None,
     };
     (
         LiveReplacement {
@@ -926,6 +929,7 @@ fn verify_managed_save(journal: &str) {
         name: "M6 managed copy".to_owned(),
         candidate,
         open_after_save: false,
+        caracal_high_order: None,
     };
     let serialized = serde_json::to_value(&command).unwrap();
     assert!(

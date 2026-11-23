@@ -106,6 +106,7 @@ pub struct LiveClient {
     established: bool,
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
+    caracal_copy: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
@@ -308,6 +309,7 @@ impl LiveClient {
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
@@ -337,6 +339,7 @@ impl LiveClient {
         client.caracal_ammunition_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_caracal_ammunition");
+        client.caracal_copy = supports("save_caracal_copy");
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
         client.fit_selection_enabled = client.live_tab_inventory
@@ -379,6 +382,10 @@ impl LiveClient {
     }
     pub fn game_db(&self) -> &Path {
         &self.game_db
+    }
+
+    pub(super) fn caracal_copy(&self) -> bool {
+        self.caracal_copy
     }
 
     pub(super) fn caracal_ammunition_capture(&self) -> bool {
@@ -796,6 +803,7 @@ mod tests {
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
@@ -869,6 +877,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: true,
@@ -943,6 +952,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,

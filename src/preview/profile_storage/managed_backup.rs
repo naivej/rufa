@@ -459,6 +459,29 @@ impl ManagedBackup {
     }
 
     pub(in crate::preview) fn publish(mut self) -> io::Result<()> {
+        self.publish_staged()
+    }
+
+    pub(super) fn publish_for_commit(mut self) -> io::Result<Self> {
+        if let Err(error) = self.publish_staged() {
+            if self.published {
+                self.remove_after_rollback()?;
+            }
+            return Err(error);
+        }
+        Ok(self)
+    }
+
+    /// Remove this transaction's newly published file only after a known rollback.
+    pub(super) fn remove_after_rollback(self) -> io::Result<()> {
+        if !self.published {
+            return Err(invalid("Backup has not been published."));
+        }
+        fs::remove_file(&self.final_path)?;
+        self.directory.sync_all()
+    }
+
+    fn publish_staged(&mut self) -> io::Result<()> {
         self.file
             .as_ref()
             .ok_or_else(|| invalid("Backup staging file is unavailable."))?
