@@ -68,6 +68,7 @@ impl CombatProfileKey {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum MetricKey {
     Fitting,
+    RackHeat,
     BoosterEffects,
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
@@ -97,6 +98,7 @@ impl MetricKey {
     fn new(request: &ComparisonRequest) -> Result<Self, Issue> {
         Ok(match request {
             ComparisonRequest::Fitting => Self::Fitting,
+            ComparisonRequest::RackHeat {} => Self::RackHeat,
             ComparisonRequest::ShieldRepair => Self::LocalShieldRepair,
             ComparisonRequest::BoosterEffects => Self::BoosterEffects,
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
@@ -322,6 +324,30 @@ impl Scheduler {
                             EvaluationError::new("local_engine_unavailable", "evaluation", error)
                         })
                 };
+                if matches!(metrics, ComparisonRequest::RackHeat {}) {
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_rack_heat_pilot",
+                            "pilots",
+                            "Use all_5 for the Kestrel rack Heat comparison.",
+                        ));
+                    }
+                    crate::refine_rack_heat::check_fit(fit)?;
+                    let evaluator = local_evaluator()?;
+                    if cancellation.is_cancelled() {
+                        return Err(EvaluationError::new(
+                            "cancelled",
+                            "evaluation",
+                            "The rack Heat comparison was cancelled.",
+                        ));
+                    }
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 preset");
+                    return evaluator
+                        .evaluate_rack_heat(fit, &scenario)
+                        .map(|result| Arc::new(ComparisonMetrics::RackHeat(result)));
+                }
                 if matches!(metrics, ComparisonRequest::BoosterEffects) {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
                         return Err(EvaluationError::new(

@@ -355,6 +355,14 @@ impl ed::EveDataHandlerCore for Handler {
                         vec![modifier("ItemModifier", "otherID", 317, 6, 8, None)]
                     }
                     3046 => vec![modifier("ItemModifier", "shipID", 306, 37, 4, None)],
+                    // The pinned Thermodynamics effects scale the skill bonus by level
+                    // and apply the resulting percent to fitted module heat damage.
+                    THERMODYNAMICS_LEVEL_EFFECT => {
+                        vec![modifier("ItemModifier", "itemID", 280, 1229, 0, None)]
+                    }
+                    THERMODYNAMICS_DAMAGE_EFFECT => {
+                        vec![modifier("LocationModifier", "shipID", 1229, 1211, 6, None)]
+                    }
                     3597 if e.local && e.catalog.is_none() => {
                         vec![modifier("ItemModifier", "otherID", 1314, 566, 8, None)]
                     }
@@ -1239,6 +1247,12 @@ const ACTIVE: i32 = 1;
 const TARGET: i32 = 2;
 const ONLINE: i32 = 4;
 const OVERLOAD: i32 = 5;
+const THERMODYNAMICS_LEVEL_EFFECT: i32 = 3195;
+const THERMODYNAMICS_DAMAGE_EFFECT: i32 = 3196;
+const RACK_HEAT_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(THERMODYNAMICS_LEVEL_EFFECT, PASSIVE),
+    EffectTiming::new(THERMODYNAMICS_DAMAGE_EFFECT, PASSIVE),
+];
 
 struct EffectTiming {
     id: i32,
@@ -1872,6 +1886,7 @@ pub(crate) const TANK_SKILLS: &[TypeId] = &[3392, 3394, SHIELD_MANAGEMENT];
 pub(crate) const PROPULSION_SPEED_SKILLS: &[TypeId] = &[3449, 3452];
 pub(crate) const WARP_GRAPH_SKILLS: &[TypeId] = &[3449, 3455];
 pub(crate) const CAPACITOR_SKILLS: &[TypeId] = &[3417, 3418, 3451, 21059];
+pub(crate) const THERMODYNAMICS: TypeId = 28164;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const REPORT_SKILLS: &[TypeId] = &[
     3327, 3416, 3428, 3431, 3449, 3452, 3453, 3454, 12441, 12442, 20312, 20314, 33000,
@@ -2320,7 +2335,7 @@ fn prepare_slice_inner(
         ids.insert(golem::SCOURGE_FURY);
     }
     if local_mcp_effects {
-        ids.extend([STANDARD_BLUE_PILL, C5_PULSAR]);
+        ids.extend([STANDARD_BLUE_PILL, C5_PULSAR, THERMODYNAMICS]);
         ids.extend(BLUE_PILL_SKILLS);
         #[cfg(feature = "mcp-preview")]
         ids.insert(crate::refine_incoming_targeting::PAINTER);
@@ -2382,6 +2397,7 @@ fn prepare_slice_inner(
                 .iter()
                 .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
                 .chain(local_mcp_effects.then_some(&TARGET_PAINTER_EFFECT))
+                .chain(RACK_HEAT_EFFECTS.iter().filter(|_| local_mcp_effects))
                 .chain(
                     EWAR_DAMP_EFFECTS
                         .iter()

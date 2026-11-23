@@ -38,6 +38,8 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     Report(crate::refine_report::ReportOptions),
     #[cfg(feature = "mcp-preview")]
+    RackHeat,
+    #[cfg(feature = "mcp-preview")]
     BoosterEffects,
     #[cfg(feature = "mcp-preview")]
     C5Pulsar,
@@ -99,6 +101,8 @@ enum CalculatedResults {
     Fitting(Evaluation, Option<Box<crate::TankEvaluation>>),
     #[cfg(feature = "mcp-preview")]
     Report(Box<crate::refine_report::FitReport>),
+    #[cfg(feature = "mcp-preview")]
+    RackHeat(crate::refine_rack_heat::RackHeatEvaluation),
     #[cfg(feature = "mcp-preview")]
     BoosterEffects(crate::refine_booster::BoosterEffectsEvaluation),
     #[cfg(feature = "mcp-preview")]
@@ -541,6 +545,18 @@ impl RefineEvaluator {
             ));
         }
         check_captured_fit(fit)
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_rack_heat(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<crate::refine_rack_heat::RackHeatEvaluation, EvaluationError> {
+        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::RackHeat)? {
+            CalculatedResults::RackHeat(result) => Ok(result),
+            _ => unreachable!("requested rack heat"),
+        }
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -1050,6 +1066,10 @@ impl RefineEvaluator {
         let fighter_range_graph = matches!(request, CalculationRequest::FighterRangeGraph { .. });
         #[cfg(not(feature = "mcp-preview"))]
         let fighter_range_graph = false;
+        #[cfg(feature = "mcp-preview")]
+        let rack_heat = matches!(request, CalculationRequest::RackHeat);
+        #[cfg(not(feature = "mcp-preview"))]
+        let rack_heat = false;
         let allow_hisec =
             self.local || (report_request && scenario.implant_source == ImplantSource::Fit);
         let default_level = check_scenario(scenario, captured, self.local, allow_hisec)?;
@@ -1405,6 +1425,9 @@ impl RefineEvaluator {
         if cyclone_repair {
             extra_skills.insert(crate::refine_tank::SHIELD_OPERATION);
         }
+        if rack_heat {
+            extra_skills.insert(refine_data::THERMODYNAMICS);
+        }
         if shield_repair && !fit.implants.is_empty() {
             extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
         }
@@ -1545,7 +1568,8 @@ impl RefineEvaluator {
             Some(types) => types.cargo_used(&fit.cargo)?,
             None => 0.0,
         };
-        let mut sol = if self.catalog_profile || fighter_reload || fighter_range_graph {
+        let mut sol = if self.catalog_profile || fighter_reload || fighter_range_graph || rack_heat
+        {
             SolOwned::new_with_pyfa_compatibility(&self.source)
         } else {
             SolOwned::new_with_pyfa_fitting_rounding(&self.source)
@@ -1801,6 +1825,11 @@ impl RefineEvaluator {
             return crate::refine_report::measure(&mut calculation, options)
                 .map(Box::new)
                 .map(CalculatedResults::Report);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if rack_heat {
+            return crate::refine_rack_heat::measure(&mut sol, modules, module_ids)
+                .map(CalculatedResults::RackHeat);
         }
         #[cfg(feature = "mcp-preview")]
         if booster_effects {

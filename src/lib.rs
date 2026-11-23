@@ -41,6 +41,8 @@ mod refine_profiles;
 #[cfg(feature = "mcp-preview")]
 mod refine_propulsion;
 #[cfg(feature = "mcp-preview")]
+mod refine_rack_heat;
+#[cfg(feature = "mcp-preview")]
 mod refine_report;
 #[cfg(feature = "refine-engine")]
 mod refine_resources;

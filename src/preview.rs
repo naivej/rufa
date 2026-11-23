@@ -2053,6 +2053,10 @@ impl Preview {
                     coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants",
                     ..implementation()
                 },
+                ComparisonRequest::RackHeat {} => Implementation {
+                    coverage: crate::refine_rack_heat::COVERAGE,
+                    ..implementation()
+                },
                 ComparisonRequest::BoosterEffects => Implementation {
                     coverage: "The example All 5 Kestrel with no booster or one Standard Blue Pill Booster",
                     ..implementation()
@@ -2163,6 +2167,7 @@ impl Preview {
                     ..LOCAL_SETTINGS
                 },
                 ComparisonRequest::BoosterEffects
+                | ComparisonRequest::RackHeat {}
                 | ComparisonRequest::IncomingEcm { .. }
                 | ComparisonRequest::IncomingTargeting { .. }
                 | ComparisonRequest::Graph { .. }
@@ -2718,6 +2723,14 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(&metrics, ComparisonRequest::RackHeat {}) && self.has_captured_context() {
+            return Err(Issue::new(
+                "unsupported_rack_heat_revision",
+                "revision",
+                "Import the three-launcher Kestrel EFT into a workspace.",
+                false,
+            ));
+        }
         if matches!(&metrics, ComparisonRequest::ShieldRepair) {
             return if self.crystal_implants().is_some() {
                 Ok((metrics, None))

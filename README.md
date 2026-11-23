@@ -212,7 +212,24 @@ Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot pr
 
 Call `release_workspace` with the workspace ID when you finish. Workspaces and revisions exist in memory for the server process. The preview supports eight workspaces and 32 revisions per workspace. Each import accepts up to eight inputs. EFT inputs allow 4,096 bytes and 32 lines each; XML inputs allow 4,096 UTF-8 bytes each. Each edit accepts up to eight edits, and each comparison accepts up to eight revisions. The server allows 16 comparisons, 32 pending evaluations, two evaluation workers and 64 cached results.
 
-The workspace scope is the Kestrel equipment and unheated states reported by `describe_environment`, with All 0 or All 5 skills and the fixed settings it reports. It covers fitting resources and issues, missing skills, paper DPS and volley.
+The default workspace comparison covers fitting resources and issues, missing skills, paper DPS and volley for the equipment and states reported by `describe_environment`.
+
+For rack Heat, import this EFT using `derive_fit`.
+
+```text
+[Kestrel, Heat]
+Light Missile Launcher I, Scourge Light Missile
+Light Missile Launcher I, Scourge Light Missile
+Light Missile Launcher I, Scourge Light Missile
+```
+
+Use `set_state` edits with `slot: "high"` and `state: "overheated"` to heat slots 0 and 1 on one child and slots 0 and 2 on another. Use the original active revision as the base of both edits. Compare the parent and both children with `evaluate_fits`.
+
+```json
+{"workspace":1,"revisions":[1,2,3],"pilots":["all_5"],"metrics":{"kind":"rack_heat"}}
+```
+
+Each result lists the three fitted launchers in physical slot order with their state and cycle in milliseconds. Active launchers return `heat: null`. Overheated launchers return the probability of heat damage as a fraction at 10 and 60 seconds from a cold start, plus estimated burnout cycles and elapsed seconds.
 
 For an ordinary saved Kestrel with Factor Reload enabled in Pyfa, capture it without `combat_profiles` and set `pilots` to `["captured"]` in `evaluate_fits`. Omit `metrics` to see fitting, paper DPS with reload time included, and the initial volley.
 
