@@ -18,12 +18,13 @@ use crate::{
     TypeId,
     preview::{
         Issue, Preview, content_hash,
-        profile_settings::{self, FITTING, Value, primitive_settings_hash},
+        profile_settings::{
+            FITTING, NETWORK, Value, primitive_settings_hash, read_network_settings,
+        },
         profiles::Attachment,
     },
 };
 
-const NETWORK: &str = "pyfaServiceNetworkSettings";
 pub const MAX_MARKET_TYPES: usize = 32;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -239,7 +240,7 @@ impl Preview {
 }
 
 fn network_settings(directory: &Path) -> Result<(Option<String>, MarketNetwork), Issue> {
-    let (hash, settings) = profile_settings::read_primitive_settings(directory, NETWORK, true)?;
+    let (hash, settings) = read_network_settings(directory)?;
     let int = |name, default| match settings.get(name) {
         Some(Value::Int(value)) => Ok(*value),
         None => Ok(default),

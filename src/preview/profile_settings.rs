@@ -19,8 +19,11 @@ const MAX_FILE_BYTES: u64 = 1024 * 1024;
 const MAX_ID_LIST_FILE_BYTES: u64 = 4096;
 const MAX_SETTING_IDS: usize = 64;
 const SETTING_IDS_LIMIT: &str = "settings ID list exceeds the 64-entry limit";
+const MAX_SHORT_MEMO_ENTRIES: usize = u8::MAX as usize + 1;
 #[cfg(windows)]
 const RECENT_MARKET: &str = "pyfaMarketRecentlyUsedModules";
+#[cfg(windows)]
+pub(super) const NETWORK: &str = "pyfaServiceNetworkSettings";
 pub(super) const FITTING: &str = "pyfaServiceFittingOptions";
 pub(super) const EOS: &str = "pyfaEOSSettings";
 pub(super) const GLOBAL_CHARACTER: &str = "useGlobalCharacter";
@@ -134,6 +137,21 @@ pub(super) fn read_primitive_settings(
     Ok((settings_hash(bytes.as_deref()), map))
 }
 
+/// Stock Network settings share a memoized string for identical address and port values.
+#[cfg(windows)]
+pub(super) fn read_network_settings(
+    save_dir: &Path,
+) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
+    let bytes = read_settings_bytes(save_dir, NETWORK, true, MAX_FILE_BYTES)?;
+    let map = match &bytes {
+        Some(bytes) => {
+            decode_settings(bytes, true, None, true).map_err(|why| unsupported(NETWORK, why))?
+        }
+        None => BTreeMap::new(),
+    };
+    Ok((settings_hash(bytes.as_deref()), map))
+}
+
 #[cfg(windows)]
 pub(super) fn read_recent_market_settings(
     save_dir: &Path,
@@ -159,7 +177,7 @@ pub(super) fn read_id_list_settings(
 ) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
     let bytes = read_settings_bytes(save_dir, name, true, MAX_ID_LIST_FILE_BYTES)?;
     let settings = match &bytes {
-        Some(bytes) => decode_settings(bytes, true, Some(list_key)).map_err(|why| {
+        Some(bytes) => decode_settings(bytes, true, Some(list_key), false).map_err(|why| {
             if why == SETTING_IDS_LIMIT {
                 Issue::new("resource_limit", format!("settings/{name}"), why, false)
             } else {
@@ -313,22 +331,29 @@ fn io_issue(file: &str, error: io::Error) -> Issue {
 }
 
 // Accept a flat string-keyed dictionary with primitive values or one designated
-// integer-list entry. Object construction, memo references and nested
-// collections are rejected.
+// integer-list entry. Only Network dictionary values may use short string references.
 fn decode(bytes: &[u8], allow_single_pair: bool) -> Result<BTreeMap<String, Value>, &'static str> {
-    decode_settings(bytes, allow_single_pair, None)
+    decode_settings(bytes, allow_single_pair, None, false)
 }
 
 fn decode_settings(
     bytes: &[u8],
     allow_single_pair: bool,
     integer_list_key: Option<&str>,
+    allow_string_references: bool,
 ) -> Result<BTreeMap<String, Value>, &'static str> {
     // Python emits an unframed protocol-5 encoding for an empty dictionary.
     if allow_single_pair && (bytes == b"\x80\x05}\x94." || bytes == b"\x80\x05}.") {
         return Ok(BTreeMap::new());
     }
-    let mut p = Parser { bytes, pos: 0 };
+    let mut p = Parser {
+        bytes,
+        pos: 0,
+        string_memo: allow_string_references.then(|| StringMemo {
+            entries: Vec::new(),
+            remaining_bytes: MAX_FILE_BYTES as usize,
+        }),
+    };
     if p.take(2)? != [0x80, 5] {
         return Err("unsupported pickle protocol");
     }
@@ -342,7 +367,7 @@ fn decode_settings(
     if p.byte()? != b'}' {
         return Err("settings root is not a dictionary");
     }
-    p.memo();
+    p.memo(None);
     let mut map = BTreeMap::new();
     match p.byte()? {
         b'.' if p.pos == bytes.len() => return Ok(map),
@@ -386,6 +411,13 @@ fn decode_settings(
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
+    string_memo: Option<StringMemo<'a>>,
+}
+
+struct StringMemo<'a> {
+    // Every MEMOIZE occupies an index, but only literal strings can be read back.
+    entries: Vec<Option<&'a str>>,
+    remaining_bytes: usize,
 }
 impl<'a> Parser<'a> {
     fn take(&mut self, len: usize) -> Result<&'a [u8], &'static str> {
@@ -400,9 +432,14 @@ impl<'a> Parser<'a> {
     fn peek(&self) -> Result<u8, &'static str> {
         self.bytes.get(self.pos).copied().ok_or("truncated pickle")
     }
-    fn memo(&mut self) {
+    fn memo(&mut self, string: Option<&'a str>) {
         if self.bytes.get(self.pos) == Some(&0x94) {
             self.pos += 1;
+            if let Some(memo) = &mut self.string_memo
+                && memo.entries.len() < MAX_SHORT_MEMO_ENTRIES
+            {
+                memo.entries.push(string);
+            }
         }
     }
     fn setting_value(
@@ -413,6 +450,16 @@ impl<'a> Parser<'a> {
         if integer_list_key == Some(key) {
             return self.integer_list().map(Value::IntegerList);
         }
+        if self.string_memo.is_some() && self.peek()? == b'h' {
+            self.pos += 1;
+            let index = usize::from(self.byte()?);
+            let value = self
+                .string_memo
+                .as_ref()
+                .and_then(|memo| memo.entries.get(index).copied().flatten())
+                .ok_or("invalid settings string reference")?;
+            return self.decoded_string(value);
+        }
         self.value()
     }
 
@@ -420,7 +467,7 @@ impl<'a> Parser<'a> {
         if self.byte()? != b']' {
             return Err("setting must be an integer list");
         }
-        self.memo();
+        self.memo(None);
         let mut ids = Vec::new();
         if self.peek()? == b'(' {
             self.pos += 1;
@@ -474,24 +521,32 @@ impl<'a> Parser<'a> {
             b'G' => Value::Float(f64::from_be_bytes(self.take(8)?.try_into().unwrap())),
             0x8c => {
                 let len = self.byte()? as usize;
-                Value::String(
-                    std::str::from_utf8(self.take(len)?)
-                        .map_err(|_| "invalid UTF-8")?
-                        .to_owned(),
-                )
+                return self.literal_string(len);
             }
             b'X' => {
                 let len = u32::from_le_bytes(self.take(4)?.try_into().unwrap()) as usize;
-                Value::String(
-                    std::str::from_utf8(self.take(len)?)
-                        .map_err(|_| "invalid UTF-8")?
-                        .to_owned(),
-                )
+                return self.literal_string(len);
             }
             _ => return Err("unsupported pickle opcode"),
         };
-        self.memo();
+        self.memo(None);
         Ok(value)
+    }
+
+    fn literal_string(&mut self, length: usize) -> Result<Value, &'static str> {
+        let value = std::str::from_utf8(self.take(length)?).map_err(|_| "invalid UTF-8")?;
+        self.memo(Some(value));
+        self.decoded_string(value)
+    }
+
+    fn decoded_string(&mut self, value: &str) -> Result<Value, &'static str> {
+        if let Some(memo) = &mut self.string_memo {
+            memo.remaining_bytes = memo
+                .remaining_bytes
+                .checked_sub(value.len())
+                .ok_or("decoded settings strings exceed the size limit")?;
+        }
+        Ok(Value::String(value.to_owned()))
     }
 }
 
@@ -562,6 +617,100 @@ mod tests {
         // Saved-fit capture already accepted a framed empty dictionary as defaults.
         assert!(decode(&framed_empty, false).unwrap().is_empty());
         assert!(decode(&pickle(b"}\x94cos\nsystem\nNs."), true).is_err());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reads_stock_disabled_network_settings_and_retains_the_original_hash() {
+        // Body written by Pyfa NetworkSettings.save(), with address and port sharing "".
+        let fixture = pickle(
+            b"}\x94(\x8c\x04mode\x94K\x01\x8c\x04type\x94\x8c\x05https\x94\
+              \x8c\x07address\x94\x8c\x00\x94\x8c\x04port\x94h\x05\x8c\x06access\x94K\x00\
+              \x8c\x05login\x94N\x8c\x08password\x94Nu.",
+        );
+        let dir = fs::canonicalize(profile()).unwrap();
+        let network = dir.join("settings").join(NETWORK);
+        fs::write(&network, &fixture).unwrap();
+        let (hash, values) = read_network_settings(&dir).unwrap();
+        assert_eq!(
+            values,
+            BTreeMap::from([
+                ("mode".to_owned(), Value::Int(1)),
+                ("type".to_owned(), Value::String("https".to_owned())),
+                ("address".to_owned(), Value::String(String::new())),
+                ("port".to_owned(), Value::String(String::new())),
+                ("access".to_owned(), Value::Int(0)),
+                ("login".to_owned(), Value::None),
+                ("password".to_owned(), Value::None),
+            ])
+        );
+        assert_eq!(hash, settings_hash(Some(&fixture)));
+        assert_eq!(hash, primitive_settings_hash(&dir, NETWORK).unwrap());
+        assert_eq!(fs::read(&network).unwrap(), fixture);
+        fs::write(dir.join("settings").join(FITTING), &fixture).unwrap();
+        assert_eq!(
+            read_primitive_settings(&dir, FITTING, true)
+                .unwrap_err()
+                .detail,
+            "unsupported pickle opcode"
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn network_string_references_require_a_prior_literal_string() {
+        for (body, error) in [
+            (
+                &b"}\x94(\x8c\x04port\x94h\x00u."[..],
+                "invalid settings string reference",
+            ),
+            (
+                &b"}\x94(\x8c\x04port\x94h\xf0u."[..],
+                "invalid settings string reference",
+            ),
+            (
+                &b"}\x94(\x8c\x04mode\x94K\x01\x94\x8c\x04port\x94h\x02u."[..],
+                "invalid settings string reference",
+            ),
+            (
+                &b"}\x94(\x8c\x04mode\x94K\x01h\x01K\x02u."[..],
+                "unsupported pickle opcode",
+            ),
+            (
+                &b"}\x94(\x8c\x04port\x94j\x00\x00\x00\x00u."[..],
+                "unsupported pickle opcode",
+            ),
+            (&b"}\x94(\x8c\x04port\x94h"[..], "truncated pickle"),
+            (
+                &b"}\x94(\x8c\x04port\x94cos\nsystem\nNu."[..],
+                "unsupported pickle opcode",
+            ),
+        ] {
+            assert_eq!(
+                decode_settings(&pickle(body), true, None, true).unwrap_err(),
+                error
+            );
+        }
+    }
+
+    #[test]
+    fn network_string_references_count_against_the_decoded_size_limit() {
+        let length = (MAX_FILE_BYTES as usize - 2) / 2;
+        let mut body = b"}\x94(\x8c\x01a\x94X".to_vec();
+        body.extend_from_slice(&(length as u32).to_le_bytes());
+        body.resize(body.len() + length, b'x');
+        body.extend_from_slice(b"\x94\x8c\x01b\x94h\x02");
+        let mut boundary = body.clone();
+        boundary.extend_from_slice(b"u.");
+        let decoded = decode_settings(&pickle(&boundary), true, None, true).unwrap();
+        assert_eq!(decoded["a"], decoded["b"]);
+        body.extend_from_slice(b"\x8c\x01c\x94Nu.");
+        let oversized = pickle(&body);
+        assert!(oversized.len() < MAX_FILE_BYTES as usize);
+        assert_eq!(
+            decode_settings(&oversized, true, None, true).unwrap_err(),
+            "decoded settings strings exceed the size limit"
+        );
     }
     #[cfg(windows)]
     #[test]
