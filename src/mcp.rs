@@ -30,9 +30,9 @@ use rufa::preview::{
 #[cfg(windows)]
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
-    LiveHistory, LiveTabs, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
-    RecoverSaveReceipt, ResolveMarketQuotes, SaveFit, SaveResult, SelectLiveFit, SelectedLiveFit,
-    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    LiveHistory, LiveTabs, RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFit,
+    SaveResult, SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory,
+    live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -80,20 +80,6 @@ impl Server {
             ))),
         }
     }
-}
-
-#[cfg(windows)]
-#[derive(Serialize, JsonSchema)]
-struct LiveDeployment {
-    profile_generation: String,
-    effective_fit_capture: bool,
-    temporary_skill_capture: bool,
-    replace_active_fit: bool,
-    live_tab_inventory: bool,
-    live_fit_selection: bool,
-    live_tab_notes: bool,
-    live_fit_history: bool,
-    step_replacement_history: bool,
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
@@ -377,12 +363,19 @@ impl Server {
     }
 
     #[tool(
-        description = "Attach a Pyfa profile for read-only access to committed saved data. Supply the absolute local path of its save directory in save_directory. The supported saved-data schema is 51. The result identifies the profile, Pyfa target, schema, and persisted source state. Use the returned profile handle with capture_fit."
+        description = "Attach a Pyfa profile by absolute save_directory. Use its profile handle with browse_saved_fits or capture_fit for committed saved data, schema 51. access.mode is managed_offline for the operator's matching offline profile, managed_live for the matching desktop with negotiated capability flags, or committed_only with an issue explaining the limitation. Reuse access.profile_generation for guarded saves or live requests. The actions recheck the registration and applicable guards."
     )]
     fn attach_profile(
         &self,
         Parameters(request): Parameters<AttachProfile>,
     ) -> Result<Json<AttachResult>, Json<Issue>> {
+        #[cfg(windows)]
+        if let Some(desktop) = &self.live {
+            return desktop
+                .attach_profile(&self.preview, request)
+                .map(Json)
+                .map_err(Json);
+        }
         self.preview.attach_profile(request).map(Json).map_err(Json)
     }
 
@@ -494,7 +487,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Duplicate the independent saved Kestrel in the registered offline Pyfa profile. Use profile_generation from prepare_offline_save and the expected source and pilot revisions from capture_fit. Supply fit_id and a unique operation_id. Pyfa's name is the source name plus ' copy'. Copy accepts source names up to 128 UTF-8 bytes and produces names up to 133 bytes. Shorten longer names with rename_saved_fit before copying them again. Duplicate names are allowed. The copy receives independent fit and module rows, the original notes and shared local pilot. It uses Pyfa's Uniform default. This scope requires the qualified 13-row Kestrel including empty slots and a local pilot with default level 3 and Missile Launcher Operation 4. Fits with account associations, additional equipment or command and projection relationships are outside this scope. Retry identical inputs with the same operation_id or call recover_save_receipt after a lost reply. The receipt verifies committed state."
+        description = "Duplicate the independent saved Kestrel in the registered offline Pyfa profile. Use profile_generation from the attach_profile access result and the expected source and pilot revisions from capture_fit. Supply fit_id and a unique operation_id. Pyfa's name is the source name plus ' copy'. Copy accepts source names up to 128 UTF-8 bytes and produces names up to 133 bytes. Shorten longer names with rename_saved_fit before copying them again. Duplicate names are allowed. The copy receives independent fit and module rows, the original notes and shared local pilot. It uses Pyfa's Uniform default. This scope requires the qualified 13-row Kestrel including empty slots and a local pilot with default level 3 and Missile Launcher Operation 4. Fits with account associations, additional equipment or command and projection relationships are outside this scope. Retry identical inputs with the same operation_id or call recover_save_receipt after a lost reply. The receipt verifies committed state."
     )]
     async fn copy_saved_fit(
         &self,
@@ -510,7 +503,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Permanently remove one qualified independent Kestrel from the registered offline Pyfa profile. Select the saved fit_id explicitly, get profile_generation from prepare_offline_save, and pass the expected saved and pilot revisions from capture_fit. Use a unique operation_id. This scope requires the 13-row Kestrel including empty slots, and a local pilot with default level 3 and Missile Launcher Operation 4. Account associations, projection and command relationships, and additional equipment prevent deletion. Delete accepts existing names up to 133 UTF-8 bytes, including generated copy names. A verified protected preimage is written before changing fit rows. The delete receipt records the former saved fit ID and name. Retry identical inputs or call recover_save_receipt after a lost reply. To restore the original fit ID and rows from that receipt, call recover_deleted_fit with the deletion operation ID and a fresh operation ID."
+        description = "Permanently remove one qualified independent Kestrel from the registered offline Pyfa profile. Select the saved fit_id explicitly, get profile_generation from the attach_profile access result, and pass the expected saved and pilot revisions from capture_fit. Use a unique operation_id. This scope requires the 13-row Kestrel including empty slots, and a local pilot with default level 3 and Missile Launcher Operation 4. Account associations, projection and command relationships, and additional equipment prevent deletion. Delete accepts existing names up to 133 UTF-8 bytes, including generated copy names. A verified protected preimage is written before changing fit rows. The delete receipt records the former saved fit ID and name. Retry identical inputs or call recover_save_receipt after a lost reply. To restore the original fit ID and rows from that receipt, call recover_deleted_fit with the deletion operation ID and a fresh operation ID."
     )]
     async fn delete_saved_fit(
         &self,
@@ -526,7 +519,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Rename the independent saved Kestrel in the registered offline Pyfa profile. Use profile_generation from prepare_offline_save. From capture_fit set expected_source_revision to revision.source.capture.saved_fit_revision and expected_pilot_revision to revision.source.capture.pilot_revision. Supply fit_id, operation_id and a nonempty new name without NUL. The existing name can contain up to 133 UTF-8 bytes. The new name can contain up to 128 UTF-8 bytes. Duplicate names are accepted. The qualified four-launcher Kestrel requires a local pilot at default level 3 with Missile Launcher Operation 4 and no account association. Custom triggers on fits or miscdata prevent writes. A changed name returns the pre-write backup and durable receipt. Retry identical inputs with the same operation_id or call recover_save_receipt after restart. A matching current name returns unchanged without a backup or receipt."
+        description = "Rename the independent saved Kestrel in the registered offline Pyfa profile. Use profile_generation from the attach_profile access result. From capture_fit set expected_source_revision to revision.source.capture.saved_fit_revision and expected_pilot_revision to revision.source.capture.pilot_revision. Supply fit_id, operation_id and a nonempty new name without NUL. The existing name can contain up to 133 UTF-8 bytes. The new name can contain up to 128 UTF-8 bytes. Duplicate names are accepted. The qualified four-launcher Kestrel requires a local pilot at default level 3 with Missile Launcher Operation 4 and no account association. Custom triggers on fits or miscdata prevent writes. A changed name returns the pre-write backup and durable receipt. Retry identical inputs with the same operation_id or call recover_save_receipt after restart. A matching current name returns unchanged without a backup or receipt."
     )]
     async fn rename_saved_fit(
         &self,
@@ -542,7 +535,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Edit notes for the independent saved Kestrel in the registered offline Pyfa profile. Send profile, fit_id, profile_generation from prepare_offline_save, expected_source_revision and expected_pilot_revision from capture_fit, a new operation_id and explicit notes. Send up to 64 KiB of UTF-8 text, an empty string for empty notes, or null for a SQL NULL note. The edit updates Pyfa's modified time and returns the protected preimage and durable receipt. A matching note returns unchanged without a backup or receipt. Retry identical inputs with the same operation_id or use recover_save_receipt after losing a reply. Read current notes with capture_fit. Close the managed desktop before the edit."
+        description = "Edit notes for the independent saved Kestrel in the registered offline Pyfa profile. Send profile, fit_id, profile_generation from the attach_profile access result, expected_source_revision and expected_pilot_revision from capture_fit, a new operation_id and explicit notes. Send up to 64 KiB of UTF-8 text, an empty string for empty notes, or null for a SQL NULL note. The edit updates Pyfa's modified time and returns the protected preimage and durable receipt. A matching note returns unchanged without a backup or receipt. Retry identical inputs with the same operation_id or use recover_save_receipt after losing a reply. Read current notes with capture_fit. Close the managed desktop before the edit."
     )]
     async fn edit_saved_fit_notes(
         &self,
@@ -558,51 +551,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Prepare offline saving for the attached profile registered by the server operator at startup. Supply profile only. The operator must ensure every Pyfa launch and migration for this profile uses the same lease. The returned profile_generation is fixed at startup; paths and coordination are not chosen by MCP callers."
-    )]
-    fn prepare_offline_save(
-        &self,
-        Parameters(request): Parameters<PrepareOfflineSave>,
-    ) -> Result<Json<PreparedOfflineSave>, Json<Issue>> {
-        self.preview
-            .prepare_offline_save(request)
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[cfg(windows)]
-    #[tool(
-        description = "Show the registered desktop profile generation and capabilities for live tabs, fit command history, guarded replacement Undo and Redo, effective capture, temporary skills and active replacement. Attach the registered profile and reuse this generation for live requests."
-    )]
-    fn describe_live_desktop(&self) -> Result<Json<LiveDeployment>, Json<Issue>> {
-        self.live
-            .as_ref()
-            .map(|desktop| {
-                Json(LiveDeployment {
-                    profile_generation: desktop.generation().to_owned(),
-                    effective_fit_capture: desktop.capture_enabled(),
-                    temporary_skill_capture: desktop.temporary_skill_capture(),
-                    replace_active_fit: desktop.replace_enabled(),
-                    live_tab_inventory: desktop.live_tab_inventory(),
-                    live_fit_selection: desktop.fit_selection_enabled(),
-                    live_tab_notes: desktop.live_tab_notes(),
-                    live_fit_history: desktop.live_fit_history(),
-                    step_replacement_history: desktop.history_step_enabled(),
-                })
-            })
-            .ok_or_else(|| {
-                Json(Issue::new(
-                    "desktop_unavailable",
-                    "profile",
-                    "Start MCP with the cooperating desktop registration.",
-                    true,
-                ))
-            })
-    }
-
-    #[cfg(windows)]
-    #[tool(
-        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from describe_live_desktop when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. The full private response fits within 16 KiB."
+        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from the attach_profile access result when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. The full private response fits within 16 KiB."
     )]
     async fn inspect_live_tabs(
         &self,
@@ -674,7 +623,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Undo or redo one eligible first-launcher charge replacement on the active Kestrel when describe_live_desktop.step_replacement_history is true. Supply profile and step with profile_generation, fit_id, direction, target from the corresponding inspect_live_history target's token, expected_effective_revision from capture_live_fit, and a new operation_id. An exact retry returns the durable receipt. Recover a lost reply with recover_save_receipt. If presentation is unconfirmed, reselect and capture the current fit."
+        description = "Undo or redo one eligible first-launcher charge replacement on the active Kestrel when attach_profile reports access.step_replacement_history as true. Supply profile and step with profile_generation, fit_id, direction, target from the corresponding inspect_live_history target's token, expected_effective_revision from capture_live_fit, and a new operation_id. An exact retry returns the durable receipt. Recover a lost reply with recover_save_receipt. If presentation is unconfirmed, reselect and capture the current fit."
     )]
     async fn step_live_history(
         &self,
@@ -698,7 +647,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Capture the active, visible Pyfa Kestrel from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from describe_live_desktop. Omit workspace to create one. Supports the qualified Kestrel with Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. For the effective pilot, call evaluate_fits with pilots [\"captured\"] and metrics omitted. Live capture is read-only."
+        description = "Capture the active, visible Pyfa Kestrel from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from the attach_profile access result. Omit workspace to create one. Supports the qualified Kestrel with Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. For the effective pilot, call evaluate_fits with pilots [\"captured\"] and metrics omitted. Live capture is read-only."
     )]
     async fn capture_live_fit(
         &self,
@@ -1075,7 +1024,7 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. On a cooperating Windows desktop, discover the registration with describe_live_desktop and use capture_live_fit for the effective selected Kestrel. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the effective selected Kestrel. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 

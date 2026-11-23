@@ -1,6 +1,6 @@
 //! Resolve saved-fit mutation requests and report their durable results.
 use super::{
-    Issue, Preview, RevisionSource,
+    Issue, Preview, ProfileAccess, RevisionSource,
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
         CoordinatedOfflineProfile, MetadataWrite, OfflineEditNotes, OfflineRename,
@@ -17,17 +17,6 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-#[derive(Debug, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PrepareOfflineSave {
-    pub profile: u64,
-}
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct PreparedOfflineSave {
-    pub profile: u64,
-    pub profile_generation: String,
-    pub backup_status: &'static str,
-}
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RenameSavedFit {
@@ -464,7 +453,7 @@ impl Preview {
             Issue::new(
                 "offline_not_configured",
                 "profile",
-                "This server was not started with an operator-managed offline deployment.",
+                "Start MCP with an operator-managed offline profile for offline saves or a cooperating desktop registration for live access.",
                 false,
             )
         })?;
@@ -479,15 +468,12 @@ impl Preview {
         registration.coordinator.check_identity()?;
         Ok(registration)
     }
-    /// Check that the attached profile belongs to the startup registration.
-    pub fn prepare_offline_save(
+    pub(super) fn offline_profile_access(
         &self,
-        request: PrepareOfflineSave,
-    ) -> Result<PreparedOfflineSave, Issue> {
-        let attachment = self.profiles()?.get(request.profile)?;
-        let registration = self.offline_registration_for(&attachment)?;
-        Ok(PreparedOfflineSave {
-            profile: request.profile,
+        attachment: &super::profiles::Attachment,
+    ) -> Result<ProfileAccess, Issue> {
+        let registration = self.offline_registration_for(attachment)?;
+        Ok(ProfileAccess::ManagedOffline {
             profile_generation: registration.coordinator.generation().to_owned(),
             backup_status: "operator_registered_private_root",
         })

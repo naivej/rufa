@@ -731,6 +731,33 @@ pub struct AttachResult {
     pub source_state: &'static str,
     pub pyfa_target: Build,
     pub profile_version_status: &'static str,
+    pub access: ProfileAccess,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum ProfileAccess {
+    /// The profile provides committed reads.
+    CommittedOnly { issue: Issue },
+    /// The profile matches the operator's registered offline deployment.
+    #[cfg(windows)]
+    ManagedOffline {
+        profile_generation: String,
+        backup_status: &'static str,
+    },
+    /// The profile matches the registered desktop and its negotiated capabilities.
+    #[cfg(windows)]
+    ManagedLive {
+        profile_generation: String,
+        effective_fit_capture: bool,
+        temporary_skill_capture: bool,
+        replace_active_fit: bool,
+        live_tab_inventory: bool,
+        live_fit_selection: bool,
+        live_tab_notes: bool,
+        live_fit_history: bool,
+        step_replacement_history: bool,
+    },
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

@@ -461,6 +461,8 @@ The guarded evaluator accepts maintained bare hull, selected local module, cargo
 
 ## Saved-fit handoff
 
+Call `attach_profile` with the absolute `save_directory`. Its response includes the profile handle for committed reads and an `access` object. `managed_offline` gives the registered generation and backup policy for offline saves. `managed_live` gives the registered generation and launcher capability flags for live requests. `committed_only` includes an issue explaining why the profile is limited to committed reads.
+
 The saved-fit handoff is in development. Use a compatible profile with the default settings. Attach its absolute local save directory through `attach_profile`.
 
 Use `search_saved_fits` with the returned `profile` and a saved title pattern such as `{"profile":1,"text":"Patrol*Fleet"}`. Pyfa's search takes up to 100 title matches in fit ID order and sorts them by English ship group, hull and title. The search reports invalid hull IDs without deleting the saved fits. `modified_source` selects `modified`, `created` or `timestamp` according to Pyfa's fallback order. Use `pyfa_published` to select entries shown in Pyfa's normal ship browser. Titles and notes over 4,096 UTF-8 bytes are flagged and omitted. For a paged collection or matching words across fit and hull names, use `browse_saved_fits`.
@@ -490,7 +492,7 @@ For the qualified saved Crystal Kestrel with a custom All 5 pilot and character 
 
 ## Capturing the live desktop
 
-Live capture supports the bounded scope below. On Windows, start a registered managed desktop as described in the [adapter setup](pyfa_adapter/README.md). Attach the profile and call `describe_live_desktop`. Check `effective_fit_capture` and `temporary_skill_capture` for the launcher's capabilities. Call `capture_live_fit` with the returned profile and generation. Omit `workspace` to create one or supply an existing workspace ID.
+Live capture supports the bounded scope below. On Windows, start a registered managed desktop as described in the [adapter setup](pyfa_adapter/README.md). Call `attach_profile` and check for `access.mode=managed_live`. The `access` fields `effective_fit_capture` and `temporary_skill_capture` describe the launcher's capabilities. Call `capture_live_fit` with the returned profile handle and `access.profile_generation`. Omit `workspace` to create one or supply an existing workspace ID.
 
 ```json
 {"profile":1,"profile_generation":"<generation>"}
@@ -508,7 +510,7 @@ The captured revision remains in memory in its workspace. A replacement-capable 
 
 ## Selecting a saved fit in live Pyfa
 
-When `describe_live_desktop` reports `live_fit_selection`, call `inspect_live_tabs` for the current notebook and its `selection_token`. Pass the token, profile, generation and saved fit ID to `select_live_fit`. Pyfa selects the existing page or opens a new one alongside the existing pages, including any blank tab.
+When attachment reports `access.live_fit_selection`, call `inspect_live_tabs` for the current notebook and its `selection_token`. Pass the token, profile, generation and saved fit ID to `select_live_fit`. Pyfa selects the existing page or opens a new one alongside the existing pages, including any blank tab.
 
 The first scope covers the filled four-Scourge Kestrel loadout and the bare Herald with a saved default-level-3 pilot. Finish pending editors and disable global pilot and damage-pattern overrides before switching. The action checks the stored slots and module states and requires committed UTF-8 notes of up to 64 KiB with LF line breaks. Selecting the already active supported fit acknowledges its visible page without dispatch.
 
@@ -536,7 +538,7 @@ Poll `get_job` with the returned `job`, request cancellation with `cancel_job`, 
 
 The Windows save workflow creates a new fit from a captured Kestrel with the first launcher charge changed from type 210 to 211. The operator registers one trusted offline profile or one managed live desktop at server startup. [Pyfa adapter setup](pyfa_adapter/README.md)
 
-Attach the registered profile and capture the source with `capture_fit`. Change its first launcher charge with `derive_fit`. Use the returned workspace and revision, the captured `saved_fit_revision` and `pilot_revision`, and the registered `profile_generation`. In offline mode, call `prepare_offline_save` with the profile handle to obtain the generation. In live mode, call `describe_live_desktop`. Supply a unique `operation_id` and the name for the new fit. The source fit remains intact.
+Call `attach_profile` for the registered profile, then capture the source with `capture_fit`. Change its first launcher charge with `derive_fit`. Use the returned workspace and revision, the captured `saved_fit_revision` and `pilot_revision`, and `access.profile_generation` from attachment. Supply a unique `operation_id` and the name for the new fit. The source fit remains intact.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","workspace":1,"revision":2,"source_fit_id":1,"expected_source_revision":"<captured saved_fit_revision>","expected_pilot_revision":"<captured pilot_revision>","operation_id":"save-example-1","name":"Kestrel variant","open_after_save":true}
@@ -552,7 +554,7 @@ Call `recover_save_receipt` with these fields to verify the stored revision and 
 
 ### Duplicate a saved fit
 
-On the registered offline profile, use `copy_saved_fit` to duplicate the qualified independent Kestrel. Call `prepare_offline_save` for the profile generation and `capture_fit` for the saved fit and pilot revisions. Supply those values with the original `fit_id` and a unique `operation_id`.
+On the registered offline profile, use `copy_saved_fit` to duplicate the qualified independent Kestrel. Get the generation from `attach_profile` and the saved fit and pilot revisions from `capture_fit`. Supply those values with the original `fit_id` and a unique `operation_id`.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"copy-example-1"}
@@ -564,7 +566,7 @@ Copy accepts source names up to 128 UTF-8 bytes and preserves the full suffix, s
 
 ### Edit notes on a saved fit
 
-Close the managed desktop and use `edit_saved_fit_notes` on the registered offline profile. Select an independent saved Kestrel and supply the generation and revisions from `prepare_offline_save` and `capture_fit`.
+Close the managed desktop and use `edit_saved_fit_notes` on the registered offline profile. Select an independent saved Kestrel and supply the generation and revisions from `attach_profile` and `capture_fit`.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"notes-example-1","notes":"Keep Scourge in the first launcher.\nCheck the shield booster."}
@@ -580,7 +582,7 @@ To restore the original graph, pass the delete operation ID as `original_operati
 
 ### Live replacement and deleted-fit recovery
 
-These workflows support the bounded Kestrel scope described here. For live replacement, check `describe_live_desktop.replace_active_fit`, capture the active fit and inspect its `save_base`. An eligible base supplies `saved_fit_revision` and `pilot_revision`. Derive a candidate that changes only the first launcher's charge between types 210 and 211. The supported pilot is clean, with default skill level 3 and Missile Launcher Operation at level 4. The fit must be independent of projected and command relationships.
+These workflows support the bounded Kestrel scope described here. For live replacement, check `access.replace_active_fit` in the attachment, capture the active fit and inspect its `save_base`. An eligible base supplies `saved_fit_revision` and `pilot_revision`. Derive a candidate that changes only the first launcher's charge between types 210 and 211. The supported pilot is clean, with default skill level 3 and Missile Launcher Operation at level 4. The fit must be independent of projected and command relationships.
 
 Call `save_fit` with `mode: replace`, the candidate workspace and revision, the captured fit ID, the two revisions from `save_base` and the original `effective_revision`. Supply the registered generation and a unique operation ID. The replacement keeps the fit ID and name and adds a Pyfa Undo entry. Check persistence and desktop visibility separately. A conflict leaves the candidate available. Retry identical inputs with the same operation ID or recover the receipt if the outcome is uncertain.
 

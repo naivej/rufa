@@ -46,7 +46,7 @@ Compute the hash of the completed `registration.json`. Configure the MCP client 
 C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa-v2.70.0/app/eve.db --live-registration C:/private/rufa-install/registration.json --registration-sha256 <registration-sha256>
 ```
 
-For live capture, show the Ammo, Base Name and State columns and select the supported stored Kestrel with the scoped pilot and settings. Call `describe_live_desktop` and inspect `effective_fit_capture`, then call `capture_live_fit` with the attached profile and registered generation. The capture reads effective desktop state and creates an immutable workspace revision. It adds no profile writes. Pyfa commits the charge and undo commands before posting `FitChanged`. [Capture scope and example](../README.md#capturing-the-live-desktop)
+For live capture, show the Ammo, Base Name and State columns and select the supported stored Kestrel with the scoped pilot and settings. Call `attach_profile` for the registered profile and inspect `access.effective_fit_capture`. Use the returned profile handle and `access.profile_generation` in `capture_live_fit`. The capture reads effective desktop state and creates an immutable workspace revision. It adds no profile writes. Pyfa commits the charge and undo commands before posting `FitChanged`. [Capture scope and example](../README.md#capturing-the-live-desktop)
 For an offline server, close all Pyfa processes using the profile. Start the server with the operator-selected profile and protected backup root instead.
 
 ```powershell

@@ -118,12 +118,12 @@ pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
     ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
-    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ReleaseResult, ReleaseWorkspace,
+    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ProfileAccess, ReleaseResult,
+    ReleaseWorkspace,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
-    CopySavedFit, DeleteSavedFit, PrepareOfflineSave, PreparedOfflineSave, RecoverDeletedFit,
-    RecoverSaveReceipt, SaveFit, SaveResult,
+    CopySavedFit, DeleteSavedFit, RecoverDeletedFit, RecoverSaveReceipt, SaveFit, SaveResult,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -507,7 +507,34 @@ impl Preview {
     }
 
     pub fn attach_profile(&self, request: AttachProfile) -> Result<AttachResult, Issue> {
+        self.attach_profile_with(request, |attachment| {
+            #[cfg(windows)]
+            {
+                self.offline_profile_access(attachment)
+            }
+            #[cfg(not(windows))]
+            {
+                let _ = attachment;
+                Err(Issue::new(
+                    "offline_not_configured",
+                    "profile",
+                    "Managed offline and live profile access require Windows.",
+                    false,
+                ))
+            }
+        })
+    }
+
+    fn attach_profile_with(
+        &self,
+        request: AttachProfile,
+        deployment: impl FnOnce(&Attachment) -> Result<ProfileAccess, Issue>,
+    ) -> Result<AttachResult, Issue> {
         let attachment = Attachment::open(Path::new(&request.save_directory))?;
+        let access = match deployment(&attachment) {
+            Ok(access) => access,
+            Err(issue) => ProfileAccess::CommittedOnly { issue },
+        };
         let profile = self.profiles()?.register(attachment)?;
         Ok(AttachResult {
             profile,
@@ -515,6 +542,7 @@ impl Preview {
             source_state: "persisted",
             pyfa_target: PYFA_BUILD,
             profile_version_status: "unverified",
+            access,
         })
     }
 

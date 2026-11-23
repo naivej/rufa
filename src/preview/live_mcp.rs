@@ -11,8 +11,9 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    CaptureLiveFit, CaptureResult, HistoryStep, Issue, OfflineSaveReceipt, Preview,
-    RecoverSaveReceipt, Revision, RevisionSource, SaveFit, SaveResult, content_hash,
+    AttachProfile, AttachResult, CaptureLiveFit, CaptureResult, HistoryStep, Issue,
+    OfflineSaveReceipt, Preview, ProfileAccess, RecoverSaveReceipt, Revision, RevisionSource,
+    SaveFit, SaveResult, content_hash, inspect_profile_generation,
     live_client::{DesktopObservation, LiveClient},
     model::{LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings},
     offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
@@ -377,35 +378,41 @@ impl LiveDesktop {
         }
     }
 
-    pub fn generation(&self) -> &str {
-        &self.generation
-    }
-
-    pub fn capture_enabled(&self) -> bool {
-        self.capture_enabled
-    }
-
-    pub fn temporary_skill_capture(&self) -> bool {
-        self.temporary_skill_capture
-    }
-    pub fn replace_enabled(&self) -> bool {
-        self.replace_enabled
-    }
-    pub fn live_tab_inventory(&self) -> bool {
-        self.live_tab_inventory
-    }
-    pub fn fit_selection_enabled(&self) -> bool {
-        self.fit_selection_enabled
-    }
-    pub fn live_tab_notes(&self) -> bool {
-        self.live_tab_notes
-    }
-    pub fn live_fit_history(&self) -> bool {
-        self.live_fit_history
-    }
-
-    pub fn history_step_enabled(&self) -> bool {
-        self.history_step_enabled
+    pub fn attach_profile(
+        &self,
+        preview: &Preview,
+        request: AttachProfile,
+    ) -> Result<AttachResult, Issue> {
+        preview.attach_profile_with(request, |attachment| {
+            let directory = attachment.directory_checked()?;
+            if directory != self.profile {
+                return Err(Issue::new(
+                    "profile_not_registered",
+                    "profile",
+                    "This attached profile is outside the registered managed desktop.",
+                    false,
+                ));
+            }
+            if inspect_profile_generation(directory)? != self.generation {
+                return Err(Issue::new(
+                    "profile_changed",
+                    "profile",
+                    "The database generation changed. Reopen the managed desktop.",
+                    false,
+                ));
+            }
+            Ok(ProfileAccess::ManagedLive {
+                profile_generation: self.generation.clone(),
+                effective_fit_capture: self.capture_enabled,
+                temporary_skill_capture: self.temporary_skill_capture,
+                replace_active_fit: self.replace_enabled,
+                live_tab_inventory: self.live_tab_inventory,
+                live_fit_selection: self.fit_selection_enabled,
+                live_tab_notes: self.live_tab_notes,
+                live_fit_history: self.live_fit_history,
+                step_replacement_history: self.history_step_enabled,
+            })
+        })
     }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
