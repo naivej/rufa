@@ -47,8 +47,9 @@ pub(super) enum SnapshotScope {
 }
 
 pub(super) struct PersistedFit {
-    /// Hisec and fit implants are admitted together for a saved missile target capture.
+    /// Hisec and fit implants are admitted together for a saved combat-profile capture.
     pub(super) hisec_fit_implants: bool,
+    pub(super) rack_heat_profiles: bool,
     pub(super) crystal_implants: Option<super::model::CrystalImplantContext>,
     pub(super) title: String,
     pub(super) notes: Result<Option<String>, Issue>,
@@ -517,7 +518,17 @@ fn read_fit(
     visit_pilot_skills(db, pilot_id, builtin_level, |id, level| {
         skills.insert(id, level.unwrap_or(0));
     })?;
-    let (modules, module_positions) = read_modules(db, id)?;
+    let rack_heat_profiles = hisec_fit_implants
+        && damage.is_none()
+        && matches!(builtin_damage, None | Some(-1))
+        && target.is_none()
+        && builtin_target.is_none();
+    let admission = if rack_heat_profiles && builtin_level == Some(5) {
+        SavedModuleAdmission::RackHeat
+    } else {
+        SavedModuleAdmission::Ordinary
+    };
+    let (modules, module_positions) = read_modules(db, id, admission)?;
     let combat_profiles = if include_profiles {
         Some(read_combat_profiles(
             db,
@@ -530,6 +541,13 @@ fn read_fit(
         None
     };
     let mut fit = Fit::from_modules(KESTREL, modules);
+    if fit
+        .modules
+        .iter()
+        .any(|module| module.state == Some(ModuleState::Overheated))
+    {
+        crate::refine_rack_heat::check_saved_fit(&fit).map_err(Issue::from)?;
+    }
     let crystal_implants = if crystal_implants {
         if default != 5 || skills.values().any(|&level| level != 5) {
             return Err(problem(
@@ -597,6 +615,7 @@ fn read_fit(
     };
     Ok(PersistedFit {
         hisec_fit_implants,
+        rack_heat_profiles,
         crystal_implants,
         title,
         notes,
@@ -830,13 +849,14 @@ impl SavedModulePositions {
 fn read_modules(
     db: &Connection,
     fit_id: i64,
+    admission: SavedModuleAdmission,
 ) -> Result<(Vec<Module>, SavedModulePositions), Issue> {
     let mut positions = SavedModulePositions([[u8::MAX; 4]; 4]);
     let saved = read_module_rows(
         db,
         fit_id,
         &super::KESTREL_RACKS,
-        SavedModuleAdmission::Ordinary,
+        admission,
         false,
         |rack, index, position| positions.0[rack][index] = position,
         |module, charge| module.charges.contains(&charge),
@@ -867,6 +887,7 @@ pub(super) struct SavedModuleRows {
 pub(super) enum SavedModuleAdmission {
     EmptyOnly,
     Ordinary,
+    RackHeat,
     WithPassiveItems(fn(TypeId) -> Option<Slot>),
 }
 
@@ -1005,6 +1026,12 @@ pub(super) fn read_module_rows(
                 Some(0) => ModuleState::Online,
                 Some(1) if ordinary.is_some_and(|support| support.has_active_state) => {
                     ModuleState::Active
+                }
+                Some(2)
+                    if matches!(admission, SavedModuleAdmission::RackHeat)
+                        && crate::refine_rack_heat::is_heat_launcher(type_id, charge) =>
+                {
+                    ModuleState::Overheated
                 }
                 _ => {
                     return Err(problem(

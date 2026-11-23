@@ -325,13 +325,23 @@ impl Scheduler {
                         })
                 };
                 if matches!(metrics, ComparisonRequest::RackHeat {}) {
-                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
-                        return Err(EvaluationError::new(
-                            "unsupported_rack_heat_pilot",
-                            "pilots",
-                            "Use all_5 for the Kestrel rack Heat comparison.",
-                        ));
-                    }
+                    let preset;
+                    let scenario = match &pilot {
+                        ScheduledPilot::Preset(PilotPreset::All5) => {
+                            preset = PilotPreset::All5
+                                .known_scenario(LOCAL_SETTINGS)
+                                .expect("All 5 preset");
+                            &preset
+                        }
+                        ScheduledPilot::Saved { scenario, .. } => scenario.as_ref(),
+                        _ => {
+                            return Err(EvaluationError::new(
+                                "unsupported_rack_heat_pilot",
+                                "pilots",
+                                "Use all_5 for an imported Kestrel or captured for the qualified saved Kestrel.",
+                            ));
+                        }
+                    };
                     crate::refine_rack_heat::check_fit(fit)?;
                     let evaluator = local_evaluator()?;
                     if cancellation.is_cancelled() {
@@ -341,11 +351,8 @@ impl Scheduler {
                             "The rack Heat comparison was cancelled.",
                         ));
                     }
-                    let scenario = PilotPreset::All5
-                        .known_scenario(LOCAL_SETTINGS)
-                        .expect("All 5 preset");
                     return evaluator
-                        .evaluate_rack_heat(fit, &scenario)
+                        .evaluate_rack_heat(fit, scenario)
                         .map(|result| Arc::new(ComparisonMetrics::RackHeat(result)));
                 }
                 if matches!(metrics, ComparisonRequest::BoosterEffects) {

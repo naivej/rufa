@@ -13,7 +13,7 @@ use super::{
         db_error,
     },
 };
-use crate::{Fit, Scenario};
+use crate::{Fit, ModuleState, Scenario};
 
 pub(super) const SAVED_DATA_SCHEMA: u32 = 51;
 pub(super) const MAX_PROFILES: usize = 8;
@@ -80,6 +80,8 @@ pub(super) struct SavedSource {
     pub crystal_implants: Option<super::model::CrystalImplantContext>,
     pub module_positions: SavedModulePositions,
     pub all_five: bool,
+    pub rack_heat_settings: bool,
+    pub captured_overheat: bool,
     pub notes: Result<Option<String>, Issue>,
     pub provenance: SavedProvenance,
     pub scenario: Arc<Scenario>,
@@ -167,6 +169,21 @@ impl Attachment {
                 false,
             ));
         }
+        let rack_heat_settings =
+            loaded.rack_heat_profiles && !before.factor_reload && !before.global_incoming_damage;
+        let captured_overheat = loaded
+            .fit
+            .modules
+            .iter()
+            .any(|module| module.state == Some(ModuleState::Overheated));
+        if captured_overheat && !rack_heat_settings {
+            return Err(Issue::new(
+                "unsupported_rack_heat_settings",
+                "fit.settings",
+                "Turn off the global damage pattern and Factor Reload before capturing saved Heat.",
+                false,
+            ));
+        }
         let settings = super::model::Settings {
             spool: None,
             factor_reload: before.factor_reload,
@@ -198,6 +215,8 @@ impl Attachment {
                 module_positions: loaded.module_positions,
                 all_five: loaded.pilot.default_skill_level == 5
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),
+                rack_heat_settings,
+                captured_overheat,
                 notes: loaded.notes,
                 provenance: SavedProvenance {
                     source_state: "persisted",

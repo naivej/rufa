@@ -231,6 +231,12 @@ Use `set_state` edits with `slot: "high"` and `state: "overheated"` to heat slot
 
 Each result lists the three fitted launchers in physical slot order with their state and cycle in milliseconds. Active launchers return `heat: null`. Overheated launchers return the probability of heat damage as a fraction at 10 and 60 seconds from a cold start, plus estimated burnout cycles and elapsed seconds.
 
+To read the same Kestrel from Pyfa, attach its profile and find the saved fit with `browse_saved_fits`. Use `capture_fit` with `combat_profiles: true`, then evaluate its returned revision with the captured pilot. The committed fit uses Pyfa's built-in All 5 pilot, high security, fit implant source, default combat profiles, Factor Reload off and global overrides off.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["captured"],"metrics":{"kind":"rack_heat"}}
+```
+
 For an ordinary saved Kestrel with Factor Reload enabled in Pyfa, capture it without `combat_profiles` and set `pilots` to `["captured"]` in `evaluate_fits`. Omit `metrics` to see fitting, paper DPS with reload time included, and the initial volley.
 
 The capacitor preview uses `evaluate_fits` with `metrics.kind` set to `capacitor`. Call `describe_environment` for its example fit, settings and limits. The scoped fit uses All 0 or All 5, with the afterburner and shield booster each active or online. An optional trace specifies the starting capacitor in GJ and an inclusive end time in seconds, up to 600 seconds. The summary gives a stable equilibrium fraction or a depletion time. The trace returns ordered post-activation `[seconds, GJ]` event pairs through the end time. It does not interpolate or add a sample at an arbitrary end time.

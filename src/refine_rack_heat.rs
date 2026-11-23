@@ -14,6 +14,10 @@ const SPEED: i32 = 51;
 
 pub(crate) const COVERAGE: &str = "All 5 Kestrel with only three Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2. Use active or overheated on each launcher.";
 
+pub(crate) fn is_heat_launcher(type_id: TypeId, charge_type_id: Option<TypeId>) -> bool {
+    type_id == LIGHT_MISSILE_LAUNCHER_I && charge_type_id == Some(SCOURGE_LIGHT_MISSILE)
+}
+
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct RackHeatEvaluation {
     pub modules: Vec<RackHeatModule>,
@@ -63,13 +67,28 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
     }
     if fit.modules.len() != 3
         || fit.modules.iter().any(|module| {
-            module.type_id != LIGHT_MISSILE_LAUNCHER_I
-                || module.charge_type_id != Some(SCOURGE_LIGHT_MISSILE)
+            !is_heat_launcher(module.type_id, module.charge_type_id)
                 || module.range_m.is_some()
                 || module.spool.is_some()
                 || module.mutation.is_some()
         })
     {
+        return Err(unsupported_fit("fit.modules"));
+    }
+    Ok(())
+}
+
+pub(crate) fn check_saved_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    check_fit(fit)?;
+    if !(0..3).all(|index| {
+        fit.modules.iter().any(|module| {
+            module.slot_index == Some(index)
+                && matches!(
+                    module.state,
+                    Some(ModuleState::Active | ModuleState::Overheated)
+                )
+        })
+    }) {
         return Err(unsupported_fit("fit.modules"));
     }
     Ok(())

@@ -1907,6 +1907,8 @@ impl Preview {
             (revisions, fighter_target)
         };
         let mut variants = Vec::with_capacity(revisions.len() * request.pilots.len());
+        // Qualified saved Heat settings match the imported preset settings in mixed batches.
+        let mut rack_heat_settings = LOCAL_SETTINGS;
         for (index, (revision, input)) in request.revisions.into_iter().zip(revisions).enumerate() {
             for &pilot in &request.pilots {
                 if cancellation.is_cancelled() {
@@ -2031,13 +2033,21 @@ impl Preview {
                     ));
                 }
                 variants.push(match outcome {
-                    Ok(metrics) => Variant::Complete {
-                        revision,
-                        pilot,
-                        metrics,
-                        saved_pilot_revision,
-                        profiles: profiles.map(Box::new),
-                    },
+                    Ok(metrics) => {
+                        if matches!(request.metrics, ComparisonRequest::RackHeat {})
+                            && let Some(input) = &input
+                            && let RevisionSource::Saved(source) = &input.source
+                        {
+                            rack_heat_settings = source.provenance.settings;
+                        }
+                        Variant::Complete {
+                            revision,
+                            pilot,
+                            metrics,
+                            saved_pilot_revision,
+                            profiles: profiles.map(Box::new),
+                        }
+                    }
                     Err(issue) => Variant::Failed {
                         revision,
                         pilot,
@@ -2166,8 +2176,8 @@ impl Preview {
                     factor_reload: fighter_range_graph.factor_reload,
                     ..LOCAL_SETTINGS
                 },
+                ComparisonRequest::RackHeat {} => rack_heat_settings,
                 ComparisonRequest::BoosterEffects
-                | ComparisonRequest::RackHeat {}
                 | ComparisonRequest::IncomingEcm { .. }
                 | ComparisonRequest::IncomingTargeting { .. }
                 | ComparisonRequest::Graph { .. }
@@ -2723,6 +2733,28 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if let RevisionSource::Saved(source) = &self.source {
+            if matches!(&metrics, ComparisonRequest::RackHeat {}) {
+                if !source.rack_heat_settings {
+                    return Err(Issue::new(
+                        "unsupported_rack_heat_settings",
+                        "fit.settings",
+                        "Capture the high-security Kestrel with fit implants, default combat profiles, Factor Reload off and combat_profiles=true.",
+                        false,
+                    ));
+                }
+                crate::refine_rack_heat::check_saved_fit(&self.fit).map_err(Issue::from)?;
+                return Ok((metrics, None));
+            }
+            if source.captured_overheat {
+                return Err(Issue::new(
+                    "unsupported_capture_scope",
+                    "metrics",
+                    "Use rack_heat with the captured pilot for a saved overheated Kestrel.",
+                    false,
+                ));
+            }
+        }
         if matches!(&metrics, ComparisonRequest::RackHeat {}) && self.has_captured_context() {
             return Err(Issue::new(
                 "unsupported_rack_heat_revision",
@@ -3052,6 +3084,17 @@ impl Revision {
         {
             self.require_saved_reload_off()?;
         }
+        if matches!(comparison, Some(ComparisonRequest::RackHeat {}))
+            && matches!(self.source, RevisionSource::Saved(_))
+            && pilot != PilotPreset::Captured
+        {
+            return Err(Issue::new(
+                "unsupported_rack_heat_pilot",
+                "pilots",
+                "Use captured to compare saved rack Heat with the fit's pilot and settings.",
+                false,
+            ));
+        }
         if pilot != PilotPreset::Captured {
             return Ok((ScheduledPilot::Preset(pilot), None));
         }
@@ -3087,9 +3130,32 @@ impl Revision {
                 Some(source.provenance.pilot_revision.clone()),
             ));
         }
+        let scenario = if matches!(comparison, Some(ComparisonRequest::RackHeat {})) {
+            if !source.all_five
+                || !matches!(
+                    CharacterPreset::for_name(&source.provenance.pilot_name),
+                    Some(CharacterPreset::All5)
+                )
+            {
+                return Err(Issue::new(
+                    "unsupported_rack_heat_pilot",
+                    "pilots",
+                    "Use Pyfa's built-in All 5 pilot for saved rack Heat.",
+                    false,
+                ));
+            }
+            // The compact evaluator applies the default to each selected skill.
+            // The built-in pilot's explicit effective rows all equal that default.
+            Arc::new(source.provenance.settings.scenario(Pilot {
+                default_skill_level: source.scenario.pilot.default_skill_level,
+                skill_levels: BTreeMap::new(),
+            }))
+        } else {
+            source.scenario.clone()
+        };
         Ok((
             ScheduledPilot::Saved {
-                scenario: source.scenario.clone(),
+                scenario,
                 scenario_hash: source.scenario_hash,
             },
             Some(source.provenance.pilot_revision.clone()),
