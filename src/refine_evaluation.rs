@@ -40,6 +40,8 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     RackHeat,
     #[cfg(feature = "mcp-preview")]
+    FittedAmmunition,
+    #[cfg(feature = "mcp-preview")]
     BoosterEffects,
     #[cfg(feature = "mcp-preview")]
     C5Pulsar,
@@ -103,6 +105,8 @@ enum CalculatedResults {
     Report(Box<crate::refine_report::FitReport>),
     #[cfg(feature = "mcp-preview")]
     RackHeat(crate::refine_rack_heat::RackHeatEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    FittedAmmunition(crate::refine_fitted_ammunition::FittedAmmunitionEvaluation),
     #[cfg(feature = "mcp-preview")]
     BoosterEffects(crate::refine_booster::BoosterEffectsEvaluation),
     #[cfg(feature = "mcp-preview")]
@@ -556,6 +560,23 @@ impl RefineEvaluator {
         match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::RackHeat)? {
             CalculatedResults::RackHeat(result) => Ok(result),
             _ => unreachable!("requested rack heat"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_fitted_ammunition(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<crate::refine_fitted_ammunition::FittedAmmunitionEvaluation, EvaluationError> {
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::FittedAmmunition,
+        )? {
+            CalculatedResults::FittedAmmunition(result) => Ok(result),
+            _ => unreachable!("requested fitted ammunition"),
         }
     }
 
@@ -1830,6 +1851,11 @@ impl RefineEvaluator {
         if rack_heat {
             return crate::refine_rack_heat::measure(&mut sol, modules, module_ids)
                 .map(CalculatedResults::RackHeat);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(request, CalculationRequest::FittedAmmunition) {
+            return crate::refine_fitted_ammunition::measure(&mut sol, modules, module_ids)
+                .map(CalculatedResults::FittedAmmunition);
         }
         #[cfg(feature = "mcp-preview")]
         if booster_effects {

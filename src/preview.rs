@@ -2067,6 +2067,10 @@ impl Preview {
                     coverage: crate::refine_rack_heat::COVERAGE,
                     ..implementation()
                 },
+                ComparisonRequest::FittedAmmunition {} => Implementation {
+                    coverage: crate::refine_fitted_ammunition::COVERAGE,
+                    ..implementation()
+                },
                 ComparisonRequest::BoosterEffects => Implementation {
                     coverage: "The example All 5 Kestrel with no booster or one Standard Blue Pill Booster",
                     ..implementation()
@@ -2178,6 +2182,7 @@ impl Preview {
                 },
                 ComparisonRequest::RackHeat {} => rack_heat_settings,
                 ComparisonRequest::BoosterEffects
+                | ComparisonRequest::FittedAmmunition {}
                 | ComparisonRequest::IncomingEcm { .. }
                 | ComparisonRequest::IncomingTargeting { .. }
                 | ComparisonRequest::Graph { .. }
@@ -2733,6 +2738,16 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(&metrics, ComparisonRequest::FittedAmmunition {})
+            && !matches!(&self.source, RevisionSource::Eft(_))
+        {
+            return Err(Issue::new(
+                "unsupported_fitted_ammunition_revision",
+                "revision",
+                "Import the qualified Kestrel EFT into a workspace.",
+                false,
+            ));
+        }
         if let RevisionSource::Saved(source) = &self.source {
             if matches!(&metrics, ComparisonRequest::RackHeat {}) {
                 if !source.rack_heat_settings {
@@ -3075,6 +3090,16 @@ impl Revision {
         pilot: PilotPreset,
         comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if matches!(comparison, Some(ComparisonRequest::FittedAmmunition {}))
+            && pilot != PilotPreset::All5
+        {
+            return Err(Issue::new(
+                "unsupported_fitted_ammunition_pilot",
+                "pilots",
+                "Use all_5 for the fitted ammunition comparison.",
+                false,
+            ));
+        }
         if self.crystal_implants().is_some()
             && !matches!(comparison, Some(ComparisonRequest::ShieldRepair))
         {

@@ -1,0 +1,127 @@
+use std::collections::BTreeSet;
+
+use refine_core::{ItemId, Sol};
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::{
+    EvaluationError, Fit, ModuleState, ResolvedModule, Slot, TypeId,
+    refine_data::{self, KESTREL},
+    refine_evaluation::engine_error,
+};
+
+const LAUNCHER: TypeId = 499;
+const SCOURGE: TypeId = 210;
+const INFERNO: TypeId = 211;
+const THREE_LAUNCHERS: [&[TypeId]; 3] = [&[LAUNCHER; 3], &[], &[]];
+const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [&[LAUNCHER; 4], &[439, 399, 1195, 377], &[12274, 2046]];
+
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2 and no other equipment, or the capacitor example. Each launcher can use Scourge Light Missile, Inferno Light Missile or an empty magazine.";
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FittedAmmunitionEvaluation {
+    /// Physical high slots 0 through 3. Null marks an empty slot.
+    pub high_slots: [Option<FittedLauncher>; 4],
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FittedLauncher {
+    pub type_id: TypeId,
+    pub state: ModuleState,
+    /// Null marks an unloaded launcher.
+    pub magazine: Option<FittedMagazine>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FittedMagazine {
+    pub charge_type_id: TypeId,
+    /// Number of charges in the fitted magazine when fully loaded.
+    pub magazine_charges: u32,
+    /// Number of shots available in the fitted magazine when fully loaded.
+    pub magazine_shots: u32,
+}
+
+fn unsupported_fit(field: impl Into<String>) -> EvaluationError {
+    EvaluationError::new("unsupported_fitted_ammunition_fit", field, COVERAGE)
+}
+
+pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    if fit.ship_type_id != KESTREL {
+        return Err(unsupported_fit("fit.ship_type_id"));
+    }
+    if let Some(equipment) = fit.unsupported_equipment(false) {
+        return Err(unsupported_fit(format!("fit.{equipment}")));
+    }
+    let racks = match fit.modules.len() {
+        3 => &THREE_LAUNCHERS,
+        10 => &CAPACITOR_EXAMPLE,
+        _ => return Err(unsupported_fit("fit.modules")),
+    };
+
+    let mut occupied = BTreeSet::new();
+    for (index, module) in fit.modules.iter().enumerate() {
+        let field = || format!("fit.modules[{index}]");
+        let spec = refine_data::find_module(module.type_id, false)
+            .ok_or_else(|| unsupported_fit(field()))?;
+        let slot_index = module.slot_index.ok_or_else(|| unsupported_fit(field()))?;
+        let slot = spec.slot();
+        let default_state = spec.default_state();
+        if racks
+            .get(slot as usize)
+            .and_then(|rack| rack.get(slot_index as usize))
+            != Some(&module.type_id)
+            || !occupied.insert((slot, slot_index))
+            || module.state.unwrap_or(default_state) != default_state
+            || module.range_m.is_some()
+            || module.spool.is_some()
+            || module.mutation.is_some()
+            || module.charge_type_id.is_some_and(|charge| {
+                module.type_id != LAUNCHER || !matches!(charge, SCOURGE | INFERNO)
+            })
+        {
+            return Err(unsupported_fit(field()));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn measure(
+    sol: &mut Sol,
+    modules: Vec<ResolvedModule>,
+    module_ids: Vec<ItemId>,
+) -> Result<FittedAmmunitionEvaluation, EvaluationError> {
+    let mut high_slots = [None, None, None, None];
+    for (resolved, id) in modules.into_iter().zip(module_ids) {
+        if resolved.slot != Slot::High {
+            continue;
+        }
+        let slot = resolved
+            .slot_index
+            .and_then(|index| high_slots.get_mut(index as usize))
+            .ok_or_else(|| engine_error("fit.modules", "Missing fitted high slot"))?;
+        let magazine = if let Some(charge_type_id) = resolved.charge_type_id {
+            let mut module = sol
+                .get_module(&id)
+                .map_err(|error| engine_error("fit.modules", error))?;
+            let charges = module
+                .get_charge_count()
+                .ok_or_else(|| engine_error("fit.modules", "Missing fitted magazine capacity"))?;
+            let magazine = module
+                .get_pyfa_missile_magazine()
+                .ok_or_else(|| engine_error("fit.modules", "Missing fitted missile shot count"))?;
+            Some(FittedMagazine {
+                charge_type_id,
+                magazine_charges: charges.into_u32(),
+                magazine_shots: magazine.cycles,
+            })
+        } else {
+            None
+        };
+        *slot = Some(FittedLauncher {
+            type_id: resolved.type_id,
+            state: resolved.state,
+            magazine,
+        });
+    }
+    Ok(FittedAmmunitionEvaluation { high_slots })
+}

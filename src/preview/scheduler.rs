@@ -69,6 +69,7 @@ impl CombatProfileKey {
 enum MetricKey {
     Fitting,
     RackHeat,
+    FittedAmmunition,
     BoosterEffects,
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
@@ -99,6 +100,7 @@ impl MetricKey {
         Ok(match request {
             ComparisonRequest::Fitting => Self::Fitting,
             ComparisonRequest::RackHeat {} => Self::RackHeat,
+            ComparisonRequest::FittedAmmunition {} => Self::FittedAmmunition,
             ComparisonRequest::ShieldRepair => Self::LocalShieldRepair,
             ComparisonRequest::BoosterEffects => Self::BoosterEffects,
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
@@ -354,6 +356,28 @@ impl Scheduler {
                     return evaluator
                         .evaluate_rack_heat(fit, scenario)
                         .map(|result| Arc::new(ComparisonMetrics::RackHeat(result)));
+                }
+                if matches!(metrics, ComparisonRequest::FittedAmmunition {}) {
+                    crate::refine_fitted_ammunition::check_fit(fit)?;
+                    let check_cancelled = || {
+                        if cancellation.is_cancelled() {
+                            return Err(EvaluationError::new(
+                                "cancelled",
+                                "evaluation",
+                                "The fitted ammunition comparison was cancelled.",
+                            ));
+                        }
+                        Ok(())
+                    };
+                    check_cancelled()?;
+                    let evaluator = local_evaluator()?;
+                    check_cancelled()?;
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 preset");
+                    return evaluator
+                        .evaluate_fitted_ammunition(fit, &scenario)
+                        .map(|result| Arc::new(ComparisonMetrics::FittedAmmunition(result)));
                 }
                 if matches!(metrics, ComparisonRequest::BoosterEffects) {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {

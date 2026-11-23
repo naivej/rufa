@@ -497,6 +497,8 @@ pub enum ComparisonRequest {
     ShieldRepair,
     /// Compare Heat cells on the All 5 Kestrel three-launcher rack.
     RackHeat {},
+    /// Compare fitted launcher magazines on one of the scoped All 5 Kestrels.
+    FittedAmmunition {},
     BoosterEffects,
     C5Pulsar,
     /// Compare incoming Hornet EC-300 projections on the capacitor example Kestrel at All 5.
@@ -1289,6 +1291,7 @@ pub enum ComparisonMetrics {
     Mining(crate::refine_procurer::MiningMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     RackHeat(crate::refine_rack_heat::RackHeatEvaluation),
+    FittedAmmunition(crate::refine_fitted_ammunition::FittedAmmunitionEvaluation),
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     IncomingEcm(crate::IncomingEcmEvaluation),
     IncomingTargeting(crate::IncomingTargetingEvaluation),

@@ -231,6 +231,14 @@ Use `set_state` edits with `slot: "high"` and `state: "overheated"` to heat slot
 
 Each result lists the three fitted launchers in physical slot order with their state and cycle in milliseconds. Active launchers return `heat: null`. Overheated launchers return the probability of heat damage as a fraction at 10 and 60 seconds from a cold start, plus estimated burnout cycles and elapsed seconds.
 
+Use `metrics.kind: "fitted_ammunition"` with All 5 to compare launcher magazines on an EFT revision of the three-launcher Kestrel above with all launchers active, or the four-launcher capacitor example from `describe_environment`. Use `set_charge` to load Scourge Light Missile (210) or Inferno Light Missile (211) and `unload_charge` to empty a launcher. Use the original revision to restore its starting loadout.
+
+```json
+{"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"fitted_ammunition"}}
+```
+
+`high_slots` lists physical high slots 0 through 3. An empty slot is `null`. An unloaded launcher has `magazine: null`. A loaded magazine reports `charge_type_id`, `magazine_charges`, and `magazine_shots` for a full load. Use `inspect_catalog_item` for the charge's name.
+
 To read the same Kestrel from Pyfa, attach its profile and find the saved fit with `browse_saved_fits`. Use `capture_fit` with `combat_profiles: true`, then evaluate its returned revision with the captured pilot. The committed fit uses Pyfa's built-in All 5 pilot, high security, fit implant source, default combat profiles, Factor Reload off and global overrides off.
 
 ```json

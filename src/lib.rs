@@ -26,6 +26,8 @@ mod refine_evaluation;
 mod refine_fighter_damage;
 #[cfg(feature = "refine-engine")]
 mod refine_fighters;
+#[cfg(feature = "mcp-preview")]
+mod refine_fitted_ammunition;
 #[cfg(feature = "refine-engine")]
 mod refine_graph;
 #[cfg(feature = "mcp-preview")]
