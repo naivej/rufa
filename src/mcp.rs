@@ -91,6 +91,46 @@ fn object_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
 
 #[derive(JsonSchema)]
 #[schemars(untagged)]
+enum SavedFitsRequest {
+    View(SavedFitsView),
+    Paged(BrowseSavedFits),
+}
+
+impl<'de> Deserialize<'de> for SavedFitsRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if value.get("mode").is_some() {
+            serde_json::from_value(value).map(Self::View)
+        } else {
+            serde_json::from_value(value).map(Self::Paged)
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+enum SavedFitsView {
+    Recent {
+        profile: u64,
+    },
+    TitlePattern {
+        profile: u64,
+        /// Saved title substring with Pyfa's * wildcard. At most 256 UTF-8 bytes.
+        text: String,
+    },
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum SavedFitsResponse {
+    Paged(SavedFitPage),
+    Recent(RecentSavedFitList),
+    TitlePattern(SavedFitSearch),
+}
+
+#[derive(JsonSchema)]
+#[schemars(untagged)]
 enum EvaluateRequest {
     Fleet(EvaluateFleet),
     RemoteRepairGraph(EvaluateRemoteRepairGraph),
@@ -380,59 +420,49 @@ impl Server {
     }
 
     #[tool(
-        description = "Browse committed saved fits by ID in an attached Pyfa profile. Filter by hull, words in the fit or hull name, or stored module IDs. For Pyfa Command Fits try {\"profile\":1,\"module_filter\":{\"kind\":\"command_bursts\"}}. The module filter includes projected and offline rows and reports matching invalid-hull IDs without deleting fits. Names over 4096 UTF-8 bytes are flagged and omitted; unresolved_name_matches counts potential text matches in such names. Pass next_after_id back as after_id, including after an empty page. Use capture_fit to open a supported fit."
+        input_schema = object_schema::<SavedFitsRequest>(),
+        output_schema = object_schema::<SavedFitsResponse>(),
+        description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names.
+Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Patrol*Fleet"} for Pyfa title search. It takes the first 100 title matches by ID and orders them by English ship group, hull and title. Only * acts as a wildcard. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag. Use capture_fit to open a supported result by fit_id."#
     )]
     async fn browse_saved_fits(
         &self,
-        Parameters(request): Parameters<BrowseSavedFits>,
+        Parameters(request): Parameters<SavedFitsRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SavedFitPage>, Json<Issue>> {
-        let result = if request.module_filter.is_some() {
-            let preview = Arc::clone(&self.preview);
-            tokio::task::spawn_blocking(move || {
-                preview.browse_saved_fits(request, Some(context.ct))
-            })
-            .await
-            .map_err(|_| {
-                Json(Issue::new(
-                    "read_failed",
-                    "profile",
-                    "The saved fit reader stopped.",
-                    true,
-                ))
-            })?
-        } else {
-            self.preview.browse_saved_fits(request, None)
-        };
-        result.map(Json).map_err(Json)
-    }
-
-    #[tool(
-        description = "Read Pyfa's Recent Fits from one committed snapshot. Pass an attached profile, for example {\"profile\":1}. Returns up to 50 rows ordered by stored modified time and then legacy timestamp, both descending. modified_source identifies the field Pyfa displays, or null when unavailable. Titles and notes above 4096 UTF-8 bytes are omitted with a flag. Known type names follow Pyfa's Recent Fits lookup and unresolved types keep their rows. Use capture_fit to open a supported row as a workspace revision."
-    )]
-    async fn recent_saved_fits(
-        &self,
-        Parameters(request): Parameters<RecentSavedFits>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<RecentSavedFitList>, Json<Issue>> {
-        self.preview
-            .recent_saved_fits(request, context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
-        description = "Search committed fit titles as Pyfa does in an attached profile. Use * as a wildcard. Spaces and other punctuation are literal. The first 100 title matches by fit ID are ordered by English ship group, hull and title. Invalid-hull fit IDs are reported and preserved. pyfa_published gives normal ship-browser visibility. modified_source selects the timestamp field Pyfa displays. Titles and notes above 4096 UTF-8 bytes are omitted with the corresponding flag. For fit or hull word search and continuation by fit ID, use browse_saved_fits."
-    )]
-    fn search_saved_fits(
-        &self,
-        Parameters(request): Parameters<SearchSavedFits>,
-    ) -> Result<Json<SavedFitSearch>, Json<Issue>> {
-        self.preview
-            .search_saved_fits(request)
-            .map(Json)
-            .map_err(Json)
+    ) -> Result<Json<SavedFitsResponse>, Json<Issue>> {
+        match request {
+            SavedFitsRequest::View(SavedFitsView::Recent { profile }) => self
+                .preview
+                .recent_saved_fits(RecentSavedFits { profile }, context.ct)
+                .await
+                .map(SavedFitsResponse::Recent),
+            SavedFitsRequest::View(SavedFitsView::TitlePattern { profile, text }) => self
+                .preview
+                .search_saved_fits(SearchSavedFits { profile, text })
+                .map(SavedFitsResponse::TitlePattern),
+            SavedFitsRequest::Paged(request) => {
+                let result = if request.module_filter.is_some() {
+                    let preview = Arc::clone(&self.preview);
+                    tokio::task::spawn_blocking(move || {
+                        preview.browse_saved_fits(request, Some(context.ct))
+                    })
+                    .await
+                    .map_err(|_| {
+                        Json(Issue::new(
+                            "read_failed",
+                            "profile",
+                            "The saved fit reader stopped.",
+                            true,
+                        ))
+                    })?
+                } else {
+                    self.preview.browse_saved_fits(request, None)
+                };
+                result.map(SavedFitsResponse::Paged)
+            }
+        }
+        .map(Json)
+        .map_err(Json)
     }
 
     #[tool(

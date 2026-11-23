@@ -73,9 +73,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         "browse_ship_groups",
         "inspect_catalog_item",
         "browse_saved_fits",
-        "recent_saved_fits",
         "browse_saved_characters",
-        "search_saved_fits",
         "capture_fit",
         "derive_fit",
         "evaluate_fits",
@@ -356,10 +354,8 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "inspect_pyfa_preferences",
                 "inspect_saved_implant_set",
                 "plan_saved_fit_purchase",
-                "recent_saved_fits",
                 "release_job",
                 "release_workspace",
-                "search_saved_fits",
                 "start_search",
             ];
             if cfg!(windows) {
