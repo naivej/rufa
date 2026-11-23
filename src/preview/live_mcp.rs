@@ -15,12 +15,17 @@ use super::{
     OfflineSaveReceipt, Preview, ProfileAccess, RecoverSaveReceipt, Revision, RevisionSource,
     SaveFit, SaveResult, content_hash, inspect_profile_generation,
     live_client::{DesktopObservation, LiveClient},
-    model::{LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings},
+    model::{
+        LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
+    },
     offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
     profile_storage::managed_save::validate_operation_id,
     profiles::Attachment,
 };
-use crate::{Fit, Module, ModuleState, Pilot, TypeId};
+use crate::{
+    CargoStack, Fit, Module, ModuleState, Pilot, TypeId, refine_cargo::MAX_CARGO_STACKS,
+    refine_data::CARACAL,
+};
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -55,6 +60,7 @@ pub struct LiveDesktop {
     profile: PathBuf,
     generation: String,
     capture_enabled: bool,
+    caracal_ammunition_capture: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
@@ -367,6 +373,7 @@ impl LiveDesktop {
             profile: client.profile().to_path_buf(),
             generation: client.generation().to_owned(),
             capture_enabled: client.capture_enabled(),
+            caracal_ammunition_capture: client.caracal_ammunition_capture(),
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
@@ -404,6 +411,7 @@ impl LiveDesktop {
             Ok(ProfileAccess::ManagedLive {
                 profile_generation: self.generation.clone(),
                 effective_fit_capture: self.capture_enabled,
+                live_caracal_ammunition_capture: self.caracal_ammunition_capture,
                 temporary_skill_capture: self.temporary_skill_capture,
                 replace_active_fit: self.replace_enabled,
                 live_tab_inventory: self.live_tab_inventory,
@@ -744,11 +752,31 @@ impl LiveDesktop {
         let (settings, settings_source, settings_provenance) = capture.resolved_settings()?;
         let fit = capture.fitting()?;
         capture.check_temporary_skills()?;
-        let scenario = settings.scenario(capture.pilot.clone());
-        preview
-            .engine
-            .check_captured_fitting(&fit, &scenario)
-            .map_err(Issue::from)?;
+        let scenario = if capture.ship_type_id == CARACAL {
+            if !self.caracal_ammunition_capture || save_base.is_some() {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "fit",
+                    "The desktop returned a Caracal outside its negotiated read-only capture capability.",
+                    false,
+                ));
+            }
+            capture.check_caracal()?;
+            crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+            // Every explicit built-in level equals the default. Keep the actual
+            // levels in provenance and use the compact equivalent for calculation.
+            settings.scenario(Pilot {
+                default_skill_level: 5,
+                skill_levels: Default::default(),
+            })
+        } else {
+            let scenario = settings.scenario(capture.pilot.clone());
+            preview
+                .engine
+                .check_captured_fitting(&fit, &scenario)
+                .map_err(Issue::from)?;
+            scenario
+        };
         let (effective_revision, pilot_revision, settings_revision) =
             capture.fingerprints(&self.generation, &fit, settings, settings_provenance)?;
         let save_base = match save_base {
@@ -1091,6 +1119,14 @@ pub(crate) fn inspect_live_replacement(
         )
     })?;
     let capture = inspection.capture;
+    if capture.ship_type_id == CARACAL {
+        return Err(Issue::new(
+            "unsupported_captured_fit",
+            "fit",
+            "Captured Caracal revisions support comparison and workspace edits only.",
+            false,
+        ));
+    }
     capture.check_protocol(true)?;
     capture.check_temporary_skills()?;
     let (settings, _, provenance) = capture.resolved_settings()?;
@@ -1189,6 +1225,7 @@ struct ActiveFit {
     ship_type_id: TypeId,
     title: String,
     modules: Vec<ActiveModule>,
+    cargo: Option<Vec<CargoStack>>,
     pilot_id: u64,
     pilot_name: String,
     open_fit_ids: Vec<u64>,
@@ -1307,24 +1344,35 @@ impl ActiveFit {
             ));
         };
         let settings = &details.settings;
-        if settings.security != SETTINGS.security
-            || settings.implant_source != SETTINGS.implant_source
+        let qualified = if self.ship_type_id == CARACAL {
+            LOCAL_SETTINGS
+        } else {
+            SETTINGS
+        };
+        if settings.security != qualified.security
+            || settings.implant_source != qualified.implant_source
             || settings.factor_reload
             || !settings.strict_skill_levels
             || settings.spool_scale != 1.0
-            || settings.incoming_damage_weights != SETTINGS.incoming_damage_weights
+            || settings.incoming_damage_weights != qualified.incoming_damage_weights
         {
             return Err(Issue::new(
                 "unsupported_fit_settings",
                 "fit.settings",
-                "Use reload off, strict skills, default spool and uniform incoming damage.",
+                format!(
+                    "Effective settings are {} with {} implants. Capture requires {}, {} implants, Factor Reload off, strict skills, default spool and uniform incoming damage.",
+                    settings.security,
+                    settings.implant_source,
+                    qualified.security,
+                    qualified.implant_source
+                ),
                 false,
             ));
         }
         Ok((
             Settings {
-                security: "nullsec",
-                implant_source: "character",
+                security: qualified.security,
+                implant_source: qualified.implant_source,
                 factor_reload: settings.factor_reload,
                 strict_skill_levels: settings.strict_skill_levels,
                 spool_scale: Some(settings.spool_scale),
@@ -1349,6 +1397,24 @@ impl ActiveFit {
                 },
             },
         ))
+    }
+
+    fn check_caracal(&self) -> Result<(), Issue> {
+        if self.pilot_name != "All 5"
+            || self.pilot.default_skill_level != 5
+            || self.pilot.skill_levels.values().any(|&level| level != 5)
+            || self.details.as_ref().is_none_or(|details| {
+                !details.skill_edits.is_empty() || !details.unlearned_skill_ids.is_empty()
+            })
+        {
+            return Err(Issue::new(
+                "unsupported_pilot",
+                "fit.pilot",
+                "Live Caracal ammunition capture requires Pyfa's built-in All 5 pilot.",
+                false,
+            ));
+        }
+        Ok(())
     }
 
     fn check_temporary_skills(&self) -> Result<(), Issue> {
@@ -1407,7 +1473,7 @@ impl ActiveFit {
                         return Err(Issue::new(
                             "unsupported_module_state",
                             "fit.modules",
-                            "The live module state is outside the qualified Kestrel scope.",
+                            "The live module state is outside the qualified capture scope.",
                             false,
                         ));
                     }
@@ -1423,7 +1489,21 @@ impl ActiveFit {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        Ok(Fit::from_modules(self.ship_type_id, modules))
+        let cargo = match (self.ship_type_id == CARACAL, &self.cargo) {
+            (false, None) => Vec::new(),
+            (true, Some(cargo)) if cargo.len() <= MAX_CARGO_STACKS => cargo.clone(),
+            _ => {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "fit.cargo",
+                    "The desktop returned an unexpected cargo snapshot.",
+                    false,
+                ));
+            }
+        };
+        let mut fit = Fit::from_modules(self.ship_type_id, modules);
+        fit.cargo = cargo;
+        Ok(fit)
     }
 }
 

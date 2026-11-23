@@ -105,6 +105,7 @@ pub struct LiveClient {
     next_id: u64,
     established: bool,
     capture_enabled: bool,
+    caracal_ammunition_capture: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
@@ -306,6 +307,7 @@ impl LiveClient {
             next_id: 0,
             established: false,
             capture_enabled: false,
+            caracal_ammunition_capture: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
@@ -332,6 +334,9 @@ impl LiveClient {
         }
         client.capture_enabled = supports("capture_active_fit");
         client.temporary_skill_capture = supports("capture_temporary_skills");
+        client.caracal_ammunition_capture = client.capture_enabled
+            && client.temporary_skill_capture
+            && supports("capture_caracal_ammunition");
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
         client.fit_selection_enabled = client.live_tab_inventory
@@ -374,6 +379,10 @@ impl LiveClient {
     }
     pub fn game_db(&self) -> &Path {
         &self.game_db
+    }
+
+    pub(super) fn caracal_ammunition_capture(&self) -> bool {
+        self.caracal_ammunition_capture
     }
 
     pub(super) fn capture_enabled(&self) -> bool {
@@ -786,6 +795,7 @@ mod tests {
             next_id: 0,
             established: false,
             capture_enabled: false,
+            caracal_ammunition_capture: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
@@ -858,6 +868,7 @@ for line in sys.stdin.buffer:
             next_id: 0,
             established: false,
             capture_enabled: false,
+            caracal_ammunition_capture: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: true,
@@ -931,6 +942,7 @@ for line in sys.stdin.buffer:
             next_id: 0,
             established: false,
             capture_enabled: false,
+            caracal_ammunition_capture: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,

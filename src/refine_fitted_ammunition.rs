@@ -16,7 +16,7 @@ const INFERNO: TypeId = 211;
 const THREE_LAUNCHERS: [&[TypeId]; 3] = [&[LAUNCHER; 3], &[], &[]];
 const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [&[LAUNCHER; 4], &[439, 399, 1195, 377], &[12274, 2046]];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2 and no other equipment, or the capacitor example. Each can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed or qualified saved All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2 and no other equipment, or the capacitor example. Each can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo.";
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FittedAmmunitionEvaluation {

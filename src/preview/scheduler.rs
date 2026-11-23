@@ -376,7 +376,7 @@ impl Scheduler {
                             return Err(EvaluationError::new(
                                 "unsupported_fitted_ammunition_pilot",
                                 "pilots",
-                                "Use all_5 for a workspace Kestrel or constructed Caracal, and captured for saved Caracal ammunition.",
+                                "Use all_5 for a workspace Kestrel or constructed Caracal, and captured for saved or live Caracal ammunition.",
                             ));
                         }
                     };
