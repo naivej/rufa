@@ -1014,7 +1014,7 @@ impl LiveDesktop {
                         true,
                     )
                 })?;
-                let result = reply.into_result()?;
+                let result = reply.into_presentation_result()?;
                 if result.receipt != receipt {
                     return Err(Issue::new(
                         "desktop_mismatch",
@@ -1450,6 +1450,16 @@ enum Visibility {
 }
 
 impl SaveReply {
+    fn into_presentation_result(mut self) -> Result<SaveResult, Issue> {
+        // The existing launcher can omit this flag when the desktop has pending work.
+        if let Self::Rejected { error } = &mut self
+            && error.code == "desktop_busy"
+        {
+            error.retryable.get_or_insert(true);
+        }
+        self.into_result()
+    }
+
     fn into_result(self) -> Result<SaveResult, Issue> {
         match self {
             Self::Rejected { error } => Err(error.into_issue("live_save_failed")),
@@ -1581,8 +1591,31 @@ impl DesktopIssue {
 
 #[cfg(test)]
 mod tests {
-    use super::CaptureReply;
+    use super::{CaptureReply, SaveReply};
     use serde_json::json;
+
+    #[test]
+    fn only_receipt_presentation_defaults_unmarked_desktop_busy_to_retryable() {
+        for (code, flag, expected) in [
+            ("desktop_busy", None, true),
+            ("desktop_busy", Some(false), false),
+            ("desktop_busy", Some(true), true),
+            ("revision_changed", None, false),
+            ("verification_failed", None, false),
+        ] {
+            let mut wire = json!({"error": {"code": code, "message": "fixture refusal"}});
+            if let Some(flag) = flag {
+                wire["error"]["retryable"] = json!(flag);
+            }
+            let presentation: SaveReply = serde_json::from_value(wire.clone()).unwrap();
+            let issue = presentation.into_presentation_result().unwrap_err();
+            assert_eq!((issue.code, issue.retryable), (code, expected));
+
+            let save: SaveReply = serde_json::from_value(wire).unwrap();
+            let issue = save.into_result().unwrap_err();
+            assert_eq!((issue.code, issue.retryable), (code, flag.unwrap_or(false)));
+        }
+    }
 
     #[test]
     fn capture_reply_decodes_pyfa_skill_ids_as_numeric_keys() {
