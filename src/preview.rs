@@ -2738,15 +2738,20 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
-        if matches!(&metrics, ComparisonRequest::FittedAmmunition {})
-            && !matches!(&self.source, RevisionSource::Eft(_))
-        {
-            return Err(Issue::new(
-                "unsupported_fitted_ammunition_revision",
-                "revision",
-                "Import the qualified Kestrel EFT into a workspace.",
-                false,
-            ));
+        if matches!(&metrics, ComparisonRequest::FittedAmmunition {}) {
+            let eligible = if self.fit.ship_type_id == refine_data::CARACAL {
+                matches!(&self.source, RevisionSource::Created)
+            } else {
+                matches!(&self.source, RevisionSource::Eft(_))
+            };
+            if !eligible {
+                return Err(Issue::new(
+                    "unsupported_fitted_ammunition_revision",
+                    "revision",
+                    "Import the qualified Kestrel EFT or create a Caracal in a workspace.",
+                    false,
+                ));
+            }
         }
         if let RevisionSource::Saved(source) = &self.source {
             if matches!(&metrics, ComparisonRequest::RackHeat {}) {

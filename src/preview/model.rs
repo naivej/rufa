@@ -497,7 +497,7 @@ pub enum ComparisonRequest {
     ShieldRepair,
     /// Compare Heat cells on the All 5 Kestrel three-launcher rack.
     RackHeat {},
-    /// Compare fitted launcher magazines on one of the scoped All 5 Kestrels.
+    /// Compare fitted launcher magazines on a scoped All 5 Kestrel or Caracal.
     FittedAmmunition {},
     BoosterEffects,
     C5Pulsar,

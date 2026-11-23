@@ -1,9 +1,7 @@
 //! Pinned Pyfa data translation shared with the parity fixtures.
-#[cfg(feature = "mcp-preview")]
-use crate::ModuleState;
 use crate::catalog::CatalogError;
 use crate::refine_cargo::LocalTypeCatalog;
-use crate::{Fit, Pilot, Slot, TypeId};
+use crate::{Fit, Module, ModuleState, Pilot, Slot, TypeId};
 use crate::{refine_breacher, refine_drones, refine_fighters};
 use refine_core::{
     AttrId, EveAttrId, ItemTypeId, ModRack, Src,
@@ -1581,6 +1579,18 @@ pub(crate) fn local_rocket_high_slots(hull: TypeId) -> Option<u32> {
         RIFTER => Some(RIFTER_HIGH_SLOTS),
         _ => None,
     }
+}
+
+pub(crate) fn supports_local_rocket_module(
+    module: &Module,
+    high_slots: u32,
+    allow_unloaded: bool,
+) -> bool {
+    module.type_id == ROCKET_LAUNCHER_I
+        && module.slot_index.is_none_or(|index| index < high_slots)
+        && (module.charge_type_id == Some(MJOLNIR_ROCKET)
+            || allow_unloaded && module.charge_type_id.is_none())
+        && module.state != Some(ModuleState::Overheated)
 }
 
 pub(crate) struct ModuleSupport {

@@ -1318,6 +1318,11 @@ impl RefineEvaluator {
             ));
         }
         let rocket_family = self.local && supports_local_rocket_fit(fit);
+        #[cfg(feature = "mcp-preview")]
+        let rocket_family = rocket_family
+            || (self.local
+                && fit.ship_type_id == refine_data::CARACAL
+                && matches!(request, CalculationRequest::FittedAmmunition));
         let kestrel = fit.ship_type_id == refine_data::KESTREL;
         let charged_tengu_shape = self.local
             && matches!(request, CalculationRequest::Fitting)
@@ -1854,8 +1859,13 @@ impl RefineEvaluator {
         }
         #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::FittedAmmunition) {
-            return crate::refine_fitted_ammunition::measure(&mut sol, modules, module_ids)
-                .map(CalculatedResults::FittedAmmunition);
+            return crate::refine_fitted_ammunition::measure(
+                &mut sol,
+                fit.ship_type_id,
+                modules,
+                module_ids,
+            )
+            .map(CalculatedResults::FittedAmmunition);
         }
         #[cfg(feature = "mcp-preview")]
         if booster_effects {
@@ -2303,10 +2313,7 @@ fn supports_local_rocket_fit(fit: &Fit) -> bool {
         .iter()
         .filter(|m| m.type_id == refine_data::ROCKET_LAUNCHER_I)
     {
-        if module.slot_index.is_some_and(|index| index >= high_slots)
-            || module.charge_type_id != Some(refine_data::MJOLNIR_ROCKET)
-            || module.state == Some(ModuleState::Overheated)
-        {
+        if !refine_data::supports_local_rocket_module(module, high_slots, false) {
             return false;
         }
         rockets += 1;

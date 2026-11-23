@@ -6,7 +6,7 @@ use serde::Serialize;
 
 use crate::{
     EvaluationError, Fit, ModuleState, ResolvedModule, Slot, TypeId,
-    refine_data::{self, KESTREL},
+    refine_data::{self, CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET},
     refine_evaluation::engine_error,
 };
 
@@ -16,12 +16,19 @@ const INFERNO: TypeId = 211;
 const THREE_LAUNCHERS: [&[TypeId]; 3] = [&[LAUNCHER; 3], &[], &[]];
 const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [&[LAUNCHER; 4], &[439, 399, 1195, 377], &[12274, 2046]];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2 and no other equipment, or the capacitor example. Each launcher can use Scourge Light Missile, Inferno Light Missile or an empty magazine.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2 and no other equipment, or the capacitor example. Each can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo.";
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FittedAmmunitionEvaluation {
-    /// Physical high slots 0 through 3. Null marks an empty slot.
-    pub high_slots: [Option<FittedLauncher>; 4],
+    /// Physical high slots in order. Null marks an empty slot.
+    pub high_slots: FittedHighSlots,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum FittedHighSlots {
+    Kestrel([Option<FittedLauncher>; 4]),
+    Caracal([Option<FittedLauncher>; CARACAL_HIGH_SLOTS as usize]),
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -46,6 +53,9 @@ fn unsupported_fit(field: impl Into<String>) -> EvaluationError {
 }
 
 pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    if fit.ship_type_id == CARACAL {
+        return check_caracal(fit);
+    }
     if fit.ship_type_id != KESTREL {
         return Err(unsupported_fit("fit.ship_type_id"));
     }
@@ -85,19 +95,58 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
     Ok(())
 }
 
+fn check_caracal(fit: &Fit) -> Result<(), EvaluationError> {
+    if let Some(equipment) = fit.unsupported_equipment(true) {
+        return Err(unsupported_fit(format!("fit.{equipment}")));
+    }
+    if fit.mode_type_id.is_some() {
+        return Err(unsupported_fit("fit.mode_type_id"));
+    }
+    if !fit.drones.is_empty() {
+        return Err(unsupported_fit("fit.drones"));
+    }
+    if fit
+        .cargo
+        .iter()
+        .any(|stack| stack.type_id != MJOLNIR_ROCKET)
+    {
+        return Err(unsupported_fit("fit.cargo"));
+    }
+    let mut occupied = BTreeSet::new();
+    for (index, module) in fit.modules.iter().enumerate() {
+        if !refine_data::supports_local_rocket_module(module, CARACAL_HIGH_SLOTS, true)
+            || !module.slot_index.is_some_and(|slot| occupied.insert(slot))
+            || module.range_m.is_some()
+            || module.spool.is_some()
+            || module.mutation.is_some()
+        {
+            return Err(unsupported_fit(format!("fit.modules[{index}]")));
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn measure(
     sol: &mut Sol,
+    ship_type_id: TypeId,
     modules: Vec<ResolvedModule>,
     module_ids: Vec<ItemId>,
 ) -> Result<FittedAmmunitionEvaluation, EvaluationError> {
-    let mut high_slots = [None, None, None, None];
+    let mut high_slots = match ship_type_id {
+        CARACAL => FittedHighSlots::Caracal(Default::default()),
+        _ => FittedHighSlots::Kestrel(Default::default()),
+    };
+    let slots: &mut [_] = match &mut high_slots {
+        FittedHighSlots::Caracal(slots) => slots,
+        FittedHighSlots::Kestrel(slots) => slots,
+    };
     for (resolved, id) in modules.into_iter().zip(module_ids) {
         if resolved.slot != Slot::High {
             continue;
         }
         let slot = resolved
             .slot_index
-            .and_then(|index| high_slots.get_mut(index as usize))
+            .and_then(|index| slots.get_mut(index as usize))
             .ok_or_else(|| engine_error("fit.modules", "Missing fitted high slot"))?;
         let magazine = if let Some(charge_type_id) = resolved.charge_type_id {
             let mut module = sol
