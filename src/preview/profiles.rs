@@ -169,6 +169,14 @@ impl Attachment {
                 false,
             ));
         }
+        if loaded.fit.ship_type_id == crate::refine_data::CARACAL && before.global_incoming_damage {
+            return Err(Issue::new(
+                "unsupported_fit_settings",
+                "fit.settings",
+                "The profile uses a global damage pattern. Saved Caracal ammunition supports the fit's default incoming damage pattern.",
+                false,
+            ));
+        }
         let rack_heat_settings =
             loaded.rack_heat_profiles && !before.factor_reload && !before.global_incoming_damage;
         let captured_overheat = loaded

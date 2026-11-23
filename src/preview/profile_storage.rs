@@ -28,7 +28,9 @@ mod offline_save_probe;
 use crate::{
     CargoStack, Fit, Module, ModuleState, Pilot, Slot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
-    refine_data::{KESTREL, MODULES},
+    refine_data::{
+        CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET, MODULES, ROCKET_LAUNCHER_I,
+    },
 };
 
 pub(super) struct ProfileStorage {
@@ -383,11 +385,36 @@ fn read_fit(
     ) = root;
     let title = bounded_name(title, title_too_long, "fit.name")?;
     let hisec_fit_implants = include_profiles && security == Some(0) && implants == 0;
-    if ship != i64::from(KESTREL) {
+    // Only the public combat-profile snapshot can admit the read-only Caracal.
+    let caracal = include_profiles && !crystal_implants && ship == i64::from(CARACAL);
+    if ship != i64::from(KESTREL) && !caracal {
         return Err(problem(
             "unsupported_ship",
             "fit.ship",
             format!("Ship type {ship} is outside the Kestrel preview."),
+        ));
+    }
+    let local_default_profiles = hisec_fit_implants
+        && damage.is_none()
+        && matches!(builtin_damage, None | Some(-1))
+        && target.is_none()
+        && builtin_target.is_none();
+    if caracal && !local_default_profiles {
+        let mismatch = if security != Some(0) {
+            "uses a security setting other than high security"
+        } else if implants != 0 {
+            "uses character implants"
+        } else if damage.is_some() || !matches!(builtin_damage, None | Some(-1)) {
+            "uses a different incoming damage pattern"
+        } else {
+            "uses a different target profile"
+        };
+        return Err(problem(
+            "unsupported_fit_settings",
+            "fit.settings",
+            format!(
+                "The saved Caracal {mismatch}. This comparison supports high security, fit implants and the default damage pattern and target."
+            ),
         ));
     }
     if (!include_profiles
@@ -418,8 +445,15 @@ fn read_fit(
             "The fit does not reference a supported saved pilot.",
         )
     })?;
+    if !caracal {
+        reject_rows(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
+            id,
+            "cargo",
+        )?;
+    }
     for (sql, label) in [
-        ("SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)", "cargo"),
         (
             "SELECT EXISTS(SELECT 1 FROM drones WHERE fitID=?1)",
             "drones",
@@ -510,6 +544,13 @@ fn read_fit(
         }
         None => None,
     };
+    if caracal && builtin_level != Some(5) {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "Use Pyfa's built-in All 5 pilot for saved Caracal ammunition.",
+        ));
+    }
     let default = match builtin_level {
         Some(level) => level,
         None => level(default, "pilot.default_skill_level")?,
@@ -518,17 +559,14 @@ fn read_fit(
     visit_pilot_skills(db, pilot_id, builtin_level, |id, level| {
         skills.insert(id, level.unwrap_or(0));
     })?;
-    let rack_heat_profiles = hisec_fit_implants
-        && damage.is_none()
-        && matches!(builtin_damage, None | Some(-1))
-        && target.is_none()
-        && builtin_target.is_none();
+    let rack_heat_profiles = !caracal && local_default_profiles;
     let admission = if rack_heat_profiles && builtin_level == Some(5) {
         SavedModuleAdmission::RackHeat
     } else {
         SavedModuleAdmission::Ordinary
     };
-    let (modules, module_positions) = read_modules(db, id, admission)?;
+    let hull = if caracal { CARACAL } else { KESTREL };
+    let (modules, module_positions) = read_modules(db, id, hull, admission)?;
     let combat_profiles = if include_profiles {
         Some(read_combat_profiles(
             db,
@@ -540,7 +578,18 @@ fn read_fit(
     } else {
         None
     };
-    let mut fit = Fit::from_modules(KESTREL, modules);
+    let mut fit = Fit::from_modules(hull, modules);
+    if caracal {
+        fit.cargo = read_cargo_rows(db, id)?;
+        if fit.cargo.len() > MAX_CARGO_STACKS {
+            return Err(problem(
+                "resource_limit",
+                "fit.cargo",
+                "The saved cargo contains too many stacks.",
+            ));
+        }
+        crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+    }
     if fit
         .modules
         .iter()
@@ -831,10 +880,10 @@ pub(super) fn visit_pilot_skills(
     Ok(())
 }
 
-// Each captured Kestrel rack has at most four positions. Pyfa fills missing rows
+// Each supported captured rack has at most five positions. Pyfa fills missing rows
 // after the stored layout, in low-to-high rack order, when it opens the fit.
 #[derive(Clone)]
-pub(super) struct SavedModulePositions([[u8; 4]; 4]);
+pub(super) struct SavedModulePositions([[u8; CARACAL_HIGH_SLOTS as usize]; 4]);
 
 impl SavedModulePositions {
     pub(super) fn export_order(&self, slot: Slot, index: u32) -> (u8, u8, u32) {
@@ -849,17 +898,24 @@ impl SavedModulePositions {
 fn read_modules(
     db: &Connection,
     fit_id: i64,
+    hull: TypeId,
     admission: SavedModuleAdmission,
 ) -> Result<(Vec<Module>, SavedModulePositions), Issue> {
-    let mut positions = SavedModulePositions([[u8::MAX; 4]; 4]);
+    let mut positions = SavedModulePositions([[u8::MAX; CARACAL_HIGH_SLOTS as usize]; 4]);
     let saved = read_module_rows(
         db,
         fit_id,
-        &super::KESTREL_RACKS,
+        super::fleet::racks(hull),
         admission,
         false,
         |rack, index, position| positions.0[rack][index] = position,
-        |module, charge| module.charges.contains(&charge),
+        |module, charge| {
+            if hull == CARACAL && module.id == ROCKET_LAUNCHER_I {
+                charge == MJOLNIR_ROCKET
+            } else {
+                module.charges.contains(&charge)
+            }
+        },
     )?;
     Ok((saved.modules, positions))
 }

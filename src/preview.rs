@@ -720,6 +720,9 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.is_saved_caracal() {
+            return Err(saved_caracal_read_scope("revision"));
+        }
         if revision.crystal_implants().is_some() {
             return Err(Issue::new(
                 "unsupported_capture_scope",
@@ -1426,6 +1429,9 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
+        if original.is_saved_caracal() {
+            return Err(saved_caracal_read_scope("base"));
+        }
         if matches!(original.source, RevisionSource::Purchase(_)) {
             return Err(Issue::new(
                 "unsupported_edit_origin",
@@ -2674,8 +2680,20 @@ enum RevisionSource {
     Live(Arc<live_mcp::LiveSource>),
 }
 
+fn saved_caracal_read_scope(field: &str) -> Issue {
+    Issue::new(
+        "unsupported_capture_scope",
+        field,
+        "Use evaluate_fits with fitted_ammunition and the captured pilot for a saved Caracal.",
+        false,
+    )
+}
+
 impl Revision {
     fn check_calculation_origin(&self) -> Result<(), Issue> {
+        if self.is_saved_caracal() {
+            return Err(saved_caracal_read_scope("revision"));
+        }
         if self.crystal_implants().is_some() {
             return Err(Issue::new(
                 "unsupported_capture_scope",
@@ -2709,6 +2727,11 @@ impl Revision {
             && self.fit.ship_type_id == refine_fighters::THANATOS
     }
 
+    fn is_saved_caracal(&self) -> bool {
+        self.fit.ship_type_id == refine_data::CARACAL
+            && matches!(&self.source, RevisionSource::Saved(_))
+    }
+
     fn check_local_source(&self) -> Result<(), Issue> {
         self.check_calculation_origin()?;
         if !self.has_captured_context() {
@@ -2739,6 +2762,9 @@ impl Revision {
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
         if matches!(&metrics, ComparisonRequest::FittedAmmunition {}) {
+            if self.is_saved_caracal() {
+                return Ok((metrics, None));
+            }
             let eligible = if self.fit.ship_type_id == refine_data::CARACAL {
                 matches!(&self.source, RevisionSource::Created)
             } else {
@@ -2748,10 +2774,13 @@ impl Revision {
                 return Err(Issue::new(
                     "unsupported_fitted_ammunition_revision",
                     "revision",
-                    "Import the qualified Kestrel EFT or create a Caracal in a workspace.",
+                    "Import the qualified Kestrel EFT, create a Caracal, or capture a saved Caracal with combat_profiles=true.",
                     false,
                 ));
             }
+        }
+        if self.is_saved_caracal() {
+            return Err(saved_caracal_read_scope("metrics"));
         }
         if let RevisionSource::Saved(source) = &self.source {
             if matches!(&metrics, ComparisonRequest::RackHeat {}) {
@@ -3095,13 +3124,22 @@ impl Revision {
         pilot: PilotPreset,
         comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
-        if matches!(comparison, Some(ComparisonRequest::FittedAmmunition {}))
-            && pilot != PilotPreset::All5
-        {
+        let ammunition = matches!(comparison, Some(ComparisonRequest::FittedAmmunition {}));
+        let saved_ammunition = ammunition && self.is_saved_caracal();
+        let ammunition_pilot = if saved_ammunition {
+            PilotPreset::Captured
+        } else {
+            PilotPreset::All5
+        };
+        if ammunition && pilot != ammunition_pilot {
             return Err(Issue::new(
                 "unsupported_fitted_ammunition_pilot",
                 "pilots",
-                "Use all_5 for the fitted ammunition comparison.",
+                if saved_ammunition {
+                    "Use captured for saved Caracal ammunition."
+                } else {
+                    "Use all_5 for a workspace Kestrel or constructed Caracal."
+                },
                 false,
             ));
         }
@@ -3160,12 +3198,14 @@ impl Revision {
                 Some(source.provenance.pilot_revision.clone()),
             ));
         }
-        let scenario = if matches!(comparison, Some(ComparisonRequest::RackHeat {})) {
-            if !source.all_five
-                || !matches!(
-                    CharacterPreset::for_name(&source.provenance.pilot_name),
-                    Some(CharacterPreset::All5)
-                )
+        let rack_heat = matches!(comparison, Some(ComparisonRequest::RackHeat {}));
+        let scenario = if rack_heat || saved_ammunition {
+            if rack_heat
+                && (!source.all_five
+                    || !matches!(
+                        CharacterPreset::for_name(&source.provenance.pilot_name),
+                        Some(CharacterPreset::All5)
+                    ))
             {
                 return Err(Issue::new(
                     "unsupported_rack_heat_pilot",

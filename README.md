@@ -239,6 +239,8 @@ Use `metrics.kind: "fitted_ammunition"` with All 5 to compare launcher magazines
 
 For a Caracal, start with `derive_fit` and `{"operation":"create","title":"Rocket Caracal","ship_type_id":621}`. Fit up to five Rocket Launcher I (10629) in any physical high slots, including a bare hull with no launchers. Use `set_charge` to load Mjolnir Rocket (2512), or leave a launcher unloaded. The scope allows Mjolnir Rocket cargo and excludes other equipment. Compare active, online or offline launchers with the same All 5 request.
 
+For a committed Caracal of the same shape, attach the profile and use `capture_fit` with `combat_profiles: true`. Pass the captured revision and `pilots: ["captured"]` to the fitted ammunition comparison. The saved fit uses Pyfa's built-in All 5, high security, fit implants, default combat profiles, Factor Reload off, and global overrides off. After a stock save, recapture to compare the new state with the original snapshot. This is a read-only workflow.
+
 `high_slots` lists four physical positions for Kestrel and five for Caracal, starting at slot 0. An empty slot is `null`. An unloaded launcher has `magazine: null`. A loaded magazine reports `charge_type_id`, `magazine_charges`, and `magazine_shots` for a full load. Use `inspect_catalog_item` for the charge's name.
 
 To read the same Kestrel from Pyfa, attach its profile and find the saved fit with `browse_saved_fits`. Use `capture_fit` with `combat_profiles: true`, then evaluate its returned revision with the captured pilot. The committed fit uses Pyfa's built-in All 5 pilot, high security, fit implant source, default combat profiles, Factor Reload off and global overrides off.

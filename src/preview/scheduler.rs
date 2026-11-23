@@ -359,6 +359,27 @@ impl Scheduler {
                 }
                 if matches!(metrics, ComparisonRequest::FittedAmmunition {}) {
                     crate::refine_fitted_ammunition::check_fit(fit)?;
+                    let preset;
+                    let scenario = match &pilot {
+                        ScheduledPilot::Preset(PilotPreset::All5) => {
+                            preset = PilotPreset::All5
+                                .known_scenario(LOCAL_SETTINGS)
+                                .expect("All 5 preset");
+                            &preset
+                        }
+                        ScheduledPilot::Saved { scenario, .. }
+                            if fit.ship_type_id == crate::refine_data::CARACAL =>
+                        {
+                            scenario.as_ref()
+                        }
+                        _ => {
+                            return Err(EvaluationError::new(
+                                "unsupported_fitted_ammunition_pilot",
+                                "pilots",
+                                "Use all_5 for a workspace Kestrel or constructed Caracal, and captured for saved Caracal ammunition.",
+                            ));
+                        }
+                    };
                     let check_cancelled = || {
                         if cancellation.is_cancelled() {
                             return Err(EvaluationError::new(
@@ -372,11 +393,8 @@ impl Scheduler {
                     check_cancelled()?;
                     let evaluator = local_evaluator()?;
                     check_cancelled()?;
-                    let scenario = PilotPreset::All5
-                        .known_scenario(LOCAL_SETTINGS)
-                        .expect("All 5 preset");
                     return evaluator
-                        .evaluate_fitted_ammunition(fit, &scenario)
+                        .evaluate_fitted_ammunition(fit, scenario)
                         .map(|result| Arc::new(ComparisonMetrics::FittedAmmunition(result)));
                 }
                 if matches!(metrics, ComparisonRequest::BoosterEffects) {

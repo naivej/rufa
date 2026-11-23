@@ -483,6 +483,14 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.is_saved_caracal() {
+            return Err(Issue::new(
+                "unsupported_captured_fit",
+                "revision",
+                "Saved Caracal capture supports read-only fitted ammunition.",
+                false,
+            ));
+        }
         revision.require_saved_reload_off()?;
         let (profile, source_fit_id, source_revision, pilot_revision, effective_revisions) = match (
             &revision.source,

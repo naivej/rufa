@@ -81,7 +81,7 @@ impl ProfileSettings {
             Some(Value::Bool(true)) => {
                 return Err(unsupported(
                     FITTING,
-                    "For a saved fit with Factor Reload, use capture_fit without combat_profiles, then evaluate_fits with fitting metrics and the captured pilot. This action requires Factor Reload off.",
+                    "The profile has Factor Reload enabled. This action supports Factor Reload off.",
                 ));
             }
             _ => {
