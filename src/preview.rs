@@ -119,7 +119,6 @@ pub use model::{
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
     ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
     LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ReleaseResult, ReleaseWorkspace,
-    RetainFit, RetentionResult,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -2420,20 +2419,6 @@ impl Preview {
             },
             settings,
             variants,
-        })
-    }
-
-    pub fn retain_in_memory(
-        &self,
-        workspace: u64,
-        revision: u64,
-    ) -> Result<RetentionResult, Issue> {
-        self.lock()?.revision(workspace, revision, "revision")?;
-        Ok(RetentionResult::Memory {
-            workspace,
-            revision,
-            pinned: true,
-            expiry: "workspace_release_or_process_exit",
         })
     }
 

@@ -514,7 +514,7 @@ The first scope covers the filled four-Scourge Kestrel loadout and the bare Hera
 
 Retry with the same token and fit ID if the reply is lost. The launcher keeps the most recent consumed outcome in memory. A replay returns the notebook observed during that action. Call `inspect_live_tabs` to see the current selection or recover from an unconfirmed presentation. On reopen, Pyfa selects the last fitted tab it restores from the saved notebook order.
 
-## Forking, searching and retaining fits
+## Forking and searching fits
 
 Fork a supported revision into an independent workspace with `derive_fit`:
 
@@ -522,7 +522,7 @@ Fork a supported revision into an independent workspace with `derive_fit`:
 {"operation":"fork","workspace":1,"base":1}
 ```
 
-Use the returned workspace and revision to edit or compare the fork. Releasing the source workspace does not release the fork.
+Use the returned workspace and revision to edit or compare the fork. Revisions stay in memory until `release_workspace` or server exit. A fork has its own workspace and lifetime.
 
 For a supported Kestrel with a Light Missile Launcher I in high slot 0, `start_search` compares charges 210 and 211 in that order. Choose `thermal_dps`, `kinetic_dps` or `total_dps` and a budget of 1 or 2:
 
@@ -531,8 +531,6 @@ For a supported Kestrel with a Light Missile Launcher I in high slot 0, `start_s
 ```
 
 Poll `get_job` with the returned `job`, request cancellation with `cancel_job`, and release a finished job with `release_job`. Jobs and their results are memory-only and expire when the server exits. Check coverage and candidate issues before using the winner.
-
-Call `retain_fit` with `{"destination":"memory","workspace":1,"revision":1}` to confirm retention until workspace release or process exit. On a managed Windows profile, use `destination: pyfa` and place the save request described below in `save`. Read the save receipt and presentation status in the response.
 
 ## Saving a fit
 

@@ -359,7 +359,6 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "recent_saved_fits",
                 "release_job",
                 "release_workspace",
-                "retain_fit",
                 "search_saved_fits",
                 "start_search",
             ];

@@ -17,9 +17,9 @@ use rufa::preview::{
     ImportFitFiles, ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences,
     Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
     RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
-    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, RetainFit, RetentionResult,
-    SavedFitPage, SavedFitPurchase, SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle,
-    SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
+    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedFitPage, SavedFitPurchase,
+    SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits,
+    SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
     BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, BrowseSavedImplantSets,
@@ -367,37 +367,6 @@ impl Server {
             .await
             .map(Json)
             .map_err(Json)
-    }
-
-    #[tool(
-        description = "Choose where to keep a fit revision. Use destination memory with workspace and revision to confirm it stays pinned until the workspace is released or this server exits. On a managed Windows profile use destination pyfa with save containing a save_fit request. Use mode replace for a live candidate with eligible save_base, expected_source_revision and expected_pilot_revision from that base, and expected_effective_revision from the live capture. This changes the first launcher charge of the active Kestrel and gives Pyfa one Undo entry. Check persistence and desktop visibility in the receipt. Retry the same save and operation_id for the same result.",
-        input_schema = object_schema::<RetainFit>()
-    )]
-    async fn retain_fit(
-        &self,
-        Parameters(request): Parameters<RetainFit>,
-        _context: RequestContext<RoleServer>,
-    ) -> Result<Json<RetentionResult>, Json<Issue>> {
-        match request {
-            RetainFit::Memory {
-                workspace,
-                revision,
-            } => self
-                .preview
-                .retain_in_memory(workspace, revision)
-                .map(Json)
-                .map_err(Json),
-            #[cfg(windows)]
-            RetainFit::Pyfa { save } => {
-                self.save_fit(Parameters(*save), _context)
-                    .await
-                    .map(|Json(result)| {
-                        Json(RetentionResult::Pyfa {
-                            save: Box::new(result),
-                        })
-                    })
-            }
-        }
     }
 
     #[tool(
@@ -1091,7 +1060,9 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
             .map_err(Json)
     }
 
-    #[tool(description = "Release the workspace and revision handles when you finish.")]
+    #[tool(
+        description = "Release a finished workspace and its revision handles. Revisions stay in memory until this call or server exit."
+    )]
     fn release_workspace(
         &self,
         Parameters(request): Parameters<ReleaseWorkspace>,

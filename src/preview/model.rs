@@ -719,32 +719,6 @@ pub struct ReleaseWorkspace {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
-#[serde(tag = "destination", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RetainFit {
-    Memory {
-        workspace: u64,
-        revision: u64,
-    },
-    #[cfg(windows)]
-    Pyfa {
-        save: Box<super::SaveFit>,
-    },
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-#[serde(tag = "destination", rename_all = "snake_case")]
-pub enum RetentionResult {
-    Memory {
-        workspace: u64,
-        revision: u64,
-        pinned: bool,
-        expiry: &'static str,
-    },
-    #[cfg(windows)]
-    Pyfa { save: Box<super::SaveResult> },
-}
-
-#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct AttachProfile {
     pub save_directory: String,
