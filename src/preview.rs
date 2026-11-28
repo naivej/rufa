@@ -720,8 +720,15 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
-        if revision.is_captured_caracal() {
-            return Err(captured_caracal_read_scope("revision"));
+        if revision.is_captured_caracal()
+            && !(supports_toggles && matches!(&revision.source, RevisionSource::Saved(_)))
+        {
+            return Err(Issue::new(
+                "unsupported_capture_scope",
+                "revision",
+                "Caracal export supports EFT and MultiBuy for a committed fit captured with combat_profiles:true. The committed fit can differ from unsaved edits in Pyfa.",
+                false,
+            ));
         }
         if revision.crystal_implants().is_some() {
             return Err(Issue::new(
@@ -965,6 +972,7 @@ impl Preview {
             )?,
             ExportFormat::MultiBuy => multi_buy::export(
                 &self.catalog,
+                revision.fit.ship_type_id,
                 &admitted,
                 quantities,
                 request.loaded_charges.unwrap_or(true),

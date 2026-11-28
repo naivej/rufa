@@ -218,7 +218,11 @@ pub(super) fn validate_export<'a>(
     let allow_cargo = !dna || saved_positions.is_some();
     let hull = fit.ship_type_id;
     let kestrel = hull == refine_data::KESTREL;
+    let saved_caracal = hull == refine_data::CARACAL
+        && saved_positions.is_some()
+        && matches!(format, ExportFormat::Eft | ExportFormat::MultiBuy);
     let hull_name = match hull {
+        refine_data::CARACAL => "Caracal",
         refine_data::DRAKE => "Drake",
         refine_data::VULTURE => "Vulture",
         refine_data::MAGNATE => "Magnate",
@@ -226,7 +230,7 @@ pub(super) fn validate_export<'a>(
         refine_data::VEXOR => "Vexor",
         _ => "Kestrel",
     };
-    if !(kestrel || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
+    if !(kestrel || saved_caracal || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
         let scope = if eft {
             "Kestrel, Drake, Vulture, Magnate, Tempest and Vexor"
         } else {
@@ -246,11 +250,22 @@ pub(super) fn validate_export<'a>(
             return Err(unsupported(field, detail));
         }
     } else if let Some(field) = fit.unsupported_equipment(false)
-        && !(allow_cargo && kestrel && field == "cargo")
+        && !(allow_cargo && (kestrel || saved_caracal) && field == "cargo")
     {
         return Err(unsupported(
             format!("fit.{field}"),
             format!("{field} is outside the ordinary {hull_name} scope."),
+        ));
+    }
+    if saved_caracal
+        && fit
+            .cargo
+            .iter()
+            .any(|stack| stack.type_id != refine_data::MJOLNIR_ROCKET)
+    {
+        return Err(unsupported(
+            "fit.cargo",
+            "Saved Caracal export supports only carried Mjolnir Rocket.",
         ));
     }
     if dna
@@ -286,7 +301,19 @@ pub(super) fn validate_export<'a>(
         } else {
             super::eft::archived_module_support(hull, module.type_id)
         };
-        let slot = if eft && super::eft::supports_rig(hull, module.type_id) {
+        let slot = if saved_caracal {
+            if !refine_data::supports_local_rocket_module(
+                module,
+                refine_data::CARACAL_HIGH_SLOTS,
+                true,
+            ) {
+                return Err(unsupported(
+                    &field,
+                    "Saved Caracal export supports ordinary Rocket Launcher I with optional Mjolnir Rocket.",
+                ));
+            }
+            Slot::High
+        } else if eft && super::eft::supports_rig(hull, module.type_id) {
             Slot::Rig
         } else {
             support
@@ -334,7 +361,7 @@ pub(super) fn validate_export<'a>(
         }
         previous = Some(position);
         if let Some(charge) = module.charge_type_id
-            && !(if kestrel {
+            && !(if kestrel || saved_caracal {
                 quantities.contains_key(&(module.type_id, charge))
             } else {
                 support.is_some_and(|spec| spec.charges.contains(&charge))

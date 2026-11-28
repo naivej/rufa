@@ -117,7 +117,7 @@ struct PurchaseOrder {
 impl PurchaseOrder {
     fn new(catalog: &EftCatalog, counts: HashMap<TypeId, u64>) -> Self {
         let items = ordered_items(catalog, counts);
-        let text = format_items(catalog, &items);
+        let text = format_items(catalog, refine_data::KESTREL, &items);
         Self { items, text }
     }
 }

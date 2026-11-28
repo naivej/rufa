@@ -1,4 +1,4 @@
-//! Pyfa MultiBuy quantities and text for the bounded Kestrel equipment slice.
+//! Pyfa MultiBuy quantities and text for admitted fits.
 
 use std::{collections::HashMap, fmt::Write};
 
@@ -6,10 +6,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::EftCatalog;
-use crate::{CargoStack, Module, Slot, TypeId, refine_data::KESTREL};
+use crate::{CargoStack, Module, Slot, TypeId};
 
 pub(super) fn export(
     catalog: &EftCatalog,
+    hull: TypeId,
     admitted: &[(Slot, &Module)],
     quantities: &HashMap<(TypeId, TypeId), u32>,
     loaded_charges: bool,
@@ -25,7 +26,7 @@ pub(super) fn export(
     for stack in cargo {
         *counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
     }
-    format_items(catalog, &ordered_items(catalog, counts))
+    format_items(catalog, hull, &ordered_items(catalog, counts))
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -46,8 +47,8 @@ pub(super) fn ordered_items(
     items
 }
 
-pub(super) fn format_items(catalog: &EftCatalog, items: &[MultiBuyItem]) -> String {
-    let mut text = catalog.export_name(KESTREL).to_owned();
+pub(super) fn format_items(catalog: &EftCatalog, hull: TypeId, items: &[MultiBuyItem]) -> String {
+    let mut text = catalog.export_name(hull).to_owned();
     for &MultiBuyItem { type_id, quantity } in items {
         text.push('\n');
         text.push_str(catalog.export_name(type_id));
