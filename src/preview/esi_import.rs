@@ -1,13 +1,13 @@
 //! Bounded Pyfa ESI fitting JSON import.
 
-use std::{fmt, marker::PhantomData, mem::discriminant};
+use std::{fmt, marker::PhantomData, mem::discriminant, sync::Arc};
 
 use serde::{
     Deserialize, Deserializer,
     de::{MapAccess, Visitor, value::MapAccessDeserializer},
 };
 
-use super::{EftCatalog, Issue, append_imported_module};
+use super::{EftCatalog, Issue, ParsedImport, Revision, RevisionSource, append_imported_module};
 use crate::{CargoStack, Fit, Module, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
 pub(super) const MAX_BYTES: usize = 8192;
@@ -28,10 +28,7 @@ struct Item {
 }
 
 #[derive(Deserialize, PartialEq, Eq, PartialOrd, Ord)]
-#[serde(
-    untagged,
-    expecting = "an unsigned numeric flag or a named fitted-slot flag"
-)]
+#[serde(untagged, expecting = "an unsigned numeric flag or a named ESI flag")]
 enum Flag {
     Numeric(u64),
     Named(String),
@@ -63,9 +60,9 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
 
 pub(super) fn import(
     catalog: &EftCatalog,
-    raw: &str,
+    raw: Arc<str>,
     index: usize,
-) -> Result<(String, Fit, Vec<Issue>), Issue> {
+) -> Result<ParsedImport, Issue> {
     let input = format!("inputs[{index}]");
     if raw.len() > MAX_BYTES {
         return Err(Issue::new(
@@ -75,7 +72,7 @@ pub(super) fn import(
             false,
         ));
     }
-    let Object(payload): Object<Payload> = serde_json::from_str(raw)
+    let Object(payload): Object<Payload> = serde_json::from_str(&raw)
         .map_err(|error| Issue::new("invalid_esi", &input, error.to_string(), false))?;
     if payload.ship_type_id != refine_data::KESTREL {
         return Err(Issue::new(
@@ -112,11 +109,16 @@ pub(super) fn import(
     let mut racks: [Vec<Module>; 3] = Default::default();
     let mut cargo = Vec::new();
     let mut issues = Vec::new();
+    let mut has_named_cargo = false;
     for (row, Object(item)) in items {
         let field = format!("{input}.items[{row}]");
         let issue = |code, detail: String| Issue::new(code, &field, detail, false);
         let numeric_flag = match &item.flag {
             Flag::Numeric(flag) => Some(*flag),
+            Flag::Named(flag) if flag == "Cargo" => {
+                has_named_cargo = true;
+                Some(u64::from(super::esi::CARGO_FLAG))
+            }
             Flag::Named(flag) => {
                 if !["HiSlot", "MedSlot", "LoSlot"].into_iter().any(|prefix| {
                     flag.strip_prefix(prefix)
@@ -126,7 +128,7 @@ pub(super) fn import(
                         "unsupported_esi_flag",
                         format!("{field}.flag"),
                         format!(
-                            "Named flag {flag:?} is outside the supported Kestrel fitted slots."
+                            "Use Cargo or a supported Kestrel fitted-slot flag. Flag {flag:?} is outside this import scope."
                         ),
                         false,
                     ));
@@ -144,11 +146,11 @@ pub(super) fn import(
             .iter()
             .any(|m| m.charges.contains(&item.type_id));
         if numeric_flag == Some(u64::from(super::esi::CARGO_FLAG)) {
-            if !ammunition {
+            if !ammunition && refine_data::find_module(item.type_id, false).is_none() {
                 return Err(issue(
                     "unsupported_item",
                     format!(
-                        "Type {} is outside the supported ESI ammunition cargo.",
+                        "Type {} is outside the supported Kestrel ammunition and equipment cargo.",
                         item.type_id
                     ),
                 ));
@@ -205,5 +207,22 @@ pub(super) fn import(
         racks.into_iter().rev().flatten().collect(),
     );
     fit.cargo = cargo;
-    Ok((payload.name, fit, issues))
+    let mut parsed = ParsedImport::new(
+        Revision::new(
+            None,
+            payload.name.into(),
+            RevisionSource::Esi(raw),
+            Arc::new(fit),
+        )?,
+        issues,
+    );
+    if has_named_cargo {
+        parsed.warnings.push(Issue::new(
+            "esi_named_cargo_preserved",
+            format!("{input}.items"),
+            "Kept named Cargo rows with their supplied quantities. Pyfa v2.70.1 takes them as fitted items and can omit ammunition or fit spare equipment.",
+            false,
+        ));
+    }
+    Ok(parsed)
 }

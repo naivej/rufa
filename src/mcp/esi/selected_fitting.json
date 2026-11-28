@@ -1,0 +1,15 @@
+{
+  "fitting_id": 17,
+  "name": "ESI Kestrel handoff",
+  "description": "",
+  "ship_type_id": 602,
+  "items": [
+    {"flag": "HiSlot2", "type_id": 10629, "quantity": 1},
+    {"flag": "Cargo", "type_id": 210, "quantity": 40},
+    {"flag": "LoSlot0", "type_id": 2046, "quantity": 1},
+    {"flag": "HiSlot0", "type_id": 499, "quantity": 1},
+    {"flag": "MedSlot0", "type_id": 439, "quantity": 1},
+    {"flag": "HiSlot2", "type_id": 499, "quantity": 1},
+    {"flag": "Cargo", "type_id": 499, "quantity": 7}
+  ]
+}

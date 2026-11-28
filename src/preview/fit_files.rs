@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Issue, MAX_IMPORTS, MAX_REVISIONS, Preview, Revision, RevisionSource, check_length, dna, eft,
-    eft_cfg, esi_import, model::Imported, xml,
+    Issue, MAX_IMPORTS, MAX_REVISIONS, ParsedImport, Preview, Revision, RevisionSource,
+    check_length, dna, eft, eft_cfg, esi_import, model::Imported, xml,
 };
 
 pub(super) const MAX_FILE_BYTES: usize = 64 * 1024;
@@ -53,7 +53,7 @@ pub enum FileFormat {
     Dna,
 }
 
-type ParsedRevision = Result<(Revision, Vec<Issue>), Issue>;
+type ParsedRevision = Result<ParsedImport, Issue>;
 
 impl Preview {
     pub async fn import_fit_files<F>(
@@ -88,11 +88,9 @@ impl Preview {
             }
             remaining -= revisions.len();
             let mut completed = Vec::with_capacity(revisions.len());
-            for (fitting, revision) in revisions.into_iter().enumerate() {
+            for (fitting, candidate) in revisions.into_iter().enumerate() {
                 check_cancelled(cancellation)?;
                 let field = format!("paths[{index}].fittings[{fitting}]");
-                let candidate =
-                    revision.map(|(revision, issues)| super::ParsedImport::new(revision, issues));
                 completed.push(self.complete_import(candidate, &field, cancellation).await);
             }
             parsed.push((format, completed));
@@ -178,18 +176,13 @@ impl Preview {
         }
         let fitting_field = format!("{field}.fittings[0]");
         let (format, result) = if first.starts_with('{') {
-            let parsed = esi_import::import(&self.catalog, &raw, 0);
+            let parsed = esi_import::import(&self.catalog, raw, 0);
             if let Err(issue) = &parsed
                 && issue.code == "invalid_esi"
             {
                 return Err(file_issue(issue.clone(), &field));
             }
-            (
-                FileFormat::Esi,
-                parsed.and_then(|(title, fit, issues)| {
-                    new_revision(title, fit, RevisionSource::Esi(raw.clone()), issues)
-                }),
-            )
+            (FileFormat::Esi, parsed)
         } else if dna::signature(first).is_some() {
             (
                 FileFormat::Dna,
@@ -202,14 +195,11 @@ impl Preview {
         };
         let result = result
             .map_err(|issue| file_issue(issue, &fitting_field))
-            .map(|(revision, issues)| {
-                (
-                    revision,
-                    issues
-                        .into_iter()
-                        .map(|issue| file_issue(issue, &fitting_field))
-                        .collect(),
-                )
+            .map(|mut parsed| {
+                for issue in parsed.issues.iter_mut().chain(&mut parsed.warnings) {
+                    locate_file_issue(issue, &fitting_field);
+                }
+                parsed
             });
         Ok((format, vec![result]))
     }
@@ -268,18 +258,22 @@ fn new_revision(
     source: RevisionSource,
     issues: Vec<Issue>,
 ) -> ParsedRevision {
-    Ok((
+    Ok(ParsedImport::new(
         Revision::new(None, title.into(), source, Arc::new(fit))?,
         issues,
     ))
 }
 
 fn file_issue(mut issue: Issue, field: &str) -> Issue {
+    locate_file_issue(&mut issue, field);
+    issue
+}
+
+fn locate_file_issue(issue: &mut Issue, field: &str) {
     issue.field = match issue.field.strip_prefix("inputs[0]") {
         Some(suffix) => format!("{field}{suffix}"),
         None => field.to_owned(),
     };
-    issue
 }
 
 fn unrecognized(field: &str) -> Issue {

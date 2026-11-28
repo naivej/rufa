@@ -1265,8 +1265,7 @@ impl Preview {
             .map(|(index, raw)| {
                 let format = format.for_text(&raw, index)?;
                 if matches!(format, ImportFormat::Esi) {
-                    let (title, fit, issues) = esi_import::import(&self.catalog, &raw, index)?;
-                    return Ok(ParsedImport::new(Revision::new(None, title.into(), RevisionSource::Esi(raw.into()), Arc::new(fit))?, issues));
+                    return esi_import::import(&self.catalog, raw.into(), index);
                 }
                 if matches!(format, ImportFormat::Xml) {
                     let (title, fit, issues) = xml::import(&self.catalog, &raw, index)?;
@@ -1301,6 +1300,7 @@ impl Preview {
                         imported.fit.clone(),
                     )?,
                     issues: imported.issues.iter().cloned().map(|issue| in_input(index, issue)).collect(),
+                    warnings: Vec::new(),
                     eft_rack_observations: imported.rack_observations.clone(),
                     tengu_subsystem_width: imported.tengu_subsystem_width,
                 })
@@ -1334,6 +1334,7 @@ impl Preview {
         let ParsedImport {
             mut revision,
             issues,
+            warnings,
             eft_rack_observations,
             tengu_subsystem_width,
         } = parsed?;
@@ -1380,6 +1381,7 @@ impl Preview {
         Ok(CompletedImport {
             revision,
             issues,
+            warnings,
             diagnostics,
             eft_rack_observations,
         })
@@ -2569,6 +2571,7 @@ struct Workspaces {
 struct ParsedImport {
     revision: Revision,
     issues: Vec<Issue>,
+    warnings: Vec<Issue>,
     eft_rack_observations: Option<Arc<EftRackObservations>>,
     tengu_subsystem_width: Option<usize>,
 }
@@ -2578,6 +2581,7 @@ impl ParsedImport {
         Self {
             revision,
             issues,
+            warnings: Vec::new(),
             eft_rack_observations: None,
             tengu_subsystem_width: None,
         }
@@ -2587,6 +2591,7 @@ impl ParsedImport {
 struct CompletedImport {
     revision: Revision,
     issues: Vec<Issue>,
+    warnings: Vec<Issue>,
     diagnostics: Vec<Issue>,
     eft_rack_observations: Option<Arc<EftRackObservations>>,
 }
@@ -2607,6 +2612,7 @@ impl Workspaces {
                 Imported::Accepted {
                     input,
                     revision,
+                    warnings: parsed.warnings,
                     fitting_diagnostics: parsed.diagnostics,
                     eft_rack_observations: parsed.eft_rack_observations,
                 }
@@ -2615,6 +2621,7 @@ impl Workspaces {
                     input,
                     revision,
                     issues: parsed.issues,
+                    warnings: parsed.warnings,
                     fitting_diagnostics: parsed.diagnostics,
                     eft_rack_observations: parsed.eft_rack_observations,
                 }
@@ -4770,8 +4777,8 @@ mod tests {
                 &cancellation,
             ).await.unwrap() else { panic!("expected ordered import outcomes"); };
             let [
-                Imported::Accepted { input: 0, revision, fitting_diagnostics, eft_rack_observations: None },
-                Imported::Partial { input: 1, revision: partial, issues, fitting_diagnostics: partial_diagnostics, eft_rack_observations: None },
+                Imported::Accepted { input: 0, revision, fitting_diagnostics, eft_rack_observations: None, .. },
+                Imported::Partial { input: 1, revision: partial, issues, fitting_diagnostics: partial_diagnostics, eft_rack_observations: None, .. },
                 Imported::Rejected { input: 2, issue },
             ] = inputs.as_slice() else { panic!("unexpected outcomes: {inputs:?}"); };
             assert_eq!(issue.code, "unknown_module");

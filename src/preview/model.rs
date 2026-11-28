@@ -990,6 +990,8 @@ pub enum Imported {
     Accepted {
         input: usize,
         revision: RevisionView,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<Issue>,
         #[serde(skip_serializing_if = "Option::is_none")]
         eft_rack_observations: Option<Arc<EftRackObservations>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -999,6 +1001,8 @@ pub enum Imported {
         input: usize,
         revision: RevisionView,
         issues: Vec<Issue>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<Issue>,
         #[serde(skip_serializing_if = "Option::is_none")]
         eft_rack_observations: Option<Arc<EftRackObservations>>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
