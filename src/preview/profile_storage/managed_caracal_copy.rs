@@ -14,7 +14,8 @@ use tokio_util::sync::CancellationToken;
 const MODULE_ROWS: usize = 17;
 
 pub(super) fn read(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
-    let loaded = super::super::read_versioned_fit(db, id, true, false)?;
+    let loaded =
+        super::super::read_versioned_fit(db, id, super::super::FitRead::CaracalCopy, false)?;
     if loaded.fit.ship_type_id != CARACAL {
         return Err(problem(
             "source_conflict",

@@ -26,10 +26,10 @@ mod managed_save_tests;
 #[cfg(test)]
 mod offline_save_probe;
 use crate::{
-    CargoStack, Fit, Module, ModuleState, Pilot, Slot, TypeId,
+    CargoStack, DroneStack, Fit, Module, ModuleState, Pilot, Slot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{
-        CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET, MODULES, ROCKET_LAUNCHER_I,
+        CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET, MODULES, ROCKET_LAUNCHER_I, VEXOR,
     },
 };
 
@@ -46,6 +46,15 @@ pub(super) enum SnapshotScope {
     Replacement {
         undo_history: bool,
     },
+}
+
+#[derive(Clone, Copy)]
+enum FitRead {
+    Fit,
+    CombatProfiles,
+    CrystalImplants,
+    #[cfg(windows)]
+    CaracalCopy,
 }
 
 pub(super) struct PersistedFit {
@@ -155,14 +164,16 @@ impl ProfileStorage {
         check_schema(&tx)?;
         let fit = match scope {
             SnapshotScope::CrystalImplants => {
-                read_versioned_fit_scoped(&tx, fit_id, false, false, true)?
+                read_versioned_fit(&tx, fit_id, FitRead::CrystalImplants, false)?
             }
             SnapshotScope::Fit => read_fit_with_revisions(&tx, fit_id)?,
-            SnapshotScope::CombatProfiles => read_fit_snapshot(&tx, fit_id, true)?,
+            SnapshotScope::CombatProfiles => {
+                read_versioned_fit(&tx, fit_id, FitRead::CombatProfiles, false)?
+            }
             #[cfg(windows)]
             SnapshotScope::Replacement { undo_history } => {
                 managed_save::reject_replacement_links(&tx, fit_id)?;
-                read_versioned_fit(&tx, fit_id, false, undo_history)?
+                read_versioned_fit(&tx, fit_id, FitRead::Fit, undo_history)?
             }
         };
         tx.commit().map_err(db_error)?;
@@ -171,39 +182,29 @@ impl ProfileStorage {
 }
 
 fn read_fit_with_revisions(db: &Connection, fit_id: i64) -> Result<PersistedFit, Issue> {
-    read_fit_snapshot(db, fit_id, false)
-}
-
-fn read_fit_snapshot(
-    db: &Connection,
-    fit_id: i64,
-    include_profiles: bool,
-) -> Result<PersistedFit, Issue> {
-    read_versioned_fit(db, fit_id, include_profiles, false)
+    read_versioned_fit(db, fit_id, FitRead::Fit, false)
 }
 
 fn read_versioned_fit(
     db: &Connection,
     fit_id: i64,
-    include_profiles: bool,
+    scope: FitRead,
     omit_modified: bool,
 ) -> Result<PersistedFit, Issue> {
-    read_versioned_fit_scoped(db, fit_id, include_profiles, omit_modified, false)
-}
-
-fn read_versioned_fit_scoped(
-    db: &Connection,
-    fit_id: i64,
-    include_profiles: bool,
-    omit_modified: bool,
-    crystal_implants: bool,
-) -> Result<PersistedFit, Issue> {
-    let mut fit = read_fit(db, fit_id, include_profiles, crystal_implants)?;
+    let mut fit = read_fit(db, fit_id, scope)?;
+    let crystal_implants = matches!(scope, FitRead::CrystalImplants);
     let fit_queries = if crystal_implants {
         &[
             "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
             "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
             "SELECT links.implantID, implants.itemID, implants.active FROM fitImplants AS links LEFT JOIN implants ON implants.ID=links.implantID WHERE links.fitID=?1 ORDER BY links.implantID",
+        ][..]
+    } else if fit.fit.ship_type_id == VEXOR {
+        &[
+            "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
+            "SELECT * FROM cargo WHERE fitID=?1 ORDER BY ID",
+            "SELECT * FROM drones WHERE fitID=?1 ORDER BY groupID",
         ][..]
     } else if fit.fit.ship_type_id == CARACAL {
         &[
@@ -330,12 +331,14 @@ fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), I
     Ok(())
 }
 
-fn read_fit(
-    db: &Connection,
-    id: i64,
-    include_profiles: bool,
-    crystal_implants: bool,
-) -> Result<PersistedFit, Issue> {
+fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Issue> {
+    let include_profiles = match scope {
+        FitRead::CombatProfiles => true,
+        #[cfg(windows)]
+        FitRead::CaracalCopy => true,
+        _ => false,
+    };
+    let crystal_implants = matches!(scope, FitRead::CrystalImplants);
     // UTF-16 can use two storage bytes for one UTF-8 byte. Bound the SQLite value
     // before fetching it, then check the size of the UTF-8 text returned by SQLite.
     let root = db
@@ -391,21 +394,22 @@ fn read_fit(
     ) = root;
     let title = bounded_name(title, title_too_long, "fit.name")?;
     let hisec_fit_implants = include_profiles && security == Some(0) && implants == 0;
-    // Admit a Caracal only in the combat-profile snapshot used for fitted ammunition and create-copy.
-    let caracal = include_profiles && !crystal_implants && ship == i64::from(CARACAL);
-    if ship != i64::from(KESTREL) && !caracal {
-        return Err(problem(
-            "unsupported_ship",
-            "fit.ship",
-            format!("Ship type {ship} is outside the Kestrel preview."),
-        ));
+    let caracal = include_profiles && ship == i64::from(CARACAL);
+    let vexor = matches!(scope, FitRead::CombatProfiles) && ship == i64::from(VEXOR);
+    if ship != i64::from(KESTREL) && !caracal && !vexor {
+        let detail = if ship == i64::from(VEXOR) {
+            "Set combat_profiles=true to capture a qualified committed Vexor.".to_owned()
+        } else {
+            format!("Ship type {ship} is outside this capture scope.")
+        };
+        return Err(problem("unsupported_ship", "fit.ship", detail));
     }
     let local_default_profiles = hisec_fit_implants
         && damage.is_none()
         && matches!(builtin_damage, None | Some(-1))
         && target.is_none()
         && builtin_target.is_none();
-    if caracal && !local_default_profiles {
+    if (caracal || vexor) && !local_default_profiles {
         let mismatch = if security != Some(0) {
             "uses a security setting other than high security"
         } else if implants != 0 {
@@ -415,11 +419,12 @@ fn read_fit(
         } else {
             "uses a different target profile"
         };
+        let hull = if vexor { "Vexor" } else { "Caracal" };
         return Err(problem(
             "unsupported_fit_settings",
             "fit.settings",
             format!(
-                "The saved Caracal {mismatch}. This comparison supports high security, fit implants and the default damage pattern and target."
+                "The saved {hull} {mismatch}. This comparison supports high security, fit implants and the default damage pattern and target."
             ),
         ));
     }
@@ -451,7 +456,7 @@ fn read_fit(
             "The fit does not reference a supported saved pilot.",
         )
     })?;
-    if !caracal {
+    if !caracal && !vexor {
         reject_rows(
             db,
             "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
@@ -459,11 +464,15 @@ fn read_fit(
             "cargo",
         )?;
     }
-    for (sql, label) in [
-        (
+    if !vexor {
+        reject_rows(
+            db,
             "SELECT EXISTS(SELECT 1 FROM drones WHERE fitID=?1)",
+            id,
             "drones",
-        ),
+        )?;
+    }
+    for (sql, label) in [
         (
             "SELECT EXISTS(SELECT 1 FROM fighters WHERE fitID=?1)",
             "fighters",
@@ -557,6 +566,13 @@ fn read_fit(
             "Use Pyfa's built-in All 5 pilot for saved Caracal ammunition.",
         ));
     }
+    if vexor && builtin_level != Some(5) {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "Use Pyfa's built-in All 5 pilot for the saved Vexor fitting comparison.",
+        ));
+    }
     let default = match builtin_level {
         Some(level) => level,
         None => level(default, "pilot.default_skill_level")?,
@@ -565,13 +581,21 @@ fn read_fit(
     visit_pilot_skills(db, pilot_id, builtin_level, |id, level| {
         skills.insert(id, level.unwrap_or(0));
     })?;
-    let rack_heat_profiles = !caracal && local_default_profiles;
-    let admission = if rack_heat_profiles && builtin_level == Some(5) {
+    let rack_heat_profiles = !caracal && !vexor && local_default_profiles;
+    let admission = if vexor {
+        SavedModuleAdmission::Archived(VEXOR)
+    } else if rack_heat_profiles && builtin_level == Some(5) {
         SavedModuleAdmission::RackHeat
     } else {
         SavedModuleAdmission::Ordinary
     };
-    let hull = if caracal { CARACAL } else { KESTREL };
+    let hull = if vexor {
+        VEXOR
+    } else if caracal {
+        CARACAL
+    } else {
+        KESTREL
+    };
     let (modules, module_positions) = read_modules(db, id, hull, admission)?;
     let combat_profiles = if include_profiles {
         Some(read_combat_profiles(
@@ -585,8 +609,12 @@ fn read_fit(
         None
     };
     let mut fit = Fit::from_modules(hull, modules);
-    if caracal {
-        fit.cargo = read_cargo_rows(db, id)?;
+    if caracal || vexor {
+        fit.cargo = if vexor {
+            read_bounded_cargo_rows(db, id).map_err(vexor_cargo_error)?
+        } else {
+            read_cargo_rows(db, id)?
+        };
         if fit.cargo.len() > MAX_CARGO_STACKS {
             return Err(problem(
                 "resource_limit",
@@ -594,7 +622,14 @@ fn read_fit(
                 "The saved cargo contains too many stacks.",
             ));
         }
+    }
+    if caracal {
         crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+    } else if vexor {
+        fit.drones = read_vexor_drones(db, id)?;
+        if let Some((field, detail)) = crate::refine_data::vexor_eft_scope_issue(&fit) {
+            return Err(problem("unsupported_fit_shape", field, detail));
+        }
     }
     if fit
         .modules
@@ -926,19 +961,94 @@ fn read_modules(
     Ok((saved.modules, positions))
 }
 
-/// Read at most one row beyond the supported cargo limit so the caller can reject truncation.
 pub(super) fn read_cargo_rows(db: &Connection, fit_id: i64) -> Result<Vec<CargoStack>, Issue> {
-    db.prepare("SELECT itemID, amount FROM cargo WHERE fitID = ?1 ORDER BY ID LIMIT ?2")
-        .map_err(db_error)?
+    read_bounded_cargo_rows(db, fit_id).map_err(db_error)
+}
+
+/// Read at most one row beyond the supported cargo limit so the caller can reject truncation.
+fn read_bounded_cargo_rows(db: &Connection, fit_id: i64) -> rusqlite::Result<Vec<CargoStack>> {
+    db.prepare("SELECT itemID, amount FROM cargo WHERE fitID = ?1 ORDER BY ID LIMIT ?2")?
         .query_map([fit_id, MAX_CARGO_STACKS as i64 + 1], |row| {
             Ok(CargoStack {
                 type_id: row.get(0)?,
                 quantity: row.get(1)?,
             })
-        })
-        .map_err(db_error)?
-        .collect::<Result<_, _>>()
-        .map_err(db_error)
+        })?
+        .collect()
+}
+
+fn vexor_cargo_error(error: rusqlite::Error) -> Issue {
+    match error {
+        rusqlite::Error::IntegralValueOutOfRange(0, type_id) => problem(
+            "unsupported_cargo",
+            "fit.cargo",
+            format!("Saved cargo type ID {type_id} is outside the supported integer range."),
+        ),
+        rusqlite::Error::IntegralValueOutOfRange(1, amount) => problem(
+            "unsupported_cargo_quantity",
+            "fit.cargo",
+            format!(
+                "Saved cargo quantity {amount} must be between 0 and {}.",
+                u32::MAX
+            ),
+        ),
+        _ => db_error(error),
+    }
+}
+
+fn read_vexor_drones(db: &Connection, fit_id: i64) -> Result<Vec<DroneStack>, Issue> {
+    let mut statement = db
+        .prepare(
+            "SELECT itemID, amount, amountActive,
+                    projected IS NOT 0 OR projectionRange IS NOT NULL
+                    OR baseItemID IS NOT NULL OR mutaplasmidID IS NOT NULL
+                    OR EXISTS(SELECT 1 FROM mutatorsDrones WHERE groupID=drones.groupID)
+             FROM drones WHERE fitID=?1 ORDER BY groupID LIMIT 2",
+        )
+        .map_err(db_error)?;
+    let mut rows = statement.query([fit_id]).map_err(db_error)?;
+    let Some(row) = rows.next().map_err(db_error)? else {
+        return Ok(Vec::new());
+    };
+    if row.get::<_, bool>(3).map_err(db_error)? {
+        return Err(problem(
+            "unsupported_profile_input",
+            "fit.drones",
+            "Capture a Vexor with ordinary fit-local drones.",
+        ));
+    }
+    let invalid_quantity = || {
+        problem(
+            "unsupported_drone_quantity",
+            "fit.drones",
+            "The saved stack must have a positive carried quantity and a valid active quantity.",
+        )
+    };
+    let type_id: i64 = row.get(0).map_err(db_error)?;
+    let stack = DroneStack {
+        type_id: TypeId::try_from(type_id).map_err(|_| {
+            problem(
+                "unsupported_fit_shape",
+                "fit.drones",
+                format!("Drone type ID {type_id} is outside the supported integer range."),
+            )
+        })?,
+        quantity: u32::try_from(row.get::<_, i64>(1).map_err(db_error)?)
+            .ok()
+            .filter(|&quantity| quantity > 0)
+            .ok_or_else(invalid_quantity)?,
+        active_quantity: u32::try_from(row.get::<_, i64>(2).map_err(db_error)?)
+            .map_err(|_| invalid_quantity())?,
+    };
+    if rows.next().map_err(db_error)?.is_some() {
+        return Err(problem(
+            "unsupported_fit_shape",
+            "fit.drones",
+            "Capture a Vexor with one Hobgoblin I bay stack.",
+        ));
+    }
+    super::drone_stacks::check_total(u64::from(stack.quantity), || "fit.drones".into())?;
+    Ok(vec![stack])
 }
 
 pub(super) struct SavedModuleRows {
@@ -949,6 +1059,7 @@ pub(super) struct SavedModuleRows {
 pub(super) enum SavedModuleAdmission {
     EmptyOnly,
     Ordinary,
+    Archived(TypeId),
     RackHeat,
     WithPassiveItems(fn(TypeId) -> Option<Slot>),
 }
@@ -1027,7 +1138,12 @@ pub(super) fn read_module_rows(
                         "A module type ID is invalid.",
                     )
                 })?;
-                let ordinary = MODULES.iter().find(|m| m.id == id);
+                let ordinary = match admission {
+                    SavedModuleAdmission::Archived(hull) => {
+                        super::eft::archived_module_support(hull, id)
+                    }
+                    _ => MODULES.iter().find(|m| m.id == id),
+                };
                 let slot = ordinary
                     .map(crate::refine_data::ModuleSupport::slot)
                     .or_else(|| match admission {

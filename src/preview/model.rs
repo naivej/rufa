@@ -774,6 +774,7 @@ pub struct CaptureFit {
     pub profile: u64,
     pub fit_id: u64,
     /// Capture the fit's selected damage pattern and target library IDs and values.
+    /// Required for the qualified saved Kestrel Heat, Caracal and Vexor workflows.
     #[serde(default)]
     pub combat_profiles: bool,
     /// Capture both implant lists on the supported saved Crystal Kestrel.

@@ -720,6 +720,9 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.is_saved_vexor() {
+            return Err(saved_vexor_read_scope("revision"));
+        }
         if revision.is_captured_caracal()
             && !(supports_toggles && matches!(&revision.source, RevisionSource::Saved(_)))
         {
@@ -1439,6 +1442,9 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
+        if original.is_saved_vexor() {
+            return Err(saved_vexor_read_scope("base"));
+        }
         let captured_caracal = original.is_captured_caracal();
         if matches!(original.source, RevisionSource::Purchase(_)) {
             return Err(Issue::new(
@@ -2743,10 +2749,22 @@ fn captured_caracal_read_scope(field: &str) -> Issue {
     )
 }
 
+fn saved_vexor_read_scope(field: &str) -> Issue {
+    Issue::new(
+        "unsupported_capture_scope",
+        field,
+        "Use evaluate_fits with fitting metrics and the captured pilot for a saved Vexor.",
+        false,
+    )
+}
+
 impl Revision {
     fn check_calculation_origin(&self) -> Result<(), Issue> {
         if self.is_captured_caracal() {
             return Err(captured_caracal_read_scope("revision"));
+        }
+        if self.is_saved_vexor() {
+            return Err(saved_vexor_read_scope("revision"));
         }
         if self.crystal_implants().is_some() {
             return Err(Issue::new(
@@ -2785,6 +2803,11 @@ impl Revision {
         self.fit.ship_type_id == refine_data::CARACAL && self.has_captured_context()
     }
 
+    fn is_saved_vexor(&self) -> bool {
+        self.fit.ship_type_id == refine_data::VEXOR
+            && matches!(&self.source, RevisionSource::Saved(_))
+    }
+
     fn check_local_source(&self) -> Result<(), Issue> {
         self.check_calculation_origin()?;
         if !self.has_captured_context() {
@@ -2814,6 +2837,13 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if self.is_saved_vexor() {
+            return if matches!(metrics, ComparisonRequest::Fitting) {
+                Ok((metrics, None))
+            } else {
+                Err(saved_vexor_read_scope("metrics"))
+            };
+        }
         if matches!(&metrics, ComparisonRequest::FittedAmmunition {}) {
             if self.is_captured_caracal() {
                 return Ok((metrics, None));
@@ -3177,6 +3207,14 @@ impl Revision {
         pilot: PilotPreset,
         comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if self.is_saved_vexor() && pilot != PilotPreset::Captured {
+            return Err(Issue::new(
+                "unsupported_captured_pilot",
+                "pilots",
+                "Use captured to compare saved Vexors with their Pyfa pilots.",
+                false,
+            ));
+        }
         let ammunition = matches!(comparison, Some(ComparisonRequest::FittedAmmunition {}));
         let captured_ammunition = ammunition && self.is_captured_caracal();
         let ammunition_pilot = if captured_ammunition {
@@ -3237,6 +3275,16 @@ impl Revision {
                 false,
             ));
         };
+        if self.is_saved_vexor() && matches!(comparison, Some(ComparisonRequest::Fitting)) {
+            return Ok((
+                ScheduledPilot::Local {
+                    scenario: source.scenario.clone(),
+                    scenario_hash: source.scenario_hash,
+                    metrics: LocalFitMetrics::Fitting,
+                },
+                Some(source.provenance.pilot_revision.clone()),
+            ));
+        }
         if matches!(comparison, Some(ComparisonRequest::MissileGraph { .. })) {
             if !source.all_five {
                 return Err(Issue::new(

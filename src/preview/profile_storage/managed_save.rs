@@ -912,7 +912,12 @@ impl CoordinatedOfflineProfile {
                 .map_err(|issue| with_conflict(issue, command, Some(guard), &tx, None))?;
         }
         let settings = ProfileSettings::read(profile)?;
-        let loaded = super::read_versioned_fit(&tx, source_fit_id, false, replacement.is_some())?;
+        let loaded = super::read_versioned_fit(
+            &tx,
+            source_fit_id,
+            super::FitRead::Fit,
+            replacement.is_some(),
+        )?;
         let (fit_revision, pilot_revision) =
             saved_revisions(command.source_fit_id, &loaded, &settings)?;
         if pilot_revision != command.expected_pilot_revision {
@@ -1001,7 +1006,8 @@ impl CoordinatedOfflineProfile {
             None => write_fit(&tx, source_fit_id, &command.name)?,
         };
         let saved_fit_id = u64::try_from(saved).map_err(storage_error)?;
-        let written = super::read_versioned_fit(&tx, saved, false, replacement.is_some())?;
+        let written =
+            super::read_versioned_fit(&tx, saved, super::FitRead::Fit, replacement.is_some())?;
         if written.title != command.name
             || written.pilot_id != loaded.pilot_id
             || content_hash(&written.fit, "saved_fit")?

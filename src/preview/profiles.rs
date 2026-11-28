@@ -172,11 +172,23 @@ impl Attachment {
                 false,
             ));
         }
-        if loaded.fit.ship_type_id == crate::refine_data::CARACAL && before.global_incoming_damage {
+        let hull = loaded.fit.ship_type_id;
+        if matches!(
+            hull,
+            crate::refine_data::CARACAL | crate::refine_data::VEXOR
+        ) && before.global_incoming_damage
+        {
+            let hull_name = if hull == crate::refine_data::VEXOR {
+                "Vexor"
+            } else {
+                "Caracal"
+            };
             return Err(Issue::new(
                 "unsupported_fit_settings",
                 "fit.settings",
-                "The profile uses a global damage pattern. Saved Caracal ammunition supports the fit's default incoming damage pattern.",
+                format!(
+                    "The profile uses a global damage pattern. The saved {hull_name} comparison uses the fit's default incoming damage pattern."
+                ),
                 false,
             ));
         }
@@ -216,10 +228,14 @@ impl Attachment {
         } else {
             saved_revisions(fit_id, &loaded, &before)?
         };
-        let scenario = settings.scenario(loaded.pilot.clone());
+        let mut scenario = settings.scenario(loaded.pilot.clone());
+        if hull == crate::refine_data::VEXOR {
+            // Every effective skill of Pyfa's built-in All 5 pilot uses the default.
+            scenario.pilot.skill_levels.clear();
+        }
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
         let caracal_high_order =
-            (loaded.fit.ship_type_id == crate::refine_data::CARACAL).then_some(CARACAL_HIGH_ORDER);
+            (hull == crate::refine_data::CARACAL).then_some(CARACAL_HIGH_ORDER);
         Ok(Captured {
             title: loaded.title,
             fit: loaded.fit,

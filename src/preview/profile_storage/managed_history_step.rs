@@ -212,7 +212,8 @@ impl ManagedLiveProfile {
         let fit_id = command.fit_id as i64;
         reject_replacement_links(&tx, fit_id)?;
         let settings = ProfileSettings::read(directory)?;
-        let loaded = super::super::read_versioned_fit(&tx, fit_id, false, true)?;
+        let loaded =
+            super::super::read_versioned_fit(&tx, fit_id, super::super::FitRead::Fit, true)?;
         if undo_fit_revision(command.fit_id, &loaded, &settings)?.as_ref() != Some(&expected) {
             return Err(problem(
                 "source_conflict",
@@ -238,7 +239,8 @@ impl ManagedLiveProfile {
         check_cancel(cancellation)?;
         let previous_changes = tx.total_changes();
         replace_charge(&tx, fit_id, &charge)?;
-        let written = super::super::read_versioned_fit(&tx, fit_id, false, true)?;
+        let written =
+            super::super::read_versioned_fit(&tx, fit_id, super::super::FitRead::Fit, true)?;
         if undo_fit_revision(command.fit_id, &written, &settings)?.as_ref() != Some(&result) {
             return Err(problem(
                 "save_failed",
