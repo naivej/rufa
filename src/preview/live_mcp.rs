@@ -57,6 +57,65 @@ async fn run_desktop_request<T: Send + 'static>(
         .map_err(worker_issue)?
 }
 
+async fn verify_vexor_presentation_receipt(
+    attachment: Arc<Attachment>,
+    profile: u64,
+    receipt: &OfflineSaveReceipt,
+    deadline: Instant,
+    cancellation: &CancellationToken,
+) -> Result<(), Issue> {
+    let request = RecoverSaveReceipt {
+        profile,
+        profile_generation: receipt.profile_generation.clone(),
+        operation_id: receipt.operation_id.clone(),
+        apply_to_desktop: false,
+    };
+    let (confirmed, _) = tokio::time::timeout_at(
+        tokio::time::Instant::from_std(deadline),
+        Preview::recover_attached_receipt(attachment, request, cancellation),
+    )
+    .await
+    .map_err(|_| {
+        Issue::new(
+            "verification_unavailable",
+            "saved_revision",
+            "The remaining deadline expired before the Vexor copy could be reverified. Recover the same receipt.",
+            true,
+        )
+    })??;
+    if confirmed.receipt != *receipt {
+        return Err(Issue::new(
+            "saved_revision_changed",
+            "operation_id",
+            "The durable receipt changed during presentation.",
+            false,
+        ));
+    }
+    match confirmed.saved_revision_status {
+        SavedRevisionStatus::Verified => Ok(()),
+        SavedRevisionStatus::NotVerified => {
+            Err(confirmed.issues.into_iter().next().unwrap_or_else(|| {
+                Issue::new(
+                    "verification_unavailable",
+                    "saved_revision",
+                    "The committed Vexor copy could not be reverified.",
+                    true,
+                )
+            }))
+        }
+    }
+}
+
+fn uncertain_vexor_presentation(issue: Issue) -> Issue {
+    Issue {
+        detail: format!(
+            "{} Pyfa may have refreshed the browser or selected the copy. Inspect the desktop before retrying.",
+            issue.detail
+        ),
+        ..issue
+    }
+}
+
 #[derive(Clone)]
 pub struct LiveDesktop {
     profile: PathBuf,
@@ -64,6 +123,7 @@ pub struct LiveDesktop {
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
     vexor_drone_capture: bool,
+    vexor_copy_presentation: bool,
     caracal_copy: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
@@ -379,6 +439,7 @@ impl LiveDesktop {
             capture_enabled: client.capture_enabled(),
             caracal_ammunition_capture: client.caracal_ammunition_capture(),
             vexor_drone_capture: client.vexor_drone_capture(),
+            vexor_copy_presentation: client.vexor_copy_presentation(),
             caracal_copy: client.caracal_copy(),
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
@@ -419,6 +480,7 @@ impl LiveDesktop {
                 effective_fit_capture: self.capture_enabled,
                 live_caracal_ammunition_capture: self.caracal_ammunition_capture,
                 live_vexor_drone_capture: self.vexor_drone_capture,
+                live_vexor_copy_presentation: self.vexor_copy_presentation,
                 live_caracal_copy: self.caracal_copy,
                 temporary_skill_capture: self.temporary_skill_capture,
                 replace_active_fit: self.replace_enabled,
@@ -1021,9 +1083,10 @@ impl LiveDesktop {
         let deadline = Instant::now() + SAVE_TIMEOUT;
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
+        let profile = request.profile;
         let apply = request.apply_to_desktop;
         let (mut stored, copy_hull) =
-            Preview::recover_attached_receipt(attachment, request, cancellation).await?;
+            Preview::recover_attached_receipt(attachment.clone(), request, cancellation).await?;
         if apply
             && (stored.receipt.deleted.is_some()
                 || stored.receipt.history_step.is_some()
@@ -1049,12 +1112,14 @@ impl LiveDesktop {
             return Ok(stored);
         }
         let desktop = self.clone();
+        let desktop_attachment = attachment.clone();
         let receipt = stored.receipt.clone();
+        let vexor = copy_hull == Some(VEXOR);
         let presented = run_desktop_request(
             deadline,
             cancellation,
-            save_timeout,
-            join_error,
+            || if vexor { uncertain_vexor_presentation(save_timeout()) } else { save_timeout() },
+            |error| if vexor { uncertain_vexor_presentation(join_error(error)) } else { join_error(error) },
             move |cancellation| {
                 let mut client = desktop.client.try_lock().map_err(|_| {
                     Issue::new(
@@ -1072,35 +1137,62 @@ impl LiveDesktop {
                         false,
                     ));
                 }
-                if copy_hull == Some(VEXOR) {
-                    return Err(Issue::new(
-                        "desktop_presentation_unsupported",
-                        "presentation",
-                        "The receipt is verified. Open the committed Vexor copy in Pyfa to inspect it.",
-                        false,
-                    ));
+                if vexor {
+                    if !desktop.vexor_copy_presentation {
+                        return Err(Issue::new(
+                            "desktop_presentation_unsupported",
+                            "presentation",
+                            "Use a managed desktop that advertises live_vexor_copy_presentation to present this verified Vexor copy.",
+                            false,
+                        ));
+                    }
+                    desktop.check(&desktop_attachment, &receipt.profile_generation)?;
                 }
-                let reply = client.present(
-                    &receipt.operation_id,
-                    deadline.saturating_duration_since(Instant::now()),
-                    &cancellation,
-                )?;
+                let reply = client
+                    .present(
+                        &receipt.operation_id,
+                        deadline.saturating_duration_since(Instant::now()),
+                        &cancellation,
+                    )
+                    .map_err(|issue| {
+                        if vexor && matches!(issue.code, "outcome_unknown" | "desktop_unavailable") {
+                            uncertain_vexor_presentation(issue)
+                        } else {
+                            issue
+                        }
+                    })?;
                 let reply: SaveReply = serde_json::from_value(reply).map_err(|error| {
-                    Issue::new(
+                    let issue = Issue::new(
                         "presentation_pending",
                         "presentation",
                         error.to_string(),
                         true,
-                    )
+                    );
+                    if vexor { uncertain_vexor_presentation(issue) } else { issue }
                 })?;
                 let result = reply.into_presentation_result()?;
                 if result.receipt != receipt {
-                    return Err(Issue::new(
+                    let issue = Issue::new(
                         "desktop_mismatch",
                         "presentation",
                         "The desktop returned a different receipt.",
                         false,
-                    ));
+                    );
+                    return Err(if vexor { uncertain_vexor_presentation(issue) } else { issue });
+                }
+                if vexor {
+                    if !matches!(result.desktop_visibility, DesktopVisibility::Applied)
+                        || !matches!(result.saved_revision_status, SavedRevisionStatus::Verified)
+                    {
+                        return Err(uncertain_vexor_presentation(Issue::new(
+                            "presentation_pending",
+                            "presentation",
+                            "The desktop did not confirm the requested receipt presentation.",
+                            true,
+                        )));
+                    }
+                    desktop.check(&desktop_attachment, &receipt.profile_generation)
+                        .map_err(uncertain_vexor_presentation)?;
                 }
                 Ok(result)
             },
@@ -1109,16 +1201,34 @@ impl LiveDesktop {
         match presented {
             Ok(result) => Ok(result),
             Err(mut issue) => {
+                let verification = if vexor {
+                    verify_vexor_presentation_receipt(
+                        attachment,
+                        profile,
+                        &stored.receipt,
+                        deadline,
+                        cancellation,
+                    )
+                    .await
+                } else {
+                    Ok(())
+                };
+                let verified = verification.is_ok();
                 issue.field = "presentation".into();
                 stored
                     .issues
                     .retain(|issue| issue.code != "desktop_open_pending");
+                if let Err(verification_issue) = verification
+                    && verification_issue.code != issue.code
+                {
+                    stored.issues.push(verification_issue);
+                }
                 stored.issues.push(issue);
                 Ok(SaveResult::committed(
                     stored.receipt,
                     DesktopVisibility::Pending,
                     stored.open_action,
-                    true,
+                    verified,
                     stored.issues,
                 ))
             }

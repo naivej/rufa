@@ -107,6 +107,7 @@ pub struct LiveClient {
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
     vexor_drone_capture: bool,
+    vexor_copy_presentation: bool,
     caracal_copy: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
@@ -311,6 +312,7 @@ impl LiveClient {
             capture_enabled: false,
             caracal_ammunition_capture: false,
             vexor_drone_capture: false,
+            vexor_copy_presentation: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
@@ -344,6 +346,7 @@ impl LiveClient {
         client.vexor_drone_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_vexor_drones");
+        client.vexor_copy_presentation = supports("open_saved") && supports("present_vexor_copy");
         client.caracal_copy = supports("save_caracal_copy");
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
@@ -399,6 +402,10 @@ impl LiveClient {
 
     pub(super) fn vexor_drone_capture(&self) -> bool {
         self.vexor_drone_capture
+    }
+
+    pub(super) fn vexor_copy_presentation(&self) -> bool {
+        self.vexor_copy_presentation
     }
 
     pub(super) fn capture_enabled(&self) -> bool {
@@ -813,6 +820,7 @@ mod tests {
             capture_enabled: false,
             caracal_ammunition_capture: false,
             vexor_drone_capture: false,
+            vexor_copy_presentation: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
@@ -888,6 +896,7 @@ for line in sys.stdin.buffer:
             capture_enabled: false,
             caracal_ammunition_capture: false,
             vexor_drone_capture: false,
+            vexor_copy_presentation: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
@@ -964,6 +973,7 @@ for line in sys.stdin.buffer:
             capture_enabled: false,
             caracal_ammunition_capture: false,
             vexor_drone_capture: false,
+            vexor_copy_presentation: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,

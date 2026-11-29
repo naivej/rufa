@@ -201,19 +201,18 @@ impl SaveResult {
         let verified = verification.is_ok();
         let mut issues: Vec<_> = verification.err().into_iter().collect();
         let open_action = if receipt.open_after_save {
-            let can_open_vexor = verified && copy_hull == Some(VEXOR);
-            let detail = if can_open_vexor {
-                "The save committed. Open the Vexor copy in Pyfa."
-            } else if verified {
-                "The save committed. Use the managed desktop to complete the open request."
-            } else {
+            let detail = if !verified {
                 "The save committed. Verify the current saved revision before opening it."
+            } else if copy_hull == Some(VEXOR) {
+                "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
+            } else {
+                "The save committed. Use the managed desktop to complete the open request."
             };
             issues.push(Issue::new(
                 "desktop_open_pending",
                 "open_after_save",
                 detail,
-                !can_open_vexor,
+                true,
             ));
             OpenAction::Pending
         } else {
@@ -694,9 +693,9 @@ impl Preview {
                 )
             } else if copy_hull == Some(VEXOR) {
                 (
-                    "desktop_presentation_unsupported",
-                    "Open the committed Vexor copy in Pyfa to inspect it.",
-                    false,
+                    "desktop_unavailable",
+                    "Start the matching managed desktop with live_vexor_copy_presentation and retry recover_save_receipt with apply_to_desktop=true.",
+                    true,
                 )
             } else {
                 (
@@ -831,8 +830,9 @@ mod tests {
                 assert_eq!(verified.issues[0].code, "desktop_open_pending");
                 assert_eq!(
                     verified.issues[0].detail,
-                    "The save committed. Open the Vexor copy in Pyfa."
+                    "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
                 );
+                assert!(verified.issues[0].retryable);
             } else {
                 assert!(matches!(unverified.open_action, OpenAction::NotRequested));
                 assert!(matches!(verified.open_action, OpenAction::NotRequested));

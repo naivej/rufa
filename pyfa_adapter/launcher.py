@@ -208,8 +208,8 @@ def all_five_capture_has_pending_work(session, pilot):
     return len(persisted) > 1000 or any(persisted.get(item_id) != 5 for item_id in dirty_ids)
 
 
-def save_session_has_pending_work(session, frame, caracal):
-    if not caracal:
+def save_session_has_pending_work(session, frame, all_five_hull=None):
+    if all_five_hull is None:
         return session_has_pending_work(session)
     pilot = None
     if frame is not None:
@@ -218,7 +218,7 @@ def save_session_has_pending_work(session, frame, caracal):
         for module in getattr(view, "mods", None) or ():
             owner = getattr(module, "owner", None)
             if owner is not None and getattr(owner, "ID", None) == fit_id:
-                if owner.shipID == 621:
+                if owner.shipID == all_five_hull:
                     pilot = owner._Fit__character
                 break
     with session.no_autoflush:
@@ -244,6 +244,15 @@ def capture_skill_levels(pilot):
     if edits and edits != [dict(skill_id=3319, active_level=5, saved_level=4)]:
         raise CaptureIssue("unsupported_pilot", "fit.pilot", "Temporary capture supports raising Missile Launcher Operation from 4 to 5. Save or revert other temporary skill edits.", True)
     return dict(default_skill_level=pilot.defaultLevel, skill_levels=levels), edits, sorted(unlearned)
+
+
+def local_capture_options(options):
+    import eos.config
+
+    return (not options["useGlobalForceReload"] and not options["useGlobalCharacter"]
+            and not options["useGlobalDamagePattern"] and eos.config.settings["strictSkillLevels"]
+            and eos.config.settings["globalDefaultSpoolupPercentage"] == 1.0
+            and not eos.config.settings["useStaticAdaptiveArmorHardener"])
 
 
 def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False):
@@ -329,10 +338,7 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
                                f"Effective settings are {FitSystemSecurity(security).name.lower()} with {ImplantLocation(implant_source).name.lower()} implants. "
                                f"Capture requires {qualified_security.name.lower()}, {qualified_implants.name.lower()} implants, default profiles and fitting restrictions.")
         options = Fit.getInstance().serviceFittingOptions
-        if (fit.factorReload or options["useGlobalForceReload"] or options["useGlobalCharacter"]
-                or options["useGlobalDamagePattern"] or not eos.config.settings["strictSkillLevels"]
-                or eos.config.settings["globalDefaultSpoolupPercentage"] != 1.0
-                or eos.config.settings["useStaticAdaptiveArmorHardener"]):
+        if fit.factorReload or not local_capture_options(options):
             raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires local pilot and damage choices, reload off, strict skills and default spool.")
         if ((fit.cargo and not read_only) or (fit.drones and not vexor)
                 or any((fit.fighters, fit.implants, fit.boosters, fit.commandLinks,
@@ -759,7 +765,7 @@ def inspect_live_history(app, steps_enabled=False):
     return history
 
 
-def serve(reader, writer, wx, app, profile, verifier, library):
+def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presentation=False):
     """Serve one bounded request at a time and dispatch on the wx lane."""
     history_steps = all(hasattr(library, f"rufa_live_v1_{name}") for name in ("resolve_history_step", "write_history_step"))
     caracal_copy = hasattr(library, "rufa_live_v1_supports_caracal_copy")
@@ -874,7 +880,8 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                     if pending_replace is not None and pending_replace["request"]["command"]["operation_id"] == request["operation_id"]:
                         recover_pending_replace(pending_replace, profile, verifier, library, wx, app, result, done)
                         return
-                    open_saved(request["operation_id"], profile, verifier, library, wx, app, result, done)
+                    open_saved(request["operation_id"], profile, verifier, library, wx, app, result, done,
+                               allow_vexor=vexor_presentation)
                     return
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
@@ -886,6 +893,8 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                     if caracal_copy:
                         result["capabilities"].append("save_caracal_copy")
+                    if vexor_presentation:
+                        result["capabilities"].append("present_vexor_copy")
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
                 elif request["method"] == "inspect_tab_selection":
@@ -1494,7 +1503,7 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
             caracal = command["candidate"]["ship_type_id"] == 621
             if caracal and not hasattr(library, "rufa_live_v1_supports_caracal_copy"):
                 raise CaptureIssue("desktop_unavailable", "profile", "The native adapter does not support Caracal copies.")
-            pending = save_session_has_pending_work(eos.db.saveddata_session, frame, caracal)
+            pending = save_session_has_pending_work(eos.db.saveddata_session, frame, 621 if caracal else None)
             notes_pending = frame is None or notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx)
             if pending or notes_pending:
                 error = ({"code":"desktop_busy", "field":"profile", "detail":"The Pyfa session has pending work.", "retryable":True} if pending
@@ -1550,11 +1559,22 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
         done.set()
 
 
-def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None):
+def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None, *, allow_vexor=False):
     """Observe an offline receipt and the opened view; never mutate profile rows."""
-    def fail(code, message):
-        result.update(error={"code": code, "message": message})
+    vexor = False
+    attempted = None
+
+    def report_error(issue):
+        if vexor and attempted is not None:
+            detail = ("Pyfa may have refreshed the ship browser. Inspect the browser before retrying."
+                      if attempted == "browser" else
+                      "Pyfa may have selected the copy. Inspect live tabs before retrying.")
+            issue = issue | {"detail": f"{issue['detail']} {detail}"}
+        result["error"] = issue
         done.set()
+
+    def fail(code, message):
+        report_error({"code": code, "detail": message})
 
     if verifier is None:
         fail("verification_unavailable", "A trusted Rufa verifier is required.")
@@ -1563,6 +1583,9 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
     def verify():
         process = subprocess.run([str(verifier), "verify-offline-save", "--profile", str(profile),
                                   "--operation-id", operation], capture_output=True, timeout=10)
+        if allow_vexor and process.returncode and process.stderr.startswith(b"saved_revision_changed:"):
+            raise CaptureIssue("saved_revision_changed", "saved_revision",
+                               "The saved copy changed during desktop presentation.")
         if process.returncode or len(process.stdout) > 4096:
             raise ValueError("Receipt or saved revision could not be verified")
         receipt = json.loads(process.stdout)
@@ -1572,6 +1595,9 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
 
     try:
         import eos.db
+        from service.character import UpdateAPIThread
+        from service.fit import Fit
+
         with eos.db.sd_lock:
             receipt = verify()
             if receipt.get("replacement") is not None:
@@ -1580,29 +1606,39 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
             fit_id = receipt["saved_fit_id"]
             with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
                 row = db.execute("SELECT shipID FROM fits WHERE ID=?", (fit_id,)).fetchone()
-            if row not in ((602,), (621,)):
+            if row not in ((602,), (621,), (626,)):
                 fail("desktop_mismatch", "The verified fit hull is outside the managed copy scope.")
                 return
             ship_id, = row
             caracal = ship_id == 621
+            vexor = ship_id == 626
             if caracal and (receipt.get("copied_from") is None
                             or not hasattr(library, "rufa_live_v1_supports_caracal_copy")):
                 fail("desktop_presentation_unsupported", "The managed installation does not support this Caracal copy.")
                 return
-            module_count = 17 if caracal else 13
+            if vexor and (not allow_vexor or receipt.get("copied_from") is None):
+                fail("desktop_presentation_unsupported", "Present this verified Vexor copy on a supporting desktop.")
+                return
+            module_count = {602: 13, 621: 17, 626: 16}[ship_id]
             frame = app.GetTopWindow()
             session = eos.db.saveddata_session
-            if save_session_has_pending_work(session, frame, caracal):
-                fail("desktop_busy", "The Pyfa session has pending edits.")
-                return
-            if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
-                fail("desktop_pending_edit", "Pyfa has a pending notes edit.")
-                return
             if select is None:
                 select = receipt.get("open_after_save", False)
             if frame is None or not frame.IsShownOnScreen():
                 fail("desktop_unavailable", "The Pyfa window is not visible.")
                 return
+
+            def check_controls():
+                if ((vexor and any(isinstance(thread, UpdateAPIThread) for thread in threading.enumerate()))
+                        or save_session_has_pending_work(session, frame, ship_id if caracal or vexor else None)):
+                    raise CaptureIssue("desktop_busy", "profile", "The Pyfa session has pending work.", True)
+                if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
+                    raise CaptureIssue("desktop_pending_edit", "profile", "The desktop has a pending edit.", vexor)
+                if vexor and not local_capture_options(Fit.getInstance().serviceFittingOptions):
+                    raise CaptureIssue("unsupported_fit_settings", "profile",
+                                       "Vexor presentation requires local pilot and damage choices, reload off, strict skills and default spool.")
+
+            check_controls()
             from gui.builtinShipBrowser.events import FitSelected, Stage3Selected
             # Dispatch both handlers in this callback. Check again between handlers;
             # a queued selection could otherwise commit an edit made after a guard.
@@ -1613,15 +1649,21 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                                any(type(v).__name__ == "FitItem" and v.IsShownOnScreen() and v.fitID == fit_id
                                    for v in descendants(frame.shipBrowser)))
             if not select:
+                attempted = "browser"
                 frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=ship_id))
             elif not already_visible:
-                if selection_would_rewrite_null_notes(frame, profile):
+                if selection_would_rewrite_null_notes(frame, profile, fit_id if vexor else None):
                     fail("desktop_pending_edit", "Opening would rewrite the current fit's empty notes.")
                     return
+                if vexor:
+                    with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
+                        if not selection_note_round_trips(db, fit_id):
+                            fail("unsupported_fit_settings", "The Vexor copy's notes must round-trip through the stock Notes pane.")
+                            return
+                attempted = "browser"
                 frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=ship_id))
-                if save_session_has_pending_work(session, frame, caracal):
-                    fail("desktop_busy", "The Pyfa session has pending edits.")
-                    return
+                check_controls()
+                attempted = "selection"
                 frame.GetEventHandler().ProcessEvent(FitSelected(fitID=fit_id))
             deadline = time.monotonic() + 15
 
@@ -1631,12 +1673,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
 
             def observe_locked():
                 try:
-                    if save_session_has_pending_work(session, frame, caracal):
-                        fail("desktop_busy", "The Pyfa session has pending edits.")
-                        return
-                    if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
-                        fail("desktop_pending_edit", "The desktop has a pending edit.")
-                        return
+                    check_controls()
                     views = [view for view in descendants(frame)
                              if type(view).__name__ == "FittingView" and view.IsShownOnScreen()
                              and view.activeFitID == fit_id]
@@ -1650,28 +1687,28 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                             wx.CallLater(100, observe)
                         return
                     with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
+                        db.execute("BEGIN")
                         fit = db.execute("SELECT name,characterID,systemSecurity,implantLocation,ignoreRestrictions,notes FROM fits WHERE ID=? AND shipID=?", (fit_id, ship_id)).fetchone()
-                        modules = db.execute("SELECT position,itemID,chargeID,state FROM modules WHERE fitID=? AND itemID IS NOT NULL ORDER BY position", (fit_id,)).fetchall()
-                        all_modules = db.execute("SELECT position,itemID,chargeID,state,dummySlot FROM modules WHERE fitID=? ORDER BY position,ID", (fit_id,)).fetchall()
-                        cargo = (db.execute("SELECT itemID,amount FROM cargo WHERE fitID=? ORDER BY ID", (fit_id,)).fetchall()
-                                 if caracal else None)
+                        all_modules = db.execute("SELECT position,itemID,chargeID,state,dummySlot FROM modules WHERE fitID=? ORDER BY position,ID LIMIT ?",
+                                                 (fit_id, module_count + 1)).fetchall()
+                        modules = [module[:4] for module in all_modules if module[1] is not None]
+                        cargo = (db.execute("SELECT itemID,amount FROM cargo WHERE fitID=? ORDER BY ID LIMIT ?",
+                                            (fit_id, 2 if vexor else 129)).fetchall() if caracal or vexor else None)
+                        drones = (db.execute("SELECT itemID,amount,amountActive FROM drones WHERE fitID=? ORDER BY groupID LIMIT 2",
+                                             (fit_id,)).fetchall() if vexor else None)
                     if not select:
                         if fit is None or browser[0].fitName != fit[0] or len(all_modules) != module_count or frame.getActiveFit() != prior_active:
                             fail("desktop_mismatch", "The browser differs from persisted rows.")
                             return
-                        if verify() != receipt or save_session_has_pending_work(session, frame, caracal) or notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
-                            fail("presentation_pending", "The persisted revision or desktop changed during refresh.")
+                        if verify() != receipt:
+                            fail("revision_changed" if vexor else "presentation_pending",
+                                 "The persisted revision changed during browser refresh.")
                             return
+                        check_controls()
                         result.update(receipt=receipt, visibility="applied", opened=False)
                         done.set()
                         return
-                    from service.fit import Fit
-                    if save_session_has_pending_work(session, frame, caracal):
-                        fail("desktop_busy", "The Pyfa session has pending edits.")
-                        return
-                    if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
-                        fail("desktop_pending_edit", "The desktop has a pending edit.")
-                        return
+                    check_controls()
                     opened = Fit.getInstance().getFit(fit_id)
                     current = (opened.name, opened.characterID, opened.systemSecurity, opened.implantLocation, opened.ignoreRestrictions)
                     visible = sorted((mod.position, mod.item.ID, mod.charge.ID if mod.charge else None, int(mod.state))
@@ -1680,25 +1717,33 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                                             for mod in opened.modules)
                     if (fit is None or current != fit[:5] or visible != modules or loaded_modules != all_modules
                             or len(all_modules) != module_count or browser[0].fitName != opened.name
-                            or (caracal and (opened.notes != fit[5]
-                                             or [(stack.itemID, stack.amount) for stack in opened.cargo] != cargo))):
+                            or (cargo is not None and (opened.notes != fit[5]
+                                                       or [(stack.itemID, stack.amount) for stack in opened.cargo] != cargo))):
                         fail("desktop_mismatch", "The visible fit differs from persisted rows.")
                         return
+                    if vexor:
+                        pilot = opened._Fit__character
+                        if (not opened.calculated or opened.factorReload or pilot is None
+                                or pilot.savedName != "All 5" or pilot.defaultLevel != 5
+                                or frame.charSelection.getActiveCharacter() != opened.characterID
+                                or frame.charSelection.charChoice.GetStringSelection() != pilot.name
+                                or [(stack.itemID, stack.amount, stack.amountActive) for stack in opened.drones] != drones):
+                            fail("desktop_mismatch", "The calculated Vexor, selected pilot or drone deployment differs from the verified copy.")
+                            return
                     if verify() != receipt:
                         fail("revision_changed", "The saved revision changed during presentation.")
                         return
-                    if save_session_has_pending_work(session, frame, caracal):
-                        fail("desktop_busy", "The Pyfa session has pending edits.")
-                        return
-                    if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
-                        fail("desktop_pending_edit", "The desktop has a pending edit.")
-                        return
+                    check_controls()
                     result.update(receipt=receipt, visibility="applied", opened=True)
                     done.set()
+                except CaptureIssue as error:
+                    report_error(error.issue)
                 except Exception:
                     fail("verification_failed", "Could not verify the persisted revision and desktop view.")
 
             wx.CallLater(100, observe)
+    except CaptureIssue as error:
+        report_error(error.issue)
     except Exception:
         fail("verification_failed", "Could not verify the persisted revision and desktop view.")
 
@@ -1745,9 +1790,10 @@ def main():
             if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
                 parser.error("Launcher or Python does not match the registration")
     checked = subprocess.run([str(verifier), "verify-live-install", str(install)],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10)
+                             capture_output=True, timeout=10)
     if checked.returncode:
         parser.error("The native verifier rejected the installation owner or ACL")
+    vexor_presentation = checked.stdout.strip() == b"present_vexor_copy"
     # Duplicate the inherited control handles before Pyfa can write to stdout or
     # read stdin. A caller must supply pipes, not a terminal or a regular file.
     import stat
@@ -1812,7 +1858,8 @@ def main():
         def run_lane():
             shutdown_requested = False
             try:
-                shutdown_requested = serve(reader, writer, wx, app, profile, verifier, library)
+                shutdown_requested = serve(reader, writer, wx, app, profile, verifier, library,
+                                           vexor_presentation=vexor_presentation)
             finally:
                 reader.close()
                 writer.close()

@@ -758,6 +758,8 @@ pub enum ProfileAccess {
         live_caracal_ammunition_capture: bool,
         /// Effective drone deployment capture on the archived All 5 Vexor.
         live_vexor_drone_capture: bool,
+        /// Present a verified archived Vexor copy already created offline.
+        live_vexor_copy_presentation: bool,
         /// Create and present named copies from committed Caracal revisions.
         live_caracal_copy: bool,
         temporary_skill_capture: bool,

@@ -37,7 +37,10 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         };
         return match rufa::preview::verify_live_install(&std::path::PathBuf::from(path)) {
-            Ok(()) => ExitCode::SUCCESS,
+            Ok(()) => {
+                println!("present_vexor_copy");
+                ExitCode::SUCCESS
+            }
             Err(issue) => {
                 eprintln!("{}: {}", issue.code, issue.detail);
                 ExitCode::FAILURE
