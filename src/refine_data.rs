@@ -2638,6 +2638,24 @@ fn prepare_slice_inner(
                 .unwrap_or(0.0) as u32;
             dna_charges.insert((module, charge), count.max(1));
         }
+        // The archived Vexor's rail and charge are outside this evaluator slice.
+        let rail_magazine = (DUAL_150MM_RAILGUN_I, ANTIMATTER_CHARGE_M);
+        let (capacity, volume): (f64, f64) = db.query_row(
+            "SELECT capacity.value, volume.value
+             FROM dgmtypeattribs capacity
+             JOIN dgmtypeattribs volume ON volume.typeID = ?2 AND volume.attributeID = 161
+             WHERE capacity.typeID = ?1 AND capacity.attributeID = 38
+               AND capacity.value > 0 AND volume.value > 0",
+            [rail_magazine.0, rail_magazine.1],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let count = crate::evaluation::pyfa_charge_count(capacity / volume);
+        if !(1.0..=f64::from(u32::MAX)).contains(&count) {
+            return Err(CatalogError::Refine(
+                "Invalid Dual 150mm Railgun I magazine capacity in eve.db.".to_owned(),
+            ));
+        }
+        dna_charges.insert(rail_magazine, count as u32);
     }
     if local_catalog_effects {
         use crate::refine_breacher::{

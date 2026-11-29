@@ -221,6 +221,8 @@ pub(super) fn validate_export<'a>(
     let saved_caracal = hull == refine_data::CARACAL
         && saved_positions.is_some()
         && matches!(format, ExportFormat::Eft | ExportFormat::MultiBuy);
+    let vexor = hull == refine_data::VEXOR
+        && (eft || (saved_positions.is_some() && matches!(format, ExportFormat::MultiBuy)));
     let hull_name = match hull {
         refine_data::CARACAL => "Caracal",
         refine_data::DRAKE => "Drake",
@@ -230,7 +232,7 @@ pub(super) fn validate_export<'a>(
         refine_data::VEXOR => "Vexor",
         _ => "Kestrel",
     };
-    if !(kestrel || saved_caracal || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
+    if !(kestrel || saved_caracal || vexor || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
         let scope = if eft {
             "Kestrel, Drake, Vulture, Magnate, Tempest and Vexor"
         } else {
@@ -244,8 +246,7 @@ pub(super) fn validate_export<'a>(
             ),
         ));
     }
-    let vexor_eft = eft && hull == refine_data::VEXOR;
-    if vexor_eft {
+    if vexor {
         if let Some((field, detail)) = refine_data::vexor_eft_scope_issue(fit) {
             return Err(unsupported(field, detail));
         }
@@ -361,7 +362,7 @@ pub(super) fn validate_export<'a>(
         }
         previous = Some(position);
         if let Some(charge) = module.charge_type_id
-            && !(if kestrel || saved_caracal {
+            && !(if kestrel || saved_caracal || (vexor && !eft) {
                 quantities.contains_key(&(module.type_id, charge))
             } else {
                 support.is_some_and(|spec| spec.charges.contains(&charge))

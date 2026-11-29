@@ -6,11 +6,11 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::EftCatalog;
-use crate::{CargoStack, Module, Slot, TypeId};
+use crate::{CargoStack, Fit, Module, Slot, TypeId};
 
 pub(super) fn export(
     catalog: &EftCatalog,
-    hull: TypeId,
+    fit: &Fit,
     admitted: &[(Slot, &Module)],
     quantities: &HashMap<(TypeId, TypeId), u32>,
     loaded_charges: bool,
@@ -23,10 +23,13 @@ pub(super) fn export(
             *counts.entry(charge).or_default() += u64::from(quantities[&(module.type_id, charge)]);
         }
     }
+    for stack in &fit.drones {
+        *counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
+    }
     for stack in cargo {
         *counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
     }
-    format_items(catalog, hull, &ordered_items(catalog, counts))
+    format_items(catalog, fit.ship_type_id, &ordered_items(catalog, counts))
 }
 
 #[derive(Serialize, JsonSchema)]
