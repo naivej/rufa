@@ -550,6 +550,12 @@ The response identifies the open fit and reports `effective_revision`, `settings
 
 The captured revision remains in memory in its workspace. A replacement-capable adapter can also report a `save_base` for an eligible live capture. Pyfa commits the charge edit and undo as desktop commands before posting `FitChanged`. Capture itself adds no writes.
 
+When attachment reports `access.live_kestrel_heat_capture`, show the Heat column and select the All 5 Kestrel fitted only with three Light Missile Launcher I, each loaded with Scourge Light Missile, in high slots 0 through 2. All three can be active or overheated. Use high security, fit implants, default combat profiles, Factor Reload off and global fitting overrides off. Use Pyfa's overload and Undo, then call `capture_live_fit` again in the same workspace as the view refreshes. The stock commands commit their changes. Each read-only revision preserves the selected state for a Heat comparison.
+
+```json
+{"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"rack_heat"}}
+```
+
 When attachment reports `access.live_vexor_drone_capture`, select the archived Vexor with one offline Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I in the first position of each rack. Keep Antimatter Charge M loaded in the railgun, a separate cargo stack of 200 rounds, and one stack of five Hobgoblin I. Use the built-in All 5 pilot with high security, fit implants, default combat profiles, reload off and global fitting overrides off. Capture the stowed drones, deploy all five in Pyfa and capture again with the first result's workspace. Pass both revision IDs to `evaluate_fits` with `pilots: ["captured"]` and omit metrics. Each calculation uses the effective `source.capture.settings` from its revision. The evaluation's top-level settings are shared defaults. The returned revisions support read-only fitting comparison.
 
 ## Selecting a saved fit in live Pyfa

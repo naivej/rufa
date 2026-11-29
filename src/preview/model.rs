@@ -767,6 +767,8 @@ pub enum ProfileAccess {
         effective_fit_capture: bool,
         /// Effective fitted ammunition capture on a qualified active Caracal.
         live_caracal_ammunition_capture: bool,
+        /// Effective rack Heat capture on the qualified three-launcher All 5 Kestrel.
+        live_kestrel_heat_capture: bool,
         /// Effective drone deployment capture on the archived All 5 Vexor.
         live_vexor_drone_capture: bool,
         /// Present a verified archived Vexor copy already created offline.

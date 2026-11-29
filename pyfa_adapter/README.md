@@ -47,6 +47,9 @@ C:/private/rufa-install/rufa.exe mcp --eve-db C:/private/pyfa/app/eve.db --live-
 ```
 
 For live capture, show the Ammo, Base Name and State columns and select a supported fit. Call `attach_profile` for the registered profile and inspect `access.effective_fit_capture`. Use the returned profile handle and `access.profile_generation` in `capture_live_fit`. The capture reads effective desktop state and creates an immutable workspace revision. It adds no profile writes. Pyfa commits the charge and undo commands before posting `FitChanged`. For a selected rocket-only Caracal, check `access.live_caracal_ammunition_capture` and use its captured pilot for fitted ammunition. For the archived All 5 Vexor, check `access.live_vexor_drone_capture` and use its captured pilot and fitting metrics to compare Hobgoblin I deployment. [Capture scope and examples](../README.md#capturing-the-live-desktop)
+
+For the three-launcher All 5 Kestrel, also show the Heat column and check `access.live_kestrel_heat_capture`. Compare the read-only revision with `evaluate_fits`, `pilots: ["captured"]` and `metrics: {"kind":"rack_heat"}`. Pyfa's overload command and Undo commit their states before refreshing the visible rows. Recapture the selected fit to compare the new state with the earlier revision.
+
 For an offline server, close all Pyfa processes using the profile. Start the server with the operator-selected profile and protected backup root instead.
 
 ```powershell

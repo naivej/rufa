@@ -26,7 +26,7 @@ use super::{
 use crate::{
     CargoStack, DroneStack, Fit, Module, ModuleState, Pilot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
-    refine_data::{CARACAL, VEXOR},
+    refine_data::{CARACAL, KESTREL, VEXOR},
 };
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -122,6 +122,7 @@ pub struct LiveDesktop {
     generation: String,
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
+    kestrel_heat_capture: bool,
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
@@ -438,6 +439,7 @@ impl LiveDesktop {
             generation: client.generation().to_owned(),
             capture_enabled: client.capture_enabled(),
             caracal_ammunition_capture: client.caracal_ammunition_capture(),
+            kestrel_heat_capture: client.kestrel_heat_capture(),
             vexor_drone_capture: client.vexor_drone_capture(),
             vexor_copy_presentation: client.vexor_copy_presentation(),
             caracal_copy: client.caracal_copy(),
@@ -479,6 +481,7 @@ impl LiveDesktop {
                 profile_generation: self.generation.clone(),
                 effective_fit_capture: self.capture_enabled,
                 live_caracal_ammunition_capture: self.caracal_ammunition_capture,
+                live_kestrel_heat_capture: self.kestrel_heat_capture,
                 live_vexor_drone_capture: self.vexor_drone_capture,
                 live_vexor_copy_presentation: self.vexor_copy_presentation,
                 live_caracal_copy: self.caracal_copy,
@@ -819,12 +822,21 @@ impl LiveDesktop {
         )
         .await?;
         capture.check_protocol(self.temporary_skill_capture)?;
+        if capture.kestrel_heat && (capture.ship_type_id != KESTREL || !self.kestrel_heat_capture) {
+            return Err(Issue::new(
+                "desktop_mismatch",
+                "fit",
+                "The desktop returned Kestrel Heat outside its negotiated capture capability.",
+                false,
+            ));
+        }
         let (settings, settings_source, settings_provenance) = capture.resolved_settings()?;
         let fit = capture.fitting()?;
         capture.check_temporary_skills()?;
         let read_only_capability = match capture.ship_type_id {
             CARACAL => Some((self.caracal_ammunition_capture, "Caracal")),
             VEXOR => Some((self.vexor_drone_capture, "Vexor")),
+            KESTREL if capture.kestrel_heat => Some((self.kestrel_heat_capture, "Kestrel Heat")),
             _ => None,
         };
         let scenario = if let Some((negotiated, hull)) = read_only_capability {
@@ -839,7 +851,9 @@ impl LiveDesktop {
                 ));
             }
             capture.check_all_five(hull)?;
-            if capture.ship_type_id == VEXOR {
+            if capture.kestrel_heat {
+                crate::refine_rack_heat::check_saved_fit(&fit).map_err(Issue::from)?;
+            } else if capture.ship_type_id == VEXOR {
                 check_archived_shape(&fit)?;
             } else {
                 crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
@@ -880,6 +894,7 @@ impl LiveDesktop {
             .unwrap_or_default();
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
         let origin = LiveSource {
+            kestrel_heat: capture.kestrel_heat,
             provenance: LiveProvenance {
                 source_state: "effective",
                 profile: request.profile,
@@ -1237,6 +1252,7 @@ impl LiveDesktop {
 }
 
 pub(super) struct LiveSource {
+    pub(super) kestrel_heat: bool,
     pub(super) provenance: LiveProvenance,
     pub(super) scenario: Arc<crate::Scenario>,
     pub(super) scenario_hash: [u8; 32],
@@ -1280,7 +1296,7 @@ pub(crate) fn inspect_live_replacement(
         )
     })?;
     let capture = inspection.capture;
-    if matches!(capture.ship_type_id, CARACAL | VEXOR) {
+    if capture.kestrel_heat || matches!(capture.ship_type_id, CARACAL | VEXOR) {
         return Err(Issue::new(
             "unsupported_captured_fit",
             "fit",
@@ -1393,6 +1409,8 @@ struct ActiveFit {
     open_fit_ids: Vec<u64>,
     pilot: Pilot,
     details: Option<ActiveDetails>,
+    #[serde(default)]
+    kestrel_heat: bool,
 }
 
 #[derive(Deserialize)]
@@ -1506,7 +1524,7 @@ impl ActiveFit {
             ));
         };
         let settings = &details.settings;
-        let qualified = if matches!(self.ship_type_id, CARACAL | VEXOR) {
+        let qualified = if self.kestrel_heat || matches!(self.ship_type_id, CARACAL | VEXOR) {
             LOCAL_SETTINGS
         } else {
             SETTINGS
@@ -1631,6 +1649,7 @@ impl ActiveFit {
                     -1 => ModuleState::Offline,
                     0 => ModuleState::Online,
                     1 => ModuleState::Active,
+                    2 if self.kestrel_heat => ModuleState::Overheated,
                     _ => {
                         return Err(Issue::new(
                             "unsupported_module_state",

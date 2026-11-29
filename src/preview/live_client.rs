@@ -106,6 +106,7 @@ pub struct LiveClient {
     established: bool,
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
+    kestrel_heat_capture: bool,
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
@@ -311,6 +312,7 @@ impl LiveClient {
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            kestrel_heat_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -343,6 +345,9 @@ impl LiveClient {
         client.caracal_ammunition_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_caracal_ammunition");
+        client.kestrel_heat_capture = client.capture_enabled
+            && client.temporary_skill_capture
+            && supports("capture_kestrel_heat");
         client.vexor_drone_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_vexor_drones");
@@ -398,6 +403,10 @@ impl LiveClient {
 
     pub(super) fn caracal_ammunition_capture(&self) -> bool {
         self.caracal_ammunition_capture
+    }
+
+    pub(super) fn kestrel_heat_capture(&self) -> bool {
+        self.kestrel_heat_capture
     }
 
     pub(super) fn vexor_drone_capture(&self) -> bool {
@@ -540,6 +549,9 @@ impl LiveClient {
         let mut request = json!({"method":"capture_active_fit"});
         if self.vexor_drone_capture {
             request["include_vexor_drones"] = json!(true);
+        }
+        if self.kestrel_heat_capture {
+            request["include_kestrel_heat"] = json!(true);
         }
         self.exchange(request, timeout, cancellation)
     }
@@ -819,6 +831,7 @@ mod tests {
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            kestrel_heat_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -895,6 +908,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            kestrel_heat_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -972,6 +986,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            kestrel_heat_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,

@@ -495,6 +495,14 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.is_live_kestrel_heat() {
+            return Err(Issue::new(
+                "unsupported_captured_fit",
+                "revision",
+                "Live Kestrel Heat revisions support comparison. Apply and undo changes in Pyfa.",
+                false,
+            ));
+        }
         if revision.is_captured_vexor() {
             if request.mode != SaveMode::Create
                 || !matches!(&revision.source, RevisionSource::Saved(_))

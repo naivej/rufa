@@ -723,6 +723,9 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.is_live_kestrel_heat() {
+            return Err(live_kestrel_heat_scope("revision"));
+        }
         let saved_interchange =
             supports_toggles && matches!(&revision.source, RevisionSource::Saved(_));
         if revision.is_captured_vexor() && !saved_interchange {
@@ -1452,6 +1455,9 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
+        if original.is_live_kestrel_heat() {
+            return Err(live_kestrel_heat_scope("base"));
+        }
         let captured_vexor = original.is_captured_vexor();
         if captured_vexor {
             if !matches!(original.source, RevisionSource::Saved(_)) {
@@ -2809,8 +2815,20 @@ fn captured_vexor_read_scope(field: &str) -> Issue {
     )
 }
 
+fn live_kestrel_heat_scope(field: &str) -> Issue {
+    Issue::new(
+        "unsupported_capture_scope",
+        field,
+        "Use evaluate_fits with rack_heat and the captured pilot for live Kestrel Heat. Apply overload or Undo in Pyfa before capturing the new state.",
+        false,
+    )
+}
+
 impl Revision {
     fn check_calculation_origin(&self) -> Result<(), Issue> {
+        if self.is_live_kestrel_heat() {
+            return Err(live_kestrel_heat_scope("revision"));
+        }
         if self.is_captured_caracal() {
             return Err(captured_caracal_read_scope("revision"));
         }
@@ -2858,6 +2876,14 @@ impl Revision {
         self.fit.ship_type_id == refine_data::VEXOR && self.has_captured_context()
     }
 
+    fn is_live_kestrel_heat(&self) -> bool {
+        match &self.source {
+            #[cfg(windows)]
+            RevisionSource::Live(source) => source.kestrel_heat,
+            _ => false,
+        }
+    }
+
     fn check_local_source(&self) -> Result<(), Issue> {
         self.check_calculation_origin()?;
         if !self.has_captured_context() {
@@ -2887,6 +2913,13 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if self.is_live_kestrel_heat() {
+            return if matches!(metrics, ComparisonRequest::RackHeat {}) {
+                Ok((metrics, None))
+            } else {
+                Err(live_kestrel_heat_scope("metrics"))
+            };
+        }
         if self.is_captured_vexor() {
             return if matches!(metrics, ComparisonRequest::Fitting) {
                 Ok((metrics, None))
@@ -2941,7 +2974,7 @@ impl Revision {
             return Err(Issue::new(
                 "unsupported_rack_heat_revision",
                 "revision",
-                "Import the three-launcher Kestrel EFT into a workspace.",
+                "Import the three-launcher Kestrel EFT, or capture a qualified saved or live three-launcher Kestrel.",
                 false,
             ));
         }
@@ -3257,6 +3290,19 @@ impl Revision {
         pilot: PilotPreset,
         comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if self.is_live_kestrel_heat() {
+            if !matches!(comparison, Some(ComparisonRequest::RackHeat {})) {
+                return Err(live_kestrel_heat_scope("metrics"));
+            }
+            if pilot != PilotPreset::Captured {
+                return Err(Issue::new(
+                    "unsupported_rack_heat_pilot",
+                    "pilots",
+                    "Use captured to compare live Kestrel Heat with Pyfa's effective pilot and settings.",
+                    false,
+                ));
+            }
+        }
         if self.is_captured_vexor() {
             if comparison.is_some_and(|metrics| !matches!(metrics, ComparisonRequest::Fitting)) {
                 return Err(captured_vexor_read_scope("metrics"));

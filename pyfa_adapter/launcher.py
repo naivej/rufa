@@ -255,7 +255,7 @@ def local_capture_options(options):
             and not eos.config.settings["useStaticAdaptiveArmorHardener"])
 
 
-def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False):
+def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False, allow_kestrel_heat=False):
     """Copy the completed visible fit and its calculation inputs on the wx lane."""
     import eos.config
     import eos.db
@@ -307,9 +307,11 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
                 fit = owner
         caracal = allow_caracal and fit is not None and fit.ID == fit_id and fit.shipID == 621
         vexor = allow_vexor and fit is not None and fit.ID == fit_id and fit.shipID == 626
-        read_only = caracal or vexor
         # Fit.character can create and commit a built-in pilot if the relationship is absent.
         pilot = fit._Fit__character if fit is not None else None
+        kestrel_heat = (allow_kestrel_heat and fit is not None and fit.ID == fit_id and fit.shipID == 602
+                        and pilot is not None and pilot.savedName == "All 5")
+        read_only = caracal or vexor or kestrel_heat
         pending_work(read_only, pilot)
         if fit is None:
             detail = ("Select a qualified Kestrel, Caracal or Vexor." if allow_vexor
@@ -340,14 +342,14 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         options = Fit.getInstance().serviceFittingOptions
         if fit.factorReload or not local_capture_options(options):
             raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires local pilot and damage choices, reload off, strict skills and default spool.")
-        if ((fit.cargo and not read_only) or (fit.drones and not vexor)
+        if ((fit.cargo and not (caracal or vexor)) or (fit.drones and not vexor)
                 or any((fit.fighters, fit.implants, fit.boosters, fit.commandLinks,
                  fit.projectedFitDict, fit.commandFitDict, fit.projectedModules,
                  fit.projectedDrones, fit.projectedFighters))
                 or session.connection().exec_driver_sql("SELECT EXISTS(SELECT 1 FROM overrides)").scalar()):
             raise CaptureIssue("unsupported_profile_input", "fit", "Capture covers local modules and charges without extra equipment, projections, boosts or game data overrides.")
         cargo = None
-        if read_only:
+        if caracal or vexor:
             if len(fit.cargo) > 128:
                 raise CaptureIssue("resource_limit", "fit.cargo", "Capture supports up to 128 cargo stacks.")
             if any(not isinstance(stack.amount, int) or not 0 <= stack.amount <= 4_294_967_295 for stack in fit.cargo):
@@ -401,6 +403,10 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
                             or mod.state not in (FittingModuleState.OFFLINE, FittingModuleState.ONLINE,
                                                  FittingModuleState.ACTIVE)):
                 raise CaptureIssue("unsupported_live_fit", "fit.modules", "Caracal ammunition capture supports Rocket Launcher I with optional Mjolnir Rocket in any high slot, active, online or offline.")
+            if kestrel_heat and (mod.slot != FittingSlot.HIGH or slot_index >= 3 or mod.itemID != 499
+                                 or mod.chargeID != 210 or mod.state not in (
+                                     FittingModuleState.ACTIVE, FittingModuleState.OVERHEATED)):
+                raise CaptureIssue("unsupported_live_fit", "fit.modules", "Kestrel Heat requires three active or overheated Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2.")
             modules.append(dict(type_id=mod.item.ID, charge_type_id=mod.charge.ID if mod.charge else None,
                                 state=int(mod.state), slot_index=slot_index))
         if caracal and next_slot_index != {FittingSlot.HIGH: 5, FittingSlot.MED: 5,
@@ -409,20 +415,34 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         if vexor and next_slot_index != {FittingSlot.HIGH: 4, FittingSlot.MED: 4,
                                         FittingSlot.LOW: 5, FittingSlot.RIG: 3}:
             raise CaptureIssue("unsupported_live_fit", "fit.modules", "Vexor capture requires the standard physical racks.")
+        if kestrel_heat:
+            from gui.builtinViewColumns.heat import Heat
+
+            if len(modules) != 3 or next_slot_index != {FittingSlot.HIGH: 4, FittingSlot.MED: 4,
+                                                        FittingSlot.LOW: 2, FittingSlot.RIG: 3}:
+                raise CaptureIssue("unsupported_live_fit", "fit.modules", "Kestrel Heat requires the standard physical racks and all three qualified launchers.")
+            column = view.getColIndex(Heat)
+            if column is None or view.GetColumnWidth(column) <= 0:
+                raise CaptureIssue("unsupported_live_view", "fit", "Enable the Heat column in the Pyfa fitting view.")
+            # Heat.getText calls the fit service. It can initialize and commit an unopened fit.
+            if not getattr(fit, "inited", False) or view.getActiveFit() != fit_id or any(
+                    view.GetItemText(row, column) != view.activeColumns[column].getText(module)
+                    for row, module in displayed):
+                raise refreshing()
 
         if fit.characterID is None:
-            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Select Pyfa's built-in All 5 for a Caracal or Vexor, or the qualified custom Kestrel pilot.")
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Select Pyfa's built-in All 5 for a read-only capture or the qualified custom pilot for the four-launcher Kestrel.")
         if frame.charSelection.getActiveCharacter() != fit.characterID:
             raise refreshing()
         if (pilot is None or fit.characterID != pilot.ID or pilot.alphaCloneID is not None or pilot.implants
                 or (pilot.savedName != "All 5" if read_only else pilot.savedName in ("All 0", "All 5"))):
-            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Capture requires the built-in All 5 pilot for Caracal and Vexor, or the qualified custom Kestrel pilot, without implants or clone limits.")
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Capture requires the built-in All 5 pilot for a read-only capture or the qualified custom pilot for the four-launcher Kestrel, without implants or clone limits.")
         if len(pilot.skills) > 1000 or any(len(name.encode("utf-8")) > 512 for name in (fit.name, pilot.name)):
             raise CaptureIssue("resource_limit", "fit", "The live pilot or name exceeds the capture limit.")
         captured_pilot, pilot_skill_edits, unlearned_skills = capture_skill_levels(pilot)
         if read_only and (pilot.defaultLevel != 5 or pilot_skill_edits or unlearned_skills
                           or any(level != 5 for level in captured_pilot["skill_levels"].values())):
-            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Caracal and Vexor capture require the effective built-in All 5 levels.")
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Read-only capture requires the effective built-in All 5 levels.")
         if frame.charSelection.charChoice.GetStringSelection() != pilot.name:
             raise refreshing()
         settings = dict(security=FitSystemSecurity(security).name.lower(),
@@ -441,10 +461,12 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
                        pilot_id=pilot.ID, pilot_name=pilot.savedName, open_fit_ids=open_fit_ids,
                        pilot=captured_pilot, details=dict(skill_edits=pilot_skill_edits,
                                                           unlearned_skill_ids=unlearned_skills, settings=settings))
-        if read_only:
+        if caracal or vexor:
             capture["cargo"] = cargo
         if vexor:
             capture["drones"] = drones
+        if kestrel_heat:
+            capture["kestrel_heat"] = True
         return capture
 
 
@@ -807,10 +829,12 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                 fields.update(("command", "expected_effective_revision", "captured"))
             elif request.get("method") in ("step_replacement_history", "select_live_fit"):
                 fields.add("command")
-            elif request.get("method") == "capture_active_fit" and "include_vexor_drones" in request:
-                if request["include_vexor_drones"] is not True:
-                    raise ValueError("Invalid Vexor capture request")
-                fields.add("include_vexor_drones")
+            elif request.get("method") == "capture_active_fit":
+                for capability in ("include_vexor_drones", "include_kestrel_heat"):
+                    if capability in request:
+                        if request[capability] is not True:
+                            raise ValueError("Invalid read-only capture request")
+                        fields.add(capability)
             if (set(request) != fields or type(request["version"]) is not int or request["version"] != 1
                     or not isinstance(request["id"], str) or not 1 <= len(request["id"]) <= 128
                     or not isinstance(request["method"], str) or len(request["method"]) > 128):
@@ -886,7 +910,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills", "capture_caracal_ammunition",
-                                                           "capture_vexor_drones",
+                                                           "capture_vexor_drones", "capture_kestrel_heat",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
                     if history_steps:
@@ -916,11 +940,12 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                 elif request["method"] == "capture_active_fit":
                     import eos.db
                     with eos.db.sd_lock:
-                        # Older clients cannot deserialize drone stacks in a capture reply.
+                        # Send newer read-only capture fields only to clients that request them.
                         result["capture"] = capture_active_fit(
                             app, wx, profile, allow_caracal=True, allow_vexor=request.get("include_vexor_drones", False),
+                            allow_kestrel_heat=request.get("include_kestrel_heat", False),
                         )
-                        if result["capture"]["ship_type_id"] not in (621, 626):
+                        if result["capture"]["ship_type_id"] not in (621, 626) and not result["capture"].get("kestrel_heat"):
                             result["save_base"] = inspect_replace(library, result["capture"], True)
                 elif request["method"] == "replace":
                     replace_live(request,profile,verifier,library,wx,app,result,done,cancelled)
