@@ -151,6 +151,12 @@ impl CapacitorSchedule {
                 "Use only the fitted equipment shown for this capacitor schedule.",
             ));
         }
+        self.check_module_layout(fit)
+    }
+
+    pub(crate) fn check_module_layout(self, fit: &Fit) -> Result<(), EvaluationError> {
+        let reject =
+            |field, detail| EvaluationError::new("unsupported_capacitor_scope", field, detail);
         let Some((type_id, charge_type_id, _)) = self.equipment() else {
             return if fit.modules.is_empty() {
                 Ok(())
@@ -230,6 +236,33 @@ impl CapacitorSchedule {
             ));
         }
         Ok(())
+    }
+
+    pub(crate) fn add_module<'a>(
+        self,
+        fit: &'a mut RefineFit<'_>,
+        spool: Option<Spool>,
+    ) -> Result<Option<refine_core::Module<'a>>, EvaluationError> {
+        let Some((type_id, charge, rack)) = self.equipment() else {
+            return Ok(None);
+        };
+        let mut module = fit
+            .add_module(
+                rack,
+                AddMode::Append,
+                refine_data::item_id(type_id),
+                RefineState::Active,
+            )
+            .map_err(|error| {
+                EvaluationError::new("refine_engine_error", "fit.modules[0]", error.to_string())
+            })?;
+        if let Some(charge) = charge {
+            module.set_charge_type_id(refine_data::item_id(charge));
+        }
+        if let Some(spool) = spool {
+            module.set_spool_override(Some(native_spool(spool)));
+        }
+        Ok(Some(module))
     }
 
     pub(crate) fn evaluate(
@@ -416,39 +449,25 @@ impl CapacitorSchedule {
                 })?;
         }
         let mut nosferatu = None;
-        if let Some((type_id, charge, rack)) = self.equipment() {
-            let mut module = calculation
-                .add_module(
-                    rack,
-                    AddMode::Append,
-                    refine_data::item_id(type_id),
-                    RefineState::Active,
-                )
-                .map_err(|error| {
-                    EvaluationError::new("refine_engine_error", "fit.modules[0]", error.to_string())
-                })?;
-            if let Some(charge) = charge {
-                module.set_charge_type_id(refine_data::item_id(charge));
-            }
-            if let Some(spool) = fit.modules[0].spool {
-                module.set_spool_override(Some(native_spool(spool)));
-            }
-            if matches!(self, Self::LocalNosferatu) {
-                let error = |detail: String| {
-                    EvaluationError::new("refine_engine_error", "fit.modules[0]", detail)
-                };
-                nosferatu = Some(NosferatuCapacitor::Local {
-                    capacitor_need_gj: module
-                        .get_pyfa_capacitor_need()
-                        .map_err(|err| error(err.to_string()))?
-                        .into_f64(),
-                    transfer_gj: module
-                        .get_attr(&refine_data::aid(90))
-                        .map_err(|err| error(err.to_string()))?
-                        .modified
-                        .into_f64(),
-                });
-            }
+        if let Some(mut module) = self.add_module(
+            &mut calculation,
+            fit.modules.first().and_then(|module| module.spool),
+        )? && matches!(self, Self::LocalNosferatu)
+        {
+            let error = |detail: String| {
+                EvaluationError::new("refine_engine_error", "fit.modules[0]", detail)
+            };
+            nosferatu = Some(NosferatuCapacitor::Local {
+                capacitor_need_gj: module
+                    .get_pyfa_capacitor_need()
+                    .map_err(|err| error(err.to_string()))?
+                    .into_f64(),
+                transfer_gj: module
+                    .get_attr(&refine_data::aid(90))
+                    .map_err(|err| error(err.to_string()))?
+                    .modified
+                    .into_f64(),
+            });
         }
         let fit_id = calculation.get_fit_id();
         for (index, &(type_id, charge, range)) in projections.iter().enumerate() {

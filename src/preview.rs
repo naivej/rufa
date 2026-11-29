@@ -1625,7 +1625,7 @@ impl Preview {
                 return Err(Issue::new(
                     "unsupported_booster_edit",
                     format!("edits[{index}].edit"),
-                    "Use the example Kestrel imported in this workspace for booster edits.",
+                    "Use the example Kestrel or Merlin from describe_environment.capacitor in this workspace for booster edits.",
                     false,
                 ));
             }
@@ -2008,7 +2008,7 @@ impl Preview {
                             Err(Issue::new(
                                 "unsupported_booster_revision",
                                 "revision",
-                                "Use the example Kestrel imported in this workspace for booster effects.",
+                                "Use the example Kestrel or Merlin from describe_environment.capacitor in this workspace for booster effects.",
                                 false,
                             )),
                             None,
@@ -2133,7 +2133,7 @@ impl Preview {
                     ..implementation()
                 },
                 ComparisonRequest::BoosterEffects => Implementation {
-                    coverage: "The example All 5 Kestrel with no booster or one Standard Blue Pill Booster",
+                    coverage: "The example All 5 Kestrel or the All 0 or All 5 Merlin railgun schedule fit with no booster or one Standard Blue Pill Booster",
                     ..implementation()
                 },
                 ComparisonRequest::C5Pulsar => Implementation {

@@ -1,12 +1,18 @@
 use refine_core::{
-    DogmaEffectId, EffectId, Fit as RefineFit, ItemCommon, Lender, ModRack, UnitInterval,
+    DogmaEffectId, EffectId, Fit as RefineFit, ItemCommon, Lender, ModRack, SecZone,
+    SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::{CapacitorOutcome, EvaluationError, Fit, FitBooster, refine_data};
+use crate::{
+    CapacitorOutcome, EvaluationError, Fit, FitBooster, refine_data,
+    refine_scenario::{CapacitorSchedule, MERLIN},
+};
 
 pub(crate) const SIDE_EFFECTS: [u32; 4] = [2737, 2739, 2745, 2749];
+const NEUROTOXIN_CONTROL: u32 = 25538;
+const SHARPSHOOTER: u32 = 3311;
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct BoosterEffectsEvaluation {
@@ -20,27 +26,34 @@ pub struct BoosterEffectsEvaluation {
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct BoosterTurretEvaluation {
+    /// The Merlin's fitted railgun optimal range with its loaded charge, in metres.
+    pub turret_optimal_m: f64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct BoosterCapacitor {
     pub capacity_gj: f64,
     pub outcome: CapacitorOutcome,
 }
 
-pub(crate) struct CheckedBoosterFit<'a>(&'a Fit);
-
-impl<'a> CheckedBoosterFit<'a> {
-    pub(crate) fn fit(self) -> &'a Fit {
-        self.0
-    }
+pub(crate) enum CheckedBoosterFit<'a> {
+    Kestrel(&'a Fit),
+    Merlin(&'a Fit),
 }
 
 pub(crate) fn check_fit(fit: &Fit) -> Result<CheckedBoosterFit<'_>, EvaluationError> {
     let issue = |field, detail| EvaluationError::new("unsupported_booster_fit", field, detail);
-    if fit.ship_type_id != refine_data::KESTREL {
-        return Err(issue(
-            "fit.ship_type_id",
-            "Use the example Kestrel from describe_environment.capacitor.",
-        ));
-    }
+    let checked = match fit.ship_type_id {
+        refine_data::KESTREL => CheckedBoosterFit::Kestrel(fit),
+        MERLIN => CheckedBoosterFit::Merlin(fit),
+        _ => {
+            return Err(issue(
+                "fit.ship_type_id",
+                "Use the example Kestrel or the Merlin from describe_environment.capacitor.",
+            ));
+        }
+    };
     if let Some(field) = [
         ("fit.mode_type_id", fit.mode_type_id.is_some()),
         ("fit.cargo", !fit.cargo.is_empty()),
@@ -56,18 +69,26 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<CheckedBoosterFit<'_>, EvaluationEr
             "Remove this equipment for the Standard Blue Pill comparison.",
         ));
     }
-    let layout =
-        crate::refine_scenario::check_kestrel_module_layout(fit, false).map_err(|error| {
-            EvaluationError::new("unsupported_booster_fit", error.field, error.detail)
-        })?;
-    if !layout {
-        return Err(issue(
-            "fit.modules",
-            "Use the slots and charges in describe_environment.capacitor.example_eft.",
-        ));
+    let booster_fit_error = |error: EvaluationError| {
+        EvaluationError::new("unsupported_booster_fit", error.field, error.detail)
+    };
+    match checked {
+        CheckedBoosterFit::Kestrel(_) => {
+            if !crate::refine_scenario::check_kestrel_module_layout(fit, false)
+                .map_err(booster_fit_error)?
+            {
+                return Err(issue(
+                    "fit.modules",
+                    "Use the slots and charges in describe_environment.capacitor.example_eft.",
+                ));
+            }
+        }
+        CheckedBoosterFit::Merlin(_) => CapacitorSchedule::Railgun
+            .check_module_layout(fit)
+            .map_err(booster_fit_error)?,
     }
     match fit.boosters.as_slice() {
-        [] => Ok(CheckedBoosterFit(fit)),
+        [] => Ok(checked),
         [booster] if booster.type_id == refine_data::STANDARD_BLUE_PILL => {
             if booster.active_side_effect_ids.len() > SIDE_EFFECTS.len()
                 || !booster
@@ -84,7 +105,7 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<CheckedBoosterFit<'_>, EvaluationEr
                     "Select distinct Standard Blue Pill effect IDs 2737, 2739, 2745 and 2749.",
                 ));
             }
-            Ok(CheckedBoosterFit(fit))
+            Ok(checked)
         }
         _ => Err(issue(
             "fit.boosters",
@@ -110,6 +131,44 @@ pub(crate) fn install(fit: &mut RefineFit<'_>, state: &FitBooster) -> Result<(),
             .set_state(true);
     }
     Ok(())
+}
+
+pub(crate) fn evaluate_merlin(
+    source: &Src,
+    fit: &Fit,
+    pilot_level: u8,
+) -> Result<BoosterTurretEvaluation, EvaluationError> {
+    let mut sol = SolOwned::new_with_pyfa_compatibility(source);
+    sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+    let mut calculation = sol.add_fit();
+    calculation.set_ship(refine_data::item_id(MERLIN), None, None);
+    calculation.set_character(refine_data::item_id(refine_data::LOCAL_CHARACTER));
+    let level =
+        SkillLevel::from_i32_checked(i32::from(pilot_level)).expect("qualified Merlin pilot level");
+    for skill in [SHARPSHOOTER, NEUROTOXIN_CONTROL] {
+        calculation
+            .add_skill(refine_data::item_id(skill), level)
+            .map_err(|error| {
+                EvaluationError::new("refine_engine_error", "scenario.pilot", error.to_string())
+            })?;
+    }
+    CapacitorSchedule::Railgun.add_module(&mut calculation, None)?;
+    if let Some(booster) = fit.boosters.first() {
+        install(&mut calculation, booster)?;
+    }
+    let error = |detail: String| {
+        EvaluationError::new("refine_engine_error", "metrics.turret_optimal_m", detail)
+    };
+    let mut modules = calculation.iter_modules(ModRack::High);
+    let mut turret = modules
+        .next()
+        .ok_or_else(|| error("Missing the qualified railgun.".into()))?;
+    let optimal = turret
+        .get_attr(&refine_data::aid(54))
+        .map_err(|failure| error(failure.to_string()))?;
+    Ok(BoosterTurretEvaluation {
+        turret_optimal_m: optimal.modified.into_f64(),
+    })
 }
 
 pub(crate) fn measure(

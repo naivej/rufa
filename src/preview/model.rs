@@ -394,7 +394,7 @@ pub enum FitEdit {
         profile: u64,
         set_id: i64,
     },
-    /// Add an active Standard Blue Pill Booster to the example Kestrel with no selected side effects.
+    /// Add an active Standard Blue Pill Booster to the example Kestrel or Merlin with no selected side effects.
     AddBooster {
         type_id: TypeId,
     },
@@ -1299,6 +1299,7 @@ pub enum ComparisonMetrics {
     #[schemars(skip)]
     Mining(crate::refine_procurer::MiningMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
+    BoosterTurret(crate::BoosterTurretEvaluation),
     RackHeat(crate::refine_rack_heat::RackHeatEvaluation),
     FittedAmmunition(crate::refine_fitted_ammunition::FittedAmmunitionEvaluation),
     C5Pulsar(Box<crate::C5PulsarEvaluation>),

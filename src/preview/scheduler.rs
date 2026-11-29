@@ -398,16 +398,24 @@ impl Scheduler {
                         .map(|result| Arc::new(ComparisonMetrics::FittedAmmunition(result)));
                 }
                 if matches!(metrics, ComparisonRequest::BoosterEffects) {
-                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
-                        return Err(EvaluationError::new(
-                            "unsupported_booster_pilot",
-                            "pilots",
-                            "Use All 5 for the Standard Blue Pill comparison.",
-                        ));
-                    }
-                    let scenario = PilotPreset::All5
-                        .known_scenario(LOCAL_SETTINGS)
-                        .expect("All 5 is a preset");
+                    use crate::refine_booster::CheckedBoosterFit;
+
+                    let preset = match pilot {
+                        ScheduledPilot::Preset(PilotPreset::All5) => PilotPreset::All5,
+                        ScheduledPilot::Preset(PilotPreset::All0)
+                            if fit.ship_type_id == crate::refine_scenario::MERLIN =>
+                        {
+                            PilotPreset::All0
+                        }
+                        _ => {
+                            return Err(EvaluationError::new(
+                                "unsupported_booster_pilot",
+                                "pilots",
+                                "Use All 5 for the Kestrel or All 0 or All 5 for the Merlin.",
+                            ));
+                        }
+                    };
+                    let scenario = preset.known_scenario(LOCAL_SETTINGS).expect("known preset");
                     let check_cancelled = || {
                         if cancellation.is_cancelled() {
                             return Err(EvaluationError::new(
@@ -422,11 +430,16 @@ impl Scheduler {
                     let fit = crate::refine_booster::check_fit(fit)?;
                     let evaluator = local_evaluator()?;
                     check_cancelled()?;
-                    return evaluator
-                        .evaluate_booster_effects(fit, &scenario)
-                        .map(|result| {
-                            Arc::new(ComparisonMetrics::BoosterEffects(Box::new(result)))
-                        });
+                    return match fit {
+                        CheckedBoosterFit::Kestrel(fit) => evaluator
+                            .evaluate_booster_effects(fit, &scenario)
+                            .map(|result| {
+                                Arc::new(ComparisonMetrics::BoosterEffects(Box::new(result)))
+                            }),
+                        CheckedBoosterFit::Merlin(fit) => evaluator
+                            .evaluate_booster_turret(fit, scenario.pilot.default_skill_level)
+                            .map(|result| Arc::new(ComparisonMetrics::BoosterTurret(result))),
+                    };
                 }
                 if matches!(metrics, ComparisonRequest::C5Pulsar) {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {

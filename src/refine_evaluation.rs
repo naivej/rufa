@@ -583,7 +583,7 @@ impl RefineEvaluator {
     #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_booster_effects(
         &self,
-        fit: crate::refine_booster::CheckedBoosterFit<'_>,
+        fit: &Fit,
         scenario: &Scenario,
     ) -> Result<crate::refine_booster::BoosterEffectsEvaluation, EvaluationError> {
         if !self.local
@@ -600,15 +600,19 @@ impl RefineEvaluator {
                 "Use All 5, high security, fitted implants, uniform damage and Factor Reload off.",
             ));
         }
-        match self.evaluate_with_pilot(
-            fit.fit(),
-            scenario,
-            false,
-            CalculationRequest::BoosterEffects,
-        )? {
+        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::BoosterEffects)? {
             CalculatedResults::BoosterEffects(result) => Ok(result),
             _ => unreachable!("requested booster effects"),
         }
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_booster_turret(
+        &self,
+        fit: &Fit,
+        pilot_level: u8,
+    ) -> Result<crate::BoosterTurretEvaluation, EvaluationError> {
+        crate::refine_booster::evaluate_merlin(&self.source, fit, pilot_level)
     }
 
     /// Compare the qualified Kestrel with and without the fit-wide environment effect.
