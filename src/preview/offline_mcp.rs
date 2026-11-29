@@ -483,8 +483,8 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
-        if revision.is_saved_vexor() {
-            return Err(super::saved_vexor_read_scope("revision"));
+        if revision.is_captured_vexor() {
+            return Err(super::captured_vexor_read_scope("revision"));
         }
         if revision.is_captured_caracal()
             && (!matches!(&revision.source, RevisionSource::Saved(_))

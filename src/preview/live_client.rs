@@ -106,6 +106,7 @@ pub struct LiveClient {
     established: bool,
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
+    vexor_drone_capture: bool,
     caracal_copy: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
@@ -309,6 +310,7 @@ impl LiveClient {
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            vexor_drone_capture: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
@@ -339,6 +341,9 @@ impl LiveClient {
         client.caracal_ammunition_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_caracal_ammunition");
+        client.vexor_drone_capture = client.capture_enabled
+            && client.temporary_skill_capture
+            && supports("capture_vexor_drones");
         client.caracal_copy = supports("save_caracal_copy");
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
@@ -390,6 +395,10 @@ impl LiveClient {
 
     pub(super) fn caracal_ammunition_capture(&self) -> bool {
         self.caracal_ammunition_capture
+    }
+
+    pub(super) fn vexor_drone_capture(&self) -> bool {
+        self.vexor_drone_capture
     }
 
     pub(super) fn capture_enabled(&self) -> bool {
@@ -521,11 +530,11 @@ impl LiveClient {
                 false,
             ));
         }
-        self.exchange(
-            json!({"method":"capture_active_fit"}),
-            timeout,
-            cancellation,
-        )
+        let mut request = json!({"method":"capture_active_fit"});
+        if self.vexor_drone_capture {
+            request["include_vexor_drones"] = json!(true);
+        }
+        self.exchange(request, timeout, cancellation)
     }
 
     /// A timeout after dispatch is outcome-unknown; retry the same command.
@@ -803,6 +812,7 @@ mod tests {
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            vexor_drone_capture: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
@@ -877,6 +887,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            vexor_drone_capture: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,
@@ -952,6 +963,7 @@ for line in sys.stdin.buffer:
             established: false,
             capture_enabled: false,
             caracal_ammunition_capture: false,
+            vexor_drone_capture: false,
             caracal_copy: false,
             temporary_skill_capture: false,
             replace_enabled: false,

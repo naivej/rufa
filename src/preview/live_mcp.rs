@@ -23,8 +23,12 @@ use super::{
     profiles::Attachment,
 };
 use crate::{
-    CargoStack, Fit, Module, ModuleState, Pilot, TypeId, refine_cargo::MAX_CARGO_STACKS,
-    refine_data::CARACAL,
+    CargoStack, DroneStack, Fit, Module, ModuleState, Pilot, TypeId,
+    refine_cargo::MAX_CARGO_STACKS,
+    refine_data::{
+        ANTIMATTER_CHARGE_M, CARACAL, DUAL_150MM_RAILGUN_I, VEXOR, vexor_eft_scope_issue,
+    },
+    refine_drones::HOBGOBLIN_I,
 };
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -61,6 +65,7 @@ pub struct LiveDesktop {
     generation: String,
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
+    vexor_drone_capture: bool,
     caracal_copy: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
@@ -375,6 +380,7 @@ impl LiveDesktop {
             generation: client.generation().to_owned(),
             capture_enabled: client.capture_enabled(),
             caracal_ammunition_capture: client.caracal_ammunition_capture(),
+            vexor_drone_capture: client.vexor_drone_capture(),
             caracal_copy: client.caracal_copy(),
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
@@ -414,6 +420,7 @@ impl LiveDesktop {
                 profile_generation: self.generation.clone(),
                 effective_fit_capture: self.capture_enabled,
                 live_caracal_ammunition_capture: self.caracal_ammunition_capture,
+                live_vexor_drone_capture: self.vexor_drone_capture,
                 live_caracal_copy: self.caracal_copy,
                 temporary_skill_capture: self.temporary_skill_capture,
                 replace_active_fit: self.replace_enabled,
@@ -755,17 +762,28 @@ impl LiveDesktop {
         let (settings, settings_source, settings_provenance) = capture.resolved_settings()?;
         let fit = capture.fitting()?;
         capture.check_temporary_skills()?;
-        let scenario = if capture.ship_type_id == CARACAL {
-            if !self.caracal_ammunition_capture || save_base.is_some() {
+        let read_only_capability = match capture.ship_type_id {
+            CARACAL => Some((self.caracal_ammunition_capture, "Caracal")),
+            VEXOR => Some((self.vexor_drone_capture, "Vexor")),
+            _ => None,
+        };
+        let scenario = if let Some((negotiated, hull)) = read_only_capability {
+            if !negotiated || save_base.is_some() {
                 return Err(Issue::new(
                     "desktop_mismatch",
                     "fit",
-                    "The desktop returned a Caracal outside its negotiated read-only capture capability.",
+                    format!(
+                        "The desktop returned a {hull} outside its negotiated read-only capture capability."
+                    ),
                     false,
                 ));
             }
-            capture.check_caracal()?;
-            crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+            capture.check_all_five(hull)?;
+            if capture.ship_type_id == VEXOR {
+                check_vexor(&fit)?;
+            } else {
+                crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+            }
             // Every explicit built-in level equals the default. Keep the actual
             // levels in provenance and use the compact equivalent for calculation.
             settings.scenario(Pilot {
@@ -1141,11 +1159,11 @@ pub(crate) fn inspect_live_replacement(
         )
     })?;
     let capture = inspection.capture;
-    if capture.ship_type_id == CARACAL {
+    if matches!(capture.ship_type_id, CARACAL | VEXOR) {
         return Err(Issue::new(
             "unsupported_captured_fit",
             "fit",
-            "Captured Caracal revisions support comparison and workspace edits only.",
+            "This effective fit has read-only capture scope and cannot supply a live save base.",
             false,
         ));
     }
@@ -1248,6 +1266,7 @@ struct ActiveFit {
     title: String,
     modules: Vec<ActiveModule>,
     cargo: Option<Vec<CargoStack>>,
+    drones: Option<Vec<DroneStack>>,
     pilot_id: u64,
     pilot_name: String,
     open_fit_ids: Vec<u64>,
@@ -1366,7 +1385,7 @@ impl ActiveFit {
             ));
         };
         let settings = &details.settings;
-        let qualified = if self.ship_type_id == CARACAL {
+        let qualified = if matches!(self.ship_type_id, CARACAL | VEXOR) {
             LOCAL_SETTINGS
         } else {
             SETTINGS
@@ -1421,7 +1440,7 @@ impl ActiveFit {
         ))
     }
 
-    fn check_caracal(&self) -> Result<(), Issue> {
+    fn check_all_five(&self, hull: &str) -> Result<(), Issue> {
         if self.pilot_name != "All 5"
             || self.pilot.default_skill_level != 5
             || self.pilot.skill_levels.values().any(|&level| level != 5)
@@ -1432,7 +1451,7 @@ impl ActiveFit {
             return Err(Issue::new(
                 "unsupported_pilot",
                 "fit.pilot",
-                "Live Caracal ammunition capture requires Pyfa's built-in All 5 pilot.",
+                format!("Live {hull} capture requires Pyfa's built-in All 5 pilot."),
                 false,
             ));
         }
@@ -1511,7 +1530,7 @@ impl ActiveFit {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let cargo = match (self.ship_type_id == CARACAL, &self.cargo) {
+        let cargo = match (matches!(self.ship_type_id, CARACAL | VEXOR), &self.cargo) {
             (false, None) => Vec::new(),
             (true, Some(cargo)) if cargo.len() <= MAX_CARGO_STACKS => cargo.clone(),
             _ => {
@@ -1523,10 +1542,74 @@ impl ActiveFit {
                 ));
             }
         };
+        let drones = match (self.ship_type_id == VEXOR, &self.drones) {
+            (false, None) => Vec::new(),
+            (true, Some(drones)) if drones.len() <= 1 => drones.clone(),
+            _ => {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "fit.drones",
+                    "The desktop returned an unexpected drone snapshot.",
+                    false,
+                ));
+            }
+        };
         let mut fit = Fit::from_modules(self.ship_type_id, modules);
         fit.cargo = cargo;
+        fit.drones = drones;
         Ok(fit)
     }
+}
+
+fn check_vexor(fit: &Fit) -> Result<(), Issue> {
+    if let Some((field, detail)) = vexor_eft_scope_issue(fit) {
+        return Err(Issue::new("unsupported_fit_shape", field, detail, false));
+    }
+    if fit.modules.len() != 3
+        || fit.modules.iter().any(|module| {
+            module.slot_index != Some(0)
+                || module.state != Some(ModuleState::Offline)
+                || (module.type_id == DUAL_150MM_RAILGUN_I
+                    && module.charge_type_id != Some(ANTIMATTER_CHARGE_M))
+        })
+    {
+        return Err(Issue::new(
+            "unsupported_fit_shape",
+            "fit.modules",
+            "Use the archived Vexor's offline Damage Control I, 10MN Afterburner I and loaded Dual 150mm Railgun I in the first position of their racks.",
+            false,
+        ));
+    }
+    if !matches!(
+        fit.drones.as_slice(),
+        [DroneStack {
+            type_id: HOBGOBLIN_I,
+            quantity: 5,
+            active_quantity: 0 | 5,
+        }]
+    ) {
+        return Err(Issue::new(
+            "unsupported_fit_shape",
+            "fit.drones",
+            "Use one stack of five Hobgoblin I, with all five stowed or deployed.",
+            false,
+        ));
+    }
+    if !matches!(
+        fit.cargo.as_slice(),
+        [CargoStack {
+            type_id: ANTIMATTER_CHARGE_M,
+            quantity: 200,
+        }]
+    ) {
+        return Err(Issue::new(
+            "unsupported_fit_shape",
+            "fit.cargo",
+            "Use one cargo stack of 200 Antimatter Charge M.",
+            false,
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1666,6 +1749,7 @@ impl DesktopIssue {
             "unsupported_profile_settings" => "unsupported_profile_settings",
             "unsupported_charge" => "unsupported_charge",
             "unsupported_item" => "unsupported_item",
+            "unsupported_fit_shape" => "unsupported_fit_shape",
             "unsupported_module_shape" => "unsupported_module_shape",
             "unsupported_module_state" => "unsupported_module_state",
             "unsupported_fit_settings" => "unsupported_fit_settings",

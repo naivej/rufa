@@ -171,7 +171,7 @@ class CaptureIssue(Exception):
         self.issue = dict(code=code, field=field, detail=detail, retryable=retryable)
 
 
-def caracal_capture_has_pending_work(session, pilot):
+def all_five_capture_has_pending_work(session, pilot):
     """Verify the persisted no-op skill assignments made by Pyfa's built-in All 5."""
     from eos.saveddata.character import Skill
     from sqlalchemy import inspect
@@ -222,7 +222,7 @@ def save_session_has_pending_work(session, frame, caracal):
                     pilot = owner._Fit__character
                 break
     with session.no_autoflush:
-        return caracal_capture_has_pending_work(session, pilot)
+        return all_five_capture_has_pending_work(session, pilot)
 
 
 def capture_skill_levels(pilot):
@@ -246,7 +246,7 @@ def capture_skill_levels(pilot):
     return dict(default_skill_level=pilot.defaultLevel, skill_levels=levels), edits, sorted(unlearned)
 
 
-def capture_active_fit(app, wx, profile, *, allow_caracal=False):
+def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False):
     """Copy the completed visible fit and its calculation inputs on the wx lane."""
     import eos.config
     import eos.db
@@ -259,10 +259,10 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False):
     from service.character import UpdateAPIThread
     from service.fit import Fit
 
-    def pending_work(caracal=False, pilot=None):
+    def pending_work(all_five=False, pilot=None):
         if any(isinstance(thread, UpdateAPIThread) for thread in threading.enumerate()):
             raise CaptureIssue("desktop_busy", "fit.pilot", "Pyfa is still synchronizing skills. Retry when it finishes.", True)
-        pending = (caracal_capture_has_pending_work(session, pilot) if caracal
+        pending = (all_five_capture_has_pending_work(session, pilot) if all_five
                    else session_has_pending_work(session, check_dirty_skills=False))
         if pending:
             raise CaptureIssue("desktop_busy", "profile", "Pyfa has pending session work.", True)
@@ -297,23 +297,29 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False):
             if owner is not None and owner.shipID == 621:
                 fit = owner
         caracal = allow_caracal and fit is not None and fit.ID == fit_id and fit.shipID == 621
+        vexor = allow_vexor and fit is not None and fit.ID == fit_id and fit.shipID == 626
+        read_only = caracal or vexor
         # Fit.character can create and commit a built-in pilot if the relationship is absent.
         pilot = fit._Fit__character if fit is not None else None
-        pending_work(caracal, pilot)
+        pending_work(read_only, pilot)
         if fit is None:
-            raise CaptureIssue("unsupported_live_fit", "fit", "Select the qualified Kestrel or rocket-only Caracal.")
+            detail = ("Select a qualified Kestrel, Caracal or Vexor." if allow_vexor
+                      else "Select the qualified Kestrel or rocket-only Caracal.")
+            raise CaptureIssue("unsupported_live_fit", "fit", detail)
         if fit.ID != fit_id or not fit.calculated:
             raise refreshing()
-        slot_count = 17 if caracal else 13
-        if (not caracal and fit.shipID != 602) or len(fit.modules) != slot_count:
-            raise CaptureIssue("unsupported_live_fit", "fit.modules", "Capture covers the 13-slot Kestrel loadout or a Caracal with five high slots and only local Rocket Launcher I.")
+        slot_count = 17 if caracal else 16 if vexor else 13
+        if (not read_only and fit.shipID != 602) or len(fit.modules) != slot_count:
+            detail = ("Capture covers the qualified 13-slot Kestrel, rocket-only Caracal or archived Vexor." if allow_vexor
+                      else "Capture covers the 13-slot Kestrel loadout or a Caracal with five high slots and only local Rocket Launcher I.")
+            raise CaptureIssue("unsupported_live_fit", "fit.modules", detail)
         damage_pattern = fit.damagePattern
         security = fit.getSystemSecurity()
         implant_source = fit.implantLocation
         explicit_damage_pattern = (fit._Fit__builtinDamagePatternID is not None
                                    or fit._Fit__userDamagePattern is not None)
-        qualified_security = FitSystemSecurity.HISEC if caracal else FitSystemSecurity.NULLSEC
-        qualified_implants = ImplantLocation.FIT if caracal else ImplantLocation.CHARACTER
+        qualified_security = FitSystemSecurity.HISEC if read_only else FitSystemSecurity.NULLSEC
+        qualified_implants = ImplantLocation.FIT if read_only else ImplantLocation.CHARACTER
         if (fit.mode or fit.booster or fit.ignoreRestrictions or fit.pilotSecurity is not None
                 or implant_source != qualified_implants or security != qualified_security
                 or damage_pattern.ID != -1 or fit.targetProfile is not None
@@ -328,19 +334,30 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False):
                 or eos.config.settings["globalDefaultSpoolupPercentage"] != 1.0
                 or eos.config.settings["useStaticAdaptiveArmorHardener"]):
             raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires local pilot and damage choices, reload off, strict skills and default spool.")
-        if ((fit.cargo and not caracal)
-                or any((fit.drones, fit.fighters, fit.implants, fit.boosters, fit.commandLinks,
+        if ((fit.cargo and not read_only) or (fit.drones and not vexor)
+                or any((fit.fighters, fit.implants, fit.boosters, fit.commandLinks,
                  fit.projectedFitDict, fit.commandFitDict, fit.projectedModules,
                  fit.projectedDrones, fit.projectedFighters))
                 or session.connection().exec_driver_sql("SELECT EXISTS(SELECT 1 FROM overrides)").scalar()):
             raise CaptureIssue("unsupported_profile_input", "fit", "Capture covers local modules and charges without extra equipment, projections, boosts or game data overrides.")
         cargo = None
-        if caracal:
+        if read_only:
             if len(fit.cargo) > 128:
                 raise CaptureIssue("resource_limit", "fit.cargo", "Capture supports up to 128 cargo stacks.")
-            if any(cargo.itemID != 2512 or not 0 <= cargo.amount <= 4_294_967_295 for cargo in fit.cargo):
+            if any(not isinstance(stack.amount, int) or not 0 <= stack.amount <= 4_294_967_295 for stack in fit.cargo):
+                raise CaptureIssue("unsupported_profile_input", "fit.cargo", "Capture requires bounded integer cargo quantities.")
+            if caracal and any(stack.itemID != 2512 for stack in fit.cargo):
                 raise CaptureIssue("unsupported_profile_input", "fit.cargo", "Caracal ammunition capture supports optional Mjolnir Rocket cargo.")
             cargo = [dict(type_id=stack.itemID, quantity=stack.amount) for stack in fit.cargo]
+        drones = None
+        if vexor:
+            if (len(fit.drones) != 1
+                    or any(drone.projected or drone.mutaplasmidID is not None or drone.baseItemID is not None
+                           or drone.projectionRange is not None or drone.amount != 5 or drone.amountActive not in (0, 5)
+                           for drone in fit.drones)):
+                raise CaptureIssue("unsupported_fit_shape", "fit.drones", "Use one unmodified local stack of five Hobgoblin I, all stowed or deployed.")
+            drones = [dict(type_id=drone.itemID, quantity=drone.amount, active_quantity=drone.amountActive)
+                      for drone in fit.drones]
 
         ammo_column = view.getColIndex(Ammo)
         name_column = view.getColIndex(BaseName)
@@ -356,11 +373,11 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False):
             row, visible = rows_by_position[pos]
             if mod is not visible or mod.position != pos:
                 raise refreshing()
-            if not caracal and pos >= 10:
+            if not read_only and pos >= 10:
                 if not mod.isEmpty or mod.slot != FittingSlot.RIG:
                     raise CaptureIssue("unsupported_live_fit", "fit.modules", "Capture requires the three empty rig slots.")
                 continue
-            if (not caracal and mod.isEmpty
+            if (not read_only and mod.isEmpty
                     or not mod.isEmpty and (mod.projected or mod.mutaplasmidID is not None or mod.baseItemID is not None
                                             or mod.spoolType is not None or mod.spoolAmount is not None
                                             or mod.forceReload is not None or mod.projectionRange is not None)):
@@ -383,20 +400,23 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False):
         if caracal and next_slot_index != {FittingSlot.HIGH: 5, FittingSlot.MED: 5,
                                           FittingSlot.LOW: 4, FittingSlot.RIG: 3}:
             raise CaptureIssue("unsupported_live_fit", "fit.modules", "Caracal capture requires the standard physical racks.")
+        if vexor and next_slot_index != {FittingSlot.HIGH: 4, FittingSlot.MED: 4,
+                                        FittingSlot.LOW: 5, FittingSlot.RIG: 3}:
+            raise CaptureIssue("unsupported_live_fit", "fit.modules", "Vexor capture requires the standard physical racks.")
 
         if fit.characterID is None:
-            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Select Pyfa's built-in All 5 for a Caracal or the qualified custom pilot for Kestrel.")
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Select Pyfa's built-in All 5 for a Caracal or Vexor, or the qualified custom Kestrel pilot.")
         if frame.charSelection.getActiveCharacter() != fit.characterID:
             raise refreshing()
         if (pilot is None or fit.characterID != pilot.ID or pilot.alphaCloneID is not None or pilot.implants
-                or (pilot.savedName != "All 5" if caracal else pilot.savedName in ("All 0", "All 5"))):
-            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Capture requires the built-in All 5 pilot for Caracal or the qualified custom pilot for Kestrel, without implants or clone limits.")
+                or (pilot.savedName != "All 5" if read_only else pilot.savedName in ("All 0", "All 5"))):
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Capture requires the built-in All 5 pilot for Caracal and Vexor, or the qualified custom Kestrel pilot, without implants or clone limits.")
         if len(pilot.skills) > 1000 or any(len(name.encode("utf-8")) > 512 for name in (fit.name, pilot.name)):
             raise CaptureIssue("resource_limit", "fit", "The live pilot or name exceeds the capture limit.")
         captured_pilot, pilot_skill_edits, unlearned_skills = capture_skill_levels(pilot)
-        if caracal and (pilot.defaultLevel != 5 or pilot_skill_edits or unlearned_skills
-                        or any(level != 5 for level in captured_pilot["skill_levels"].values())):
-            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Caracal ammunition capture requires the effective built-in All 5 levels.")
+        if read_only and (pilot.defaultLevel != 5 or pilot_skill_edits or unlearned_skills
+                          or any(level != 5 for level in captured_pilot["skill_levels"].values())):
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Caracal and Vexor capture require the effective built-in All 5 levels.")
         if frame.charSelection.charChoice.GetStringSelection() != pilot.name:
             raise refreshing()
         settings = dict(security=FitSystemSecurity(security).name.lower(),
@@ -410,13 +430,15 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False):
                                                  damage_pattern.kineticAmount, damage_pattern.explosiveAmount])
         open_fit_ids = [page.activeFitID for page in map(switch.GetPage, range(switch.GetPageCount()))
                         if isinstance(page, FittingView) and page.activeFitID is not None]
-        pending_work(caracal, pilot)
+        pending_work(read_only, pilot)
         capture = dict(fit_id=fit_id, ship_type_id=fit.shipID, title=fit.name, modules=modules,
                        pilot_id=pilot.ID, pilot_name=pilot.savedName, open_fit_ids=open_fit_ids,
                        pilot=captured_pilot, details=dict(skill_edits=pilot_skill_edits,
                                                           unlearned_skill_ids=unlearned_skills, settings=settings))
-        if caracal:
+        if read_only:
             capture["cargo"] = cargo
+        if vexor:
+            capture["drones"] = drones
         return capture
 
 
@@ -779,6 +801,10 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 fields.update(("command", "expected_effective_revision", "captured"))
             elif request.get("method") in ("step_replacement_history", "select_live_fit"):
                 fields.add("command")
+            elif request.get("method") == "capture_active_fit" and "include_vexor_drones" in request:
+                if request["include_vexor_drones"] is not True:
+                    raise ValueError("Invalid Vexor capture request")
+                fields.add("include_vexor_drones")
             if (set(request) != fields or type(request["version"]) is not int or request["version"] != 1
                     or not isinstance(request["id"], str) or not 1 <= len(request["id"]) <= 128
                     or not isinstance(request["method"], str) or len(request["method"]) > 128):
@@ -853,6 +879,7 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills", "capture_caracal_ammunition",
+                                                           "capture_vexor_drones",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
                     if history_steps:
@@ -880,8 +907,11 @@ def serve(reader, writer, wx, app, profile, verifier, library):
                 elif request["method"] == "capture_active_fit":
                     import eos.db
                     with eos.db.sd_lock:
-                        result["capture"] = capture_active_fit(app, wx, profile, allow_caracal=True)
-                        if result["capture"]["ship_type_id"] != 621:
+                        # Older clients cannot deserialize drone stacks in a capture reply.
+                        result["capture"] = capture_active_fit(
+                            app, wx, profile, allow_caracal=True, allow_vexor=request.get("include_vexor_drones", False),
+                        )
+                        if result["capture"]["ship_type_id"] not in (621, 626):
                             result["save_base"] = inspect_replace(library, result["capture"], True)
                 elif request["method"] == "replace":
                     replace_live(request,profile,verifier,library,wx,app,result,done,cancelled)

@@ -756,6 +756,8 @@ pub enum ProfileAccess {
         effective_fit_capture: bool,
         /// Effective fitted ammunition capture on a qualified active Caracal.
         live_caracal_ammunition_capture: bool,
+        /// Effective drone deployment capture on the archived All 5 Vexor.
+        live_vexor_drone_capture: bool,
         /// Create and present named copies from committed Caracal revisions.
         live_caracal_copy: bool,
         temporary_skill_capture: bool,
