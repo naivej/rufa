@@ -1152,16 +1152,25 @@ impl RefineEvaluator {
                 return Err(EvaluationError::new("unsupported_reload", field, detail));
             }
         }
-        if self.local
-            && !self.catalog_profile
-            && fit.ship_type_id == refine_drones::HELIOS
-            && fit
-                .modules
-                .iter()
-                .any(|module| module.type_id == crate::refine_scenario::WARP_CORE_STABILIZER)
-        {
-            refine_drones::check_helios(fit)?;
-        }
+        let helios_slots =
+            if self.local && !self.catalog_profile && fit.ship_type_id == refine_drones::HELIOS {
+                match refine_drones::check_helios(fit) {
+                    Ok(slots) => Some(slots),
+                    Err(issue)
+                        if fit
+                            .modules
+                            .iter()
+                            .any(|module| refine_drones::is_travel_module(module.type_id)) =>
+                    {
+                        return Err(issue);
+                    }
+                    Err(_) => None,
+                }
+            } else {
+                None
+            };
+        let helios_travel =
+            helios_slots.is_some() && matches!(request, CalculationRequest::Fitting);
         let hull_modes = match fit.ship_type_id {
             refine_data::CONFESSOR => refine_data::CONFESSOR_MODES,
             34562 => &[34564, 34566, 34570],
@@ -1442,6 +1451,9 @@ impl RefineEvaluator {
             bare_skills.unwrap()
         };
         let mut extra_skills = BTreeSet::new();
+        if helios_travel {
+            extra_skills.extend(refine_drones::HELIOS_TRAVEL_SKILLS);
+        }
         if golem {
             extra_skills.extend(refine_data::golem::SKILLS);
         }
@@ -1706,6 +1718,18 @@ impl RefineEvaluator {
         let mut module_ids = Vec::with_capacity(fit.modules.len());
         let mut fitted_per_rack = [0.0; Slot::Subsystem as usize + 1];
         for (index, module) in fit.modules.iter().enumerate() {
+            let slotted;
+            let module = if let Some(slots) = helios_slots
+                && module.slot_index.is_none()
+            {
+                slotted = Module {
+                    slot_index: Some(slots[index]),
+                    ..module.clone()
+                };
+                &slotted
+            } else {
+                module
+            };
             #[cfg(feature = "mcp-preview")]
             let report_module = report_request && module.type_id == refine_data::REPORT_MWD;
             #[cfg(not(feature = "mcp-preview"))]
@@ -2278,6 +2302,15 @@ impl RefineEvaluator {
         } else {
             None
         };
+        let travel = helios_travel
+            .then(|| {
+                refine_drones::measure_travel(
+                    &mut calculation,
+                    resources[&Resource::DroneBandwidthMbitPerS][1],
+                )
+                .map(Box::new)
+            })
+            .transpose()?;
         let fighter_squadrons = fighter_ids
             .iter()
             .zip(&fit.fighters)
@@ -2300,6 +2333,7 @@ impl RefineEvaluator {
                 propulsion,
                 subsystem_attributes,
                 tactical_mode,
+                travel,
             },
             tank,
         ))

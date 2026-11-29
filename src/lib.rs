@@ -69,7 +69,7 @@ pub use evaluation::TacticalModeMetrics;
 pub use evaluation::{
     BreacherMetrics, Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator,
     FighterSquadron, PropulsionMetrics, PropulsionModule, ResolvedModule, Resource,
-    SubsystemAttributes,
+    SubsystemAttributes, TravelMetrics,
 };
 pub use fit::{
     CapacitorTrace, CargoStack, DroneStack, FighterStack, Fit, FitBooster, FitImplant,

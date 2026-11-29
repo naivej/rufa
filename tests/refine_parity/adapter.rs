@@ -480,6 +480,7 @@ impl PreparedFit {
             propulsion: None,
             subsystem_attributes: None,
             tactical_mode: None,
+            travel: None,
         })
     }
 }

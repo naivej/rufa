@@ -217,6 +217,23 @@ pub struct Evaluation {
     #[cfg(feature = "refine-engine")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tactical_mode: Option<Box<TacticalModeMetrics>>,
+    /// Fitted travel attributes for the qualified Helios comparison.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub travel: Option<Box<TravelMetrics>>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct TravelMetrics {
+    pub max_speed_m_per_s: f64,
+    pub target_range_m: f64,
+    pub scan_resolution_mm: f64,
+    /// Pyfa's release limit for the fitted drone type. Omitted when there is no drone in the bay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drone_release_limit: Option<u32>,
+    /// Signed fitted dogma status. Negative values indicate warp core strength.
+    pub warp_scramble_status: f64,
+    pub bubble_immune: bool,
 }
 
 /// The target selection and launcher readout for a qualified Tholos.
@@ -392,6 +409,7 @@ impl EvaluationEngine for Evaluator<'_> {
             fighter_squadrons: Vec::new(),
             #[cfg(feature = "refine-engine")]
             tactical_mode: None,
+            travel: None,
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,

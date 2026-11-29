@@ -1,32 +1,34 @@
 //! Bounded hauling equipment translated from pinned Pyfa.
 use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier};
+use crate::refine_drones::{COVERT_OPS_CLOAK, HELIOS, INTERDICTION_NULLIFIER};
 use crate::{Fit, Pilot};
 use refine_core::ed;
 
 pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(10998, ModRack::Low, true, &[]), // Warp Core Stabilizer I
     ModuleSupport::new(11640, ModRack::Low, true, &[]), // Warp Core Stabilizer II
-    ModuleSupport::new(11578, ModRack::High, true, &[]), // Covert Ops Cloaking Device II
+    ModuleSupport::new(COVERT_OPS_CLOAK, ModRack::High, true, &[]),
+    ModuleSupport::new(INTERDICTION_NULLIFIER, ModRack::High, true, &[]),
     ModuleSupport::new(34489, ModRack::Low, false, &[]), // ORE Expanded Cargohold
-    ModuleSupport::new(35656, ModRack::Mid, true, &[]), // 10MN Y-S8 Compact Afterburner
-    ModuleSupport::new(5839, ModRack::Low, false, &[]), // IFFA Compact Damage Control
+    ModuleSupport::new(35656, ModRack::Mid, true, &[]),  // 10MN Y-S8 Compact Afterburner
+    ModuleSupport::new(5839, ModRack::Low, false, &[]),  // IFFA Compact Damage Control
     ModuleSupport::new(11370, ModRack::High, true, &[]), // Prototype Cloaking Device I
-    ModuleSupport::new(6005, ModRack::Mid, true, &[]),  // 10MN Monopropellant Enduring Afterburner
-    ModuleSupport::new(6001, ModRack::Mid, true, &[]),  // 1MN Y-S8 Compact Afterburner
-    ModuleSupport::new(12052, ModRack::Mid, true, &[]), // 50MN Microwarpdrive I
+    ModuleSupport::new(6005, ModRack::Mid, true, &[]),   // 10MN Monopropellant Enduring Afterburner
+    ModuleSupport::new(6001, ModRack::Mid, true, &[]),   // 1MN Y-S8 Compact Afterburner
+    ModuleSupport::new(12052, ModRack::Mid, true, &[]),  // 50MN Microwarpdrive I
     ModuleSupport::new(11577, ModRack::High, true, &[]), // Improved Cloaking Device II
-    ModuleSupport::new(2553, ModRack::Mid, false, &[]), // EM Shield Amplifier II
-    ModuleSupport::new(2539, ModRack::Mid, false, &[]), // Thermal Shield Amplifier II
-    ModuleSupport::new(16303, ModRack::Low, true, &[]), // 'Halcyon' Core Equalizer I
-    ModuleSupport::new(2299, ModRack::Mid, true, &[]),  // Kinetic Shield Hardener II
-    ModuleSupport::new(2301, ModRack::Mid, true, &[]),  // EM Shield Hardener II
-    ModuleSupport::new(9632, ModRack::Mid, true, &[]),  // Compact Multispectrum Shield Hardener
-    ModuleSupport::new(16299, ModRack::Low, true, &[]), // Repose Core Compensation
-    ModuleSupport::new(4027, ModRack::Mid, true, &[]),  // Fleeting Compact Stasis Webifier
-    ModuleSupport::new(8517, ModRack::Mid, false, &[]), // Medium F-S9 Shield Extender
+    ModuleSupport::new(2553, ModRack::Mid, false, &[]),  // EM Shield Amplifier II
+    ModuleSupport::new(2539, ModRack::Mid, false, &[]),  // Thermal Shield Amplifier II
+    ModuleSupport::new(16303, ModRack::Low, true, &[]),  // 'Halcyon' Core Equalizer I
+    ModuleSupport::new(2299, ModRack::Mid, true, &[]),   // Kinetic Shield Hardener II
+    ModuleSupport::new(2301, ModRack::Mid, true, &[]),   // EM Shield Hardener II
+    ModuleSupport::new(9632, ModRack::Mid, true, &[]),   // Compact Multispectrum Shield Hardener
+    ModuleSupport::new(16299, ModRack::Low, true, &[]),  // Repose Core Compensation
+    ModuleSupport::new(4027, ModRack::Mid, true, &[]),   // Fleeting Compact Stasis Webifier
+    ModuleSupport::new(8517, ModRack::Mid, false, &[]),  // Medium F-S9 Shield Extender
     ModuleSupport::new(31928, ModRack::Mid, false, &[]), // Republic Fleet Medium Shield Extender
-    ModuleSupport::new(35662, ModRack::Mid, true, &[]), // 500MN Quad LiF Restrained Microwarpdrive
-    ModuleSupport::new(3841, ModRack::Mid, false, &[]), // Large Shield Extender II
+    ModuleSupport::new(35662, ModRack::Mid, true, &[]),  // 500MN Quad LiF Restrained Microwarpdrive
+    ModuleSupport::new(3841, ModRack::Mid, false, &[]),  // Large Shield Extender II
 ];
 
 pub(super) const RIGS: &[TypeId] = &[
@@ -45,6 +47,8 @@ pub(super) const ITEM_EFFECTS: &[(i32, i32)] = &[
 ];
 pub(super) const EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(486, PASSIVE),
+    EffectTiming::new(468, PASSIVE),
+    EffectTiming::new(704, PASSIVE),
     EffectTiming::new(2795, PASSIVE),
     EffectTiming::new(3726, PASSIVE),
     EffectTiming::new(3727, PASSIVE),
@@ -60,17 +64,32 @@ pub(super) const EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(2052, ONLINE),
     EffectTiming::new(2645, ONLINE),
     EffectTiming::new(2646, ONLINE),
+    EffectTiming::new(5260, PASSIVE),
+    EffectTiming::new(8117, ACTIVE).capacitor(6).duration(3115),
     EffectTiming::new(8121, ACTIVE).capacitor(6).duration(73),
     EffectTiming::new(8123, ONLINE),
+    EffectTiming::new(8129, PASSIVE),
     // Pyfa has no nonzero CPU addition for this cloak.
     EffectTiming::new(5261, ONLINE),
 ];
-pub(super) const DEFAULT_EFFECTS: &[i32] = &[607, 980, 5945, 8121];
+pub(super) const DEFAULT_EFFECTS: &[i32] = &[607, 980, 5945, 8117, 8121];
 
 pub(super) fn modifiers(effect: i32) -> Vec<Mod> {
     let ship = |from, to, op| modifier("ItemModifier", "shipID", from, to, op, None);
+    let cloak = |from, to, op| {
+        modifier(
+            "LocationRequiredSkillModifier",
+            "shipID",
+            from,
+            to,
+            op,
+            Some(11579),
+        )
+    };
     match effect {
+        468 => vec![ship(280, 462, 0)],
         486 => vec![ship(338, 479, 8)],
+        704 => vec![ship(280, 569, 0)],
         2795 => [(984, 271), (985, 272), (986, 273), (987, 274)]
             .into_iter()
             .map(|(from, to)| ship(from, to, 6))
@@ -89,8 +108,11 @@ pub(super) fn modifiers(effect: i32) -> Vec<Mod> {
             .collect(),
         2645 => vec![ship(565, 564, 4)],
         2646 => vec![ship(309, 76, 6)],
+        5260 => vec![cloak(569, 50, 6)],
+        8117 => vec![ship(3120, 1538, -1)],
         8121 => vec![ship(105, 104, 2)],
         8123 => vec![ship(3124, 1271, 8)],
+        8129 => vec![cloak(462, 306, 6)],
         _ => Vec::new(),
     }
 }
@@ -176,10 +198,11 @@ pub(super) fn supports(hull: TypeId, id: TypeId) -> bool {
             hull,
             653 | 655 | 3766 | 19744 | super::MAGNATE | 92283 | 92284 | 12735 | 34590
         ),
-        11578 => matches!(
+        COVERT_OPS_CLOAK => matches!(
             hull,
-            651 | 92283 | 92284 | 12729 | 12733 | 12735 | 12743 | 34590
+            651 | 92283 | 92284 | 12729 | 12733 | 12735 | 12743 | 34590 | HELIOS
         ),
+        INTERDICTION_NULLIFIER => hull == HELIOS,
         11370 => matches!(hull, 602 | 606 | 19744 | 605 | 654),
         11577 => matches!(hull, 649 | 653 | 657 | 12745 | 47271),
         16303 => hull == 657,

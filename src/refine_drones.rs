@@ -1,17 +1,36 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use refine_core::{Fit as RefineFit, MinionState};
+use refine_core::{Fit as RefineFit, ItemCommon, Lender, MinionState};
 
 use crate::{
-    DroneStack, EvaluationError, Fit, ModuleState, Pilot, TypeId, refine_data::item_id,
+    DroneStack, EvaluationError, Fit, ModuleState, Pilot, TravelMetrics, TypeId,
+    refine_data::{aid, item_id},
+    refine_evaluation::engine_error,
     refine_scenario::WARP_CORE_STABILIZER,
 };
 
 pub(crate) const HELIOS: TypeId = 11172;
 pub(crate) const HOBGOBLIN_I: TypeId = 2454;
+pub(crate) const COVERT_OPS_CLOAK: TypeId = 11578;
+pub(crate) const INTERDICTION_NULLIFIER: TypeId = 58919;
+pub(crate) const HELIOS_HIGH_SLOTS: usize = 3;
 pub(crate) const HELIOS_LOW_SLOTS: usize = 3;
+pub(crate) const HELIOS_TRAVEL_SKILLS: [TypeId; 3] = [3428, 3431, 3449];
 
-pub(crate) fn check_helios(fit: &Fit) -> Result<(), EvaluationError> {
+fn travel_module_index(type_id: TypeId) -> Option<usize> {
+    match type_id {
+        COVERT_OPS_CLOAK => Some(0),
+        INTERDICTION_NULLIFIER => Some(1),
+        WARP_CORE_STABILIZER => Some(2),
+        _ => None,
+    }
+}
+
+pub(crate) fn is_travel_module(type_id: TypeId) -> bool {
+    travel_module_index(type_id).is_some()
+}
+
+pub(crate) fn check_helios(fit: &Fit) -> Result<[u32; 3], EvaluationError> {
     let unsupported = |field, detail| EvaluationError::new("unsupported_helios_fit", field, detail);
     if fit.ship_type_id != HELIOS {
         return Err(unsupported("fit.ship_type_id", "Use a Helios."));
@@ -20,7 +39,7 @@ pub(crate) fn check_helios(fit: &Fit) -> Result<(), EvaluationError> {
         return Err(EvaluationError::new(
             "unsupported_helios_fit",
             format!("fit.{field}"),
-            "This Helios workflow covers one stabilizer and one Hobgoblin I.",
+            "The Helios travel fit supports travel modules and one Hobgoblin I.",
         ));
     }
     if !fit.cargo.is_empty() || fit.mode_type_id.is_some() {
@@ -29,40 +48,74 @@ pub(crate) fn check_helios(fit: &Fit) -> Result<(), EvaluationError> {
             "The Helios workflow has no cargo or mode.",
         ));
     }
-    if let [module] = fit.modules.as_slice() {
-        if module.type_id != WARP_CORE_STABILIZER {
-            return Err(unsupported(
-                "fit.modules[0].type_id",
-                "Use Warp Core Stabilizer I.",
-            ));
+    if fit.modules.len() > 3 {
+        return Err(unsupported(
+            "fit.modules",
+            "Fit at most one each of Covert Ops Cloaking Device II, Interdiction Nullifier I and Warp Core Stabilizer I.",
+        ));
+    }
+    let mut seen = [false; 3];
+    let mut racks = [0_u8; 2];
+    let mut module_racks = [0; 3];
+    let mut slots = [0; 3];
+    for (index, module) in fit.modules.iter().enumerate() {
+        let issue = |name, detail| {
+            EvaluationError::new(
+                "unsupported_helios_fit",
+                format!("fit.modules[{index}].{name}"),
+                detail,
+            )
+        };
+        let kind = travel_module_index(module.type_id).ok_or_else(|| issue(
+            "type_id",
+            "Use Covert Ops Cloaking Device II, Interdiction Nullifier I or Warp Core Stabilizer I.",
+        ))?;
+        if std::mem::replace(&mut seen[kind], true) {
+            return Err(issue("type_id", "Fit at most one of each travel module."));
         }
         if !matches!(
             module.state,
-            Some(ModuleState::Offline | ModuleState::Online)
+            Some(ModuleState::Offline | ModuleState::Online | ModuleState::Active)
         ) {
-            return Err(unsupported(
-                "fit.modules[0].state",
-                "Select offline or online for the stabilizer.",
+            return Err(issue(
+                "state",
+                "Select offline, online or active for the travel module.",
             ));
         }
-        if module
-            .slot_index
-            .is_some_and(|index| index as usize >= HELIOS_LOW_SLOTS)
-            || module.range_m.is_some()
-            || module.spool.is_some()
-            || module.mutation.is_some()
-            || module.charge_type_id.is_some()
-        {
-            return Err(unsupported(
-                "fit.modules[0]",
-                "Use a low slot for an unmodified, unloaded stabilizer.",
-            ));
+        for (present, name) in [
+            (module.charge_type_id.is_some(), "charge_type_id"),
+            (module.range_m.is_some(), "range_m"),
+            (module.spool.is_some(), "spool"),
+            (module.mutation.is_some(), "mutation"),
+        ] {
+            if present {
+                return Err(issue(
+                    name,
+                    "Use unmodified, unloaded travel modules without range or spool settings.",
+                ));
+            }
         }
-    } else if !fit.modules.is_empty() {
-        return Err(unsupported(
-            "fit.modules",
-            "Fit at most one Warp Core Stabilizer I.",
-        ));
+        let rack = usize::from(kind == 2);
+        module_racks[index] = rack;
+        if let Some(position) = module.slot_index {
+            let capacity = [HELIOS_HIGH_SLOTS, HELIOS_LOW_SLOTS][rack];
+            if position as usize >= capacity || racks[rack] & (1 << position) != 0 {
+                return Err(issue(
+                    "slot_index",
+                    "Choose a distinct physical position within the module's rack.",
+                ));
+            }
+            racks[rack] |= 1 << position;
+            slots[index] = position;
+        }
+    }
+    for (index, module) in fit.modules.iter().enumerate() {
+        if module.slot_index.is_none() {
+            let rack = &mut racks[module_racks[index]];
+            let position = rack.trailing_ones();
+            slots[index] = position;
+            *rack |= 1 << position;
+        }
     }
     match fit.drones.as_slice() {
         []
@@ -72,12 +125,66 @@ pub(crate) fn check_helios(fit: &Fit) -> Result<(), EvaluationError> {
                 quantity: 1,
                 active_quantity: 0 | 1,
             },
-        ] => Ok(()),
+        ] => Ok(slots),
         _ => Err(unsupported(
             "fit.drones",
             "Use one Hobgoblin I with an active quantity of zero or one.",
         )),
     }
+}
+
+pub(crate) fn measure_travel(
+    fit: &mut RefineFit<'_>,
+    bandwidth: f64,
+) -> Result<TravelMetrics, EvaluationError> {
+    let mut stats = fit.stats();
+    let max_speed_m_per_s = stats
+        .get_stat_speed()
+        .map_err(|error| engine_error("metrics.travel.max_speed_m_per_s", error))?
+        .into_f64();
+    let target_range_m = stats
+        .get_stat_lock_range()
+        .map_err(|error| engine_error("metrics.travel.target_range_m", error))?
+        .into_f64();
+    let scan_resolution_mm = stats
+        .get_stat_scan_res()
+        .map_err(|error| engine_error("metrics.travel.scan_resolution_mm", error))?
+        .into_f64();
+    let drone_release_limit = if let Some(mut drone) = fit.iter_drones().next() {
+        let field = "metrics.travel.drone_release_limit";
+        let volume = drone
+            .get_attr(&aid(161))
+            .map_err(|error| engine_error(field, error))?
+            .base
+            .into_f64()
+            .round_ties_even();
+        if volume <= 0.0 {
+            return Err(engine_error(
+                field,
+                "Refine supplied no positive drone volume",
+            ));
+        }
+        // Pyfa rounds both operands before truncating its per-type release limit.
+        Some((bandwidth.round_ties_even() / volume).trunc() as u32)
+    } else {
+        None
+    };
+    let mut ship = fit
+        .get_ship()
+        .ok_or_else(|| engine_error("metrics.travel", "Refine supplied no fitted ship"))?;
+    let mut attr = |id, field| {
+        ship.get_attr(&aid(id))
+            .map(|entry| entry.modified.into_f64())
+            .map_err(|error| engine_error(field, error))
+    };
+    Ok(TravelMetrics {
+        max_speed_m_per_s,
+        target_range_m,
+        scan_resolution_mm,
+        drone_release_limit,
+        warp_scramble_status: attr(104, "metrics.travel.warp_scramble_status")?,
+        bubble_immune: attr(1538, "metrics.travel.bubble_immune")? != 0.0,
+    })
 }
 
 // Light combat drones with the ordinary turret attack and no automatic charge.
@@ -114,7 +221,7 @@ pub(crate) fn collect_skills(
         && fit.cargo.is_empty()
         && fit.modules.iter().all(|module| {
             (matches!(module.type_id, 377 | 439 | 1195 | 2046)
-                || (fit.ship_type_id == HELIOS && module.type_id == WARP_CORE_STABILIZER))
+                || (fit.ship_type_id == HELIOS && is_travel_module(module.type_id)))
                 && equipment.insert(module.type_id)
         })
         && pilot.default_skill_level == 5

@@ -242,6 +242,8 @@ impl ed::EveDataHandlerCore for Handler {
                                     "speedFactor"
                                         | "shieldBonus"
                                         | "agility"
+                                        | "maxTargetRange"
+                                        | "scanResolution"
                                         | "damageMultiplier"
                                         | "signatureRadius"
                                         | "shieldEmDamageResonance"
@@ -2144,6 +2146,7 @@ fn prepare_slice_inner(
         mixed_skills.extend(industry::EFFECT_SKILLS);
         mixed_skills.extend(scout::EFFECT_SKILLS);
         mixed_skills.extend(EFFECT_SKILLS);
+        ids.extend(refine_drones::HELIOS_TRAVEL_SKILLS);
         collect_required_skills(&mut req, &mut requirements, mixed_ids, &mut mixed_skills)?;
         ids.extend(&mixed_skills);
         if !catalog_profile {

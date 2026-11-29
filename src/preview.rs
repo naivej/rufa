@@ -436,7 +436,7 @@ impl Preview {
                 coverage: concat!(
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
-                    "Guarded bare hulls, local modules, cargo, mode and light drones. Helios (11172) supports one Hobgoblin I (2454) stowed or active, optional online or offline Warp Core Stabilizer I (10998), and All 5. Current bandwidth overages appear in fitting_diagnostics. ",
+                    "For an All 5 Helios (11172), fit at most one Covert Ops Cloaking Device II (11578), Interdiction Nullifier I (58919) and Warp Core Stabilizer I (10998), with each state explicitly offline, online or active. Supply up to one Hobgoblin I (2454), stowed or active. Use inline fits or register and edit physical module positions with set_state. The default fitting result includes travel and drone bandwidth; overages appear in fitting_diagnostics. ",
                     "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. A disabled Low-grade Crystal Omega (33928) can occupy slot six instead. Use derive_fit on a registered Crystal Kestrel to apply a committed saved set, add or remove fit implants, or toggle their active states. Keep reload off. ",
                     "Use inline or registered Golem (28710) fits with All 5, Bastion Module I (33400), Cruise Missile Launcher II (19739) loaded with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). Optionally add one Damage Control I (2046). Use unheated modules and set Bastion active or online to compare its effect. Select metrics=shield_repair to report reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. ",
                     "Supply the Cyclone inline. For an All 5 Cyclone (16231), fit one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006), in active, online or offline state, with uniform damage and local defaults. The shield_repair result includes effective_shield_repair_hp_per_s (reinforced) and effective_sustained_shield_repair_hp_per_s (sustained), in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online or offline returns zero repair. ",
@@ -459,6 +459,7 @@ impl Preview {
                     RefineEvaluator::SUSTAINED_SHIELD_REPAIR_METRIC,
                     RefineEvaluator::ARMOR_REPAIR_METRIC,
                     RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC,
+                    "travel",
                 ],
                 resource_fields: &[
                     "cpu_tf",
@@ -1081,10 +1082,10 @@ impl Preview {
                     );
                     fit
                 } else if fit.ship_type_id == refine_drones::HELIOS {
-                    refine_drones::check_helios(&fit)?;
+                    let slots = refine_drones::check_helios(&fit)?;
                     let mut fit = *fit;
-                    if let Some(module) = fit.modules.first_mut() {
-                        module.slot_index.get_or_insert(0);
+                    for (module, slot) in fit.modules.iter_mut().zip(slots) {
+                        module.slot_index = Some(slot);
                     }
                     fit
                 } else if crate::refine_propulsion::supports(&fit) {
@@ -3701,16 +3702,6 @@ fn apply_edit(
             module.charge_type_id = Some(charge_type_id);
         }
         FitEdit::SetState { state, .. } => {
-            if fit.ship_type_id == refine_drones::HELIOS
-                && !matches!(state, ModuleState::Offline | ModuleState::Online)
-            {
-                return Err(Issue::new(
-                    "unsupported_module_state",
-                    field("state"),
-                    "Select offline or online for the Helios stabilizer.",
-                    false,
-                ));
-            }
             if (state == ModuleState::Overheated && !(can_edit_heat && module.type_id == 499))
                 || (state == ModuleState::Active
                     && !supported.is_some_and(|supported| supported.has_active_state))
@@ -4250,7 +4241,10 @@ fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
             refine_data::VORTON_PROJECTOR => {
                 Some(&crate::refine_target_damage_graph::VORTON_PROJECTOR_SUPPORT)
             }
-            refine_data::DRONE_DAMAGE_AMPLIFIER_II | crate::refine_propulsion::IMPROVED_CLOAK => {
+            refine_data::DRONE_DAMAGE_AMPLIFIER_II
+            | crate::refine_propulsion::IMPROVED_CLOAK
+            | refine_drones::COVERT_OPS_CLOAK
+            | refine_drones::INTERDICTION_NULLIFIER => {
                 refine_data::find_module(module.type_id, true)
             }
             _ => None,

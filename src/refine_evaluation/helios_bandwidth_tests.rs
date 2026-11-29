@@ -40,8 +40,8 @@ fn prepare_native(
     (sol, native_fit_id, drone_id)
 }
 
-// Compares both native validations and the catalog response with the exact
-// stowed, toggled, and restored revisions from the pinned Pyfa GUI command.
+// Compare the fast and verbose native validators across the stowed, toggled
+// and restored states exercised by the pinned Pyfa command pilots.
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and activation fixture"]
 fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
@@ -60,16 +60,30 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
     let scenario: Scenario = serde_json::from_value(inputs["scenario"].clone()).unwrap();
     let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned Pyfa eve.db");
     let evaluator = RefineEvaluator::open_catalog(eve_db).unwrap();
-    let validation_options = ValOptions::new(false)
-        .with_drone_bandwidth_current(Enabled)
+    let potential_options = ValOptions::new(false)
         .with_drone_bandwidth_potential(Enabled)
         .with_unlaunchable_drone_bandwidth(Enabled);
+    let validation_options = potential_options
+        .clone()
+        .with_drone_bandwidth_current(Enabled);
     let offline = &case["expected"]["stabilizer_offline"];
     let potential_total = offline["drone_toggle"]["before"]["resources"][BANDWIDTH][1]
         .as_f64()
         .unwrap();
     assert!(offline["drone_release_limit"].as_u64().unwrap() > 0);
-    for control in ["empty_bare", "stabilizer_offline", "stabilizer_online"] {
+    let drone_used = case["expected"]["empty_bare"]["drone_toggle"]["after"]["resources"]
+        [BANDWIDTH][0]
+        .as_f64()
+        .unwrap();
+    for (control, recorded_toggle) in [
+        ("empty_bare", true),
+        ("stabilizer_offline", true),
+        ("stabilizer_online", true),
+        ("nullifier_online", false),
+        ("nullifier_active", false),
+        ("combined_online", false),
+        ("combined_active", false),
+    ] {
         let (group, state) = control.rsplit_once('_').unwrap();
         let modules: Vec<_> = inputs["module_controls"][group]
             .as_array()
@@ -83,22 +97,35 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
             "drones": [inputs["drone"]],
         }))
         .unwrap();
-        let toggle = &case["expected"][control]["drone_toggle"];
-        assert_eq!(toggle["do_succeeded"], true, "{control} toggle");
-        assert_eq!(toggle["undo_succeeded"], true, "{control} undo");
-        assert_eq!(toggle["undone"], toggle["before"], "{control} undo");
-        assert_eq!(
-            toggle["before"]["active_quantity"],
-            fit.drones[0].active_quantity
-        );
-        assert_eq!(toggle["after"]["active_quantity"], fit.drones[0].quantity);
-        let drone_used = toggle["after"]["resources"][BANDWIDTH][0].as_f64().unwrap();
+        let control_expected = &case["expected"][control];
+        let total = control_expected["bandwidth_mbit_s"].as_f64().unwrap();
+        let toggle = &control_expected["drone_toggle"];
+        if recorded_toggle {
+            assert_eq!(toggle["do_succeeded"], true, "{control} toggle");
+            assert_eq!(toggle["undo_succeeded"], true, "{control} undo");
+            assert_eq!(toggle["undone"], toggle["before"], "{control} undo");
+        }
         let (mut sol, native_fit_id, drone_id) = prepare_native(&evaluator, &fit, &scenario);
 
-        for phase in ["before", "after", "undone"] {
+        for (phase, active) in [("before", 0), ("after", 1), ("undone", 0)] {
             let context = format!("{control}/{phase}");
-            let expected = &toggle[phase];
-            let active = serde_json::from_value(expected["active_quantity"].clone()).unwrap();
+            let used = drone_used * f64::from(active);
+            let over_bandwidth = used > total;
+            let issues = if over_bandwidth {
+                vec![BANDWIDTH]
+            } else {
+                Vec::new()
+            };
+            if recorded_toggle {
+                let recorded = &toggle[phase];
+                assert_eq!(recorded["active_quantity"], active, "{context}");
+                assert_eq!(
+                    recorded["resources"][BANDWIDTH],
+                    json!([used, total]),
+                    "{context}"
+                );
+                assert_eq!(recorded["fitting_issues"], json!(issues), "{context}");
+            }
             fit.drones[0].active_quantity = active;
             let result = evaluator
                 .evaluate(&fit, &scenario)
@@ -116,17 +143,10 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
                     .eq(fit.modules.iter().map(|module| module.state.unwrap())),
                 "{context}: effective module states"
             );
-            let [used, total]: [f64; 2] =
-                serde_json::from_value(expected["resources"][BANDWIDTH].clone()).unwrap();
             let actual = result.resources[&Resource::DroneBandwidthMbitPerS];
             bandwidth_matches(actual[0], used, &context);
             bandwidth_matches(actual[1], total, &context);
-            let expected_issues = &expected["fitting_issues"];
-            assert_eq!(
-                &json!(result.fitting_issues),
-                expected_issues,
-                "{context}: fitting issues"
-            );
+            assert_eq!(result.fitting_issues, issues, "{context}: fitting issues");
 
             let state = if active == 0 {
                 MinionState::InBay
@@ -149,14 +169,18 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
                 .get_stat_drone_bandwidth(StatCtlAffectors::Unmodified);
             bandwidth_matches(stat.used.into_f64(), used, &context);
             bandwidth_matches(stat.output.unwrap().into_f64(), total, &context);
+            assert_eq!(
+                native.validate_fast(&validation_options),
+                !over_bandwidth,
+                "{context}: fast current validation"
+            );
+            assert!(
+                native.validate_fast(&potential_options),
+                "{context}: fast potential validation"
+            );
             let validation = native.validate_verbose(&validation_options);
             // Native active-load validation must track the same overage as
             // the normalized Pyfa resource issue for these revisions.
-            let over_bandwidth = expected_issues
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|issue| issue == BANDWIDTH);
             match (over_bandwidth, validation.drone_bandwidth_current) {
                 (false, ValResult::Passed) => (),
                 (true, ValResult::Failed(failure)) => {
