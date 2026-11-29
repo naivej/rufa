@@ -100,6 +100,16 @@ impl CatalogDogma {
         local
     }
 
+    #[cfg(feature = "mcp-preview")]
+    pub(super) fn include_activation(&mut self) {
+        let activation: Self =
+            serde_json::from_str(include_str!("../catalog_activation_dogma.json"))
+                .expect("valid pinned Bifrost and Orca catalog metadata");
+        self.effects.extend(activation.effects);
+        self.defaults.extend(activation.defaults);
+        self.modules.extend(activation.modules);
+    }
+
     pub(super) fn include_blue_pill(&mut self) {
         let booster: Self = serde_json::from_str(include_str!("../catalog_blue_pill_dogma.json"))
             .expect("valid pinned Standard Blue Pill catalog metadata");

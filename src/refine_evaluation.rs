@@ -167,6 +167,15 @@ pub struct RefineEvaluator {
 
 impl RefineEvaluator {
     #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_activation(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<crate::refine_activation::ActivationMetrics, EvaluationError> {
+        crate::refine_activation::evaluate(&self.source, fit, scenario)
+    }
+
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_mining(
         &self,
         fit: &Fit,

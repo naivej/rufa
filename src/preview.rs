@@ -434,6 +434,7 @@ impl Preview {
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
+                    "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
                     "For an All 5 Helios (11172), fit at most one Covert Ops Cloaking Device II (11578), Interdiction Nullifier I (58919) and Warp Core Stabilizer I (10998), with each state explicitly offline, online or active. Supply up to one Hobgoblin I (2454), stowed or active. Use inline fits or register and edit physical module positions with set_state. The default fitting result includes travel and drone bandwidth; overages appear in fitting_diagnostics. ",
@@ -1033,6 +1034,8 @@ impl Preview {
                 validate_fit_title(&title)?;
                 let fit = if fit.ship_type_id == refine_data::KESTREL && !fit.implants.is_empty() {
                     implant_library::normalize_crystal_kestrel(*fit)?
+                } else if crate::refine_activation::applies(&fit) {
+                    crate::refine_activation::normalize(*fit).map_err(Issue::from)?
                 } else if fit.ship_type_id == refine_data::CONFESSOR {
                     check_bare_confessor(&fit, "fit")?;
                     *fit
@@ -2349,15 +2352,24 @@ impl Preview {
                         fit,
                         pilot,
                         target_hp,
-                    } => (pilot, target_hp, None, Ok((Arc::<Fit>::from(fit), None))),
+                        system_security,
+                    } => (
+                        pilot,
+                        target_hp,
+                        system_security,
+                        None,
+                        Ok((Arc::<Fit>::from(fit), None)),
+                    ),
                     LocalCandidate::Revision {
                         workspace,
                         revision,
                         pilot,
                         target_hp,
+                        system_security,
                     } => (
                         pilot,
                         target_hp,
+                        system_security,
                         Some(LocalRevisionReference {
                             workspace,
                             revision,
@@ -2373,7 +2385,9 @@ impl Preview {
                 .collect::<Vec<_>>()
         };
         let mut variants = Vec::with_capacity(candidates.len());
-        for (index, (pilot, target_hp, source, input)) in candidates.into_iter().enumerate() {
+        for (index, (pilot, target_hp, system_security, source, input)) in
+            candidates.into_iter().enumerate()
+        {
             if cancellation.is_cancelled() {
                 return Err(Issue::new(
                     "cancelled",
@@ -2394,6 +2408,21 @@ impl Preview {
                     continue;
                 }
             };
+            if system_security.is_some() && !matches!(request.metrics, LocalFitMetrics::Activation)
+            {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue: Issue::new(
+                        "unsupported_system_security",
+                        "system_security",
+                        "Use system_security for the qualified activation comparison.",
+                        false,
+                    ),
+                });
+                continue;
+            }
             if target_hp.is_some() && !matches!(request.metrics, LocalFitMetrics::Fitting) {
                 variants.push(LocalVariant::Failed {
                     index,
@@ -2468,14 +2497,16 @@ impl Preview {
                 Some(hash) => hash,
                 None => content_hash(fit.as_ref(), "fit")?.into(),
             };
+            let mut scenario = settings.scenario(pilot.clone());
+            scenario.target_hp = target_hp;
+            if let Some(security) = system_security {
+                scenario.system_security = security;
+            }
             let outcome = self
                 .local_fitting(
                     fit.clone(),
                     fit_hash,
-                    crate::Scenario {
-                        target_hp,
-                        ..settings.scenario(pilot.clone())
-                    },
+                    scenario,
                     request.metrics,
                     cancellation,
                 )
@@ -2493,6 +2524,9 @@ impl Preview {
                     let (metrics, fitting_diagnostics) = match result.as_ref() {
                         ComparisonMetrics::Mining(metrics) => {
                             (LocalMetrics::Mining(metrics.clone()), Vec::new())
+                        }
+                        ComparisonMetrics::Activation(metrics) => {
+                            (LocalMetrics::Activation(metrics.clone()), Vec::new())
                         }
                         _ => {
                             let metrics = fitting_metrics(&result);
@@ -3529,6 +3563,21 @@ fn apply_edit(
     catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let field = |name: &str| format!("edits[{index}].{name}");
+    if crate::refine_activation::applies(fit)
+        && !matches!(
+            edit,
+            FitEdit::SetState { .. } | FitEdit::RemoveModule { .. }
+        )
+        && !matches!(edit, FitEdit::InstallModule { type_id, .. }
+            if crate::refine_activation::equipment(type_id).is_some())
+    {
+        return Err(Issue::new(
+            "unsupported_activation_edit",
+            field("edit"),
+            "Use set_state or remove_module for the qualified activation module. Install it in slot zero on the qualified hull.",
+            false,
+        ));
+    }
     if let FitEdit::SetTacticalMode { mode_type_id } = edit {
         check_bare_confessor(fit, "base")?;
         let before_mode_type_id = refine_data::confessor_mode(fit);
@@ -4061,26 +4110,55 @@ fn install_ordinary_module(
     catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let hull = fit.ship_type_id;
-    if !matches!(hull, refine_data::KESTREL | refine_data::MAGNATE)
-        && refine_data::local_rocket_high_slots(hull).is_none()
-    {
-        return Err(Issue::new(
-            "unsupported_ship",
-            field("type_id"),
-            "Installation supports qualified Kestrel, Caracal, Rifter and Magnate equipment.",
-            false,
-        ));
-    }
-    let spec = ordinary_modules(hull)
-        .find(|spec| spec.id == type_id)
-        .ok_or_else(|| {
-            Issue::new(
-                "unsupported_module",
+    let activation = crate::refine_activation::equipment(type_id);
+    let spec = if let Some(activation) = activation {
+        if hull == refine_data::KESTREL {
+            return Err(Issue::new(
+                "fitting_restriction",
                 field("type_id"),
-                "Select equipment from the hull's qualified fitting scope.",
+                "The selected module does not fit the Kestrel hull.",
                 false,
-            )
-        })?;
+            ));
+        }
+        if hull != activation.hull {
+            return Err(Issue::new(
+                "unsupported_activation_fit",
+                field("type_id"),
+                "Install the Micro Jump Field Generator on a Bifrost or the Large Industrial Core I on an Orca.",
+                false,
+            ));
+        }
+        if slot_index != 0 {
+            return Err(Issue::new(
+                "invalid_slot",
+                field("slot_index"),
+                "Use slot zero for the qualified activation module.",
+                false,
+            ));
+        }
+        &activation.module
+    } else {
+        if !matches!(hull, refine_data::KESTREL | refine_data::MAGNATE)
+            && refine_data::local_rocket_high_slots(hull).is_none()
+        {
+            return Err(Issue::new(
+                "unsupported_ship",
+                field("type_id"),
+                "Installation supports qualified Kestrel, Caracal, Rifter and Magnate equipment.",
+                false,
+            ));
+        }
+        ordinary_modules(hull)
+            .find(|spec| spec.id == type_id)
+            .ok_or_else(|| {
+                Issue::new(
+                    "unsupported_module",
+                    field("type_id"),
+                    "Select equipment from the hull's qualified fitting scope.",
+                    false,
+                )
+            })?
+    };
     if spec.slot() != slot {
         return Err(Issue::new(
             "invalid_slot",
@@ -4140,7 +4218,10 @@ fn install_ordinary_module(
     let module = Module {
         type_id,
         slot_index: Some(slot_index),
-        state: Some(eft::fitted_default_state(hull, spec)),
+        state: Some(activation.map_or_else(
+            || eft::fitted_default_state(hull, spec),
+            |activation| activation.installation_state,
+        )),
         charge_type_id: None,
         range_m: None,
         spool: None,
@@ -4226,6 +4307,9 @@ fn module_slot(module: &Module) -> Slot {
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
     fleet::module_support(module.type_id)
         .or_else(|| crate::refine_procurer::module_support(module.type_id))
+        .or_else(|| {
+            crate::refine_activation::equipment(module.type_id).map(|equipment| &equipment.module)
+        })
         .or_else(|| refine_data::golem::module_support(module.type_id))
         .or_else(|| {
             eft::ARCHIVED_HULLS

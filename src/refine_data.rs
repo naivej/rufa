@@ -1193,6 +1193,13 @@ impl ed::EveDataHandlerCore for Handler {
             {
                 compact.include_incoming_ecm();
             }
+            #[cfg(feature = "mcp-preview")]
+            if e.catalog_item_effects
+                .iter()
+                .any(|&(id, _)| id == crate::refine_activation::BIFROST as i32)
+            {
+                compact.include_activation();
+            }
             compact.augment(&mut data, &e.catalog_item_effects);
         }
         if e.fleet {
@@ -2351,7 +2358,10 @@ fn prepare_slice_inner(
         ids.extend([STANDARD_BLUE_PILL, C5_PULSAR, THERMODYNAMICS]);
         ids.extend(BLUE_PILL_SKILLS);
         #[cfg(feature = "mcp-preview")]
-        ids.insert(crate::refine_incoming_targeting::PAINTER);
+        {
+            ids.insert(crate::refine_incoming_targeting::PAINTER);
+            ids.extend(crate::refine_activation::CATALOG_TYPES);
+        }
     }
     #[cfg(feature = "mcp-preview")]
     let incoming_ecm_types = [
@@ -2495,8 +2505,10 @@ fn prepare_slice_inner(
             || local_mcp_effects
                 && (matches!(id, STANDARD_BLUE_PILL | C5_PULSAR) || BLUE_PILL_SKILLS.contains(&id));
         #[cfg(feature = "mcp-preview")]
-        let catalog_effects =
-            catalog_effects || local_mcp_effects && incoming_ecm_types.contains(&id);
+        let catalog_effects = catalog_effects
+            || local_mcp_effects
+                && (incoming_ecm_types.contains(&id)
+                    || crate::refine_activation::CATALOG_TYPES.contains(&id));
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
             if catalog_effects {

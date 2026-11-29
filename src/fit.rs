@@ -249,6 +249,7 @@ pub enum ImplantSource {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum SystemSecurity {
     Hisec,

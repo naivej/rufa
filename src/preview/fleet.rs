@@ -2276,6 +2276,18 @@ fn calculate_remote_time_graph(
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
     match hull {
+        crate::refine_activation::BIFROST => &[
+            (Slot::High, 6),
+            (Slot::Med, 5),
+            (Slot::Low, 3),
+            (Slot::Rig, 2),
+        ],
+        crate::refine_activation::ORCA => &[
+            (Slot::High, 6),
+            (Slot::Med, 5),
+            (Slot::Low, 2),
+            (Slot::Rig, 3),
+        ],
         ZARMAZD => &[
             (Slot::High, 4),
             (Slot::Med, 4),

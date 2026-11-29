@@ -587,7 +587,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting, shield repair, propulsion, tactical mode or mining for qualified hulls.
+    /// Request fitting, shield repair, propulsion, tactical mode, mining or activation for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -604,6 +604,7 @@ pub enum LocalFitMetrics {
     Propulsion,
     TacticalMode,
     Mining,
+    Activation,
 }
 
 #[derive(Debug, JsonSchema)]
@@ -615,6 +616,8 @@ pub enum LocalCandidate {
         /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
         #[schemars(range(max = 100_000))]
         target_hp: Option<u32>,
+        /// Activation comparison only. Use hisec (the default) or nullsec.
+        system_security: Option<SystemSecurity>,
     },
     Revision {
         workspace: u64,
@@ -623,6 +626,8 @@ pub enum LocalCandidate {
         /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
         #[schemars(range(max = 100_000))]
         target_hp: Option<u32>,
+        /// Activation comparison only. Use hisec (the default) or nullsec.
+        system_security: Option<SystemSecurity>,
     },
 }
 
@@ -646,6 +651,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             revision: Option<u64>,
             pilot: Pilot,
             target_hp: Option<u32>,
+            system_security: Option<SystemSecurity>,
         }
 
         let input = Input::deserialize(deserializer)?;
@@ -655,18 +661,21 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             revision,
             pilot,
             target_hp,
+            system_security,
         } = input;
         match (fit, workspace, revision) {
             (Some(fit), None, None) => Ok(Self::Inline {
                 fit,
                 pilot,
                 target_hp,
+                system_security,
             }),
             (None, Some(workspace), Some(revision)) => Ok(Self::Revision {
                 workspace,
                 revision,
                 pilot,
                 target_hp,
+                system_security,
             }),
             _ => Err(serde::de::Error::custom(
                 "Provide either fit or both workspace and revision, along with a pilot.",
@@ -678,6 +687,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
     pub implementation: Implementation,
+    /// Comparison defaults. Activation results include each candidate's effective system security.
     pub settings: Settings,
     pub variants: Vec<LocalVariant>,
 }
@@ -714,6 +724,7 @@ pub enum LocalVariant {
 pub enum LocalMetrics {
     Fitting(Box<Evaluation>),
     Mining(crate::refine_procurer::MiningMetrics),
+    Activation(crate::refine_activation::ActivationMetrics),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1302,6 +1313,8 @@ pub enum ComparisonMetrics {
     Fitting(Evaluation),
     #[schemars(skip)]
     Mining(crate::refine_procurer::MiningMetrics),
+    #[schemars(skip)]
+    Activation(crate::refine_activation::ActivationMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     BoosterTurret(crate::BoosterTurretEvaluation),
     RackHeat(crate::refine_rack_heat::RackHeatEvaluation),
