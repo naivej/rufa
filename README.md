@@ -636,6 +636,20 @@ Use `delete_saved_fit` with the same selection and revision fields as `copy_save
 
 To restore the original graph, pass the delete operation ID as `original_operation_id` to `recover_deleted_fit`, together with the profile, its generation, a fresh operation ID and `open_after_save`. The request rejects a reused fit or module ID and checks the backed-up pilot and profile settings before writing.
 
+The registered offline profile also supports deleting the authentic archived All 5 Vexor with its qualified 16 physical module rows, loaded rail, cargo and one five-Hobgoblin group. Capture it with `combat_profiles: true`, then supply the captured source and pilot revisions with the same fields shown for copying. Rufa checks the saved graph, pilot, settings and relationships before deletion.
+
+```json
+{"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"vexor-delete-1"}
+```
+
+For this Vexor, only its deletion receipt authorizes selective recovery. Use the delete operation ID and request no automatic opening.
+
+```json
+{"profile":1,"profile_generation":"<generation>","original_operation_id":"vexor-delete-1","operation_id":"vexor-restore-1","open_after_save":false}
+```
+
+`open_after_save: true` is refused before any restore write. After a verified restore, attaching the managed desktop and calling `recover_save_receipt` with the restore operation ID and `apply_to_desktop: true` returns a partial result with guidance to select the fit manually in the Ship Browser.
+
 ### Live replacement and deleted-fit recovery
 
 For live replacement within the bounded Kestrel scope, check `access.replace_active_fit` in the attachment, capture the active fit and inspect its `save_base`. An eligible base supplies `saved_fit_revision` and `pilot_revision`. Derive a candidate that changes only the first launcher's charge between types 210 and 211. The supported pilot is clean, with default skill level 3 and Missile Launcher Operation at level 4. The fit must be independent of projected and command relationships.
@@ -646,7 +660,7 @@ Call `save_fit` with `mode: replace`, the candidate workspace and revision, the 
 {"mode":"replace","profile":1,"profile_generation":"<generation>","workspace":1,"revision":2,"source_fit_id":1,"expected_source_revision":"<save_base saved_fit_revision>","expected_pilot_revision":"<save_base pilot_revision>","expected_effective_revision":"<capture effective_revision>","operation_id":"replace-example-1","open_after_save":false}
 ```
 
-For a deleted qualified fit, close the managed desktop and register the profile for offline access. `recover_deleted_fit` uses an attested delete, create or replacement receipt and its protected pre-write backup. The supported fit and pilot are local and have no account owner. The pilot has default skill level 3 and Missile Launcher Operation at level 4. Recovery requires free fit and module IDs and matching pilot, settings and dependencies. It preserves unrelated current fits and records a new receipt. Older receipts without backup attestation cannot authorize this recovery. The server registers one managed profile or desktop at a time.
+For a deleted qualified Kestrel, close the managed desktop and register the profile for offline access. `recover_deleted_fit` uses an attested delete, create or replacement receipt and its protected pre-write backup. The supported fit and pilot are local and have no account owner. The pilot has default skill level 3 and Missile Launcher Operation at level 4. Recovery requires free fit and module IDs and matching pilot, settings and dependencies. It preserves unrelated current fits and records a new receipt. Older receipts without backup attestation cannot authorize this recovery. The server registers one managed profile or desktop at a time.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","original_operation_id":"save-example-1","operation_id":"restore-example-1","open_after_save":true}

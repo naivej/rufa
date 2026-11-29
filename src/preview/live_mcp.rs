@@ -18,8 +18,11 @@ use super::{
     model::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
-    offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
-    profile_storage::managed_save::validate_operation_id,
+    offline_mcp::{
+        DesktopVisibility, OPEN_RESTORED_VEXOR, OpenAction, SaveOutcome, SavedRevisionStatus,
+        join_error,
+    },
+    profile_storage::managed_save::{ReceiptScope, validate_operation_id},
     profiles::Attachment,
     vexor::check_archived_shape,
 };
@@ -1100,18 +1103,21 @@ impl LiveDesktop {
         self.check(&attachment, &request.profile_generation)?;
         let profile = request.profile;
         let apply = request.apply_to_desktop;
-        let (mut stored, copy_hull) =
+        let (mut stored, scope) =
             Preview::recover_attached_receipt(attachment.clone(), request, cancellation).await?;
         if apply
             && (stored.receipt.deleted.is_some()
                 || stored.receipt.history_step.is_some()
-                || stored.receipt.notes_edited)
+                || stored.receipt.notes_edited
+                || scope == ReceiptScope::RestoredVexor)
         {
             stored.outcome = SaveOutcome::Partial;
             let detail = if stored.receipt.history_step.is_some() {
                 "The history receipt records the committed step. Inspect the current fit and its history in Pyfa."
             } else if stored.receipt.notes_edited {
                 "The receipt records the committed notes edit. Use capture_fit to inspect the current saved notes."
+            } else if scope == ReceiptScope::RestoredVexor {
+                OPEN_RESTORED_VEXOR
             } else {
                 "Use browse_saved_fits to inspect the profile after deletion."
             };
@@ -1129,6 +1135,7 @@ impl LiveDesktop {
         let desktop = self.clone();
         let desktop_attachment = attachment.clone();
         let receipt = stored.receipt.clone();
+        let copy_hull = scope.copy_hull();
         let vexor = copy_hull == Some(VEXOR);
         let presented = run_desktop_request(
             deadline,

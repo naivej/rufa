@@ -130,6 +130,13 @@ fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
                 .code,
             "target_exists"
         );
+        let source_module_id: i64 = db
+            .query_row(
+                "SELECT ID FROM modules WHERE fitID=42 ORDER BY ID LIMIT 1",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
         db.execute("DELETE FROM modules WHERE fitID=42", [])
             .unwrap();
         db.execute("DELETE FROM fits WHERE ID=42", []).unwrap();
@@ -206,15 +213,6 @@ fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
             "backup_unavailable"
         );
         fs::write(&backup_path, backup_bytes).unwrap();
-        let source_module_id: i64 =
-            Connection::open_with_flags(&backup_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap()
-                .query_row(
-                    "SELECT ID FROM modules WHERE fitID=42 ORDER BY ID LIMIT 1",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
         let other_module_id: i64 = db
             .query_row(
                 "SELECT ID FROM modules WHERE fitID=43 ORDER BY ID LIMIT 1",

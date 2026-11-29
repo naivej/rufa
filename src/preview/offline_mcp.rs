@@ -4,9 +4,9 @@ use super::{
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
         CoordinatedOfflineProfile, MetadataWrite, OfflineEditNotes, OfflineRename,
-        OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, SavedFitWrite,
+        OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, ReceiptScope, SavedFitWrite,
         SelectiveRestoreCommand, read_offline_receipt, validate_effective_revision,
-        validate_operation_id, verify_offline_save, verify_receipt_and_copy_hull,
+        validate_operation_id, verify_offline_save, verify_receipt_and_scope,
     },
 };
 use crate::{TypeId, refine_data::VEXOR};
@@ -17,6 +17,8 @@ use std::{
     sync::Arc,
 };
 use tokio_util::sync::CancellationToken;
+
+pub(super) const OPEN_RESTORED_VEXOR: &str = "Open the restored Vexor from Pyfa's Ship Browser.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -121,7 +123,7 @@ pub struct RecoverDeletedFit {
     pub profile_generation: String,
     pub original_operation_id: String,
     pub operation_id: String,
-    /// Explicitly choose whether to open the restored fit after desktop restart.
+    /// Set false for a Vexor. For a Kestrel, choose whether to open it after desktop restart.
     pub open_after_save: bool,
 }
 #[derive(Debug, Serialize, JsonSchema)]
@@ -420,8 +422,18 @@ impl Preview {
         tokio::task::spawn_blocking(move || {
             let directory = attachment.directory_checked()?;
             let receipt = coordinator.selective_restore(&command, &cancellation)?;
-            let verification = verify_offline_save(directory, &receipt.operation_id)
-                .and_then(|_| attachment.directory_checked().map(|_| ()));
+            let verification =
+                verify_offline_save(directory, &receipt.operation_id).and_then(|observed| {
+                    if observed != receipt {
+                        return Err(Issue::new(
+                            "outcome_unknown",
+                            "operation_id",
+                            "The fresh reader found a different receipt.",
+                            true,
+                        ));
+                    }
+                    attachment.directory_checked().map(|_| ())
+                });
             Ok(SaveResult::from_disk(receipt, verification, None))
         })
         .await
@@ -683,9 +695,10 @@ impl Preview {
             ));
         }
         let apply = request.apply_to_desktop;
-        let (mut result, copy_hull) =
+        let (mut result, scope) =
             Self::recover_attached_receipt(attachment, request, cancellation).await?;
         if apply && matches!(result.saved_revision_status, SavedRevisionStatus::Verified) {
+            let copy_hull = scope.copy_hull();
             result.outcome = SaveOutcome::Partial;
             let (code, detail, retryable) = if result.receipt.notes_edited {
                 (
@@ -698,6 +711,12 @@ impl Preview {
                     "desktop_unavailable",
                     "Use browse_saved_fits to inspect the profile after deletion.",
                     true,
+                )
+            } else if scope == ReceiptScope::RestoredVexor {
+                (
+                    "desktop_presentation_unsupported",
+                    OPEN_RESTORED_VEXOR,
+                    false,
                 )
             } else if copy_hull == Some(VEXOR) {
                 (
@@ -728,7 +747,7 @@ impl Preview {
         attachment: Arc<super::profiles::Attachment>,
         request: RecoverSaveReceipt,
         cancellation: &CancellationToken,
-    ) -> Result<(SaveResult, Option<TypeId>), Issue> {
+    ) -> Result<(SaveResult, ReceiptScope), Issue> {
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {
             if cancellation.is_cancelled() {
@@ -749,8 +768,8 @@ impl Preview {
                     false,
                 ));
             }
-            let verification = verify_receipt_and_copy_hull(directory, &request.operation_id)
-                .and_then(|(observed, copy_hull)| {
+            let verification = verify_receipt_and_scope(directory, &request.operation_id).and_then(
+                |(observed, scope)| {
                     if observed != receipt {
                         return Err(Issue::new(
                             "saved_revision_changed",
@@ -760,12 +779,13 @@ impl Preview {
                         ));
                     }
                     attachment.directory_checked()?;
-                    Ok(copy_hull)
-                });
-            let copy_hull = verification.as_ref().ok().copied().flatten();
+                    Ok(scope)
+                },
+            );
+            let scope = verification.as_ref().ok().copied().unwrap_or_default();
             Ok((
-                SaveResult::from_disk(receipt, verification.map(|_| ()), copy_hull),
-                copy_hull,
+                SaveResult::from_disk(receipt, verification.map(|_| ()), scope.copy_hull()),
+                scope,
             ))
         })
         .await

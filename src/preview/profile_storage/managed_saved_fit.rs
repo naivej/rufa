@@ -5,15 +5,15 @@ use super::{
     MAX_NEW_TITLE_BYTES, OfflineSaveReceipt, PYFA_COPY_SUFFIX, PersistedFit, ProfileSettings,
     SystemTime, TransactionBehavior, UNIX_EPOCH, acquire_lease, begin_error, check_cancel,
     check_captured_fit, check_commit, check_schema, content_hash, lookup_receipt,
-    metadata::check_independent_local_fit, params, problem, pyfa_modified_now,
-    read_fit_with_revisions, saved_revisions, storage_error, supported_captured_pilot,
-    validate_operation_id, write_connection,
+    metadata::check_independent_local_fit,
+    params, problem, pyfa_modified_now, read_fit_with_revisions,
+    recovery_graph::{self, KESTREL_MODULE_ROWS, RecoveryShape},
+    saved_revisions, storage_error, supported_captured_pilot, validate_operation_id,
+    write_connection,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
-
-const MODULE_ROWS: i64 = 13;
 
 #[derive(Debug, Deserialize, JsonSchema, Serialize)]
 pub struct OfflineSavedFit {
@@ -103,18 +103,24 @@ impl CoordinatedOfflineProfile {
         }
         check_independent_local_fit(&tx, source)?;
         let settings = ProfileSettings::read(profile)?;
-        let loaded = read_fit_with_revisions(&tx, source)?;
-        check_captured_fit(&loaded.fit).map_err(Issue::from)?;
-        if !supported_captured_pilot(
-            &loaded.pilot,
-            loaded.pilot.skill_levels.keys().copied(),
-            &[4],
-        ) {
-            return Err(problem(
-                "unsupported_pilot",
-                "fit.pilot",
-                "Use the qualified saved Kestrel pilot.",
-            ));
+        let graph = match action {
+            SavedFitWrite::Copy => RecoveryShape::Kestrel,
+            SavedFitWrite::Delete => RecoveryShape::for_saved_fit(&tx, source)?,
+        };
+        let loaded = graph.read(&tx, source, action.unsupported())?;
+        if graph == RecoveryShape::Kestrel {
+            check_captured_fit(&loaded.fit).map_err(Issue::from)?;
+            if !supported_captured_pilot(
+                &loaded.pilot,
+                loaded.pilot.skill_levels.keys().copied(),
+                &[4],
+            ) {
+                return Err(problem(
+                    "unsupported_pilot",
+                    "fit.pilot",
+                    "Use the qualified saved Kestrel pilot.",
+                ));
+            }
         }
         if loaded.title.is_empty() || loaded.title.contains('\0') {
             return Err(problem(
@@ -149,19 +155,21 @@ impl CoordinatedOfflineProfile {
                 None
             }
         };
-        let count: i64 = tx
-            .query_row(
-                "SELECT count(*) FROM modules WHERE fitID=?1",
-                [source],
-                |row| row.get(0),
-            )
-            .map_err(storage_error)?;
-        if count != MODULE_ROWS {
-            return Err(problem(
-                action.unsupported(),
-                "fit.modules",
-                "Use a saved fit with all 13 ordered module and empty slot rows.",
-            ));
+        if graph == RecoveryShape::Kestrel {
+            let count: i64 = tx
+                .query_row(
+                    "SELECT count(*) FROM modules WHERE fitID=?1",
+                    [source],
+                    |row| row.get(0),
+                )
+                .map_err(storage_error)?;
+            if count != KESTREL_MODULE_ROWS as i64 {
+                return Err(problem(
+                    action.unsupported(),
+                    "fit.modules",
+                    "Use a saved fit with all 13 ordered module and empty slot rows.",
+                ));
+            }
         }
         let (fit_revision, pilot_revision) = saved_revisions(command.fit_id, &loaded, &settings)?;
         if pilot_revision != command.expected_pilot_revision {
@@ -178,17 +186,21 @@ impl CoordinatedOfflineProfile {
                 "The saved fit or settings changed since capture.",
             ));
         }
-        reject_standalone_triggers(&tx, action.unsupported())?;
-        let (backup_id, backup_attestation) = self.backup(
-            &tx,
-            BackupGuard::Existing {
+        graph.reject_triggers(&tx, action.unsupported())?;
+        let guard = match graph {
+            RecoveryShape::Kestrel => BackupGuard::Existing {
                 source,
                 fit_revision: &fit_revision,
                 pilot_revision: &pilot_revision,
             },
-            &settings,
-            cancellation,
-        )?;
+            RecoveryShape::Vexor => BackupGuard::Vexor {
+                source,
+                fit_revision: &fit_revision,
+                pilot_revision: &pilot_revision,
+            },
+        };
+        let (backup_id, backup_attestation, staged_backup) =
+            graph.stage_backup(self, &tx, guard, &settings, cancellation)?;
         check_cancel(cancellation)?;
         let before_write = tx.total_changes();
         let (saved_fit_id, saved_revision, copied_from, deleted) = match copy_title {
@@ -198,7 +210,7 @@ impl CoordinatedOfflineProfile {
                 (id, revision, Some(command.fit_id), None)
             }
             None => {
-                delete_graph(&tx, source)?;
+                graph.delete(&tx, source)?;
                 (
                     command.fit_id,
                     fit_revision,
@@ -208,11 +220,11 @@ impl CoordinatedOfflineProfile {
             }
         };
         let after_write = tx.total_changes();
-        if after_write.checked_sub(before_write) != Some(MODULE_ROWS as u64 + 1) {
+        if after_write.checked_sub(before_write) != Some(graph.row_count()) {
             return Err(problem(
                 "unexpected_fit_changes",
                 "fit",
-                "The operation changed rows outside the expected fit and 13 module rows. It was rolled back.",
+                "The operation changed rows outside the expected fit graph. It was rolled back.",
             ));
         }
         let receipt = OfflineSaveReceipt {
@@ -241,7 +253,8 @@ impl CoordinatedOfflineProfile {
                 "Recording the receipt did not insert exactly one row. The operation was rolled back.",
             ));
         }
-        check_commit(tx.commit(), &db)?;
+        let (tx, backup) = recovery_graph::publish_backup(tx, staged_backup, cancellation)?;
+        recovery_graph::finish_backup(backup, check_commit(tx.commit(), &db))?;
         Ok(receipt)
     }
 }
@@ -273,7 +286,7 @@ fn verified_copy(
     settings: &ProfileSettings,
     pilot_revision: &str,
 ) -> Result<(u64, String), Issue> {
-    let copied = insert_copy(tx, source, title, MODULE_ROWS as usize)?;
+    let copied = insert_copy(tx, source, title, KESTREL_MODULE_ROWS)?;
     let saved_fit_id = u64::try_from(copied).map_err(storage_error)?;
     let written = read_fit_with_revisions(tx, copied)?;
     let (saved_revision, written_pilot_revision) =
@@ -290,30 +303,6 @@ fn verified_copy(
         ));
     }
     Ok((saved_fit_id, saved_revision))
-}
-
-pub(super) fn fit_graph_exists(tx: &Connection, fit_id: i64) -> Result<bool, Issue> {
-    tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM fits WHERE ID=?1) OR EXISTS(SELECT 1 FROM modules WHERE fitID=?1)",
-        [fit_id], |row| row.get(0),
-    ).map_err(storage_error)
-}
-
-fn delete_graph(tx: &Connection, source: i64) -> Result<(), Issue> {
-    let modules = tx
-        .execute("DELETE FROM modules WHERE fitID=?1", [source])
-        .map_err(storage_error)?;
-    let roots = tx
-        .execute("DELETE FROM fits WHERE ID=?1", [source])
-        .map_err(storage_error)?;
-    if modules != MODULE_ROWS as usize || roots != 1 || fit_graph_exists(tx, source)? {
-        return Err(problem(
-            "source_conflict",
-            "fit_id",
-            "The expected fit graph could not be removed. The deletion was rolled back.",
-        ));
-    }
-    Ok(())
 }
 
 pub(super) fn insert_copy(

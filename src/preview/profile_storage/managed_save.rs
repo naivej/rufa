@@ -42,6 +42,9 @@ pub(in crate::preview) use metadata::{MetadataWrite, OfflineEditNotes, OfflineRe
 #[path = "managed_saved_fit.rs"]
 mod saved_fit;
 pub(in crate::preview) use saved_fit::{OfflineSavedFit, SavedFitWrite};
+#[path = "managed_recovery_graph.rs"]
+mod recovery_graph;
+use recovery_graph::RecoveryShape;
 #[path = "managed_history_step.rs"]
 mod history_step;
 pub use history_step::{HistoryDirection, HistoryStep, HistoryStepReceipt, LiveHistoryStepWrite};
@@ -565,18 +568,11 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let fit_id = i64::try_from(attestation.source_fit_id).map_err(storage_error)?;
-        let exists: bool = tx
-            .query_row(
-                "SELECT EXISTS(SELECT 1 FROM fits WHERE ID=?1)",
-                [fit_id],
-                |r| r.get(0),
-            )
-            .map_err(storage_error)?;
-        if exists {
+        if recovery_graph::has_owned_rows(&tx, fit_id)? {
             return Err(problem(
                 "target_exists",
                 "original_operation_id",
-                "The original fit ID already exists.",
+                "The original fit ID already has saved rows.",
             ));
         }
         reject_replacement_links(&tx, fit_id)?;
@@ -607,7 +603,38 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let settings = ProfileSettings::read(self.storage.directory())?;
-        let loaded = read_fit_with_revisions(&source, fit_id)?;
+        let shape = RecoveryShape::for_saved_fit(&source, fit_id)?;
+        if shape == RecoveryShape::Vexor
+            && (original.deleted.is_none()
+                || original.replacement.is_some()
+                || original.recovered_from.is_some())
+        {
+            return Err(problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                "The archived Vexor requires the attested receipt from deleting that exact fit.",
+            ));
+        }
+        if shape == RecoveryShape::Vexor && command.open_after_save {
+            return Err(problem(
+                "desktop_presentation_unsupported",
+                "open_after_save",
+                "Restore with open_after_save=false and open the saved Vexor in Pyfa.",
+            ));
+        }
+        let loaded = shape.read(&source, fit_id, "unsupported_recovery")?;
+        if shape == RecoveryShape::Vexor
+            && original
+                .deleted
+                .as_ref()
+                .is_some_and(|deleted| deleted.name != loaded.title)
+        {
+            return Err(problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                "The deleted fit name differs from the attested Vexor preimage.",
+            ));
+        }
         let (revision, pilot_revision) =
             saved_revisions(attestation.source_fit_id, &loaded, &settings)?;
         if revision != attestation.source_revision || pilot_revision != attestation.pilot_revision {
@@ -617,18 +644,22 @@ impl CoordinatedOfflineProfile {
                 "The backed-up fit or current settings differ from the original preimage.",
             ));
         }
-        if !supported_captured_pilot(
-            &loaded.pilot,
-            loaded.pilot.skill_levels.keys().copied(),
-            &[4],
-        ) {
+        if shape == RecoveryShape::Kestrel
+            && !supported_captured_pilot(
+                &loaded.pilot,
+                loaded.pilot.skill_levels.keys().copied(),
+                &[4],
+            )
+        {
             return Err(problem(
                 "unsupported_pilot",
                 "backup",
                 "The backed-up pilot is outside the qualified scope.",
             ));
         }
-        check_captured_fit(&loaded.fit).map_err(Issue::from)?;
+        if shape == RecoveryShape::Kestrel {
+            check_captured_fit(&loaded.fit).map_err(Issue::from)?;
+        }
         let pilot_id = i64::try_from(loaded.pilot_id).map_err(storage_error)?;
         let linked_account: bool = tx
             .query_row(
@@ -651,37 +682,10 @@ impl CoordinatedOfflineProfile {
                 "The current pilot differs from the backed-up pilot.",
             ));
         }
-        let fit_rows = bounded_rows(&source, &tx, "fits", fit_id, 1)?;
-        let module_rows = bounded_rows(&source, &tx, "modules", fit_id, 13)?;
-        saved_fit::reject_standalone_triggers(&tx, "unsupported_recovery")?;
-        // Preserve primary keys and reject conflicting reuse rather than overwrite a human row.
-        for row in &module_rows {
-            let id = match row.first() {
-                Some(rusqlite::types::Value::Integer(id)) => *id,
-                _ => {
-                    return Err(problem(
-                        "unsupported_recovery",
-                        "backup",
-                        "Unexpected module identity.",
-                    ));
-                }
-            };
-            let collision: bool = tx
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM modules WHERE ID=?1)",
-                    [id],
-                    |r| r.get(0),
-                )
-                .map_err(storage_error)?;
-            if collision {
-                return Err(problem(
-                    "target_exists",
-                    "backup",
-                    "A module ID in the backup is already in use.",
-                ));
-            }
-        }
-        let (backup_id, _) = self.backup(
+        shape.reject_triggers(&tx, "unsupported_recovery")?;
+        let rows = shape.load_rows(&source, &tx, fit_id)?;
+        let (backup_id, _, staged_backup) = shape.stage_backup(
+            self,
             &tx,
             BackupGuard::Absent(fit_id, pilot_id, &loaded.raw_pilot_revision),
             &settings,
@@ -689,9 +693,8 @@ impl CoordinatedOfflineProfile {
         )?;
         check_cancel(cancellation)?;
         let before_write = tx.total_changes();
-        insert_rows(&tx, "fits", &fit_rows)?;
-        insert_rows(&tx, "modules", &module_rows)?;
-        let written = read_fit_with_revisions(&tx, fit_id)?;
+        rows.insert(&tx)?;
+        let written = shape.read(&tx, fit_id, "unsupported_recovery")?;
         let (observed, observed_pilot) =
             saved_revisions(attestation.source_fit_id, &written, &settings)?;
         if observed != revision || observed_pilot != pilot_revision {
@@ -720,14 +723,20 @@ impl CoordinatedOfflineProfile {
             recovered_from: Some(command.original_operation_id.clone()),
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
-        if tx.total_changes().checked_sub(before_write) != Some(15) {
+        if tx.total_changes().checked_sub(before_write) != Some(shape.row_count() + 1) {
             return Err(problem(
                 "unexpected_fit_changes",
                 "backup",
-                "Recovery changed rows outside the restored fit, its modules and receipt. It was rolled back.",
+                "Recovery changed rows outside the restored fit graph and receipt. It was rolled back.",
             ));
         }
-        tx.commit().map_err(unknown_outcome)?;
+        let (tx, backup) = recovery_graph::publish_backup(tx, staged_backup, cancellation)?;
+        let committed = tx.commit();
+        if shape == RecoveryShape::Vexor {
+            recovery_graph::finish_backup(backup, check_commit(committed, &db))?;
+        } else {
+            committed.map_err(unknown_outcome)?;
+        }
         let mut fresh = connect(self.storage.directory()).map_err(unknown_outcome_issue)?;
         let snapshot = fresh.transaction().map_err(unknown_outcome)?;
         let value: String = snapshot
@@ -739,11 +748,16 @@ impl CoordinatedOfflineProfile {
             .map_err(unknown_outcome)?;
         let observed_receipt: OfflineSaveReceipt =
             serde_json::from_str(&value).map_err(unknown_outcome)?;
-        let fresh_fit =
-            read_fit_with_revisions(&snapshot, fit_id).map_err(unknown_outcome_issue)?;
-        let (fresh_revision, _) = saved_revisions(attestation.source_fit_id, &fresh_fit, &settings)
+        let fresh_fit = shape
+            .read(&snapshot, fit_id, "unsupported_recovery")
             .map_err(unknown_outcome_issue)?;
-        if observed_receipt != receipt || fresh_revision != receipt.saved_revision {
+        let (fresh_revision, fresh_pilot) =
+            saved_revisions(attestation.source_fit_id, &fresh_fit, &settings)
+                .map_err(unknown_outcome_issue)?;
+        if observed_receipt != receipt
+            || fresh_revision != receipt.saved_revision
+            || fresh_pilot != pilot_revision
+        {
             return Err(unknown_outcome(
                 "Fresh reader could not verify restored graph and receipt.",
             ));
@@ -1288,13 +1302,7 @@ impl CoordinatedOfflineProfile {
                 Some((source as u64, revision, pilot))
             }
             BackupGuard::Absent(source, pilot_id, pilot_raw) => {
-                let exists: bool = backup_db
-                    .query_row(
-                        "SELECT EXISTS(SELECT 1 FROM fits WHERE ID=?1)",
-                        [source],
-                        |r| r.get(0),
-                    )
-                    .map_err(backup_error)?;
+                let exists = recovery_graph::has_owned_rows(&backup_db, source)?;
                 let observed = pilot_raw_revision(&backup_db, pilot_id)?;
                 if exists || observed != pilot_raw {
                     return Err(problem(
@@ -1357,22 +1365,27 @@ fn open_immutable_backup(path: &Path) -> Result<Connection, Issue> {
     let text = text
         .strip_prefix(r"\\?\")
         .unwrap_or(text)
-        .replace('\\', "/");
-    if text.starts_with('/') || text.starts_with("UNC/") {
+        .replace('/', "\\");
+    if !matches!(text.as_bytes(), [drive, b':', b'\\', ..] if drive.is_ascii_alphabetic()) {
         return Err(backup_error("Backup requires a local drive path."));
     }
-    let mut uri = String::from("file:///");
+    // Keep the Win32 extended-length prefix after SQLite decodes the URI.
+    // The question mark must stay escaped so it cannot start URI parameters.
+    let mut uri = String::from("file:///%5C%5C%3F%5C");
     for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b':' | b'-' | b'_' | b'.' | b'~') {
             uri.push(byte as char);
         } else {
             uri.push_str(&format!("%{byte:02X}"));
         }
     }
     uri.push_str("?immutable=1&mode=ro");
-    Connection::open_with_flags(
+    // A published backup name can be longer than its verified stage name.
+    // Use the bundled Windows VFS that supports both paths.
+    Connection::open_with_flags_and_vfs(
         uri,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        "win32-longpath",
     )
     .map_err(backup_error)
 }
@@ -1388,114 +1401,6 @@ fn pilot_raw_revision(db: &Connection, id: i64) -> Result<String, Issue> {
     )
 }
 
-fn bounded_rows(
-    source: &Connection,
-    current: &Connection,
-    table: &str,
-    fit_id: i64,
-    expected: usize,
-) -> Result<Vec<Vec<rusqlite::types::Value>>, Issue> {
-    use rusqlite::types::ValueRef;
-
-    let sql = match table {
-        "fits" => "SELECT * FROM fits WHERE ID=?1",
-        "modules" => "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
-        _ => {
-            return Err(problem(
-                "unsupported_recovery",
-                "backup",
-                "Unexpected graph table.",
-            ));
-        }
-    };
-    let schema = |db: &Connection| -> Result<String, Issue> {
-        db.query_row(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name=?1",
-            [table],
-            |r| r.get(0),
-        )
-        .map_err(storage_error)
-    };
-    if schema(source)? != schema(current)? {
-        return Err(problem(
-            "unsupported_profile_schema",
-            "backup",
-            "The backup and current graph schemas differ.",
-        ));
-    }
-    let mut statement = source.prepare(sql).map_err(storage_error)?;
-    let columns = statement.column_count();
-    if columns == 0 || columns > 128 {
-        return Err(problem(
-            "resource_limit",
-            "backup",
-            "The graph has too many columns.",
-        ));
-    }
-    let mut cursor = statement.query([fit_id]).map_err(storage_error)?;
-    let mut result = Vec::new();
-    let mut bytes = 0usize;
-    while let Some(row) = cursor.next().map_err(storage_error)? {
-        if result.len() >= expected {
-            return Err(problem(
-                "unsupported_recovery",
-                "backup",
-                "Unexpected graph row count.",
-            ));
-        }
-        let mut values = Vec::with_capacity(columns);
-        for index in 0..columns {
-            bytes = bytes.saturating_add(match row.get_ref(index).map_err(storage_error)? {
-                ValueRef::Text(value) | ValueRef::Blob(value) => value.len(),
-                _ => 8,
-            });
-            if bytes > 4 * 1024 * 1024 {
-                return Err(problem(
-                    "resource_limit",
-                    "backup",
-                    "The graph exceeds the recovery size limit.",
-                ));
-            }
-            values.push(row.get(index).map_err(storage_error)?);
-        }
-        result.push(values);
-    }
-    if result.len() != expected {
-        return Err(problem(
-            "unsupported_recovery",
-            "backup",
-            "Unexpected graph row count.",
-        ));
-    }
-    Ok(result)
-}
-
-fn insert_rows(
-    db: &Connection,
-    table: &str,
-    rows: &[Vec<rusqlite::types::Value>],
-) -> Result<(), Issue> {
-    if !matches!(table, "fits" | "modules") || rows.is_empty() {
-        return Err(problem(
-            "unsupported_recovery",
-            "backup",
-            "Unexpected graph table.",
-        ));
-    }
-    let placeholders = (1..=rows[0].len())
-        .map(|i| format!("?{i}"))
-        .collect::<Vec<_>>()
-        .join(",");
-    let sql = format!("INSERT OR ABORT INTO {table} VALUES ({placeholders})");
-    for row in rows {
-        db.execute(&sql, rusqlite::params_from_iter(row.iter()))
-            .map_err(storage_error)?;
-    }
-    Ok(())
-}
-
-/// Under the already-held profile lease, establish the supported schema and
-/// publish a verified private predecessor before Pyfa can perform a migration.
 fn prepare_live_schema(
     profile: &Path,
     backup_directory: &Path,
@@ -1761,13 +1666,30 @@ pub fn verify_offline_save(
     profile: &Path,
     operation_id: &str,
 ) -> Result<OfflineSaveReceipt, Issue> {
-    verify_receipt_and_copy_hull(profile, operation_id).map(|(receipt, _)| receipt)
+    verify_receipt_and_scope(profile, operation_id).map(|(receipt, _)| receipt)
 }
 
-pub(in crate::preview) fn verify_receipt_and_copy_hull(
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(in crate::preview) enum ReceiptScope {
+    #[default]
+    Ordinary,
+    Copy(crate::TypeId),
+    RestoredVexor,
+}
+
+impl ReceiptScope {
+    pub(in crate::preview) fn copy_hull(self) -> Option<crate::TypeId> {
+        match self {
+            Self::Copy(hull) => Some(hull),
+            Self::Ordinary | Self::RestoredVexor => None,
+        }
+    }
+}
+
+pub(in crate::preview) fn verify_receipt_and_scope(
     profile: &Path,
     operation_id: &str,
-) -> Result<(OfflineSaveReceipt, Option<crate::TypeId>), Issue> {
+) -> Result<(OfflineSaveReceipt, ReceiptScope), Issue> {
     validate_operation_id(operation_id)?;
     if !profile.is_absolute() {
         return Err(problem(
@@ -1799,7 +1721,7 @@ pub(in crate::preview) fn verify_receipt_and_copy_hull(
     }
     let id = i64::try_from(receipt.saved_fit_id).map_err(storage_error)?;
     if receipt.deleted.is_some() {
-        if saved_fit::fit_graph_exists(&snapshot, id)?
+        if recovery_graph::has_owned_rows(&snapshot, id)?
             || database_generation(profile)? != generation
         {
             return Err(problem(
@@ -1809,13 +1731,16 @@ pub(in crate::preview) fn verify_receipt_and_copy_hull(
             ));
         }
         reject_replacement_links(&snapshot, id)?;
-        return Ok((receipt, None));
+        return Ok((receipt, ReceiptScope::Ordinary));
     }
     let settings = ProfileSettings::read(profile)?;
     let copy_hull = scoped_copy_hull(&snapshot, &receipt, id)?;
+    let restored_vexor = receipt.recovered_from.is_some()
+        && RecoveryShape::for_saved_fit(&snapshot, id)? == RecoveryShape::Vexor;
     let scoped_read = match copy_hull {
         Some(CARACAL) => Some(caracal_copy::read(&snapshot, id)),
         Some(VEXOR) => Some(vexor_copy::read(&snapshot, id)),
+        _ if restored_vexor => Some(vexor_copy::read(&snapshot, id)),
         _ => None,
     };
     let loaded = if let Some(scoped_read) = scoped_read {
@@ -1827,7 +1752,7 @@ pub(in crate::preview) fn verify_receipt_and_copy_hull(
                     "saved_revision_changed",
                     "saved_revision",
                     format!(
-                        "The saved copy differs from the attested graph. {}",
+                        "The saved fit differs from the attested graph. {}",
                         issue.detail
                     ),
                 )
@@ -1850,7 +1775,12 @@ pub(in crate::preview) fn verify_receipt_and_copy_hull(
             "The current saved fit, pilot or settings differ from the receipt.",
         ));
     }
-    Ok((receipt, copy_hull))
+    let scope = if restored_vexor {
+        ReceiptScope::RestoredVexor
+    } else {
+        copy_hull.map_or(ReceiptScope::Ordinary, ReceiptScope::Copy)
+    };
+    Ok((receipt, scope))
 }
 
 pub(in crate::preview) fn validate_operation_id(id: &str) -> Result<(), Issue> {
