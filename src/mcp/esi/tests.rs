@@ -618,7 +618,19 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         assert_eq!(status["granted_scopes"], json!(provider::SCOPES));
         let connection = status["connection"].as_str().unwrap();
         let skills = call_tool(&mut read, &mut write, 4, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
-        assert_eq!(skills["structuredContent"]["data"]["skills"][0]["trained_skill_level"], 4);
+        assert_eq!(skills["structuredContent"], json!({
+            "resource": "skills",
+            "data": {
+                "skills": [{
+                    "skill_id": 3319,
+                    "active_skill_level": 3,
+                    "trained_skill_level": 4,
+                    "skillpoints_in_skill": 48000
+                }],
+                "total_sp": 48000,
+                "unallocated_sp": 1
+            }
+        }));
         let fits = call_tool(&mut read, &mut write, 5, "read_esi_character", json!({"connection":connection,"resource":"fittings"})).await;
         let expected: Value = serde_json::from_str(SELECTED_FITTING).unwrap();
         let expected_vexor: Value = serde_json::from_str(SELECTED_VEXOR_FITTING).unwrap();
