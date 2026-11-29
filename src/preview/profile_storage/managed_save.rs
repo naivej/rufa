@@ -27,8 +27,8 @@ use super::{
     params, problem, read_fit_with_revisions,
 };
 use crate::{
-    preview::{content_hash, profile_settings::ProfileSettings, profiles::saved_revisions},
-    refine_data::CARACAL,
+    preview::{content_hash, profile_settings::ProfileSettings, profiles::saved_revisions, vexor},
+    refine_data::{CARACAL, VEXOR},
     refine_evaluation::{check_captured_fit, supported_captured_pilot},
 };
 
@@ -36,6 +36,8 @@ use crate::{
 mod caracal_copy;
 #[path = "managed_metadata.rs"]
 mod metadata;
+#[path = "managed_vexor_copy.rs"]
+mod vexor_copy;
 pub(in crate::preview) use metadata::{MetadataWrite, OfflineEditNotes, OfflineRename};
 #[path = "managed_saved_fit.rs"]
 mod saved_fit;
@@ -202,6 +204,13 @@ impl ManagedLiveProfile {
         replacement: Option<ReplacementGuard<'_>>,
         cancellation: &CancellationToken,
     ) -> Result<ManagedWrite, Issue> {
+        if command.candidate.ship_type_id == VEXOR {
+            return Err(problem(
+                "unsupported_capture_scope",
+                "candidate",
+                "Use the registered offline profile to save the committed Vexor candidate.",
+            ));
+        }
         self.generation()?;
         if command.profile_generation != self.expected_generation {
             return Err(problem(
@@ -514,11 +523,16 @@ impl CoordinatedOfflineProfile {
             ));
         }
         if original.copied_from.is_some() {
-            let detail = if caracal_copy::is_receipt(&tx, &original, original.saved_fit_id as i64)?
-            {
-                "Use recover_save_receipt to verify or present this Caracal copy. Its preimage is a whole-profile backup. Selective restoration for this source fit is outside the supported scope."
-            } else {
-                "Selective restoration requires a qualified delete, create or replacement receipt."
+            let detail = match scoped_copy_hull(&tx, &original, original.saved_fit_id as i64)? {
+                Some(CARACAL) => {
+                    "Use recover_save_receipt to verify or present this Caracal copy. Its preimage is a whole-profile backup. Selective restoration for this source fit is outside the supported scope."
+                }
+                Some(VEXOR) => {
+                    "Use recover_save_receipt to verify this Vexor copy. Its preimage is a whole-profile backup."
+                }
+                _ => {
+                    "Selective restoration requires a qualified delete, create or replacement receipt."
+                }
             };
             return Err(problem(
                 "unsupported_recovery",
@@ -812,12 +826,13 @@ impl CoordinatedOfflineProfile {
         _lease: &File,
     ) -> Result<ManagedWrite, Issue> {
         let source_fit_id = validate_command(command, replacement.is_some())?;
-        let caracal = command.candidate.ship_type_id == CARACAL;
-        if caracal && captured.is_none() {
+        let hull = command.candidate.ship_type_id;
+        let scoped_copy = matches!(hull, CARACAL | VEXOR);
+        if scoped_copy && captured.is_none() {
             return Err(problem(
                 "unsupported_save",
                 "candidate",
-                "Use save_fit with a committed Caracal capture or a workspace edit derived from it.",
+                "Use save_fit with a committed capture and its workspace candidate.",
             ));
         }
         let request_hash = write_request_hash(command, replacement.map(|guard| guard.expected))?;
@@ -870,8 +885,14 @@ impl CoordinatedOfflineProfile {
                 ));
             }
         }
-        if caracal {
-            let (receipt, backup) = self.stage_caracal_copy(
+        if scoped_copy {
+            let stage = if hull == CARACAL {
+                Self::stage_caracal_copy
+            } else {
+                Self::stage_vexor_copy
+            };
+            let (receipt, backup) = stage(
+                self,
                 &tx,
                 command,
                 source_fit_id,
@@ -892,7 +913,7 @@ impl CoordinatedOfflineProfile {
                 .map_err(unknown_outcome_issue)?;
             if observed != receipt {
                 return Err(unknown_outcome(
-                    "The fresh reader could not confirm the Caracal copy receipt.",
+                    "The fresh reader could not confirm the committed copy receipt.",
                 ));
             }
             return Ok(ManagedWrite {
@@ -1245,11 +1266,16 @@ impl CoordinatedOfflineProfile {
                 source,
                 fit_revision,
                 pilot_revision,
+            }
+            | BackupGuard::Vexor {
+                source,
+                fit_revision,
+                pilot_revision,
             } => {
-                let loaded = if matches!(guard, BackupGuard::Caracal { .. }) {
-                    caracal_copy::read(&backup_db, source)?
-                } else {
-                    read_fit_with_revisions(&backup_db, source)?
+                let loaded = match guard {
+                    BackupGuard::Caracal { .. } => caracal_copy::read(&backup_db, source)?,
+                    BackupGuard::Vexor { .. } => vexor_copy::read(&backup_db, source)?,
+                    _ => read_fit_with_revisions(&backup_db, source)?,
                 };
                 let (revision, pilot) = saved_revisions(source as u64, &loaded, settings)?;
                 if revision != fit_revision || pilot != pilot_revision {
@@ -1310,6 +1336,11 @@ enum BackupGuard<'a> {
         pilot_revision: &'a str,
     },
     Caracal {
+        source: i64,
+        fit_revision: &'a str,
+        pilot_revision: &'a str,
+    },
+    Vexor {
         source: i64,
         fit_revision: &'a str,
         pilot_revision: &'a str,
@@ -1699,12 +1730,30 @@ pub fn read_offline_receipt(
     Ok(receipt)
 }
 
-pub(in crate::preview) fn receipt_is_caracal(
-    profile: &Path,
+fn scoped_copy_hull(
+    db: &Connection,
     receipt: &OfflineSaveReceipt,
-) -> Result<bool, Issue> {
-    let id = i64::try_from(receipt.saved_fit_id).map_err(storage_error)?;
-    caracal_copy::is_receipt(&connect(profile)?, receipt, id)
+    id: i64,
+) -> Result<Option<crate::TypeId>, Issue> {
+    let Some(source_id) = receipt.copied_from else {
+        return Ok(None);
+    };
+    if receipt
+        .backup_attestation
+        .as_ref()
+        .is_none_or(|attestation| attestation.source_fit_id != source_id)
+    {
+        return Ok(None);
+    }
+    // The copy may survive the deletion or replacement of its source fit.
+    // Consult the source only when the copy is missing.
+    db.query_row(
+        "SELECT shipID FROM fits WHERE ID IN (?1,?2) ORDER BY ID=?1 DESC LIMIT 1",
+        params![id, i64::try_from(source_id).map_err(storage_error)?],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(storage_error)
 }
 
 /// Recheck a receipt and its saved revision while a cooperating desktop owns the lease.
@@ -1712,6 +1761,13 @@ pub fn verify_offline_save(
     profile: &Path,
     operation_id: &str,
 ) -> Result<OfflineSaveReceipt, Issue> {
+    verify_receipt_and_copy_hull(profile, operation_id).map(|(receipt, _)| receipt)
+}
+
+pub(in crate::preview) fn verify_receipt_and_copy_hull(
+    profile: &Path,
+    operation_id: &str,
+) -> Result<(OfflineSaveReceipt, Option<crate::TypeId>), Issue> {
     validate_operation_id(operation_id)?;
     if !profile.is_absolute() {
         return Err(problem(
@@ -1753,11 +1809,17 @@ pub fn verify_offline_save(
             ));
         }
         reject_replacement_links(&snapshot, id)?;
-        return Ok(receipt);
+        return Ok((receipt, None));
     }
     let settings = ProfileSettings::read(profile)?;
-    let loaded = if caracal_copy::is_receipt(&snapshot, &receipt, id)? {
-        caracal_copy::read(&snapshot, id).map_err(|issue| {
+    let copy_hull = scoped_copy_hull(&snapshot, &receipt, id)?;
+    let scoped_read = match copy_hull {
+        Some(CARACAL) => Some(caracal_copy::read(&snapshot, id)),
+        Some(VEXOR) => Some(vexor_copy::read(&snapshot, id)),
+        _ => None,
+    };
+    let loaded = if let Some(scoped_read) = scoped_read {
+        scoped_read.map_err(|issue| {
             if issue.retryable || matches!(issue.code, "profile_database_error" | "save_failed") {
                 issue
             } else {
@@ -1765,7 +1827,7 @@ pub fn verify_offline_save(
                     "saved_revision_changed",
                     "saved_revision",
                     format!(
-                        "The saved Caracal copy differs from the attested graph. {}",
+                        "The saved copy differs from the attested graph. {}",
                         issue.detail
                     ),
                 )
@@ -1788,7 +1850,7 @@ pub fn verify_offline_save(
             "The current saved fit, pilot or settings differ from the receipt.",
         ));
     }
-    Ok(receipt)
+    Ok((receipt, copy_hull))
 }
 
 pub(in crate::preview) fn validate_operation_id(id: &str) -> Result<(), Issue> {
@@ -1836,7 +1898,18 @@ fn validate_command(command: &OfflineSaveCommand, replacing: bool) -> Result<i64
                 "Caracal high-slot order requires a Caracal candidate.",
             ));
         }
-        check_captured_fit(&command.candidate).map_err(Issue::from)?;
+        if command.candidate.ship_type_id == VEXOR {
+            if replacing {
+                return Err(problem(
+                    "unsupported_capture_scope",
+                    "candidate",
+                    "Use the registered offline profile to save a named Vexor copy.",
+                ));
+            }
+            vexor::check_archived_shape(&command.candidate)?;
+        } else {
+            check_captured_fit(&command.candidate).map_err(Issue::from)?;
+        }
     }
     i64::try_from(command.source_fit_id).map_err(storage_error)
 }

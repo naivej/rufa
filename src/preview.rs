@@ -49,6 +49,7 @@ mod search;
 mod ship_groups;
 mod skill_text;
 mod tengu;
+mod vexor;
 mod xml;
 
 use std::{
@@ -1442,8 +1443,12 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
-        if original.is_captured_vexor() {
-            return Err(captured_vexor_read_scope("base"));
+        let captured_vexor = original.is_captured_vexor();
+        if captured_vexor {
+            if !matches!(original.source, RevisionSource::Saved(_)) {
+                return Err(captured_vexor_read_scope("base"));
+            }
+            vexor::check_archived_shape(&original.fit)?;
         }
         let captured_caracal = original.is_captured_caracal();
         if matches!(original.source, RevisionSource::Purchase(_)) {
@@ -1500,6 +1505,9 @@ impl Preview {
         let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if captured_vexor {
+                vexor::check_deployment_edit(&edit, index)?;
+            }
             if captured_caracal
                 && !matches!(
                     edit,

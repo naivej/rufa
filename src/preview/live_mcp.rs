@@ -19,16 +19,14 @@ use super::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
     offline_mcp::{DesktopVisibility, OpenAction, SaveOutcome, SavedRevisionStatus, join_error},
-    profile_storage::managed_save::{receipt_is_caracal, validate_operation_id},
+    profile_storage::managed_save::validate_operation_id,
     profiles::Attachment,
+    vexor::check_archived_shape,
 };
 use crate::{
     CargoStack, DroneStack, Fit, Module, ModuleState, Pilot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
-    refine_data::{
-        ANTIMATTER_CHARGE_M, CARACAL, DUAL_150MM_RAILGUN_I, VEXOR, vexor_eft_scope_issue,
-    },
-    refine_drones::HOBGOBLIN_I,
+    refine_data::{CARACAL, VEXOR},
 };
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -780,7 +778,7 @@ impl LiveDesktop {
             }
             capture.check_all_five(hull)?;
             if capture.ship_type_id == VEXOR {
-                check_vexor(&fit)?;
+                check_archived_shape(&fit)?;
             } else {
                 crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
             }
@@ -950,6 +948,14 @@ impl LiveDesktop {
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
         let capture = preview.resolve_save(request)?;
+        if capture.command.candidate.ship_type_id == VEXOR {
+            return Err(Issue::new(
+                "unsupported_capture_scope",
+                "revision",
+                "Use a registered offline profile to save the committed Vexor candidate.",
+                false,
+            ));
+        }
         if capture.command.candidate.ship_type_id == CARACAL && !self.caracal_copy {
             return Err(Issue::new(
                 "desktop_unavailable",
@@ -1016,8 +1022,8 @@ impl LiveDesktop {
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
         let apply = request.apply_to_desktop;
-        let mut stored =
-            Preview::recover_attached_receipt(attachment.clone(), request, cancellation).await?;
+        let (mut stored, copy_hull) =
+            Preview::recover_attached_receipt(attachment, request, cancellation).await?;
         if apply
             && (stored.receipt.deleted.is_some()
                 || stored.receipt.history_step.is_some()
@@ -1058,14 +1064,19 @@ impl LiveDesktop {
                         true,
                     )
                 })?;
-                if !desktop.caracal_copy
-                    && receipt.copied_from.is_some()
-                    && receipt_is_caracal(attachment.directory_checked()?, &receipt)?
-                {
+                if !desktop.caracal_copy && copy_hull == Some(CARACAL) {
                     return Err(Issue::new(
                         "desktop_presentation_unsupported",
                         "presentation",
                         "The receipt is verified. Present this Caracal copy with a desktop that advertises live_caracal_copy.",
+                        false,
+                    ));
+                }
+                if copy_hull == Some(VEXOR) {
+                    return Err(Issue::new(
+                        "desktop_presentation_unsupported",
+                        "presentation",
+                        "The receipt is verified. Open the committed Vexor copy in Pyfa to inspect it.",
                         false,
                     ));
                 }
@@ -1559,57 +1570,6 @@ impl ActiveFit {
         fit.drones = drones;
         Ok(fit)
     }
-}
-
-fn check_vexor(fit: &Fit) -> Result<(), Issue> {
-    if let Some((field, detail)) = vexor_eft_scope_issue(fit) {
-        return Err(Issue::new("unsupported_fit_shape", field, detail, false));
-    }
-    if fit.modules.len() != 3
-        || fit.modules.iter().any(|module| {
-            module.slot_index != Some(0)
-                || module.state != Some(ModuleState::Offline)
-                || (module.type_id == DUAL_150MM_RAILGUN_I
-                    && module.charge_type_id != Some(ANTIMATTER_CHARGE_M))
-        })
-    {
-        return Err(Issue::new(
-            "unsupported_fit_shape",
-            "fit.modules",
-            "Use the archived Vexor's offline Damage Control I, 10MN Afterburner I and loaded Dual 150mm Railgun I in the first position of their racks.",
-            false,
-        ));
-    }
-    if !matches!(
-        fit.drones.as_slice(),
-        [DroneStack {
-            type_id: HOBGOBLIN_I,
-            quantity: 5,
-            active_quantity: 0 | 5,
-        }]
-    ) {
-        return Err(Issue::new(
-            "unsupported_fit_shape",
-            "fit.drones",
-            "Use one stack of five Hobgoblin I, with all five stowed or deployed.",
-            false,
-        ));
-    }
-    if !matches!(
-        fit.cargo.as_slice(),
-        [CargoStack {
-            type_id: ANTIMATTER_CHARGE_M,
-            quantity: 200,
-        }]
-    ) {
-        return Err(Issue::new(
-            "unsupported_fit_shape",
-            "fit.cargo",
-            "Use one cargo stack of 200 Antimatter Charge M.",
-            false,
-        ));
-    }
-    Ok(())
 }
 
 #[derive(Deserialize)]

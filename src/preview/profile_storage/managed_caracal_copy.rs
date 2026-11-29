@@ -42,34 +42,6 @@ pub(super) fn read(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
     Ok(loaded)
 }
 
-/// Only a create-copy receipt for this hull uses the Caracal snapshot decoder.
-pub(super) fn is_receipt(
-    db: &Connection,
-    receipt: &OfflineSaveReceipt,
-    id: i64,
-) -> Result<bool, Issue> {
-    let Some(source_id) = receipt.copied_from else {
-        return Ok(false);
-    };
-    if receipt
-        .backup_attestation
-        .as_ref()
-        .is_none_or(|attestation| attestation.source_fit_id != source_id)
-    {
-        return Ok(false);
-    }
-    db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM fits WHERE ID IN (?1,?2) AND shipID=?3)",
-        params![
-            id,
-            i64::try_from(source_id).map_err(storage_error)?,
-            CARACAL
-        ],
-        |row| row.get(0),
-    )
-    .map_err(storage_error)
-}
-
 struct SlotEdit {
     position: u8,
     charge: Option<TypeId>,

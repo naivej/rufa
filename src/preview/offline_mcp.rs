@@ -6,9 +6,10 @@ use super::{
         CoordinatedOfflineProfile, MetadataWrite, OfflineEditNotes, OfflineRename,
         OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, SavedFitWrite,
         SelectiveRestoreCommand, read_offline_receipt, validate_effective_revision,
-        validate_operation_id, verify_offline_save,
+        validate_operation_id, verify_offline_save, verify_receipt_and_copy_hull,
     },
 };
+use crate::{TypeId, refine_data::VEXOR};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -192,15 +193,27 @@ impl SaveResult {
         }
     }
 
-    fn from_disk(receipt: OfflineSaveReceipt, verification: Result<(), Issue>) -> Self {
+    fn from_disk(
+        receipt: OfflineSaveReceipt,
+        verification: Result<(), Issue>,
+        copy_hull: Option<TypeId>,
+    ) -> Self {
         let verified = verification.is_ok();
         let mut issues: Vec<_> = verification.err().into_iter().collect();
         let open_action = if receipt.open_after_save {
+            let can_open_vexor = verified && copy_hull == Some(VEXOR);
+            let detail = if can_open_vexor {
+                "The save committed. Open the Vexor copy in Pyfa."
+            } else if verified {
+                "The save committed. Use the managed desktop to complete the open request."
+            } else {
+                "The save committed. Verify the current saved revision before opening it."
+            };
             issues.push(Issue::new(
                 "desktop_open_pending",
                 "open_after_save",
-                "The save committed. Use the managed desktop to complete the open request.",
-                true,
+                detail,
+                !can_open_vexor,
             ));
             OpenAction::Pending
         } else {
@@ -285,7 +298,7 @@ impl Preview {
                     }
                     attachment.directory_checked().map(|_| ())
                 });
-            Ok(SaveResult::from_disk(receipt, verification))
+            Ok(SaveResult::from_disk(receipt, verification, None))
         })
         .await
         .map_err(join_error)?
@@ -379,7 +392,7 @@ impl Preview {
                             attachment.directory_checked().map(|_| ())
                         });
                     Ok(VerifiedMetadataWrite::Committed(Box::new(
-                        SaveResult::from_disk(*receipt, verification),
+                        SaveResult::from_disk(*receipt, verification, None),
                     )))
                 }
             }
@@ -410,7 +423,7 @@ impl Preview {
             let receipt = coordinator.selective_restore(&command, &cancellation)?;
             let verification = verify_offline_save(directory, &receipt.operation_id)
                 .and_then(|_| attachment.directory_checked().map(|_| ()));
-            Ok(SaveResult::from_disk(receipt, verification))
+            Ok(SaveResult::from_disk(receipt, verification, None))
         })
         .await
         .map_err(join_error)?
@@ -484,7 +497,12 @@ impl Preview {
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
         if revision.is_captured_vexor() {
-            return Err(super::captured_vexor_read_scope("revision"));
+            if request.mode != SaveMode::Create
+                || !matches!(&revision.source, RevisionSource::Saved(_))
+            {
+                return Err(super::captured_vexor_read_scope("revision"));
+            }
+            super::vexor::check_archived_shape(&revision.fit)?;
         }
         if revision.is_captured_caracal()
             && (!matches!(&revision.source, RevisionSource::Saved(_))
@@ -631,7 +649,11 @@ impl Preview {
             )?;
             let verification = verify_offline_save(directory, &receipt.operation_id)
                 .and_then(|_| attachment.directory_checked().map(|_| ()));
-            Ok(SaveResult::from_disk(receipt, verification))
+            Ok(SaveResult::from_disk(
+                receipt,
+                verification,
+                Some(capture.command.candidate.ship_type_id),
+            ))
         })
         .await
         .map_err(join_error)?
@@ -654,8 +676,9 @@ impl Preview {
             ));
         }
         let apply = request.apply_to_desktop;
-        let mut result = Self::recover_attached_receipt(attachment, request, cancellation).await?;
-        if apply {
+        let (mut result, copy_hull) =
+            Self::recover_attached_receipt(attachment, request, cancellation).await?;
+        if apply && matches!(result.saved_revision_status, SavedRevisionStatus::Verified) {
             result.outcome = SaveOutcome::Partial;
             let (code, detail, retryable) = if result.receipt.notes_edited {
                 (
@@ -669,6 +692,12 @@ impl Preview {
                     "Use browse_saved_fits to inspect the profile after deletion.",
                     true,
                 )
+            } else if copy_hull == Some(VEXOR) {
+                (
+                    "desktop_presentation_unsupported",
+                    "Open the committed Vexor copy in Pyfa to inspect it.",
+                    false,
+                )
             } else {
                 (
                     "desktop_unavailable",
@@ -676,6 +705,11 @@ impl Preview {
                     true,
                 )
             };
+            if copy_hull == Some(VEXOR) {
+                result
+                    .issues
+                    .retain(|issue| issue.code != "desktop_open_pending");
+            }
             result
                 .issues
                 .push(Issue::new(code, "apply_to_desktop", detail, retryable));
@@ -687,7 +721,7 @@ impl Preview {
         attachment: Arc<super::profiles::Attachment>,
         request: RecoverSaveReceipt,
         cancellation: &CancellationToken,
-    ) -> Result<SaveResult, Issue> {
+    ) -> Result<(SaveResult, Option<TypeId>), Issue> {
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {
             if cancellation.is_cancelled() {
@@ -708,9 +742,24 @@ impl Preview {
                     false,
                 ));
             }
-            let verification = verify_offline_save(directory, &request.operation_id)
-                .and_then(|_| attachment.directory_checked().map(|_| ()));
-            Ok(SaveResult::from_disk(receipt, verification))
+            let verification = verify_receipt_and_copy_hull(directory, &request.operation_id)
+                .and_then(|(observed, copy_hull)| {
+                    if observed != receipt {
+                        return Err(Issue::new(
+                            "saved_revision_changed",
+                            "operation_id",
+                            "The durable receipt changed during verification.",
+                            false,
+                        ));
+                    }
+                    attachment.directory_checked()?;
+                    Ok(copy_hull)
+                });
+            let copy_hull = verification.as_ref().ok().copied().flatten();
+            Ok((
+                SaveResult::from_disk(receipt, verification.map(|_| ()), copy_hull),
+                copy_hull,
+            ))
         })
         .await
         .map_err(|e| {
@@ -721,5 +770,76 @@ impl Preview {
                 true,
             )
         })?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_vexor_open_guidance_requires_verified_revision() {
+        for open_after_save in [false, true] {
+            let receipt: OfflineSaveReceipt = serde_json::from_value(serde_json::json!({
+                "operation_id": "vexor-copy",
+                "profile_generation": "generation",
+                "request_hash": "request",
+                "saved_fit_id": 2,
+                "saved_revision": "saved",
+                "backup_id": "backup",
+                "copied_from": 1,
+                "open_after_save": open_after_save,
+            }))
+            .unwrap();
+            let failure = Issue::new(
+                "saved_revision_changed",
+                "saved_revision",
+                "The copy changed after the commit.",
+                false,
+            );
+            let unverified = SaveResult::from_disk(receipt.clone(), Err(failure), Some(VEXOR));
+            assert_eq!(unverified.receipt, receipt);
+            assert!(matches!(unverified.persistence, Persistence::Committed));
+            assert!(matches!(unverified.outcome, SaveOutcome::Partial));
+            assert!(matches!(
+                unverified.saved_revision_status,
+                SavedRevisionStatus::NotVerified
+            ));
+            let problem = &unverified.issues[0];
+            assert_eq!(problem.code, "saved_revision_changed");
+            assert_eq!(problem.detail, "The copy changed after the commit.");
+
+            let verified = SaveResult::from_disk(receipt.clone(), Ok(()), Some(VEXOR));
+            assert_eq!(verified.receipt, receipt);
+            assert!(matches!(verified.persistence, Persistence::Committed));
+            assert!(matches!(
+                verified.saved_revision_status,
+                SavedRevisionStatus::Verified
+            ));
+
+            if open_after_save {
+                assert!(matches!(unverified.open_action, OpenAction::Pending));
+                assert!(matches!(verified.open_action, OpenAction::Pending));
+                assert!(matches!(verified.outcome, SaveOutcome::Partial));
+                assert_eq!(unverified.issues.len(), 2);
+                assert_eq!(unverified.issues[1].code, "desktop_open_pending");
+                assert_eq!(
+                    unverified.issues[1].detail,
+                    "The save committed. Verify the current saved revision before opening it."
+                );
+                assert_eq!(verified.issues.len(), 1);
+                assert_eq!(verified.issues[0].code, "desktop_open_pending");
+                assert_eq!(
+                    verified.issues[0].detail,
+                    "The save committed. Open the Vexor copy in Pyfa."
+                );
+            } else {
+                assert!(matches!(unverified.open_action, OpenAction::NotRequested));
+                assert!(matches!(verified.open_action, OpenAction::NotRequested));
+                assert!(matches!(verified.outcome, SaveOutcome::Complete));
+                assert_eq!(unverified.issues.len(), 1);
+                assert!(verified.issues.is_empty());
+            }
+        }
     }
 }

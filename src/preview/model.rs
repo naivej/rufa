@@ -423,7 +423,7 @@ pub enum FitEdit {
         source_index: usize,
         target_index: usize,
     },
-    /// Set how many drones are active in this Helios stack, using a zero-based index.
+    /// Set how many drones are active in an eligible stack, using a zero-based index.
     SetDroneActiveQuantity {
         stack_index: usize,
         active_quantity: u32,
