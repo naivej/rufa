@@ -8,9 +8,16 @@ use serde::{
 };
 
 use super::{EftCatalog, Issue, ParsedImport, Revision, RevisionSource, append_imported_module};
-use crate::{CargoStack, Fit, Module, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
+use crate::{
+    CargoStack, DroneStack, Fit, Module, Slot, TypeId,
+    refine_cargo::MAX_CARGO_STACKS,
+    refine_data::{self, ANTIMATTER_CHARGE_M, KESTREL, VEXOR},
+    refine_drones::HOBGOBLIN_I,
+};
 
 pub(super) const MAX_BYTES: usize = 8192;
+const CARGO_FLAG: u64 = super::esi::CARGO_FLAG as u64;
+const DRONE_BAY_FLAG: u64 = 87;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -32,6 +39,54 @@ struct Item {
 enum Flag {
     Numeric(u64),
     Named(String),
+}
+
+enum Placement {
+    Cargo,
+    DroneBay,
+    Fitted,
+}
+
+fn placement(flag: &Flag, vexor: bool, field: &str) -> Result<Placement, Issue> {
+    let bad_flag = match flag {
+        Flag::Numeric(CARGO_FLAG) => return Ok(Placement::Cargo),
+        Flag::Named(name) if name == "Cargo" => return Ok(Placement::Cargo),
+        Flag::Numeric(DRONE_BAY_FLAG) if vexor => return Ok(Placement::DroneBay),
+        Flag::Named(name) if vexor && name == "DroneBay" => return Ok(Placement::DroneBay),
+        Flag::Numeric(DRONE_BAY_FLAG | 158) if !vexor => {
+            return Err(Issue::new(
+                "unsupported_esi",
+                field,
+                "Drone and fighter rows are outside this import scope.",
+                false,
+            ));
+        }
+        // Keep Pyfa's permissive fitted-row fallback for existing Kestrel inputs.
+        Flag::Numeric(number) if !vexor || (11..=34).contains(number) => {
+            return Ok(Placement::Fitted);
+        }
+        Flag::Named(name)
+            if ["HiSlot", "MedSlot", "LoSlot"].into_iter().any(|prefix| {
+                name.strip_prefix(prefix)
+                    .is_some_and(|index| matches!(index.as_bytes(), [b'0'..=b'7']))
+            }) =>
+        {
+            return Ok(Placement::Fitted);
+        }
+        Flag::Numeric(number) => number.to_string(),
+        Flag::Named(name) => format!("{name:?}"),
+    };
+    let supported = if vexor {
+        "Cargo, DroneBay or a high, medium or low fitted-slot flag"
+    } else {
+        "Cargo or a supported Kestrel fitted-slot flag"
+    };
+    Err(Issue::new(
+        "unsupported_esi_flag",
+        format!("{field}.flag"),
+        format!("Use {supported}. Flag {bad_flag} is outside this import scope."),
+        false,
+    ))
 }
 
 // Deriving Deserialize for a struct also accepts arrays of positional fields.
@@ -74,14 +129,19 @@ pub(super) fn import(
     }
     let Object(payload): Object<Payload> = serde_json::from_str(&raw)
         .map_err(|error| Issue::new("invalid_esi", &input, error.to_string(), false))?;
-    if payload.ship_type_id != refine_data::KESTREL {
-        return Err(Issue::new(
-            "unsupported_ship",
-            format!("{input}.ship_type_id"),
-            "ESI import supports the Kestrel hull (type 602).",
-            false,
-        ));
-    }
+    let (hull, capacities): (&str, &[(Slot, usize)]) = match payload.ship_type_id {
+        KESTREL => ("Kestrel", &super::KESTREL_RACKS),
+        VEXOR => ("Vexor", &refine_data::VEXOR_RACKS),
+        _ => {
+            return Err(Issue::new(
+                "unsupported_ship",
+                format!("{input}.ship_type_id"),
+                "ESI import supports scoped Kestrel (602) and Vexor (626) fits.",
+                false,
+            ));
+        }
+    };
+    let vexor = payload.ship_type_id == VEXOR;
     if !payload.description.is_empty() {
         return Err(Issue::new(
             "unsupported_esi",
@@ -94,13 +154,18 @@ pub(super) fn import(
     // Pyfa sorts by flag stably, then assigns a module to its actual rack.
     let mut items: Vec<_> = payload.items.into_iter().enumerate().collect();
     if let Some((_, Object(first))) = items.first()
-        && items
+        && let Some((row, _)) = items
             .iter()
-            .any(|(_, Object(item))| discriminant(&item.flag) != discriminant(&first.flag))
+            .find(|(_, Object(item))| discriminant(&item.flag) != discriminant(&first.flag))
     {
+        let field = if vexor {
+            format!("{input}.items[{row}].flag")
+        } else {
+            format!("{input}.items")
+        };
         return Err(Issue::new(
             "invalid_esi",
-            format!("{input}.items"),
+            field,
             "Use one flag representation throughout the fit. Pyfa cannot sort strings and numbers together.",
             false,
         ));
@@ -108,105 +173,124 @@ pub(super) fn import(
     items.sort_by(|(_, Object(left)), (_, Object(right))| left.flag.cmp(&right.flag));
     let mut racks: [Vec<Module>; 3] = Default::default();
     let mut cargo = Vec::new();
+    let mut drones = Vec::new();
     let mut issues = Vec::new();
     let mut has_named_cargo = false;
+    let mut has_named_drone_bay = false;
     for (row, Object(item)) in items {
         let field = format!("{input}.items[{row}]");
         let issue = |code, detail: String| Issue::new(code, &field, detail, false);
-        let numeric_flag = match &item.flag {
-            Flag::Numeric(flag) => Some(*flag),
-            Flag::Named(flag) if flag == "Cargo" => {
-                has_named_cargo = true;
-                Some(u64::from(super::esi::CARGO_FLAG))
-            }
-            Flag::Named(flag) => {
-                if !["HiSlot", "MedSlot", "LoSlot"].into_iter().any(|prefix| {
-                    flag.strip_prefix(prefix)
-                        .is_some_and(|index| matches!(index.as_bytes(), [b'0'..=b'7']))
-                }) {
-                    return Err(Issue::new(
-                        "unsupported_esi_flag",
-                        format!("{field}.flag"),
+        let quantity = |kind| {
+            u32::try_from(item.quantity).map_err(|_| {
+                let location = if vexor {
+                    format!("{field}.quantity")
+                } else {
+                    field.clone()
+                };
+                Issue::new(
+                    "invalid_quantity",
+                    location,
+                    format!("{kind} quantity must be at most {}.", u32::MAX),
+                    false,
+                )
+            })
+        };
+        let ammunition = if vexor {
+            item.type_id == ANTIMATTER_CHARGE_M
+        } else {
+            refine_data::MODULES
+                .iter()
+                .any(|m| m.charges.contains(&item.type_id))
+        };
+        let named = matches!(item.flag, Flag::Named(_));
+        match placement(&item.flag, vexor, &field)? {
+            Placement::Cargo => {
+                let supported = if vexor {
+                    ammunition || item.type_id == HOBGOBLIN_I
+                } else {
+                    ammunition || refine_data::find_module(item.type_id, false).is_some()
+                };
+                if !supported {
+                    return Err(issue(
+                        "unsupported_item",
                         format!(
-                            "Use Cargo or a supported Kestrel fitted-slot flag. Flag {flag:?} is outside this import scope."
+                            "Type {} is outside the supported {hull} ammunition and equipment cargo.",
+                            item.type_id
                         ),
-                        false,
                     ));
                 }
-                None
+                if cargo.len() == MAX_CARGO_STACKS {
+                    return Err(issue(
+                        "resource_limit",
+                        format!("Use at most {MAX_CARGO_STACKS} cargo stacks."),
+                    ));
+                }
+                cargo.push(CargoStack {
+                    type_id: item.type_id,
+                    quantity: quantity("Cargo")?,
+                });
+                has_named_cargo |= named;
             }
-        };
-        if matches!(numeric_flag, Some(87 | 158)) {
-            return Err(issue(
-                "unsupported_esi",
-                "Drone and fighter rows are outside this import scope.".into(),
-            ));
-        }
-        let ammunition = refine_data::MODULES
-            .iter()
-            .any(|m| m.charges.contains(&item.type_id));
-        if numeric_flag == Some(u64::from(super::esi::CARGO_FLAG)) {
-            if !ammunition && refine_data::find_module(item.type_id, false).is_none() {
-                return Err(issue(
-                    "unsupported_item",
+            Placement::DroneBay => {
+                if item.type_id != HOBGOBLIN_I {
+                    return Err(issue(
+                        "unsupported_item",
+                        format!(
+                            "Vexor ESI drone bay supports Hobgoblin I. Type {} is outside scope.",
+                            item.type_id
+                        ),
+                    ));
+                }
+                drones.push(DroneStack {
+                    type_id: item.type_id,
+                    quantity: quantity("Drone bay")?,
+                    active_quantity: 0,
+                });
+                has_named_drone_bay |= named;
+            }
+            Placement::Fitted if ammunition => {
+                issues.push(issue(
+                    "omitted_ammunition",
                     format!(
-                        "Type {} is outside the supported Kestrel ammunition and equipment cargo.",
+                        "Type {} was omitted because Pyfa imports ammunition only from cargo rows.",
                         item.type_id
                     ),
                 ));
             }
-            if cargo.len() == MAX_CARGO_STACKS {
-                return Err(issue(
-                    "resource_limit",
-                    format!("Use at most {MAX_CARGO_STACKS} cargo stacks."),
-                ));
-            }
-            let quantity = u32::try_from(item.quantity).map_err(|_| {
-                issue(
-                    "invalid_quantity",
-                    "Cargo quantity must be at most 4294967295.".into(),
-                )
-            })?;
-            cargo.push(CargoStack {
-                type_id: item.type_id,
-                quantity,
-            });
-        } else if ammunition {
-            issues.push(issue(
-                "omitted_ammunition",
-                format!(
-                    "Type {} was omitted because Pyfa imports ammunition only from cargo rows.",
-                    item.type_id
-                ),
-            ));
-        } else {
-            let spec = refine_data::find_module(item.type_id, false).ok_or_else(|| {
-                issue(
-                    "unsupported_item",
-                    format!(
-                        "Type {} is outside the supported Kestrel ESI modules.",
-                        item.type_id
-                    ),
-                )
-            })?;
-            if let Some(issue) = append_imported_module(
-                &mut racks,
-                &super::KESTREL_RACKS,
-                spec,
-                &field,
-                catalog.export_name(item.type_id),
-                None,
-                false,
-            ) {
-                issues.push(issue);
+            Placement::Fitted => {
+                let spec = refine_data::find_module(item.type_id, vexor)
+                    .filter(|_| {
+                        !vexor || refine_data::archived_eft_modules(VEXOR).contains(&item.type_id)
+                    })
+                    .ok_or_else(|| {
+                        issue(
+                            "unsupported_item",
+                            format!(
+                                "Type {} is outside the supported {hull} ESI modules.",
+                                item.type_id
+                            ),
+                        )
+                    })?;
+                if let Some(issue) = append_imported_module(
+                    &mut racks,
+                    capacities,
+                    spec,
+                    &field,
+                    catalog.export_name(item.type_id),
+                    None,
+                    false,
+                ) {
+                    issues.push(issue);
+                }
             }
         }
     }
     let mut fit = Fit::from_modules(
-        refine_data::KESTREL,
+        payload.ship_type_id,
         racks.into_iter().rev().flatten().collect(),
     );
     fit.cargo = cargo;
+    fit.drones = drones;
     let mut parsed = ParsedImport::new(
         Revision::new(
             None,
@@ -221,6 +305,14 @@ pub(super) fn import(
             "esi_named_cargo_preserved",
             format!("{input}.items"),
             "Kept named Cargo rows with their supplied quantities. Pyfa v2.70.1 takes them as fitted items and can omit ammunition or fit spare equipment.",
+            false,
+        ));
+    }
+    if has_named_drone_bay {
+        parsed.warnings.push(Issue::new(
+            "esi_named_drone_bay_preserved",
+            format!("{input}.items"),
+            "Kept named DroneBay rows as stowed drones with their supplied quantities. Pyfa v2.70.1 treats these rows as fitted items and drops them.",
             false,
         ));
     }

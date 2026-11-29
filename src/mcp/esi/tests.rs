@@ -18,6 +18,7 @@ use rufa::preview::Preview;
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
 const SELECTED_FITTING: &str = include_str!("selected_fitting.json");
+const SELECTED_VEXOR_FITTING: &str = include_str!("selected_vexor_fitting.json");
 
 #[derive(Default)]
 struct FakeEve {
@@ -35,6 +36,7 @@ struct FakeEve {
     refresh_started: Notify,
     expected_challenge: Mutex<Option<String>>,
     stale_read: Option<StaleRead>,
+    additional_fitting: Option<&'static str>,
 }
 
 #[derive(Default)]
@@ -152,7 +154,10 @@ impl EsiProvider for FakeEve {
                     "total_sp":48000,"unallocated_sp":1,
                 })).unwrap()),
                 ReadResource::Fittings => {
-                    ReadResult::Fittings(vec![serde_json::from_str(SELECTED_FITTING).unwrap()])
+                    ReadResult::Fittings(std::iter::once(SELECTED_FITTING)
+                        .chain(self.additional_fitting)
+                        .map(|raw| serde_json::from_str(raw).unwrap())
+                        .collect())
                 }
             })
         })
@@ -564,7 +569,10 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned game database");
         let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let provider = Arc::new(FakeEve::default());
+        let provider = Arc::new(FakeEve {
+            additional_fitting: Some(SELECTED_VEXOR_FITTING),
+            ..Default::default()
+        });
         let esi = setup(port, provider.clone());
         tokio::spawn(http::serve(listener, browser::router(esi.clone())));
         let server = Server { preview: Arc::new(Preview::open(Path::new(&db)).unwrap()), tool_router: Server::tool_router(), esi: Some(Ok(esi)), live: None, market: Default::default() };
@@ -613,8 +621,10 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         assert_eq!(skills["structuredContent"]["data"]["skills"][0]["trained_skill_level"], 4);
         let fits = call_tool(&mut read, &mut write, 5, "read_esi_character", json!({"connection":connection,"resource":"fittings"})).await;
         let expected: Value = serde_json::from_str(SELECTED_FITTING).unwrap();
-        assert_eq!(fits["structuredContent"]["data"], json!([expected]));
-        let fitting = fits["structuredContent"]["data"].as_array().unwrap().iter()
+        let expected_vexor: Value = serde_json::from_str(SELECTED_VEXOR_FITTING).unwrap();
+        let fitting_data = &fits["structuredContent"]["data"];
+        assert_eq!(fitting_data, &json!([expected, expected_vexor]));
+        let fitting = fitting_data.as_array().unwrap().iter()
             .find(|fitting| fitting["fitting_id"] == 17).unwrap();
         assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
         let raw = fitting.to_string();
@@ -641,13 +651,42 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
             {"type_id":210,"quantity":40},
             {"type_id":499,"quantity":7},
         ]));
-        send(&mut write, json!({"jsonrpc":"2.0","id":7,"method":"tools/list","params":{}})).await;
+        let vexor = fitting_data.as_array().unwrap().iter()
+            .find(|fitting| fitting["fitting_id"] == 62601).unwrap();
+        let raw = vexor.to_string();
+        let imported_vexor = call_tool(&mut read, &mut write, 7, "derive_fit", json!({
+            "operation": "import", "format": "esi", "inputs": [raw],
+        })).await;
+        let vexor_result = &imported_vexor["structuredContent"];
+        let entry = &vexor_result["inputs"][0];
+        assert_eq!(entry["outcome"], "accepted", "{entry}");
+        let warnings = entry["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 2);
+        assert_eq!(warnings[0]["code"], "esi_named_cargo_preserved");
+        assert_eq!(warnings[1]["code"], "esi_named_drone_bay_preserved");
+        assert!(warnings.iter().all(|warning| warning["field"] == "inputs[0].items"));
+        let revision = &entry["revision"];
+        assert_eq!(revision["source"], json!({"kind":"esi","bytes":raw.len()}));
+        assert_eq!(revision["ship_type_id"], 626);
+        assert_eq!(revision["title"], vexor["name"]);
+        assert_eq!(revision["racks"]["low"][0]["type_id"], 2046);
+        assert_eq!(revision["racks"]["med"][0]["type_id"], 12056);
+        assert_eq!(revision["racks"]["high"][0]["type_id"], 567);
+        assert_eq!(revision["racks"]["high"][0]["charge_type_id"], Value::Null);
+        assert_eq!(revision["cargo"], json!([
+            {"type_id":230,"quantity":200},
+            {"type_id":2454,"quantity":2},
+        ]));
+        assert_eq!(revision["drones"], json!([
+            {"type_id":2454,"quantity":5,"active_quantity":0},
+        ]));
+        send(&mut write, json!({"jsonrpc":"2.0","id":8,"method":"tools/list","params":{}})).await;
         let discovery = receive(&mut read).await;
-        assert_eq!(discovery["id"], 7);
+        assert_eq!(discovery["id"], 8);
         let tools = discovery["result"]["tools"].as_array().unwrap();
         let describe = |name| tools.iter().find(|tool| tool["name"] == name).unwrap()["description"].as_str().unwrap();
         let read_instruction = describe("read_esi_character");
-        for text in ["serialize one entry", "derive_fit", "Cargo", "esi_named_cargo_preserved"] {
+        for text in ["serialize one entry", "derive_fit", "Cargo", "esi_named_cargo_preserved", "DroneBay", "esi_named_drone_bay_preserved"] {
             assert!(read_instruction.contains(text), "Missing {text} in the fitting read instructions");
         }
         let import_instruction = describe("derive_fit");
@@ -658,13 +697,17 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         let example: Value = serde_json::from_str(example["inputs"][0].as_str().unwrap()).unwrap();
         assert!(example["items"].as_array().unwrap().iter().any(|row| row["flag"] == "Cargo"));
         assert!(import_instruction.contains("esi_named_cargo_preserved"));
-        let forgotten = call_tool(&mut read, &mut write, 8, "release_workspace", json!({
+        let forgotten = call_tool(&mut read, &mut write, 9, "release_workspace", json!({
             "workspace": result["workspace"],
         })).await;
         assert_eq!(forgotten["structuredContent"]["released_revisions"], 1);
-        let released = call_tool(&mut read, &mut write, 9, "release_esi_connection", json!({"connection":connection})).await;
+        let forgotten = call_tool(&mut read, &mut write, 10, "release_workspace", json!({
+            "workspace": vexor_result["workspace"],
+        })).await;
+        assert_eq!(forgotten["structuredContent"]["released_revisions"], 1);
+        let released = call_tool(&mut read, &mut write, 11, "release_esi_connection", json!({"connection":connection})).await;
         assert_eq!(released["structuredContent"]["released"], true);
-        let after = call_tool(&mut read, &mut write, 10, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
+        let after = call_tool(&mut read, &mut write, 12, "read_esi_character", json!({"connection":connection,"resource":"skills"})).await;
         assert_eq!(after["structuredContent"]["code"], "esi_unknown_handle");
         write.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();

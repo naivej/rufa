@@ -447,7 +447,7 @@ impl Preview {
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
                     "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit. ",
-                    "Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I bay stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Compare at All 0 or All 5. ",
+                    "Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I bay stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Vexor ESI imports the same types with an unloaded railgun and stowed bay stacks. Compare a fitted Vexor with one positive bay stack at All 0 or All 5. ",
                     "Archived Tengu EFT (29984) supports Amplification Node, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay and Fuel Catalyst in their physical subsystem positions. Use All 0 or All 5. ",
                     "The charged Tengu supports All 5 with Electronic Efficiency Gate, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay, Fuel Catalyst and an active Heavy Missile Launcher II with Scourge Heavy Missile in high slot 0. Replace the fitted Defensive subsystem in place. The comparison returns subsystem_attributes with raw shield_hp, armor_hp and capacitor_gj, along with the fitted launcher and rack capacities."
                 ),
@@ -1502,8 +1502,11 @@ impl Preview {
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
         let can_edit_heat =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
-        let vexor_eft = original.fit.ship_type_id == refine_data::VEXOR
-            && matches!(original.source, RevisionSource::Eft(_));
+        let vexor_import = original.fit.ship_type_id == refine_data::VEXOR
+            && matches!(
+                original.source,
+                RevisionSource::Eft(_) | RevisionSource::Esi(_)
+            );
         let mut changes = Vec::with_capacity(edits.len());
         let mut warnings = Vec::new();
         let mut checked_hash = None;
@@ -1738,7 +1741,7 @@ impl Preview {
                     false,
                 ));
             }
-            if vexor_eft && let Some((_, detail)) = refine_data::vexor_eft_scope_issue(&fit) {
+            if vexor_import && let Some((_, detail)) = refine_data::vexor_eft_scope_issue(&fit) {
                 return Err(Issue::new(
                     "unsupported_fit_shape",
                     format!("edits[{index}]"),

@@ -1,0 +1,14 @@
+{
+  "fitting_id": 62601,
+  "name": "Selected Vexor Ω 🚀",
+  "description": "",
+  "ship_type_id": 626,
+  "items": [
+    {"flag": "HiSlot0", "quantity": 1, "type_id": 567},
+    {"flag": "MedSlot0", "quantity": 1, "type_id": 12056},
+    {"flag": "LoSlot0", "quantity": 1, "type_id": 2046},
+    {"flag": "DroneBay", "quantity": 5, "type_id": 2454},
+    {"flag": "Cargo", "quantity": 200, "type_id": 230},
+    {"flag": "Cargo", "quantity": 2, "type_id": 2454}
+  ]
+}
