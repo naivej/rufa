@@ -726,13 +726,15 @@ impl Preview {
         if revision.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("revision"));
         }
-        let saved_interchange =
-            supports_toggles && matches!(&revision.source, RevisionSource::Saved(_));
-        if revision.is_captured_vexor() && !saved_interchange {
+        let saved = matches!(&revision.source, RevisionSource::Saved(_));
+        let saved_interchange = saved && supports_toggles;
+        let saved_vexor_export =
+            saved && (supports_toggles || matches!(request.format, ExportFormat::Esi));
+        if revision.is_captured_vexor() && !saved_vexor_export {
             return Err(Issue::new(
                 "unsupported_capture_scope",
                 "revision",
-                "Vexor export supports EFT and MultiBuy for a committed fit captured with combat_profiles:true. The committed fit can differ from unsaved edits in Pyfa.",
+                "Vexor export supports EFT, MultiBuy and offline ESI JSON for a committed fit captured with combat_profiles:true. The committed fit can differ from unsaved edits in Pyfa.",
                 false,
             ));
         }
@@ -997,7 +999,7 @@ impl Preview {
                     Some(saved) => saved.export_notes()?,
                     None => "",
                 };
-                esi::export(&admitted, &revision.fit.cargo, &revision.title, notes)?
+                esi::export(&admitted, &revision.fit, &revision.title, notes)?
             }
             ExportFormat::HtmlSafe => report_html::render(
                 &revision.title,

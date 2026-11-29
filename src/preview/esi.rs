@@ -1,31 +1,36 @@
-//! Offline JSON from Pyfa's Copy dialog for the ordinary Kestrel fitting slice.
+//! Offline fitting JSON from Pyfa's Copy dialog.
 
 use std::{borrow::Cow, fmt::Write};
 
 use super::Issue;
-use crate::{CargoStack, Module, Slot, refine_data::KESTREL};
+use crate::{Fit, Module, Slot};
 
 pub(super) const CARGO_FLAG: u32 = 5;
+pub(super) const DRONE_BAY_FLAG: u32 = 87;
 const FIRST_MODULE_FLAGS: [u32; 3] = [11, 19, 27];
 
 pub(super) fn export(
     admitted: &[(Slot, &Module)],
-    cargo: &[CargoStack],
+    fit: &Fit,
     title: &str,
     notes: &str,
 ) -> Result<String, Issue> {
-    if admitted.is_empty() && cargo.is_empty() {
+    if admitted.is_empty() && fit.cargo.is_empty() && fit.drones.is_empty() {
         return Err(Issue::new(
             "unsupported_export_fit",
             "fit",
-            "ESI export requires at least one module or cargo stack.",
+            "ESI export requires at least one fitted module, cargo stack or drone bay stack.",
             false,
         ));
     }
     let mut text = String::from("{\"name\": ");
     push_json_string(&mut text, &truncate(title, 50));
-    write!(text, ", \"ship_type_id\": {KESTREL}, \"description\": ")
-        .expect("writing to String cannot fail");
+    write!(
+        text,
+        ", \"ship_type_id\": {}, \"description\": ",
+        fit.ship_type_id,
+    )
+    .expect("writing to String cannot fail");
     push_json_string(&mut text, &truncate(notes, 400));
     text.push_str(", \"items\": [");
     let mut flags = FIRST_MODULE_FLAGS;
@@ -34,16 +39,23 @@ pub(super) fn export(
             Slot::Low => 0,
             Slot::Med => 1,
             Slot::High => 2,
-            _ => unreachable!("ordinary Kestrel export rack"),
+            Slot::Rig | Slot::Subsystem => {
+                unreachable!("ESI export admits low, medium and high racks")
+            }
         };
         let flag = flags[index];
         flags[index] += 1;
         (flag, 1, module.type_id)
     });
-    let cargo = cargo
+    let cargo = fit
+        .cargo
         .iter()
         .map(|stack| (CARGO_FLAG, stack.quantity, stack.type_id));
-    for (index, (flag, quantity, type_id)) in modules.chain(cargo).enumerate() {
+    let drones = fit
+        .drones
+        .iter()
+        .map(|stack| (DRONE_BAY_FLAG, stack.quantity, stack.type_id));
+    for (index, (flag, quantity, type_id)) in modules.chain(cargo).chain(drones).enumerate() {
         if index != 0 {
             text.push_str(", ");
         }

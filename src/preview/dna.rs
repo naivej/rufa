@@ -215,6 +215,7 @@ pub(super) fn validate_export<'a>(
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
     let eft = matches!(format, ExportFormat::Eft);
     let dna = matches!(format, ExportFormat::Dna | ExportFormat::ChatLink);
+    let esi = matches!(format, ExportFormat::Esi);
     let allow_cargo = !dna || saved_positions.is_some();
     let hull = fit.ship_type_id;
     let kestrel = hull == refine_data::KESTREL;
@@ -222,7 +223,9 @@ pub(super) fn validate_export<'a>(
         && saved_positions.is_some()
         && matches!(format, ExportFormat::Eft | ExportFormat::MultiBuy);
     let vexor = hull == refine_data::VEXOR
-        && (eft || (saved_positions.is_some() && matches!(format, ExportFormat::MultiBuy)));
+        && (eft
+            || (saved_positions.is_some()
+                && matches!(format, ExportFormat::MultiBuy | ExportFormat::Esi)));
     let hull_name = match hull {
         refine_data::CARACAL => "Caracal",
         refine_data::DRAKE => "Drake",
@@ -235,6 +238,8 @@ pub(super) fn validate_export<'a>(
     if !(kestrel || saved_caracal || vexor || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
         let scope = if eft {
             "Kestrel, Drake, Vulture, Magnate, Tempest and Vexor"
+        } else if esi {
+            "Kestrel and committed Vexor"
         } else {
             "Kestrel"
         };
@@ -382,7 +387,7 @@ pub(super) fn validate_export<'a>(
         // Pyfa DNA and ESI visit saved items in physical order.
         let position = |(slot, module): &(Slot, &Module)| {
             let index = module.slot_index.expect("admitted module position");
-            if dna || matches!(format, ExportFormat::Esi) {
+            if dna || esi {
                 saved_positions.export_order(*slot, index)
             } else {
                 (0, super::ordinary_rack_order(*slot), index)

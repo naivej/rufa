@@ -17,7 +17,7 @@ use crate::{
 
 pub(super) const MAX_BYTES: usize = 8192;
 const CARGO_FLAG: u64 = super::esi::CARGO_FLAG as u64;
-const DRONE_BAY_FLAG: u64 = 87;
+const DRONE_BAY_FLAG: u64 = super::esi::DRONE_BAY_FLAG as u64;
 
 #[derive(Deserialize)]
 struct Payload {
