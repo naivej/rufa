@@ -560,6 +560,9 @@ pub enum ComparisonRequest {
     MissileGraph {
         missile_graph: Box<crate::MissileGraphRequest>,
     },
+    MissileTargetGraph {
+        missile_target_graph: Box<crate::MissileTargetGraphRequest>,
+    },
     TargetDamageGraph {
         target_damage_graph: Box<crate::TargetDamageGraphRequest>,
     },
@@ -1333,6 +1336,7 @@ pub enum ComparisonMetrics {
     WarpGraph(crate::WarpGraphEvaluation),
     EwarGraph(crate::EwarGraphEvaluation),
     MissileGraph(crate::MissileGraphEvaluation),
+    MissileTargetGraph(crate::MissileTargetGraphEvaluation),
     FighterRangeGraph(crate::FighterRangeGraphEvaluation),
     TargetDamageGraph(crate::TargetDamageGraphEvaluation),
     MissileTimeGraph(crate::MissileTimeGraphEvaluation),

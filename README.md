@@ -382,6 +382,20 @@ For the T2 crossover, import the full example Kestrel as EFT with four Light Mis
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"application_profile","application_profile":{"tier":"all","target":{"radius_m":250,"signature_m":400,"speed_m_per_s":60,"angle_deg":90},"target_resistances":[0,0,0,0],"distances_m":[0,42150,100000],"include_plot":true}}}
 ```
 
+To compare missile application as a target changes speed or signature, first import the qualified noncaptured Kestrel with no projections.
+
+```json
+{"operation":"import","format":"eft","inputs":["[Kestrel, Four missiles with active tank]\n\nBallistic Control System I\nDamage Control I\n\n1MN Afterburner I\nSmall Shield Booster I\nCap Recharger I\nSmall Shield Extender I\n\nLight Missile Launcher I, Scourge Light Missile\nLight Missile Launcher I, Scourge Light Missile\nLight Missile Launcher I, Scourge Light Missile\nLight Missile Launcher I, Scourge Light Missile\n"]}
+```
+
+Use its returned workspace and revision with All 5 and either target from `describe_environment.graphs`.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_target_graph","missile_target_graph":{"target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"axis":"speed_m_per_s","series":"dps","samples":[0,350,700],"plot_range":[0,1000]}}}
+```
+
+`axis` also accepts `speed_percent`, `signature_m` and `signature_percent`. `series` accepts `dps`, `volley` or `damage`. Samples are markers and `plot_range` is optional. Omit `distance_m` to bypass distance cutoffs. Omit `time_s` for target-applied DPS or volley. DPS without a time excludes magazine reload time. Total damage requires a time. A signature sweep holds speed at 100% unless `target_speed_percent` is supplied. Use `missile_time_graph` to compare damage over time at a fixed distance.
+
 The missile time graph uses the registered Kestrel to show damage, volley and DPS through 2,500 seconds. Supply up to 201 marker times, a plot range, or both. The graph includes magazine reload. To add a web, replace Cap Recharger I in medium slot 2 with one active Stasis Webifier II. `apply_projected` defaults to true and applies the web at `distance_m`. An omitted distance uses full web effect.
 
 ```json

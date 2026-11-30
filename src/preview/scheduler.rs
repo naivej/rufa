@@ -89,6 +89,7 @@ enum MetricKey {
     WarpGraph([u8; 32]),
     EwarGraph([u8; 32]),
     MissileGraph([u8; 32]),
+    MissileTargetGraph([u8; 32]),
     FighterRangeGraph([u8; 32]),
     TargetDamageGraph([u8; 32]),
     MissileTimeGraph([u8; 32]),
@@ -188,6 +189,11 @@ impl MetricKey {
             ),
             ComparisonRequest::MissileGraph { missile_graph } => Self::MissileGraph(
                 super::content_hash(missile_graph, "metrics.missile_graph")?.into(),
+            ),
+            ComparisonRequest::MissileTargetGraph {
+                missile_target_graph,
+            } => Self::MissileTargetGraph(
+                super::content_hash(missile_target_graph, "metrics.missile_target_graph")?.into(),
             ),
             ComparisonRequest::FighterRangeGraph {
                 fighter_range_graph,
@@ -793,6 +799,7 @@ impl Scheduler {
                 if matches!(
                     &metrics,
                     ComparisonRequest::MissileGraph { .. }
+                        | ComparisonRequest::MissileTargetGraph { .. }
                         | ComparisonRequest::MissileTimeGraph { .. }
                 ) {
                     let scenario = match &pilot {
@@ -828,6 +835,11 @@ impl Scheduler {
                         ComparisonRequest::MissileGraph { missile_graph } => evaluator
                             .evaluate(fit, &scenario, missile_graph, &cancelled)
                             .map(ComparisonMetrics::MissileGraph),
+                        ComparisonRequest::MissileTargetGraph {
+                            missile_target_graph,
+                        } => evaluator
+                            .evaluate_target(fit, &scenario, missile_target_graph, &cancelled)
+                            .map(ComparisonMetrics::MissileTargetGraph),
                         ComparisonRequest::MissileTimeGraph { missile_time_graph } => evaluator
                             .evaluate_time(fit, &scenario, missile_time_graph, &cancelled)
                             .map(ComparisonMetrics::MissileTimeGraph),

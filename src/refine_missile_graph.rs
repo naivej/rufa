@@ -1,5 +1,6 @@
 //! Draft applied missile range graph for two pinned target profiles.
 mod application_profile;
+mod target_sweep;
 
 pub use application_profile::{
     ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationTier,
@@ -8,6 +9,10 @@ pub(crate) use application_profile::{
     prepare_application_candidates, prepare_crossover_candidates, sample_crossover,
     validate_crossover_scope,
 };
+pub(crate) use target_sweep::MAX_TARGET_AXIS;
+pub use target_sweep::{
+    MissileTargetAxis, MissileTargetGraphEvaluation, MissileTargetGraphRequest,
+};
 
 use crate::time_graph::{TimeGraphError, missile_damage_time_graph};
 use crate::{
@@ -15,8 +20,8 @@ use crate::{
     refine_evaluation::add_module,
 };
 use refine_core::{
-    Coordinates, Direction, ItemCommon, Movement, PValue, SecZone, SecZoneCorruption, SkillLevel,
-    SolOwned, Src, UnitInterval, Value,
+    Coordinates, Direction, FitId, ItemCommon, ItemId, Movement, PValue, SecZone,
+    SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval, Value,
     pyfa_graph::MissileMagazine,
     stats::{StatCritOptions, StatResistsLayer},
 };
@@ -137,7 +142,7 @@ pub struct MissileTimeGraphRequest {
     /// Surface distance in metres. Omit to disable the range cutoff.
     pub distance_m: Option<f64>,
     pub ignore_lock_range: bool,
-    #[serde(default = "apply_projections")]
+    #[serde(default = "default_true")]
     pub apply_projected: bool,
     pub series: MissileTimeSeries,
     #[serde(default)]
@@ -145,7 +150,7 @@ pub struct MissileTimeGraphRequest {
     pub plot_range_s: Option<[f64; 2]>,
 }
 
-fn apply_projections() -> bool {
+fn default_true() -> bool {
     true
 }
 
@@ -239,6 +244,127 @@ pub struct MissileTimeGraphEvaluation {
 pub(crate) struct MissileGraphEvaluator {
     source: Src,
     skills: Vec<u32>,
+}
+
+struct AppliedMissiles {
+    sol: SolOwned,
+    fit_id: FitId,
+    launchers: Vec<ItemId>,
+    web: Option<ItemId>,
+    lock: f64,
+}
+
+impl AppliedMissiles {
+    fn add_projections(&mut self, target: &ItemId) -> Result<(), EvaluationError> {
+        for id in &self.launchers {
+            self.sol
+                .get_module(id)
+                .map_err(|e| missile_engine_error(&e))?
+                .add_proj(target)
+                .map_err(|e| missile_engine_error(&e))?;
+        }
+        Ok(())
+    }
+
+    fn set_range(&mut self, target: &ItemId, distance: f64) -> Result<(), EvaluationError> {
+        let range = PValue::from_f64_checked(distance).map_err(|e| missile_engine_error(&e))?;
+        if let Some(web) = &self.web {
+            self.sol
+                .get_module(web)
+                .map_err(|e| missile_engine_error(&e))?
+                .add_proj(target)
+                .map_err(|e| missile_engine_error(&e))?
+                .set_range(range);
+        }
+        for id in &self.launchers {
+            self.sol
+                .get_module(id)
+                .map_err(|e| missile_engine_error(&e))?
+                .get_proj(target)
+                .map_err(|e| missile_engine_error(&e))?
+                .set_range(range);
+        }
+        Ok(())
+    }
+
+    fn damage(
+        &mut self,
+        target: &ItemId,
+        resists: StatResistsLayer,
+    ) -> Result<(f64, f64), EvaluationError> {
+        let result = self
+            .sol
+            .get_fit(&self.fit_id)
+            .map_err(|e| missile_engine_error(&e))?
+            .stats()
+            .get_stat_dmg_applied(
+                Default::default(),
+                Default::default(),
+                StatCritOptions::Exclude,
+                target,
+            )
+            .map_err(|e| missile_engine_error(&e))?
+            .after_target_resists(resists);
+        let total = |entry: refine_core::stats::StatDmgEntryApplied| {
+            [
+                entry.em,
+                entry.thermal,
+                entry.kinetic,
+                entry.explosive,
+                entry.breacher,
+            ]
+            .into_iter()
+            .map(PValue::into_f64)
+            .sum::<f64>()
+        };
+        Ok((total(result.dps), total(result.volley)))
+    }
+
+    fn magazine(&mut self) -> Result<MissileMagazine, EvaluationError> {
+        self.sol
+            .get_module(&self.launchers[0])
+            .map_err(|e| missile_engine_error(&e))?
+            .get_pyfa_missile_magazine()
+            .ok_or_else(|| {
+                EvaluationError::new(
+                    "unsupported_graph_fit",
+                    "fit.modules",
+                    "The launchers must have a repeating, fully charged missile magazine.",
+                )
+            })
+    }
+}
+
+fn missile_engine_error(error: &dyn std::fmt::Display) -> EvaluationError {
+    EvaluationError::new(
+        "refine_engine_error",
+        "metrics.missile_graph",
+        error.to_string(),
+    )
+}
+
+fn movement(angle: f64, speed: f64) -> Movement {
+    Movement {
+        direction: Direction {
+            azimuth: Value::from_f64_checked(angle).unwrap(),
+            elevation: Value::default(),
+        },
+        speed: PValue::from_f64_checked(speed).unwrap(),
+    }
+}
+
+fn origin() -> Coordinates {
+    Coordinates::new(Value::default(), Value::default(), Value::default())
+}
+
+fn missile_resists(fractions: [f64; 4]) -> StatResistsLayer {
+    let [em, thermal, kinetic, explosive] = fractions.map(UnitInterval::from_f64_clamped);
+    StatResistsLayer {
+        em,
+        thermal,
+        kinetic,
+        explosive,
+    }
 }
 
 impl MissileGraphEvaluator {
@@ -352,6 +478,58 @@ impl MissileGraphEvaluator {
                 "Supply or capture four target resistance fractions.",
             )
         })?;
+        let mut applied = self.prepare_launchers(fit, scenario, time_projection)?;
+        let target = applied
+            .sol
+            .add_fit()
+            .set_ship(
+                refine_data::item_id(target_id),
+                Some(origin()),
+                Some(movement(90.0, 1.0)),
+            )
+            .get_item_id();
+        applied.add_projections(&target)?;
+        let resists = missile_resists(target_resistances);
+        let mut points = Vec::with_capacity(request.ranges_m.len());
+        for &distance in &request.ranges_m {
+            if cancelled() {
+                return Err(EvaluationError::new(
+                    "cancelled",
+                    "metrics.missile_graph",
+                    "Missile graph evaluation was cancelled.",
+                ));
+            }
+            let normalized = distance / 1000.0 * 1000.0;
+            if !request.ignore_lock_range && normalized > applied.lock {
+                points.push((distance, 0.0, 0.0));
+                continue;
+            }
+            applied.set_range(&target, normalized)?;
+            let (dps, volley) = applied.damage(&target, resists)?;
+            points.push((distance, dps, volley));
+        }
+        let magazine = time_projection
+            .is_some()
+            .then(|| applied.magazine())
+            .transpose()?;
+        Ok((
+            MissileGraphEvaluation {
+                x_unit: "m",
+                dps_unit: "HP/s",
+                volley_unit: "HP",
+                source_lock_range_m: applied.lock,
+                points,
+            },
+            magazine,
+        ))
+    }
+
+    fn prepare_launchers(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        time_projection: Option<bool>,
+    ) -> Result<AppliedMissiles, EvaluationError> {
         if let Some((index, _)) = fit
             .modules
             .iter()
@@ -396,13 +574,6 @@ impl MissileGraphEvaluator {
                 detail,
             ));
         }
-        let err = |e: &dyn std::fmt::Display| {
-            EvaluationError::new(
-                "refine_engine_error",
-                "metrics.missile_graph",
-                e.to_string(),
-            )
-        };
         let mut sol = SolOwned::new_with_pyfa_compatibility(&self.source);
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut src = sol.add_fit();
@@ -414,7 +585,7 @@ impl MissileGraphEvaluator {
                 refine_data::item_id(skill),
                 SkillLevel::from_i32_checked(5).unwrap(),
             )
-            .map_err(|e| err(&e))?;
+            .map_err(|e| missile_engine_error(&e))?;
         }
         let mut occupied = BTreeSet::<(Slot, u32)>::new();
         let mut launchers = Vec::with_capacity(4);
@@ -444,121 +615,24 @@ impl MissileGraphEvaluator {
         let max_speed = src
             .stats()
             .get_stat_speed()
-            .map_err(|e| err(&e))?
+            .map_err(|e| missile_engine_error(&e))?
             .into_f64();
         let lock = src
             .stats()
             .get_stat_lock_range()
-            .map_err(|e| err(&e))?
+            .map_err(|e| missile_engine_error(&e))?
             .into_f64();
-        let movement = |angle: f64, speed: f64| Movement {
-            direction: Direction {
-                azimuth: Value::from_f64_checked(angle).unwrap(),
-                elevation: Value::default(),
-            },
-            speed: PValue::from_f64_checked(speed).unwrap(),
-        };
-        let origin = Coordinates::new(Value::default(), Value::default(), Value::default());
-        let mut source = sol.get_ship(&source_id).map_err(|e| err(&e))?;
-        source.set_coordinates(origin);
+        let mut source = sol
+            .get_ship(&source_id)
+            .map_err(|e| missile_engine_error(&e))?;
+        source.set_coordinates(origin());
         source.set_movement(movement(25.0, 120.0 / max_speed));
-        let target = sol
-            .add_fit()
-            .set_ship(
-                refine_data::item_id(target_id),
-                Some(origin),
-                Some(movement(90.0, 1.0)),
-            )
-            .get_item_id();
-        for id in &launchers {
-            sol.get_module(id)
-                .map_err(|e| err(&e))?
-                .add_proj(&target)
-                .map_err(|e| err(&e))?;
-        }
-        let [em, thermal, kinetic, explosive] =
-            target_resistances.map(UnitInterval::from_f64_clamped);
-        let resists = StatResistsLayer {
-            em,
-            thermal,
-            kinetic,
-            explosive,
-        };
-        let mut points = Vec::with_capacity(request.ranges_m.len());
-        for &distance in &request.ranges_m {
-            if cancelled() {
-                return Err(EvaluationError::new(
-                    "cancelled",
-                    "metrics.missile_graph",
-                    "Missile graph evaluation was cancelled.",
-                ));
-            }
-            let normalized = distance / 1000.0 * 1000.0;
-            if !request.ignore_lock_range && normalized > lock {
-                points.push((distance, 0.0, 0.0));
-                continue;
-            }
-            let range = PValue::from_f64_checked(normalized).map_err(|e| err(&e))?;
-            if let Some(web) = &web {
-                sol.get_module(web)
-                    .map_err(|e| err(&e))?
-                    .add_proj(&target)
-                    .map_err(|e| err(&e))?
-                    .set_range(range);
-            }
-            for id in &launchers {
-                sol.get_module(id)
-                    .map_err(|e| err(&e))?
-                    .get_proj(&target)
-                    .map_err(|e| err(&e))?
-                    .set_range(range);
-            }
-            let result = sol
-                .get_fit(&fit_id)
-                .map_err(|e| err(&e))?
-                .stats()
-                .get_stat_dmg_applied(
-                    Default::default(),
-                    Default::default(),
-                    StatCritOptions::Exclude,
-                    &target,
-                )
-                .map_err(|e| err(&e))?
-                .after_target_resists(resists);
-            let total = |entry: refine_core::stats::StatDmgEntryApplied| {
-                [
-                    entry.em,
-                    entry.thermal,
-                    entry.kinetic,
-                    entry.explosive,
-                    entry.breacher,
-                ]
-                .into_iter()
-                .map(PValue::into_f64)
-                .sum::<f64>()
-            };
-            points.push((distance, total(result.dps), total(result.volley)));
-        }
-        let magazine =
-            if time_projection.is_some() {
-                Some(sol.get_module(&launchers[0]).map_err(|e| err(&e))?
-                .get_pyfa_missile_magazine()
-                .ok_or_else(|| EvaluationError::new(
-                    "unsupported_graph_fit", "fit.modules",
-                    "The launchers must have a repeating, fully charged missile magazine.",
-                ))?)
-            } else {
-                None
-            };
-        Ok((
-            MissileGraphEvaluation {
-                x_unit: "m",
-                dps_unit: "HP/s",
-                volley_unit: "HP",
-                source_lock_range_m: lock,
-                points,
-            },
-            magazine,
-        ))
+        Ok(AppliedMissiles {
+            sol,
+            fit_id,
+            launchers,
+            web,
+            lock,
+        })
     }
 }

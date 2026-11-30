@@ -102,7 +102,8 @@ pub use refine_incoming_targeting::IncomingTargetingEvaluation;
 #[cfg(feature = "mcp-preview")]
 pub use refine_missile_graph::{
     ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationTier,
-    MissileGraphEvaluation, MissileGraphRequest, MissileTarget, MissileTimeGraphEvaluation,
+    MissileGraphEvaluation, MissileGraphRequest, MissileTarget, MissileTargetAxis,
+    MissileTargetGraphEvaluation, MissileTargetGraphRequest, MissileTimeGraphEvaluation,
     MissileTimeGraphRequest,
 };
 #[cfg(feature = "mcp-preview")]

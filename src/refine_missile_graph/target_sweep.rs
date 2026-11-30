@@ -1,0 +1,390 @@
+use refine_core::{ItemCommon, MinionState, Mutation, Value};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
+use super::{
+    MissileGraphEvaluator, MissileGraphRequest, MissileTarget, MissileTimeSeries,
+    missile_engine_error, missile_resists, movement, origin,
+};
+use crate::{
+    EvaluationError, Fit, Scenario, refine_data,
+    time_graph::{TimeGraphError, missile_damage_time_graph},
+};
+
+const FIELD: &str = "metrics.missile_target_graph";
+const MAX_SAMPLES: usize = 201;
+const PLOT_INTERVALS: usize = 50;
+pub(crate) const MAX_TARGET_AXIS: f64 = 10_000.0;
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MissileTargetAxis {
+    SpeedMPerS,
+    SpeedPercent,
+    SignatureM,
+    SignaturePercent,
+}
+
+impl MissileTargetAxis {
+    fn is_speed(self) -> bool {
+        matches!(self, Self::SpeedMPerS | Self::SpeedPercent)
+    }
+
+    fn is_percent(self) -> bool {
+        matches!(self, Self::SpeedPercent | Self::SignaturePercent)
+    }
+
+    fn unit(self) -> &'static str {
+        match self {
+            Self::SpeedMPerS => "m/s",
+            Self::SignatureM => "m",
+            Self::SpeedPercent | Self::SignaturePercent => "%",
+        }
+    }
+
+    fn base(self, target: MissileTarget) -> f64 {
+        if self.is_speed() {
+            target.speed_m_per_s
+        } else {
+            target.signature_m
+        }
+    }
+
+    fn to_physical(self, sample: f64, base: f64) -> f64 {
+        if self.is_percent() {
+            sample / 100.0 * base
+        } else {
+            sample
+        }
+    }
+
+    fn display_value(self, sample: f64, base: f64) -> f64 {
+        if self.is_percent() {
+            sample * 100.0 / base
+        } else {
+            sample
+        }
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MissileTargetGraphRequest {
+    /// One of the two Kestrel graph target profiles from describe_environment.
+    pub target: MissileTarget,
+    /// EM, thermal, kinetic and explosive resistance fractions. Defaults to zero.
+    #[serde(default)]
+    pub target_resistances: [f64; 4],
+    pub axis: MissileTargetAxis,
+    pub series: MissileTimeSeries,
+    /// Up to 201 strictly increasing values in the axis unit. Their physical values must be 0 through 10000.
+    #[serde(default)]
+    pub samples: Vec<f64>,
+    /// Optional inclusive plot range in the axis unit, with at most 201 returned points.
+    pub plot_range: Option<[f64; 2]>,
+    /// Held surface distance in meters. Omit to disable range cutoffs.
+    pub distance_m: Option<f64>,
+    /// Held time in seconds. Omit for fitted DPS or volley. Damage requires a time, including zero.
+    pub time_s: Option<f64>,
+    /// Held target speed for a signature sweep, as a percentage of the profile's base speed. Defaults to 100.
+    pub target_speed_percent: Option<f64>,
+    /// Ignore the source's lock range. Defaults to true, matching Pyfa.
+    #[serde(default = "super::default_true")]
+    pub ignore_lock_range: bool,
+}
+
+impl MissileTargetGraphRequest {
+    pub(crate) fn validate(&self) -> Result<(), EvaluationError> {
+        MissileGraphRequest {
+            target: Some(self.target),
+            target_resistances: Some(self.target_resistances),
+            ranges_m: vec![self.distance_m.unwrap_or_default()],
+            ignore_lock_range: self.ignore_lock_range,
+        }
+        .validate()
+        .map_err(target_graph_error)?;
+        if self.samples.len() > MAX_SAMPLES
+            || (self.samples.is_empty() && self.plot_range.is_none())
+        {
+            return Err(issue(
+                "resource_limit",
+                "samples",
+                "Supply up to 201 markers, a plot range, or both.",
+            ));
+        }
+        let base = self.axis.base(self.target);
+        let valid = |x| (0.0..=MAX_TARGET_AXIS).contains(&self.axis.to_physical(x, base));
+        if self.samples.iter().copied().any(|x| !valid(x))
+            || self.samples.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(issue(
+                "invalid_graph_samples",
+                "samples",
+                "Use increasing axis values with physical values from 0 through 10000.",
+            ));
+        }
+        if self
+            .plot_range
+            .is_some_and(|[a, b]| !valid(a) || !valid(b) || a > b)
+        {
+            return Err(issue(
+                "invalid_graph_samples",
+                "plot_range",
+                "Use an ordered axis range with physical values from 0 through 10000.",
+            ));
+        }
+        if self
+            .time_s
+            .is_some_and(|time| !(0.0..=2500.0).contains(&time))
+            || (self.time_s.is_none() && matches!(self.series, MissileTimeSeries::Damage))
+        {
+            return Err(issue(
+                "invalid_graph_time",
+                "time_s",
+                "Supply a time from 0 through 2500 seconds for damage. DPS and volley can omit time.",
+            ));
+        }
+        if self.target_speed_percent.is_some_and(|percent| {
+            self.axis.is_speed()
+                || !(0.0..=MAX_TARGET_AXIS).contains(&(percent / 100.0 * self.target.speed_m_per_s))
+        }) {
+            return Err(issue(
+                "invalid_graph_target",
+                "target_speed_percent",
+                "Supply a held speed only for a signature sweep, from 0 through 10000 m/s after percentage conversion.",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct MissileTargetGraphEvaluation {
+    pub x_unit: &'static str,
+    pub y_unit: &'static str,
+    pub source_lock_range_m: f64,
+    pub time_s: Option<f64>,
+    pub distance_m: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_speed_m_per_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target_signature_m: Option<f64>,
+    pub markers: Vec<(f64, f64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot: Option<Vec<(f64, f64)>>,
+}
+
+fn issue(code: &'static str, field: &str, detail: &str) -> EvaluationError {
+    EvaluationError::new(code, format!("{FIELD}.{field}"), detail)
+}
+
+fn target_graph_error(mut error: EvaluationError) -> EvaluationError {
+    if let Some(field) = error.field.strip_prefix("metrics.missile_graph") {
+        error.field = format!(
+            "{FIELD}{}",
+            if field == ".ranges_m" {
+                ".distance_m"
+            } else {
+                field
+            }
+        );
+    }
+    error
+}
+
+impl MissileGraphEvaluator {
+    pub(crate) fn evaluate_target(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        request: &MissileTargetGraphRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<MissileTargetGraphEvaluation, EvaluationError> {
+        request.validate()?;
+        let check_cancelled = || {
+            if cancelled() {
+                Err(EvaluationError::new(
+                    "cancelled",
+                    FIELD,
+                    "Missile target graph evaluation was cancelled.",
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancelled()?;
+        let mut applied = self
+            .prepare_launchers(fit, scenario, None)
+            .map_err(target_graph_error)?;
+        let target = request.target;
+        let axis = request.axis;
+        let base = axis.base(target);
+        let fixed_speed = request.target_speed_percent.unwrap_or(100.0) / 100.0;
+        let distance = request.distance_m.map(|m| m / 1000.0 * 1000.0);
+        let locked_out = !request.ignore_lock_range && distance.is_some_and(|m| m > applied.lock);
+        let time_factor = request
+            .time_s
+            .map(|time| {
+                let magazine = applied.magazine().map_err(target_graph_error)?;
+                // The four identical launchers use one schedule. Sample it once per volley HP.
+                missile_damage_time_graph(magazine, 1.0, request.series, &[time], None, cancelled)
+                    .map(|graph| graph.markers[0].1)
+                    .map_err(|error| match error {
+                        TimeGraphError::Cancelled => EvaluationError::new(
+                            "cancelled",
+                            FIELD,
+                            "Missile target graph evaluation was cancelled.",
+                        ),
+                        TimeGraphError::PointLimit => issue(
+                            "resource_limit",
+                            "time_s",
+                            "The magazine generates too many events.",
+                        ),
+                        TimeGraphError::InvalidInput => issue(
+                            "refine_engine_error",
+                            "time_s",
+                            "The fitted missile magazine could not be sampled.",
+                        ),
+                    })
+            })
+            .transpose()?;
+        let resists = missile_resists(request.target_resistances);
+        let [small, large] = refine_data::MISSILE_SWEEP_TARGETS;
+        let [kind, _, mutator] = if target.radius_m == 25.0 {
+            small
+        } else {
+            large
+        };
+        let mut target_fit = applied.sol.add_fit();
+        let mut drone = target_fit.add_drone(
+            refine_data::item_id(kind),
+            MinionState::Engaging,
+            Some(origin()),
+            Some(movement(target.angle_deg, fixed_speed)),
+        );
+        if !axis.is_speed() {
+            drone
+                .mutate(refine_data::item_id(mutator))
+                .map_err(|error| target_graph_error(missile_engine_error(&error)))?;
+        }
+        let target_id = drone.get_item_id();
+        applied
+            .add_projections(&target_id)
+            .map_err(target_graph_error)?;
+        // An unset distance disables range checks in Pyfa. The supported launchers have full range application at 0 m.
+        applied
+            .set_range(&target_id, distance.unwrap_or_default())
+            .map_err(target_graph_error)?;
+
+        let mut sample = |value: f64| -> Result<f64, EvaluationError> {
+            check_cancelled()?;
+            if locked_out || time_factor == Some(0.0) {
+                return Ok(0.0);
+            }
+            let err =
+                |error: &dyn std::fmt::Display| target_graph_error(missile_engine_error(error));
+            let mut drone = applied
+                .sol
+                .get_drone(&target_id)
+                .map_err(|error| err(&error))?;
+            if axis.is_speed() {
+                drone.set_movement(movement(target.angle_deg, value / base));
+            } else {
+                let Some(Mutation::Effective(mut mutation)) = drone.get_mutation() else {
+                    return Err(issue(
+                        "refine_engine_error",
+                        "target",
+                        "Refine could not set the target signature.",
+                    ));
+                };
+                mutation
+                    .get_full_mattr(refine_data::aid(refine_data::SIGNATURE_RADIUS))
+                    .map_err(|error| err(&error))?
+                    .set_value(Some(Value::from_f64_clamped(value)))
+                    .map_err(|error| err(&error))?;
+            }
+            let (dps, volley) = applied
+                .damage(&target_id, resists)
+                .map_err(target_graph_error)?;
+            Ok(match (request.series, time_factor) {
+                (_, Some(factor)) => volley * factor,
+                (MissileTimeSeries::Dps, None) => dps,
+                (MissileTimeSeries::Volley | MissileTimeSeries::Damage, None) => volley,
+            })
+        };
+        let markers = request
+            .samples
+            .iter()
+            .map(|&x| Ok((x, sample(axis.to_physical(x, base))?)))
+            .collect::<Result<Vec<_>, EvaluationError>>()?;
+        let plot = request
+            .plot_range
+            .map(|range| {
+                // Pyfa's plotted range input uses percentages for both display units.
+                let [min, max] = range.map(|x| {
+                    let percent = if axis.is_percent() {
+                        x
+                    } else {
+                        x * 100.0 / base
+                    };
+                    percent / 100.0 * base
+                });
+                smooth_plot(min, max, &mut sample).map(|points| {
+                    points
+                        .into_iter()
+                        .map(|(x, y)| (axis.display_value(x, base), y))
+                        .collect()
+                })
+            })
+            .transpose()?;
+        Ok(MissileTargetGraphEvaluation {
+            x_unit: axis.unit(),
+            y_unit: if matches!(request.series, MissileTimeSeries::Dps) {
+                "HP/s"
+            } else {
+                "HP"
+            },
+            source_lock_range_m: applied.lock,
+            time_s: request.time_s,
+            distance_m: request.distance_m,
+            target_speed_m_per_s: (!axis.is_speed()).then_some(fixed_speed * target.speed_m_per_s),
+            target_signature_m: axis.is_speed().then_some(target.signature_m),
+            markers,
+            plot,
+        })
+    }
+}
+
+fn smooth_plot(
+    min: f64,
+    max: f64,
+    sample: &mut impl FnMut(f64) -> Result<f64, EvaluationError>,
+) -> Result<Vec<(f64, f64)>, EvaluationError> {
+    let step = (max - min) / PLOT_INTERVALS as f64;
+    let mut previous = (min, sample(min)?);
+    let mut points = vec![previous];
+    if step == 0.0 {
+        return Ok(points);
+    }
+    // Pyfa's Damage Stats smooth getter inserts up to three midpoints when adjacent values differ.
+    for index in 1..=PLOT_INTERVALS {
+        let x = min + step * index as f64;
+        let y = sample(x)?;
+        if previous.1 != y {
+            let mid_x = (previous.0 + x) / 2.0;
+            let mid_y = sample(mid_x)?;
+            if previous.1 != mid_y {
+                let x = (previous.0 + mid_x) / 2.0;
+                points.push((x, sample(x)?));
+            }
+            points.push((mid_x, mid_y));
+            if mid_y != y {
+                let x = (mid_x + x) / 2.0;
+                points.push((x, sample(x)?));
+            }
+        }
+        points.push((x, y));
+        previous = (x, y);
+    }
+    Ok(points)
+}

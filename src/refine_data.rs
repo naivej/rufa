@@ -1940,6 +1940,60 @@ pub(crate) fn prepare_t2_crossover(db: &Connection) -> Result<PreparedLocal, Cat
     prepare_slice_inner(db, false, None, true, true, false, None)
 }
 
+const MISSILE_PROFILE_TARGETS: [(i32, f64, f64, f64); 2] =
+    [(901_000, 25.0, 38.0, 350.0), (901_001, 250.0, 400.0, 60.0)];
+#[cfg(feature = "mcp-preview")]
+pub(crate) const MISSILE_SWEEP_TARGETS: [[TypeId; 3]; 2] =
+    [[901_023, 901_024, 901_025], [901_026, 901_027, 901_028]];
+pub(crate) const SIGNATURE_RADIUS: i32 = 552;
+
+#[cfg(feature = "mcp-preview")]
+fn add_missile_sweep_targets(db: &Connection, export: &mut GameData) -> Result<(), CatalogError> {
+    for id in MISSILE_SWEEP_TARGETS
+        .into_iter()
+        .flatten()
+        .map(|id| id as i32)
+    {
+        if db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM invtypes WHERE typeID=?1)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )? || export.items.iter().any(|(existing, _)| *existing == id)
+        {
+            return Err(CatalogError::Refine(format!(
+                "Private missile sweep target type {id} collides with game data"
+            )));
+        }
+    }
+    // Refine exposes arbitrary fitted attributes on mutated drones. Give the
+    // target-only types the same physical values as the existing graph profiles.
+    if !export.groups.iter().any(|&(group, _)| group == 100) {
+        export.groups.push((100, 18));
+    }
+    for (ids, (_, radius, signature, speed)) in MISSILE_SWEEP_TARGETS
+        .into_iter()
+        .zip(MISSILE_PROFILE_TARGETS)
+    {
+        let [base, mutated, mutator] = ids.map(|id| id as i32);
+        export
+            .items
+            .extend([(base, 100), (mutated, 100), (mutator, 100)]);
+        export.item_attrs.extend([
+            (base, 162, radius),
+            (base, SIGNATURE_RADIUS, signature),
+            (base, 37, speed),
+        ]);
+        export.mutations.push((mutator, base, mutated));
+        export.mutation_attrs.push((
+            mutator,
+            SIGNATURE_RADIUS,
+            0.0,
+            crate::refine_missile_graph::MAX_TARGET_AXIS / signature,
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) struct PreparedLocal {
     pub source: Src,
     pub skills: Vec<TypeId>,
@@ -2607,9 +2661,7 @@ fn prepare_slice_inner(
     if missile_graph || projected_damage_graph {
         // Target-only types are private to this focused source. Never insert
         // them into Rufa's public catalog or ordinary fitting sources.
-        for (id, radius, signature, speed) in
-            [(901_000, 25.0, 38.0, 350.0), (901_001, 250.0, 400.0, 60.0)]
-        {
+        for (id, radius, signature, speed) in MISSILE_PROFILE_TARGETS {
             if db.query_row(
                 "SELECT EXISTS(SELECT 1 FROM invtypes WHERE typeID=?1)",
                 [id],
@@ -2621,10 +2673,16 @@ fn prepare_slice_inner(
                 )));
             }
             export.items.push((id, 25));
-            export
-                .item_attrs
-                .extend([(id, 162, radius), (id, 552, signature), (id, 37, speed)]);
+            export.item_attrs.extend([
+                (id, 162, radius),
+                (id, SIGNATURE_RADIUS, signature),
+                (id, 37, speed),
+            ]);
         }
+    }
+    #[cfg(feature = "mcp-preview")]
+    if missile_graph && !crossover {
+        add_missile_sweep_targets(db, &mut export)?;
     }
     #[cfg(feature = "mcp-preview")]
     let mut dna_charges = HashMap::new();

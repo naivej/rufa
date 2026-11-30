@@ -1935,6 +1935,12 @@ impl Preview {
         if let ComparisonRequest::MissileGraph { missile_graph } = &request.metrics {
             missile_graph.validate().map_err(Issue::from)?;
         }
+        if let ComparisonRequest::MissileTargetGraph {
+            missile_target_graph,
+        } = &request.metrics
+        {
+            missile_target_graph.validate().map_err(Issue::from)?;
+        }
         if let ComparisonRequest::FighterRangeGraph {
             fighter_range_graph,
         } = &request.metrics
@@ -2220,6 +2226,10 @@ impl Preview {
                     coverage: "Kestrel applied missile range graph",
                     ..implementation()
                 },
+                ComparisonRequest::MissileTargetGraph { .. } => Implementation {
+                    coverage: "Kestrel missile DPS, volley and inflicted damage by target speed or signature at independently held distance and time",
+                    ..implementation()
+                },
                 ComparisonRequest::FighterRangeGraph { .. } => Implementation {
                     coverage: "Thanatos Firbolg I Damage Stats by range against a registered All 0 or All 5 Kestrel, bare or with one Small Shield Extender I. The default is a bare All 5 Kestrel.",
                     ..implementation()
@@ -2281,6 +2291,7 @@ impl Preview {
                 | ComparisonRequest::WarpGraph { .. }
                 | ComparisonRequest::EwarGraph { .. }
                 | ComparisonRequest::MissileGraph { .. }
+                | ComparisonRequest::MissileTargetGraph { .. }
                 | ComparisonRequest::SpoolTimeGraph { .. }
                 | ComparisonRequest::TargetDamageGraph { .. }
                 | ComparisonRequest::MissileTimeGraph { .. }
@@ -3084,6 +3095,7 @@ impl Revision {
             ComparisonRequest::EwarGraph { .. }
             | ComparisonRequest::ApplicationProfile { .. }
             | ComparisonRequest::SpoolTimeGraph { .. }
+            | ComparisonRequest::MissileTargetGraph { .. }
             | ComparisonRequest::MissileTimeGraph { .. }
                 if matches!(&self.source, RevisionSource::Saved(_)) =>
             {
