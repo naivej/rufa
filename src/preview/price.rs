@@ -287,6 +287,7 @@ impl Preview {
             supported(id) || purchase && super::purchase_plan::supports_quote(id)
         })?;
         let revision = revision?;
+        revision.check_no_owned_targeting("revision")?;
         if !purchase
             && !matches!(
                 &revision.source,

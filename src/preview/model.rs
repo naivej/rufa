@@ -353,6 +353,35 @@ pub enum FitEdit {
         slot: Slot,
         slot_index: u32,
     },
+    /// Append a targeting module to a registered capacitor Kestrel.
+    AddProjectedModule {
+        type_id: TypeId,
+        charge_type_id: Option<TypeId>,
+        /// Omit for active. Offline keeps the row without applying its effects.
+        state: Option<ModuleState>,
+        /// Omit for Pyfa's unset distance or supply 10000 meters.
+        range_m: Option<f64>,
+    },
+    /// Assign a targeting script. Null clears the charge.
+    SetProjectedModuleCharge {
+        /// Zero-based position in the revision's ordered projected-module collection.
+        module_index: usize,
+        charge_type_id: Option<TypeId>,
+    },
+    /// Set a projected module to active or offline.
+    SetProjectedModuleState {
+        module_index: usize,
+        state: ModuleState,
+    },
+    /// Set the projected module's range in meters. Null restores the unset distance.
+    SetProjectedModuleRange {
+        module_index: usize,
+        range_m: Option<f64>,
+    },
+    /// Remove an ordered projected-module row and shift later indices down by one.
+    RemoveProjectedModule {
+        module_index: usize,
+    },
     /// Move a module within its rack. Swap occupants when the destination is occupied.
     MoveModule {
         slot: Slot,
@@ -458,6 +487,17 @@ pub enum FitEdit {
 }
 
 impl FitEdit {
+    pub(super) fn is_projected_module(&self) -> bool {
+        matches!(
+            self,
+            Self::AddProjectedModule { .. }
+                | Self::SetProjectedModuleCharge { .. }
+                | Self::SetProjectedModuleState { .. }
+                | Self::SetProjectedModuleRange { .. }
+                | Self::RemoveProjectedModule { .. }
+        )
+    }
+
     pub(super) fn is_direct_implant(&self) -> bool {
         matches!(
             self,
@@ -518,6 +558,8 @@ pub enum ComparisonRequest {
         #[schemars(length(max = 3))]
         projected_modules: Vec<crate::Module>,
     },
+    /// Compare revision-owned targeting modules on the registered capacitor Kestrel at All 5.
+    RevisionIncomingTargeting {},
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]
         trace: Option<CapacitorTrace>,
@@ -1079,7 +1121,20 @@ pub struct RevisionView {
     /// Effective fighter squadrons in fit order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fighters: Vec<crate::FighterStack>,
+    /// Targeting modules in the revision's collection order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projected_modules: Vec<ProjectedTargetingModule>,
     pub source: RevisionOrigin,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub struct ProjectedTargetingModule {
+    pub module_index: usize,
+    pub type_id: TypeId,
+    pub charge_type_id: Option<TypeId>,
+    pub state: ModuleState,
+    /// The stored distance, or null for Pyfa's unset distance.
+    pub range_m: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -1220,6 +1275,11 @@ pub struct FittedModule {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum Change {
+    ProjectedModule {
+        module_index: usize,
+        before: Option<ProjectedTargetingModule>,
+        after: Option<ProjectedTargetingModule>,
+    },
     TacticalMode {
         before_mode_type_id: TypeId,
         after_mode_type_id: TypeId,
@@ -1331,6 +1391,12 @@ pub enum ComparisonMetrics {
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     IncomingEcm(crate::IncomingEcmEvaluation),
     IncomingTargeting(crate::IncomingTargetingEvaluation),
+    OwnedIncomingTargeting {
+        target_range_m: f64,
+        scan_resolution_mm: f64,
+        signature_radius_m: f64,
+        projected_modules: Vec<ProjectedTargetingModule>,
+    },
     Capacitor(CapacitorEvaluation),
     Profiles(Box<crate::ProfileEvaluation>),
     Graph(crate::GraphEvaluation),

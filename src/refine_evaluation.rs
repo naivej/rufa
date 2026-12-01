@@ -53,7 +53,7 @@ enum CalculationRequest<'a> {
         range_m: f64,
     },
     #[cfg(feature = "mcp-preview")]
-    IncomingTargeting([Option<crate::refine_incoming_targeting::TargetingProjection>; 3]),
+    IncomingTargeting(crate::refine_incoming_targeting::TargetingProjections),
     #[cfg(feature = "mcp-preview")]
     Profiles {
         target: refine_core::stats::StatResistsLayer,
@@ -682,7 +682,7 @@ impl RefineEvaluator {
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        projections: [Option<crate::refine_incoming_targeting::TargetingProjection>; 3],
+        projections: crate::refine_incoming_targeting::TargetingProjections,
     ) -> Result<crate::IncomingTargetingEvaluation, EvaluationError> {
         match self.evaluate_with_pilot(
             fit,

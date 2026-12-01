@@ -739,3 +739,15 @@ Call `begin_esi_connection` and present its `sign_in_url` to the player. On the 
 After consent, use the returned `connection` with `read_esi_character` and choose `skills`, `fittings` or `security_status`. The requested scopes are `esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`. Skills include trained and active levels. Use trained levels for fit skill requirements. The opt-in `security_status` resource returns the connected character's unrounded remote value in `data.security_status`. It does not update the saved Pyfa character. With the default configuration, tokens stay in memory for that Rufa process. `release_esi_connection` removes the local connection and its tokens. The player can revoke consent through EVE Online.
 
 A character with no saved fittings returns an empty list. To compare an existing fitting, select the character that owns it during sign-in. Use `derive_fit` for a supported Kestrel. [Offline ESI import](#in-memory-mcp-preview)
+
+For the typed All 5 capacitor Kestrel from `describe_environment`, use `derive_fit` to add up to three supported projected dampeners or painters. For example, add a range-scripted Remote Sensor Dampener II at 10 km to revision 1:
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"add_projected_module","type_id":1969,"charge_type_id":29015,"range_m":10000}]}
+```
+
+Change scripts, state or range, or remove a row by `module_index`. Evaluate the resulting candidate-owned revisions with `revision_incoming_targeting`; the original revision remains available for comparison. The supported distance is unset or 10,000 m. These projections cannot be saved to a profile.
+
+```json
+{"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_targeting"}}
+```

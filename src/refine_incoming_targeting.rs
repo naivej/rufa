@@ -7,25 +7,21 @@ use serde::Serialize;
 use crate::{EvaluationError, Fit, Module, TypeId, refine_data, refine_scenario};
 
 pub(crate) const PAINTER: TypeId = 19806;
-const DAMPENER: TypeId = 1969;
-const RANGE_M: u32 = 10_000;
+pub(crate) const DAMPENER: TypeId = 1969;
+pub(crate) const RANGE_SCRIPT: TypeId = 29015;
+pub(crate) const SCAN_RESOLUTION_SCRIPT: TypeId = 29013;
+pub(crate) const RANGE_M: u32 = 10_000;
+pub(crate) const MAX_PROJECTIONS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub(crate) enum TargetingProjection {
-    RangeScriptedDampener,
-    ScanResolutionScriptedDampener,
-    TargetPainter,
+pub(crate) struct TargetingProjection {
+    pub(crate) type_id: TypeId,
+    pub(crate) charge_type_id: Option<TypeId>,
+    pub(crate) state: crate::ModuleState,
+    pub(crate) range_m: Option<u32>,
 }
 
-impl TargetingProjection {
-    fn equipment(self) -> (TypeId, Option<TypeId>) {
-        match self {
-            Self::RangeScriptedDampener => (DAMPENER, Some(29015)),
-            Self::ScanResolutionScriptedDampener => (DAMPENER, Some(29013)),
-            Self::TargetPainter => (PAINTER, None),
-        }
-    }
-}
+pub(crate) type TargetingProjections = [Option<TargetingProjection>; MAX_PROJECTIONS];
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct IncomingTargetingEvaluation {
@@ -37,15 +33,15 @@ pub struct IncomingTargetingEvaluation {
 
 pub(crate) fn qualify_projections(
     modules: &[Module],
-) -> Result<[Option<TargetingProjection>; 3], EvaluationError> {
-    if modules.len() > 3 {
+) -> Result<TargetingProjections, EvaluationError> {
+    if modules.len() > MAX_PROJECTIONS {
         return Err(EvaluationError::new(
             "resource_limit",
             "metrics.projected_modules",
             "Supply up to three distinct projected modules.",
         ));
     }
-    let mut projections = [None; 3];
+    let mut projections = [None; MAX_PROJECTIONS];
     for (index, module) in modules.iter().enumerate() {
         let unsupported = |field, detail| {
             EvaluationError::new(
@@ -54,10 +50,8 @@ pub(crate) fn qualify_projections(
                 detail,
             )
         };
-        let projection = match (module.type_id, module.charge_type_id) {
-            (DAMPENER, Some(29015)) => TargetingProjection::RangeScriptedDampener,
-            (DAMPENER, Some(29013)) => TargetingProjection::ScanResolutionScriptedDampener,
-            (PAINTER, None) => TargetingProjection::TargetPainter,
+        match (module.type_id, module.charge_type_id) {
+            (DAMPENER, Some(RANGE_SCRIPT | SCAN_RESOLUTION_SCRIPT)) | (PAINTER, None) => (),
             (DAMPENER, _) => {
                 return Err(unsupported(
                     "charge_type_id",
@@ -76,6 +70,12 @@ pub(crate) fn qualify_projections(
                     "Use Remote Sensor Dampener II (1969) or Target Painter II (19806).",
                 ));
             }
+        }
+        let projection = TargetingProjection {
+            type_id: module.type_id,
+            charge_type_id: module.charge_type_id,
+            state: crate::ModuleState::Active,
+            range_m: Some(RANGE_M),
         };
         if projections[..index].contains(&Some(projection)) {
             return Err(unsupported(
@@ -145,7 +145,7 @@ pub(crate) fn check_kestrel(fit: &Fit) -> Result<(), EvaluationError> {
 pub(crate) fn measure(
     sol: &mut SolOwned,
     recipient: FitId,
-    projections: [Option<TargetingProjection>; 3],
+    projections: TargetingProjections,
 ) -> Result<IncomingTargetingEvaluation, EvaluationError> {
     let mut target = sol
         .get_fit(&recipient)
@@ -154,23 +154,27 @@ pub(crate) fn measure(
         .get_ship()
         .ok_or_else(|| error("target_range_m", "Refine did not fit the Kestrel"))?
         .get_item_id();
-    let range = PValue::from_f64_checked(f64::from(RANGE_M)).expect("qualified projection range");
     for (index, projection) in projections.into_iter().flatten().enumerate() {
+        if projection.state == crate::ModuleState::Offline {
+            continue;
+        }
         let field = format!("projected_modules[{index}]");
-        let (type_id, charge) = projection.equipment();
         let mut source = sol.add_fit();
         source.set_ship(refine_data::item_id(refine_data::KESTREL), None, None);
         let mut module = source
             .add_module(
                 ModRack::Mid,
                 AddMode::Append,
-                refine_data::item_id(type_id),
+                refine_data::item_id(projection.type_id),
                 ModuleState::Active,
             )
             .map_err(|cause| error(&field, cause))?;
-        if let Some(charge) = charge {
+        if let Some(charge) = projection.charge_type_id {
             module.set_charge_type_id(refine_data::item_id(charge));
         }
+        // An unset stock distance evaluates at zero meters.
+        let range = PValue::from_f64_checked(f64::from(projection.range_m.unwrap_or(0)))
+            .expect("qualified projection range");
         module
             .add_proj(&ship_id)
             .map_err(|cause| error(&field, cause))?

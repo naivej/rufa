@@ -12,6 +12,8 @@ use super::model::{
     ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, LocalFitMetrics, PilotPreset,
     SETTINGS,
 };
+use super::projected_targeting;
+use crate::refine_incoming_targeting::{TargetingProjections, qualify_projections};
 use crate::{EvaluationEngine, EvaluationError, Fit, RefineEvaluator, Scenario};
 
 // These bounds include work that has lost all waiters but is still running.
@@ -73,7 +75,8 @@ enum MetricKey {
     BoosterEffects { include_fitted_boosters: bool },
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
-    IncomingTargeting([Option<crate::refine_incoming_targeting::TargetingProjection>; 3]),
+    IncomingTargeting(TargetingProjections),
+    OwnedIncomingTargeting(TargetingProjections),
     LocalShieldRepair,
     LocalPropulsion,
     LocalTacticalMode,
@@ -121,8 +124,10 @@ impl MetricKey {
                 range_bits: range_m.to_bits(),
             },
             ComparisonRequest::IncomingTargeting { projected_modules } => Self::IncomingTargeting(
-                crate::refine_incoming_targeting::qualify_projections(projected_modules)
-                    .map_err(Issue::from)?,
+                qualify_projections(projected_modules).map_err(Issue::from)?,
+            ),
+            ComparisonRequest::RevisionIncomingTargeting {} => Self::OwnedIncomingTargeting(
+                [None; crate::refine_incoming_targeting::MAX_PROJECTIONS],
             ),
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
@@ -242,8 +247,15 @@ enum Product {
 }
 
 type Outcome = Result<Arc<ComparisonMetrics>, EvaluationError>;
-type Work =
-    dyn Fn(&Fit, ScheduledPilot, ComparisonRequest, &CancellationToken) -> Outcome + Send + Sync;
+type Work = dyn Fn(
+        &Fit,
+        ScheduledPilot,
+        ComparisonRequest,
+        Option<TargetingProjections>,
+        &CancellationToken,
+    ) -> Outcome
+    + Send
+    + Sync;
 type TimelineWork = dyn Fn(
         &Fit,
         ScheduledPilot,
@@ -330,7 +342,7 @@ impl Scheduler {
         let timeline_local = local.clone();
         let timeline_db_path = db_path.clone();
         Self::with_work_and_timeline(
-            move |fit, pilot, metrics, cancellation| {
+            move |fit, pilot, metrics, owned_targeting, cancellation| {
                 let local_evaluator = || {
                     local
                         .get_or_try_init(|| {
@@ -531,9 +543,16 @@ impl Scheduler {
                         .evaluate_incoming_ecm(fit, &scenario, active_drones, range_m)
                         .map(|result| Arc::new(ComparisonMetrics::IncomingEcm(result)));
                 }
-                if let ComparisonRequest::IncomingTargeting { projected_modules } = metrics {
-                    let projections =
-                        crate::refine_incoming_targeting::qualify_projections(&projected_modules)?;
+                let targeting = match &metrics {
+                    ComparisonRequest::IncomingTargeting { projected_modules } => {
+                        Some(qualify_projections(projected_modules)?)
+                    }
+                    ComparisonRequest::RevisionIncomingTargeting {} => {
+                        Some(owned_targeting.expect("resolved revision targeting"))
+                    }
+                    _ => None,
+                };
+                if let Some(projections) = targeting {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
                         return Err(EvaluationError::new(
                             "unsupported_incoming_targeting_pilot",
@@ -553,9 +572,21 @@ impl Scheduler {
                     let scenario = PilotPreset::All5
                         .known_scenario(LOCAL_SETTINGS)
                         .expect("All 5 preset");
-                    return evaluator
-                        .evaluate_incoming_targeting(fit, &scenario, projections)
-                        .map(|result| Arc::new(ComparisonMetrics::IncomingTargeting(result)));
+                    let result =
+                        evaluator.evaluate_incoming_targeting(fit, &scenario, projections)?;
+                    let metrics = if owned_targeting.is_some() {
+                        ComparisonMetrics::OwnedIncomingTargeting {
+                            target_range_m: result.target_range_m,
+                            scan_resolution_mm: result.scan_resolution_mm,
+                            signature_radius_m: result.signature_radius_m,
+                            projected_modules: projected_targeting::view(
+                                projections.into_iter().flatten(),
+                            ),
+                        }
+                    } else {
+                        ComparisonMetrics::IncomingTargeting(result)
+                    };
+                    return Ok(Arc::new(metrics));
                 }
                 if let ComparisonRequest::Capacitor {
                     trace,
@@ -1110,17 +1141,26 @@ impl Scheduler {
         + Sync
         + 'static,
     ) -> Self {
-        Self::with_work_and_timeline(work, |_, _, _, _| {
-            Err(EvaluationError::new(
-                "evaluation_failed",
-                "graph",
-                "Unexpected timeline request",
-            ))
-        })
+        Self::with_work_and_timeline(
+            move |fit, pilot, metrics, _, cancel| work(fit, pilot, metrics, cancel),
+            |_, _, _, _| {
+                Err(EvaluationError::new(
+                    "evaluation_failed",
+                    "graph",
+                    "Unexpected timeline request",
+                ))
+            },
+        )
     }
 
     fn with_work_and_timeline(
-        work: impl Fn(&Fit, ScheduledPilot, ComparisonRequest, &CancellationToken) -> Outcome
+        work: impl Fn(
+            &Fit,
+            ScheduledPilot,
+            ComparisonRequest,
+            Option<TargetingProjections>,
+            &CancellationToken,
+        ) -> Outcome
         + Send
         + Sync
         + 'static,
@@ -1157,6 +1197,19 @@ impl Scheduler {
         metrics: ComparisonRequest,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        self.evaluate_with_targeting(fit, content_key, pilot, metrics, None, request)
+            .await
+    }
+
+    pub(super) async fn evaluate_with_targeting(
+        &self,
+        fit: Arc<Fit>,
+        content_key: [u8; 32],
+        pilot: ScheduledPilot,
+        metrics: ComparisonRequest,
+        owned_targeting: Option<TargetingProjections>,
+        request: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
         let metric_key = match &pilot {
             ScheduledPilot::Local {
                 metrics: LocalFitMetrics::ShieldRepair,
@@ -1178,7 +1231,10 @@ impl Scheduler {
                 metrics: LocalFitMetrics::Activation,
                 ..
             } => MetricKey::LocalActivation,
-            _ => MetricKey::new(&metrics)?,
+            _ => match owned_targeting {
+                Some(projections) => MetricKey::OwnedIncomingTargeting(projections),
+                None => MetricKey::new(&metrics)?,
+            },
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
         if let ComparisonRequest::Graph { graph, .. } = &metrics
@@ -1252,7 +1308,7 @@ impl Scheduler {
         let work = self.shared.work.clone();
         let (selected_key, result) = self
             .schedule_with_policy(key, request, false, compatible, move |cancellation| {
-                work(&fit, pilot, metrics, cancellation).map(Product::Fit)
+                work(&fit, pilot, metrics, owned_targeting, cancellation).map(Product::Fit)
             })
             .await;
         let result = if selected_key != key && result.is_err() && !request.is_cancelled() {
@@ -1260,7 +1316,14 @@ impl Scheduler {
             let (fit, pilot) = fallback.expect("ordinary booster request");
             let work = self.shared.work.clone();
             self.schedule(key, request, move |cancellation| {
-                work(&fit, pilot, ComparisonRequest::BoosterEffects, cancellation).map(Product::Fit)
+                work(
+                    &fit,
+                    pilot,
+                    ComparisonRequest::BoosterEffects,
+                    None,
+                    cancellation,
+                )
+                .map(Product::Fit)
             })
             .await?
         } else {
@@ -1441,7 +1504,7 @@ impl Scheduler {
         let work = self.shared.work.clone();
         match self
             .schedule_with_policy(key, request, true, None, move |cancellation| {
-                work(&fit, pilot, ComparisonRequest::Fitting, cancellation).map(Product::Fit)
+                work(&fit, pilot, ComparisonRequest::Fitting, None, cancellation).map(Product::Fit)
             })
             .await
             .1?
@@ -1724,6 +1787,59 @@ mod tests {
     }
 
     #[test]
+    fn revision_targeting_cache_preserves_projection_order_and_separates_legacy_results() {
+        use crate::{
+            ModuleState,
+            refine_incoming_targeting::{DAMPENER, RANGE_M, RANGE_SCRIPT, TargetingProjection},
+        };
+
+        runtime().block_on(async {
+            let scheduler = Scheduler::with_work(|_, _, _, _| Ok(result()));
+            let active = TargetingProjection {
+                type_id: DAMPENER,
+                charge_type_id: Some(RANGE_SCRIPT),
+                state: ModuleState::Active,
+                range_m: Some(RANGE_M),
+            };
+            let offline = TargetingProjection {
+                state: ModuleState::Offline,
+                ..active
+            };
+            let ordered = [Some(active), Some(offline), None];
+            let reversed = [Some(offline), Some(active), None];
+            let pilot = ScheduledPilot::Preset(PilotPreset::All5);
+            let cancellation = CancellationToken::new();
+            let compare = |rows| {
+                scheduler.evaluate_with_targeting(
+                    fit(),
+                    [1; 32],
+                    pilot.clone(),
+                    ComparisonRequest::RevisionIncomingTargeting {},
+                    Some(rows),
+                    &cancellation,
+                )
+            };
+            let first = compare(ordered).await.unwrap();
+            assert!(!Arc::ptr_eq(&first, &compare(reversed).await.unwrap()));
+            assert!(Arc::ptr_eq(&first, &compare(ordered).await.unwrap()));
+
+            let legacy = scheduler
+                .evaluate(
+                    fit(),
+                    [1; 32],
+                    pilot.clone(),
+                    ComparisonRequest::IncomingTargeting {
+                        projected_modules: Vec::new(),
+                    },
+                    &cancellation,
+                )
+                .await
+                .unwrap();
+            assert!(!Arc::ptr_eq(&legacy, &compare([None; 3]).await.unwrap()));
+        });
+    }
+
+    #[test]
     fn cancelling_search_waiting_for_a_worker_never_starts_its_candidate() {
         runtime().block_on(async {
             let (scheduler, calls, gate) = blocked_scheduler();
@@ -1973,7 +2089,7 @@ mod tests {
             let work_gate = gate_state.clone();
             let gate = TestGate(gate_state);
             let scheduler = Arc::new(Scheduler::with_work_and_timeline(
-                |_, _, _, _| Ok(result()),
+                |_, _, _, _, _| Ok(result()),
                 move |_, _, _, _| {
                     work_count.fetch_add(1, Ordering::SeqCst);
                     let (lock, condition) = &*work_gate;
@@ -2094,7 +2210,7 @@ mod tests {
             let worker_gate = gate_state.clone();
             let gate = TestGate(gate_state);
             let scheduler = Arc::new(Scheduler::with_work_and_timeline(
-                |_, _, _, _| Ok(result()),
+                |_, _, _, _, _| Ok(result()),
                 move |_, _, _, cancel| {
                     worker_count.fetch_add(1, Ordering::SeqCst);
                     let (lock, condition) = &*worker_gate;

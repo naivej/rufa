@@ -39,6 +39,7 @@ mod price;
 mod profile_settings;
 mod profile_storage;
 mod profiles;
+mod projected_targeting;
 mod purchase_plan;
 mod purchase_revision;
 mod replacements;
@@ -127,8 +128,8 @@ pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
     ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
-    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ProfileAccess, ReleaseResult,
-    ReleaseWorkspace,
+    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ProfileAccess, ProjectedTargetingModule,
+    ReleaseResult, ReleaseWorkspace,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -773,6 +774,7 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        revision.check_no_owned_targeting("revision")?;
         if revision.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("revision"));
         }
@@ -1566,6 +1568,7 @@ impl Preview {
         };
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
+        let mut projected_modules = original.projected_modules.clone();
         let mut source = original.source.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
         let can_edit_heat =
@@ -1577,10 +1580,32 @@ impl Preview {
             );
         let mut changes = Vec::with_capacity(edits.len());
         let mut warnings = Vec::new();
-        let mut checked_hash = None;
+        let mut checked_hash = Some(original.content_hash);
         let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if edit.is_projected_module() {
+                if !matches!(source, RevisionSource::Typed) {
+                    return Err(Issue::new(
+                        "unsupported_targeting_edit_origin",
+                        "base",
+                        "Register the typed charged capacitor Kestrel before editing projected modules.",
+                        false,
+                    ));
+                }
+                if projected_modules.is_empty() {
+                    crate::refine_incoming_targeting::check_kestrel(&fit).map_err(Issue::from)?;
+                }
+                changes.push(projected_targeting::apply(
+                    &mut projected_modules,
+                    edit,
+                    index,
+                )?);
+                continue;
+            }
+            if !projected_modules.is_empty() {
+                return Err(owned_targeting_scope(format!("edits[{index}].edit")));
+            }
             if captured_vexor {
                 vexor::check_deployment_edit(&edit, index)?;
             }
@@ -1918,6 +1943,7 @@ impl Preview {
             title: original.title.clone(),
             source,
             fit,
+            projected_modules,
             content_hash: fit_hash,
             authored_rifter_small_extender,
             tengu_racks,
@@ -2156,12 +2182,22 @@ impl Preview {
                                             .await
                                         }
                                         _ => {
+                                            let owned_targeting = matches!(
+                                                requested,
+                                                ComparisonRequest::RevisionIncomingTargeting {}
+                                            )
+                                            .then(|| {
+                                                projected_targeting::calculation(
+                                                    &input.projected_modules,
+                                                )
+                                            });
                                             self.scheduler
-                                                .evaluate(
+                                                .evaluate_with_targeting(
                                                     input.fit.clone(),
                                                     input.content_hash,
                                                     scheduled,
                                                     requested,
+                                                    owned_targeting,
                                                     cancellation,
                                                 )
                                                 .await
@@ -2249,6 +2285,10 @@ impl Preview {
                 },
                 ComparisonRequest::IncomingTargeting { .. } => Implementation {
                     coverage: "Incoming scripted dampeners and target painter at 10 km on the example All 5 Kestrel",
+                    ..implementation()
+                },
+                ComparisonRequest::RevisionIncomingTargeting {} => Implementation {
+                    coverage: "Revision-owned dampeners and target painters at unset distance or 10 km on the example All 5 Kestrel",
                     ..implementation()
                 },
                 ComparisonRequest::IncomingEcm { .. } => Implementation {
@@ -2368,6 +2408,7 @@ impl Preview {
                 | ComparisonRequest::FittedBoosterEffects
                 | ComparisonRequest::IncomingEcm { .. }
                 | ComparisonRequest::IncomingTargeting { .. }
+                | ComparisonRequest::RevisionIncomingTargeting {}
                 | ComparisonRequest::Graph { .. }
                 | ComparisonRequest::EcmBurstGraph { .. }
                 | ComparisonRequest::LockGraph { .. }
@@ -2799,6 +2840,7 @@ impl Workspaces {
             title: original.title.clone(),
             source: original.source.clone(),
             fit: original.fit.clone(),
+            projected_modules: original.projected_modules.clone(),
             content_hash: original.content_hash,
             authored_rifter_small_extender: original.authored_rifter_small_extender,
             tengu_racks: original.tengu_racks,
@@ -2865,6 +2907,8 @@ struct Revision {
     title: Arc<str>,
     source: RevisionSource,
     fit: Arc<Fit>,
+    projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
+    // Physical fit only. The targeting metric keys its ordered projection rows separately.
     content_hash: [u8; 32],
     // An imported small extender keeps its earlier editing scope until it is replaced.
     authored_rifter_small_extender: bool,
@@ -2930,8 +2974,26 @@ fn live_crystal_scope(field: &str) -> Issue {
     )
 }
 
+fn owned_targeting_scope(field: impl Into<String>) -> Issue {
+    Issue::new(
+        "unsupported_owned_targeting_projection",
+        field,
+        "Use revision_incoming_targeting to evaluate the stored projections. For this action, use the unprojected parent or remove the projected modules in a child revision.",
+        false,
+    )
+}
+
 impl Revision {
+    fn check_no_owned_targeting(&self, field: &str) -> Result<(), Issue> {
+        if self.projected_modules.is_empty() {
+            Ok(())
+        } else {
+            Err(owned_targeting_scope(field))
+        }
+    }
+
     fn check_calculation_origin(&self) -> Result<(), Issue> {
+        self.check_no_owned_targeting("revision")?;
         if self.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("revision"));
         }
@@ -3032,6 +3094,28 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(metrics, ComparisonRequest::RevisionIncomingTargeting {}) {
+            if !matches!(self.source, RevisionSource::Typed) {
+                return Err(Issue::new(
+                    "unsupported_incoming_targeting_revision",
+                    "revision",
+                    "Register the typed charged capacitor Kestrel before evaluating its stored targeting projections.",
+                    false,
+                ));
+            }
+            return Ok((metrics, None));
+        }
+        if !self.projected_modules.is_empty() {
+            return match metrics {
+                ComparisonRequest::IncomingTargeting { .. } => Err(Issue::new(
+                    "conflicting_targeting_projections",
+                    "metrics.projected_modules",
+                    "Use revision_incoming_targeting to evaluate the rows stored on this revision.",
+                    false,
+                )),
+                _ => Err(owned_targeting_scope("revision")),
+            };
+        }
         if self.is_live_crystal() {
             return if matches!(metrics, ComparisonRequest::ShieldRepair) {
                 Ok((metrics, None))
@@ -3313,6 +3397,7 @@ impl Revision {
             title,
             source,
             fit,
+            projected_modules: Vec::new(),
             content_hash,
             authored_rifter_small_extender: false,
             tengu_racks: None,
@@ -3373,6 +3458,7 @@ impl Revision {
             cargo: self.fit.cargo.clone(),
             drones: self.fit.drones.clone(),
             fighters: self.fit.fighters.clone(),
+            projected_modules: projected_targeting::view(self.projected_modules.iter().copied()),
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
                 RevisionSource::EftCfg(text) => RevisionOrigin::EftCfg { bytes: text.len() },
@@ -3783,6 +3869,11 @@ fn apply_edit(
         | FitEdit::MoveModule {
             slot, slot_index, ..
         } => (slot, slot_index),
+        FitEdit::AddProjectedModule { .. }
+        | FitEdit::SetProjectedModuleCharge { .. }
+        | FitEdit::SetProjectedModuleState { .. }
+        | FitEdit::SetProjectedModuleRange { .. }
+        | FitEdit::RemoveProjectedModule { .. } => unreachable!("applied a projected-module edit"),
         FitEdit::AddCargo { type_id, quantity } => {
             return edit_cargo(fit, type_id, quantity, true, field);
         }
@@ -3953,6 +4044,11 @@ fn apply_edit(
         }
         FitEdit::InstallModule { .. }
         | FitEdit::MoveModule { .. }
+        | FitEdit::AddProjectedModule { .. }
+        | FitEdit::SetProjectedModuleCharge { .. }
+        | FitEdit::SetProjectedModuleState { .. }
+        | FitEdit::SetProjectedModuleRange { .. }
+        | FitEdit::RemoveProjectedModule { .. }
         | FitEdit::AddCargo { .. }
         | FitEdit::AddBooster { .. }
         | FitEdit::RemoveBooster { .. }

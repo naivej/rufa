@@ -17,6 +17,30 @@ fn fixture_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"))
 }
 
+#[test]
+fn downstream_callers_can_construct_explicit_incoming_targeting() {
+    use rufa::preview::ComparisonRequest;
+
+    let projected_modules: Vec<rufa::Module> = Vec::new();
+    let request = ComparisonRequest::IncomingTargeting { projected_modules };
+    assert_eq!(
+        serde_json::to_value(request).unwrap(),
+        json!({"kind": "incoming_targeting", "projected_modules": []})
+    );
+    assert!(
+        serde_json::from_value::<ComparisonRequest>(json!({
+            "kind": "incoming_targeting"
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<ComparisonRequest>(json!({
+            "kind": "revision_incoming_targeting", "projected_modules": [],
+        }))
+        .is_err()
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn managed_live_profile_access_retains_public_constructor() {
