@@ -244,6 +244,7 @@ impl CoordinatedOfflineProfile {
             undo_revisions: None,
             history_step: None,
             recovered_from: None,
+            new_fit: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
         if tx.total_changes().checked_sub(after_write) != Some(1) {

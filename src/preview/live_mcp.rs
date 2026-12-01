@@ -13,14 +13,14 @@ use tokio_util::sync::CancellationToken;
 use super::{
     AttachProfile, AttachResult, CaptureLiveFit, CaptureResult, HistoryStep, Issue,
     OfflineSaveReceipt, Preview, ProfileAccess, RecoverSaveReceipt, Revision, RevisionSource,
-    SaveFit, SaveResult, content_hash, inspect_profile_generation,
+    SaveResult, content_hash, inspect_profile_generation,
     live_client::{DesktopObservation, LiveClient},
     model::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
     offline_mcp::{
-        DesktopVisibility, OPEN_RESTORED_VEXOR, OpenAction, SaveOutcome, SavedRevisionStatus,
-        join_error,
+        DesktopVisibility, OPEN_NEW_CARACAL, OPEN_RESTORED_VEXOR, OpenAction, SaveFit, SaveOutcome,
+        SavedRevisionStatus, join_error,
     },
     profile_storage::managed_save::{ReceiptScope, validate_operation_id},
     profiles::Attachment,
@@ -1109,7 +1109,10 @@ impl LiveDesktop {
             && (stored.receipt.deleted.is_some()
                 || stored.receipt.history_step.is_some()
                 || stored.receipt.notes_edited
-                || scope == ReceiptScope::RestoredVexor)
+                || matches!(
+                    scope,
+                    ReceiptScope::RestoredVexor | ReceiptScope::NewCaracal
+                ))
         {
             stored.outcome = SaveOutcome::Partial;
             let detail = if stored.receipt.history_step.is_some() {
@@ -1118,6 +1121,8 @@ impl LiveDesktop {
                 "The receipt records the committed notes edit. Use capture_fit to inspect the current saved notes."
             } else if scope == ReceiptScope::RestoredVexor {
                 OPEN_RESTORED_VEXOR
+            } else if scope == ReceiptScope::NewCaracal {
+                OPEN_NEW_CARACAL
             } else {
                 "Use browse_saved_fits to inspect the profile after deletion."
             };

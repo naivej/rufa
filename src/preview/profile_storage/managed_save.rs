@@ -36,9 +36,13 @@ use crate::{
 mod caracal_copy;
 #[path = "managed_metadata.rs"]
 mod metadata;
+#[path = "managed_new_fit.rs"]
+mod new_fit;
 #[path = "managed_vexor_copy.rs"]
 mod vexor_copy;
 pub(in crate::preview) use metadata::{MetadataWrite, OfflineEditNotes, OfflineRename};
+pub use new_fit::NewFitDefaults;
+pub(in crate::preview) use new_fit::{NewFitCommand, read_new_fit_defaults};
 #[path = "managed_saved_fit.rs"]
 mod saved_fit;
 pub(in crate::preview) use saved_fit::{OfflineSavedFit, SavedFitWrite};
@@ -394,6 +398,9 @@ pub struct OfflineSaveReceipt {
     pub backup_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backup_attestation: Option<BackupAttestation>,
+    /// Dependencies and verified backup of a fit created directly from a hull.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_fit: Option<new_fit::NewFitAttestation>,
     /// Preserve the requested presentation intent across recovery.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open_after_save: bool,
@@ -721,6 +728,7 @@ impl CoordinatedOfflineProfile {
             undo_revisions: None,
             history_step: None,
             recovered_from: Some(command.original_operation_id.clone()),
+            new_fit: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
         if tx.total_changes().checked_sub(before_write) != Some(shape.row_count() + 1) {
@@ -1075,6 +1083,7 @@ impl CoordinatedOfflineProfile {
             undo_revisions: undo_history,
             history_step: None,
             recovered_from: None,
+            new_fit: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
         check_commit(tx.commit(), &db)?;
@@ -1313,6 +1322,19 @@ impl CoordinatedOfflineProfile {
                 }
                 None
             }
+            BackupGuard::NewFit {
+                pilot_id,
+                pilot_revision,
+            } => {
+                if new_fit::read_pilot(&backup_db)? != (pilot_id, pilot_revision.to_owned()) {
+                    return Err(problem(
+                        "backup_unavailable",
+                        "backup",
+                        "The pre-write backup does not match the expected All 5 pilot.",
+                    ));
+                }
+                None
+            }
         };
         backup_db
             .close()
@@ -1354,6 +1376,10 @@ enum BackupGuard<'a> {
         pilot_revision: &'a str,
     },
     Absent(i64, i64, &'a str),
+    NewFit {
+        pilot_id: u64,
+        pilot_revision: &'a str,
+    },
 }
 
 // The protected handle makes the database immutable for this reader. Ignore
@@ -1675,13 +1701,14 @@ pub(in crate::preview) enum ReceiptScope {
     Ordinary,
     Copy(crate::TypeId),
     RestoredVexor,
+    NewCaracal,
 }
 
 impl ReceiptScope {
     pub(in crate::preview) fn copy_hull(self) -> Option<crate::TypeId> {
         match self {
             Self::Copy(hull) => Some(hull),
-            Self::Ordinary | Self::RestoredVexor => None,
+            Self::Ordinary | Self::RestoredVexor | Self::NewCaracal => None,
         }
     }
 }
@@ -1741,6 +1768,7 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         Some(CARACAL) => Some(caracal_copy::read(&snapshot, id)),
         Some(VEXOR) => Some(vexor_copy::read(&snapshot, id)),
         _ if restored_vexor => Some(vexor_copy::read(&snapshot, id)),
+        _ if receipt.new_fit.is_some() => Some(new_fit::read_written(&snapshot, id)),
         _ => None,
     };
     let loaded = if let Some(scoped_read) = scoped_read {
@@ -1775,7 +1803,9 @@ pub(in crate::preview) fn verify_receipt_and_scope(
             "The current saved fit, pilot or settings differ from the receipt.",
         ));
     }
-    let scope = if restored_vexor {
+    let scope = if receipt.new_fit.is_some() {
+        ReceiptScope::NewCaracal
+    } else if restored_vexor {
         ReceiptScope::RestoredVexor
     } else {
         copy_hull.map_or(ReceiptScope::Ordinary, ReceiptScope::Copy)
@@ -1801,16 +1831,7 @@ pub(in crate::preview) fn validate_operation_id(id: &str) -> Result<(), Issue> {
 
 fn validate_command(command: &OfflineSaveCommand, replacing: bool) -> Result<i64, Issue> {
     validate_operation_id(&command.operation_id)?;
-    if command.name.trim().is_empty()
-        || command.name.len() > MAX_NEW_TITLE_BYTES
-        || command.name.contains('\0')
-    {
-        return Err(problem(
-            "invalid_title",
-            "name",
-            "Use a fit name of 1 to 128 bytes.",
-        ));
-    }
+    validate_save_title(&command.name)?;
     if command.candidate.ship_type_id == CARACAL {
         if replacing {
             return Err(problem(
@@ -1842,6 +1863,17 @@ fn validate_command(command: &OfflineSaveCommand, replacing: bool) -> Result<i64
         }
     }
     i64::try_from(command.source_fit_id).map_err(storage_error)
+}
+
+fn validate_save_title(name: &str) -> Result<(), Issue> {
+    if name.trim().is_empty() || name.len() > MAX_NEW_TITLE_BYTES || name.contains('\0') {
+        return Err(problem(
+            "invalid_title",
+            "name",
+            "Use a fit name of 1 to 128 bytes.",
+        ));
+    }
+    Ok(())
 }
 
 fn verify_candidate(source: &Fit, candidate: &Fit, replacing: bool) -> Result<(u32, u32), Issue> {

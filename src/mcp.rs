@@ -30,9 +30,9 @@ use rufa::preview::{
 #[cfg(windows)]
 use rufa::preview::{
     CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
-    LiveHistory, LiveTabs, RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFit,
-    SaveResult, SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory,
-    live_client::LiveClient,
+    LiveHistory, LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt,
+    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
+    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,31 @@ mod market;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InspectPyfaPreferencesRequest {
+    profile: u64,
+    /// Include the General page's saved fitting controls and Additions tab label choice.
+    #[serde(default)]
+    include_general_controls: bool,
+    /// Include saved reopening preference and remembered fit IDs.
+    #[serde(default)]
+    include_reopen_fits: bool,
+    /// Include the guarded defaults of a new bare Caracal in a registered offline profile.
+    #[cfg(windows)]
+    #[serde(default)]
+    include_new_fit_defaults: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct PyfaPreferencesResponse {
+    #[serde(flatten)]
+    preferences: PyfaPreferences,
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    new_fit_defaults: Option<NewFitDefaults>,
+}
 
 #[derive(Clone)]
 struct Server {
@@ -493,20 +518,35 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
     }
 
     #[tool(
-        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's bare Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,
-        Parameters(request): Parameters<InspectPyfaPreferences>,
-    ) -> Result<Json<PyfaPreferences>, Json<Issue>> {
-        self.preview
-            .inspect_pyfa_preferences(request)
-            .map(Json)
-            .map_err(Json)
+        Parameters(request): Parameters<InspectPyfaPreferencesRequest>,
+    ) -> Result<Json<PyfaPreferencesResponse>, Json<Issue>> {
+        let preferences = self
+            .preview
+            .inspect_pyfa_preferences(InspectPyfaPreferences {
+                profile: request.profile,
+                include_general_controls: request.include_general_controls,
+                include_reopen_fits: request.include_reopen_fits,
+            })
+            .map_err(Json)?;
+        #[cfg(windows)]
+        let new_fit_defaults = request
+            .include_new_fit_defaults
+            .then(|| self.preview.new_fit_defaults_for_mcp(&preferences))
+            .transpose()
+            .map_err(Json)?;
+        Ok(Json(PyfaPreferencesResponse {
+            preferences,
+            #[cfg(windows)]
+            new_fit_defaults,
+        }))
     }
 
     #[tool(
-        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected character source together. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. This option reads saved Heat for the Kestrel with three Scourge Light Missile launchers in slots 0–2, saved ammunition for a Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and the saved Vexor for fitting comparisons. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included."
+        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected character source together. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. This option reads saved Heat for the Kestrel with three Scourge Light Missile launchers in slots 0–2, saved ammunition for a Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and the saved Vexor for fitting comparisons. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. For a new bare Caracal with stock defaults, combat_profiles=true also admits built-in All 5 with empty character implants, effective nullsec, Uniform damage and no target. Use fitted_ammunition with the captured pilot to verify its empty high rack. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included."
     )]
     fn capture_fit(
         &self,
@@ -701,16 +741,29 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
 
     #[cfg(windows)]
     #[tool(
-        description = "Create a named fit from a saved Kestrel candidate with the first launcher changed from 210 to 211, or from a committed Caracal capture with all 17 positioned rows and a qualified rocket-only loadout. For Caracal, use capture_fit with combat_profiles=true. Keep installed Rocket Launcher I and optional Mjolnir Rocket cargo. A candidate can change launchers between active, online and offline, load or unload Mjolnir Rocket and move launchers within the high rack. A managed desktop must advertise live_caracal_copy to create or present these Caracal copies. For the archived Vexor, use a registered offline profile, capture_fit with combat_profiles=true and derive_fit to change drone deployment between zero and five. Create keeps the 16 physical rows, loaded railgun, carried rounds and built-in All 5 pilot. To present the verified Vexor copy, start the matching managed desktop and recover the same operation ID with apply_to_desktop=true. For an eligible live-derived Kestrel candidate set mode to replace and supply the expected_effective_revision from the live capture plus the source and pilot revisions from its save_base. Replacement keeps the active fit name and ID and supports 210 or 211 in the first launcher. Use the attached profile, registered profile_generation, workspace, revision, source_fit_id and the source and pilot revisions from the capture. The server operator selects the offline profile or managed Pyfa desktop at startup. Retry identical inputs with the same operation_id. Changing open_after_save or any command input with that operation ID returns a conflict. A committed receipt identifies the saved fit and verified pre-write backup. Caracal and Vexor copies also report copied_from. Check desktop_visibility and open_action separately. With an offline save, a requested open stays pending. Recover uncertain outcomes with recover_save_receipt. Use the same operation ID to present a supported copy after releasing the workspace. The candidate stays in its workspace if the save fails."
+        description = "To create a new bare Caracal from a registered offline profile, select the hull with browse_ship_groups, construct the untouched revision with derive_fit operation create and its intended title, then call inspect_pyfa_preferences with include_new_fit_defaults=true. Use mode create_new and pass new_fit_defaults.pilot_id, set expected_pilot_revision to new_fit_defaults.pilot_revision, and set expected_settings_revision to new_fit_defaults.settings_revision, alongside profile, profile_generation, workspace, revision and operation_id. The intended title comes from the untouched revision. The receipt records new_fit and its protected preimage without copied_from. Use browse_saved_fits for its ID and capture_fit with combat_profiles=true to inspect it. Open the saved fit in Pyfa's Ship Browser. A requested offline open remains pending because Rufa cannot confirm manual opening. Create a named fit from a saved Kestrel candidate with the first launcher changed from 210 to 211, or from a committed Caracal capture with all 17 positioned rows and a qualified rocket-only loadout. For Caracal, use capture_fit with combat_profiles=true. Keep installed Rocket Launcher I and optional Mjolnir Rocket cargo. A candidate can change launchers between active, online and offline, load or unload Mjolnir Rocket and move launchers within the high rack. A managed desktop must advertise live_caracal_copy to create or present these Caracal copies. For the archived Vexor, use a registered offline profile, capture_fit with combat_profiles=true and derive_fit to change drone deployment between zero and five. Create keeps the 16 physical rows, loaded railgun, carried rounds and built-in All 5 pilot. To present the verified Vexor copy, start the matching managed desktop and recover the same operation ID with apply_to_desktop=true. For an eligible live-derived Kestrel candidate set mode to replace and supply the expected_effective_revision from the live capture plus the source and pilot revisions from its save_base. Replacement keeps the active fit name and ID and supports 210 or 211 in the first launcher. For captured candidates use the attached profile, registered profile_generation, workspace, revision, source_fit_id and the source and pilot revisions from the capture. The server operator selects the offline profile or managed Pyfa desktop at startup. Retry identical inputs with the same operation_id. Changing open_after_save or any command input with that operation ID returns a conflict. A committed receipt identifies the saved fit and verified pre-write backup. Caracal and Vexor copies also report copied_from. Check desktop_visibility and open_action separately. With an offline save, a requested open stays pending. Recover uncertain outcomes with recover_save_receipt. Use the same operation ID to present a supported copy after releasing the workspace. The candidate stays in its workspace if the save fails."
     )]
     async fn save_fit(
         &self,
-        Parameters(request): Parameters<SaveFit>,
+        Parameters(request): Parameters<SaveFitRequest>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<SaveResult>, Json<Issue>> {
-        match &self.live {
-            Some(desktop) => desktop.save(&self.preview, request, &context.ct).await,
-            None => self.preview.save_fit(request, &context.ct).await,
+        match (request, &self.live) {
+            (SaveFitRequest::Captured(request), Some(desktop)) => {
+                desktop.save(&self.preview, request, &context.ct).await
+            }
+            (SaveFitRequest::Captured(request), None) => {
+                self.preview.save_fit(request, &context.ct).await
+            }
+            (SaveFitRequest::New(request), None) => {
+                self.preview.save_new_fit(request, &context.ct).await
+            }
+            (SaveFitRequest::New(_), Some(_)) => Err(Issue::new(
+                "unsupported_save",
+                "mode",
+                "New bare Caracal creation requires a registered offline profile.",
+                false,
+            )),
         }
         .map(Json)
         .map_err(Json)
@@ -718,7 +771,7 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
 
     #[cfg(windows)]
     #[tool(
-        description = "Recover the durable receipt by attached profile, registered profile_generation and operation_id. Use this after restart or an uncertain save. The tool verifies the saved revision. Set apply_to_desktop to true to present a supported committed fit in the registered desktop using the open choice from its receipt. Vexor presentation requires access.live_vexor_copy_presentation. After offline creation, attach to the same profile in managed Pyfa and pass the same operation_id with apply_to_desktop=true. Pyfa selects the verified copy if open_after_save was true. Otherwise Pyfa refreshes the browser while preserving the selected tab. Finish pending edits and use local pilot and damage choices. Omit apply_to_desktop to verify without presenting. A verified restored Vexor returns partial with guidance to use the Ship Browser manually when apply_to_desktop is requested. Recovery needs no workspace and never repeats the write."
+        description = "Recover the durable receipt by attached profile, registered profile_generation and operation_id. For a newly created bare Caracal, use the verified receipt's saved_fit_id to find and open the fit in Pyfa's Ship Browser. Use this after restart or an uncertain save. The tool verifies the saved revision. Set apply_to_desktop to true to present a supported committed fit in the registered desktop using the open choice from its receipt. Vexor presentation requires access.live_vexor_copy_presentation. After offline creation, attach to the same profile in managed Pyfa and pass the same operation_id with apply_to_desktop=true. Pyfa selects the verified copy if open_after_save was true. Otherwise Pyfa refreshes the browser while preserving the selected tab. Finish pending edits and use local pilot and damage choices. Omit apply_to_desktop to verify without presenting. A verified restored Vexor returns partial with guidance to use the Ship Browser manually when apply_to_desktop is requested. Recovery needs no workspace and never repeats the write."
     )]
     async fn recover_save_receipt(
         &self,

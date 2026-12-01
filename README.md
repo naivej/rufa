@@ -602,7 +602,21 @@ Poll `get_job` with the returned `job`, request cancellation with `cancel_job`, 
 
 ## Saving a fit
 
-The Windows save workflow creates a named copy from a captured Kestrel with the first launcher changed from type 210 to 211 or from a qualified committed Caracal or Vexor. The operator registers one trusted offline profile or one managed live desktop at server startup. [Pyfa adapter setup](pyfa_adapter/README.md)
+The Windows save workflow creates a new bare Caracal or a named copy from a captured Kestrel with the first launcher changed from type 210 to 211 or from a qualified committed Caracal or Vexor. The operator registers one trusted offline profile or one managed live desktop at server startup. [Pyfa adapter setup](pyfa_adapter/README.md)
+
+For a new bare Caracal, attach to the registered offline profile and find hull 621 in `browse_ship_groups` group 26. Create an untouched workspace revision with the intended nonblank title:
+
+```json
+{"operation":"create","title":"Caracal fit","ship_type_id":621}
+```
+
+Call `inspect_pyfa_preferences` with `include_new_fit_defaults: true`. Use the returned `pilot_id`, `pilot_revision` and `settings_revision`, the profile and its `access.profile_generation`, and the workspace and revision returned above in `save_fit`. Replace the example values with those results:
+
+```json
+{"mode":"create_new","profile":1,"profile_generation":"<generation>","workspace":1,"revision":1,"pilot_id":1,"expected_pilot_revision":"<pilot revision>","expected_settings_revision":"<settings revision>","operation_id":"new-caracal-1","open_after_save":true}
+```
+
+The supported defaults are built-in All 5, null security, empty character implants, Uniform incoming damage and no target. The title comes from the created revision. The receipt identifies the saved fit and protected preimage in `new_fit`; it has no copied source. Retry the identical request with the same operation ID or use `recover_save_receipt` after an uncertain response. Use `browse_saved_fits` and `capture_fit` with `combat_profiles: true` to inspect the result, then open its saved ID in Pyfa's Ship Browser. An offline open request remains pending because Rufa cannot confirm a manual opening. A later stock fit switch can change saved notes, in which case receipt recovery reports `saved_revision_changed` while retaining the original receipt.
 
 For Caracal, use `capture_fit` with `combat_profiles: true` and keep the committed layout's 17 physical rows. Use `derive_fit` to change Mjolnir Rocket loading, ordinary launcher states or high-slot order while retaining installed launchers and ordered cargo. Use `save_fit` in create mode with the attached profile and generation, the new workspace revision, the original source fit ID and its saved fit and pilot revisions. Provide a name and an operation ID. A managed desktop advertises this workflow through `access.live_caracal_copy`. The receipt names the source in `copied_from` and records the protected preimage. Use `recover_save_receipt` with the same operation ID to recover the receipt after releasing the workspace, with `apply_to_desktop: true` to complete presentation on a supporting desktop.
 

@@ -321,18 +321,12 @@ pub(super) fn revisions_from_rows(
     fit_rows: &str,
     pilot_rows: &str,
 ) -> Result<(String, String), Issue> {
-    let pilot = format!(
-        "{:x}",
-        content_hash(
-            &(
-                loaded.pilot_id,
-                &loaded.pilot_name,
-                &loaded.pilot,
-                pilot_rows
-            ),
-            "pilot"
-        )?
-    );
+    let pilot = saved_pilot_revision(
+        loaded.pilot_id,
+        &loaded.pilot_name,
+        &loaded.pilot,
+        pilot_rows,
+    )?;
     let fit = format!(
         "{:x}",
         content_hash(
@@ -360,6 +354,18 @@ pub(super) fn revisions_from_rows(
         fit
     };
     Ok((fit, pilot))
+}
+
+pub(super) fn saved_pilot_revision(
+    id: u64,
+    name: &str,
+    pilot: &crate::Pilot,
+    rows: &str,
+) -> Result<String, Issue> {
+    Ok(format!(
+        "{:x}",
+        content_hash(&(id, name, pilot, rows), "pilot")?
+    ))
 }
 
 fn database_identity(directory: &Path) -> Result<Handle, Issue> {

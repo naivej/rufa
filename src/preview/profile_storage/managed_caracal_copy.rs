@@ -298,6 +298,7 @@ impl CoordinatedOfflineProfile {
             undo_revisions: None,
             history_step: None,
             recovered_from: None,
+            new_fit: None,
         };
         self.stage_fit_receipt(tx, key, &receipt, &settings, cancellation)?;
         let expected_changes = 2 + MODULE_ROWS + moved + cargo + edits.len();

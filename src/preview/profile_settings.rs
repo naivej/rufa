@@ -66,6 +66,28 @@ impl ProfileSettings {
         Self::read_for_capture(save_dir, None)
     }
 
+    #[cfg(windows)]
+    pub(super) fn read_new_fit_defaults(save_dir: &Path) -> Result<Self, Issue> {
+        let settings = Self::read(save_dir)?;
+        let (hash, fitting) = read_primitive_settings(save_dir, FITTING, false)?;
+        if hash != settings.files[FITTING] {
+            return Err(Issue::new(
+                "profile_busy",
+                "profile.settings",
+                "The fitting preferences changed during the read. Retry.",
+                true,
+            ));
+        }
+        let key = "useCharacterImplantsByDefault";
+        match fitting.get(key) {
+            None | Some(Value::Bool(true)) => Ok(settings),
+            _ => Err(unsupported(
+                FITTING,
+                "Bare Caracal creation requires character implants by default.",
+            )),
+        }
+    }
+
     pub(super) fn read_for_capture(
         save_dir: &Path,
         capture: Option<CaptureSettings>,

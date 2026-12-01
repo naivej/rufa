@@ -3,13 +3,16 @@ use super::{
     Issue, Preview, ProfileAccess, RevisionSource,
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
-        CoordinatedOfflineProfile, MetadataWrite, OfflineEditNotes, OfflineRename,
+        CoordinatedOfflineProfile, MetadataWrite, NewFitCommand, OfflineEditNotes, OfflineRename,
         OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, ReceiptScope, SavedFitWrite,
         SelectiveRestoreCommand, read_offline_receipt, validate_effective_revision,
         validate_operation_id, verify_offline_save, verify_receipt_and_scope,
     },
 };
-use crate::{TypeId, refine_data::VEXOR};
+use crate::{
+    TypeId,
+    refine_data::{CARACAL, VEXOR},
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -19,6 +22,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) const OPEN_RESTORED_VEXOR: &str = "Open the restored Vexor from Pyfa's Ship Browser.";
+pub(super) const OPEN_NEW_CARACAL: &str = "Open the saved Caracal from Pyfa's Ship Browser.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -73,6 +77,49 @@ pub enum EditSavedFitNotesResult {
 enum VerifiedMetadataWrite {
     Unchanged { saved_revision: String },
     Committed(Box<SaveResult>),
+}
+
+#[derive(Debug, JsonSchema)]
+#[serde(untagged)]
+#[schemars(extend("type" = "object"))]
+pub enum SaveFitRequest {
+    Captured(SaveFit),
+    New(CreateNewFit),
+}
+
+impl<'de> Deserialize<'de> for SaveFitRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let input = serde_json::Value::deserialize(deserializer)?;
+        if input.get("mode").and_then(serde_json::Value::as_str) == Some("create_new") {
+            serde_json::from_value(input).map(Self::New)
+        } else {
+            serde_json::from_value(input).map(Self::Captured)
+        }
+        .map_err(serde::de::Error::custom)
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateNewFit {
+    #[serde(rename = "mode")]
+    _mode: NewFitMode,
+    pub profile: u64,
+    pub profile_generation: String,
+    pub workspace: u64,
+    pub revision: u64,
+    pub pilot_id: u64,
+    pub expected_pilot_revision: String,
+    pub expected_settings_revision: String,
+    pub operation_id: String,
+    #[serde(default)]
+    pub open_after_save: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum NewFitMode {
+    CreateNew,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -205,6 +252,8 @@ impl SaveResult {
         let open_action = if receipt.open_after_save {
             let detail = if !verified {
                 "The save committed. Verify the current saved revision before opening it."
+            } else if receipt.new_fit.is_some() {
+                OPEN_NEW_CARACAL
             } else if copy_hull == Some(VEXOR) {
                 "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
             } else {
@@ -678,6 +727,59 @@ impl Preview {
         .map_err(join_error)?
     }
 
+    /// Resolve the untouched bare hull before dispatching the offline writer.
+    pub async fn save_new_fit(
+        &self,
+        request: CreateNewFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        let coordinator = self
+            .offline_registration_for(&attachment)?
+            .coordinator
+            .clone();
+        let title = {
+            let revision =
+                self.lock()?
+                    .revision(request.workspace, request.revision, "revision")?;
+            if !matches!(revision.source, RevisionSource::Created)
+                || revision.parent.is_some()
+                || revision.fit.ship_type_id != CARACAL
+                || !revision.fit.modules.is_empty()
+                || revision.fit.unsupported_equipment(false).is_some()
+            {
+                return Err(Issue::new(
+                    "unsupported_save",
+                    "revision",
+                    "Pass the original bare Caracal revision from derive_fit create.",
+                    false,
+                ));
+            }
+            revision.title.to_string()
+        };
+        let command = NewFitCommand {
+            operation_id: request.operation_id,
+            profile_generation: request.profile_generation,
+            workspace: request.workspace,
+            revision: request.revision,
+            pilot_id: request.pilot_id,
+            expected_pilot_revision: request.expected_pilot_revision,
+            expected_settings_revision: request.expected_settings_revision,
+            title,
+            open_after_save: request.open_after_save,
+        };
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let directory = attachment.directory_checked()?;
+            let receipt = coordinator.create_new_fit(&command, &cancellation)?;
+            let verification = verify_offline_save(directory, &receipt.operation_id)
+                .and_then(|_| attachment.directory_checked().map(|_| ()));
+            Ok(SaveResult::from_disk(receipt, verification, None))
+        })
+        .await
+        .map_err(join_error)?
+    }
+
     /// Resolve a durable commit without requiring the original workspace after a restart.
     pub async fn recover_save_receipt(
         &self,
@@ -718,6 +820,8 @@ impl Preview {
                     OPEN_RESTORED_VEXOR,
                     false,
                 )
+            } else if scope == ReceiptScope::NewCaracal {
+                ("desktop_presentation_unsupported", OPEN_NEW_CARACAL, false)
             } else if copy_hull == Some(VEXOR) {
                 (
                     "desktop_unavailable",

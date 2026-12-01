@@ -1434,12 +1434,22 @@ impl RefineEvaluator {
                 refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
                     && (!kestrel || refine_data::find_module(module.type_id, false).is_none())
             });
+        let qualified_local_settings = scenario.system_security == SystemSecurity::Hisec
+            && scenario.implant_source == ImplantSource::Fit;
+        #[cfg(feature = "mcp-preview")]
+        let qualified_local_settings = qualified_local_settings
+            || (self.local
+                && matches!(request, CalculationRequest::FittedAmmunition)
+                && fit.ship_type_id == refine_data::CARACAL
+                && fit.modules.is_empty()
+                && fit.unsupported_equipment(false).is_none()
+                && scenario.system_security == SystemSecurity::Nullsec
+                && scenario.implant_source == ImplantSource::Character);
         if (!kestrel || mixed || !fit.drones.is_empty() || !fit.cargo.is_empty())
             && (!(self.catalog_profile && matches!(scenario.pilot.default_skill_level, 0 | 3 | 5)
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
                 || (scenario.factor_reload && !fighter_reload && !golem && !cyclone_repair)
-                || scenario.system_security != SystemSecurity::Hisec
-                || scenario.implant_source != ImplantSource::Fit
+                || !qualified_local_settings
                 || scenario.damage_pattern != [25.0; 4])
         {
             return Err(EvaluationError::new(

@@ -124,7 +124,8 @@ pub use model::{
 };
 #[cfg(windows)]
 pub use offline_mcp::{
-    CopySavedFit, DeleteSavedFit, RecoverDeletedFit, RecoverSaveReceipt, SaveFit, SaveResult,
+    CopySavedFit, DeleteSavedFit, RecoverDeletedFit, RecoverSaveReceipt, SaveFit, SaveFitRequest,
+    SaveResult,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -141,6 +142,9 @@ pub use price::market::{
     ResolveMarketQuotes, StoredPrice,
 };
 pub use price::{EstimateFitPrice, PriceEstimate};
+#[cfg(windows)]
+#[doc(hidden)]
+pub use profile_storage::managed_save::NewFitDefaults;
 #[cfg(windows)]
 pub use profile_storage::managed_save::{
     CoordinatedOfflineProfile, HistoryDirection, HistoryStep, HistoryStepReceipt,
@@ -635,6 +639,17 @@ impl Preview {
         self.profiles()?
             .get(request.profile)?
             .inspect_pyfa_preferences(&request)
+    }
+
+    #[cfg(windows)]
+    #[doc(hidden)]
+    pub fn new_fit_defaults_for_mcp(
+        &self,
+        preferences: &PyfaPreferences,
+    ) -> Result<NewFitDefaults, Issue> {
+        let attachment = self.profiles()?.get(preferences.profile)?;
+        self.offline_profile_access(&attachment)?;
+        profile_storage::managed_save::read_new_fit_defaults(&attachment, &preferences.files)
     }
 
     pub fn capture_fit(&self, request: CaptureFit) -> Result<CaptureResult, Issue> {
@@ -2004,6 +2019,8 @@ impl Preview {
         let mut variants = Vec::with_capacity(revisions.len() * request.pilots.len());
         // Qualified saved Heat settings match the imported preset settings in mixed batches.
         let mut rack_heat_settings = LOCAL_SETTINGS;
+        let mut stock_ammunition_settings = None;
+        let mut local_ammunition = false;
         for (index, (revision, input)) in request.revisions.into_iter().zip(revisions).enumerate() {
             for &pilot in &request.pilots {
                 if cancellation.is_cancelled() {
@@ -2134,6 +2151,16 @@ impl Preview {
                             && let RevisionSource::Saved(source) = &input.source
                         {
                             rack_heat_settings = source.provenance.settings;
+                        }
+                        if matches!(request.metrics, ComparisonRequest::FittedAmmunition {}) {
+                            if let Some(input) = &input
+                                && let RevisionSource::Saved(source) = &input.source
+                                && source.provenance.settings.security == "nullsec"
+                            {
+                                stock_ammunition_settings = Some(source.provenance.settings);
+                            } else {
+                                local_ammunition = true;
+                            }
                         }
                         Variant::Complete {
                             revision,
@@ -2280,8 +2307,18 @@ impl Preview {
                     ..LOCAL_SETTINGS
                 },
                 ComparisonRequest::RackHeat {} => rack_heat_settings,
+                ComparisonRequest::FittedAmmunition {} => {
+                    match (stock_ammunition_settings, local_ammunition) {
+                        (Some(_), true) => Settings {
+                            security: "per_revision",
+                            implant_source: "per_revision",
+                            ..LOCAL_SETTINGS
+                        },
+                        (Some(settings), false) => settings,
+                        (None, _) => LOCAL_SETTINGS,
+                    }
+                }
                 ComparisonRequest::BoosterEffects
-                | ComparisonRequest::FittedAmmunition {}
                 | ComparisonRequest::IncomingEcm { .. }
                 | ComparisonRequest::IncomingTargeting { .. }
                 | ComparisonRequest::Graph { .. }

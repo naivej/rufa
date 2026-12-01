@@ -270,6 +270,7 @@ impl ManagedLiveProfile {
                 charge,
             }),
             recovered_from: None,
+            new_fit: None,
         };
         profile.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
         if tx.total_changes() - previous_changes != 3 {

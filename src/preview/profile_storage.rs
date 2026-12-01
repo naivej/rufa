@@ -409,7 +409,15 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         && matches!(builtin_damage, None | Some(-1))
         && target.is_none()
         && builtin_target.is_none();
-    if (caracal || vexor) && !local_default_profiles {
+    let default_caracal = matches!(scope, FitRead::CombatProfiles)
+        && caracal
+        && security.is_none()
+        && implants == 1
+        && damage.is_none()
+        && matches!(builtin_damage, None | Some(-1))
+        && target.is_none()
+        && builtin_target.is_none();
+    if (caracal || vexor) && !local_default_profiles && !default_caracal {
         let mismatch = if security != Some(0) {
             "uses a security setting other than high security"
         } else if implants != 0 {
@@ -549,7 +557,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
     }
     // Pyfa resolves the two reserved pilot names before consulting stored skill levels.
     let builtin_level = match CharacterPreset::for_name(&pilot_name) {
-        Some(preset) if hisec_fit_implants => Some(preset.level()),
+        Some(preset) if hisec_fit_implants || default_caracal => Some(preset.level()),
         Some(_) => {
             return Err(problem(
                 "unsupported_pilot",
@@ -625,6 +633,13 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
     }
     if caracal {
         crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+        if default_caracal && (!fit.modules.is_empty() || !fit.cargo.is_empty()) {
+            return Err(problem(
+                "unsupported_fit_shape",
+                "fit",
+                "Saved nullsec Caracal capture with character implants supports a bare hull.",
+            ));
+        }
     } else if vexor {
         fit.drones = read_vexor_drones(db, id)?;
         if let Some((field, detail)) = crate::refine_data::vexor_eft_scope_issue(&fit) {
