@@ -66,6 +66,9 @@ pub struct CatalogItemDetails {
     /// Capacity per container as shown in Pyfa cargo labels, when item columns are requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_container_capacity_m3: Option<f64>,
+    /// Slot Pyfa uses to order and fit this implant or booster, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub slot: Option<i64>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -226,6 +229,7 @@ pub(super) struct BrowseIndex {
     localized_text: String,
     variation_edges: Vec<(u32, u32)>,
     variation_groups: HashMap<u32, Vec<u32>>,
+    implant_slots: HashMap<u32, i64>,
     booster_slots: HashMap<u32, f64>,
     cargo_container_capacities: HashMap<u32, f64>,
     command_burst_ids: Vec<i64>,
@@ -401,13 +405,26 @@ impl BrowseIndex {
             .collect();
         variation_edges.sort_unstable();
         let mut slot_query = db.prepare(
-            "SELECT t.typeID, a.value FROM invtypes t
-            JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 1087
-            WHERE t.groupID = 303 AND a.value IS NOT NULL",
+            "SELECT t.typeID, a.attributeID, a.value FROM invtypes t
+            JOIN invgroups g ON g.groupID = t.groupID
+            JOIN dgmtypeattribs a ON a.typeID = t.typeID
+            WHERE a.value IS NOT NULL AND (
+                (t.groupID = 303 AND a.attributeID = 1087) OR
+                (g.categoryID = 20 AND t.groupID != 303 AND a.attributeID = 331)
+            )",
         )?;
-        let booster_slots = slot_query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
+        let mut implant_slots = HashMap::new();
+        let mut booster_slots = HashMap::new();
+        let mut slots = slot_query.query([])?;
+        while let Some(row) = slots.next()? {
+            let type_id: u32 = row.get(0)?;
+            let slot: f64 = row.get(2)?;
+            if row.get::<_, u32>(1)? == 331 {
+                implant_slots.insert(type_id, slot as i64);
+            } else {
+                booster_slots.insert(type_id, slot);
+            }
+        }
         // BaseName appends capacity for cargo, secure, audit-log and freight containers.
         let mut container_query = db.prepare(
             "SELECT t.typeID, a.value FROM invtypes t
@@ -473,6 +490,7 @@ impl BrowseIndex {
             localized_text,
             variation_edges,
             variation_groups,
+            implant_slots,
             booster_slots,
             cargo_container_capacities,
             command_burst_ids,
@@ -752,6 +770,11 @@ impl BrowseIndex {
                     localized_names,
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),
+                    slot: self
+                        .implant_slots
+                        .get(&type_id)
+                        .copied()
+                        .or_else(|| self.booster_slots.get(&type_id).map(|&slot| slot as i64)),
                     price_comparison: None,
                     skill_info: None,
                     item_columns: include_item_columns

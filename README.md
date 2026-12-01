@@ -547,6 +547,8 @@ The captured fitting calculation supports the Kestrel loadout and this charge va
 
 For the qualified saved Crystal Kestrel with a custom All 5 pilot and character implants, capture with `{"profile":1,"fit_id":1,"crystal_implants":true}`. Use high security, default combat profiles and Factor Reload off. `revision.implants` contains the fit-local rows. `revision.implant_context` contains the selected source and captured character rows. Compare the captured pilot's shield repair with `{"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"shield_repair"}}`. An `add_implant` edit creates a child using the fit-local rows, even when that implant was already fitted. Reuse the parent to restore the captured character-source comparison. This workflow changes workspace revisions only.
 
+To work with implant or booster pane text, resolve each English name with `inspect_catalog_item` and use its category and group to identify the intended pane. For supported items, apply `add_implant` or `add_booster` edits to a workspace revision. Report unresolved or other-pane lines and keep the parent for comparison or restoration. To compose text for selected or all additions, look up their names and slots, sort by slot, and join names with line feeds without a trailing newline. Include disabled rows when they are selected. This composition covers the qualified Crystal Kestrel and Standard Blue Pill Kestrel or Merlin. It does not define the result of pasting two different new items into the same slot.
+
 
 ## Capturing the live desktop
 
