@@ -79,7 +79,10 @@ pub use fit::{
     SystemSecurity, TypeId,
 };
 #[cfg(feature = "mcp-preview")]
-pub use refine_booster::{BoosterCapacitor, BoosterEffectsEvaluation, BoosterTurretEvaluation};
+pub use refine_booster::{
+    BoosterCapacitor, BoosterEffectsEvaluation, BoosterTurretEvaluation, FittedBooster,
+    FittedBoosterEvaluation, FittedBoosterSideEffect,
+};
 #[cfg(feature = "mcp-preview")]
 pub use refine_environment::{C5PulsarEvaluation, EnvironmentSnapshot};
 #[cfg(feature = "refine-engine")]

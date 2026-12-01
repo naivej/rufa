@@ -1578,6 +1578,7 @@ pub(crate) const STANDARD_BLUE_PILL: TypeId = 9950;
 // Target Navigation Prediction gives the charge's baseline velocity. Neurotoxin
 // Control modifies the selected penalties before they are applied.
 pub(crate) const BLUE_PILL_SKILLS: [TypeId; 2] = [20314, 25538];
+pub(crate) const BIOLOGY: TypeId = 3405;
 pub(crate) const C5_PULSAR: TypeId = 30868;
 pub(crate) const ANCILLARY_REMOTE_SHIELD_BOOSTER: TypeId = 41482;
 pub(crate) const NAVY_CAP_BOOSTER_200: TypeId = 31998;
@@ -2477,7 +2478,7 @@ fn prepare_slice_inner(
         ids.insert(golem::SCOURGE_FURY);
     }
     if local_mcp_effects {
-        ids.extend([STANDARD_BLUE_PILL, C5_PULSAR, THERMODYNAMICS]);
+        ids.extend([STANDARD_BLUE_PILL, C5_PULSAR, THERMODYNAMICS, BIOLOGY]);
         ids.extend(BLUE_PILL_SKILLS);
         ids.extend([2109, 2575, 29005, 37546, 40334, 19761, 19767, 19922]);
         #[cfg(feature = "mcp-preview")]
@@ -2627,7 +2628,8 @@ fn prepare_slice_inner(
                     || crate::refine_procurer::catalog_types()
                         .any(|mining_type| mining_type == id))
             || local_mcp_effects
-                && (matches!(id, STANDARD_BLUE_PILL | C5_PULSAR) || BLUE_PILL_SKILLS.contains(&id));
+                && (matches!(id, STANDARD_BLUE_PILL | C5_PULSAR | BIOLOGY)
+                    || BLUE_PILL_SKILLS.contains(&id));
         #[cfg(feature = "mcp-preview")]
         let catalog_effects = catalog_effects
             || local_mcp_effects

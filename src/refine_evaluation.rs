@@ -42,7 +42,9 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     FittedAmmunition,
     #[cfg(feature = "mcp-preview")]
-    BoosterEffects,
+    BoosterEffects {
+        include_fitted_boosters: bool,
+    },
     #[cfg(feature = "mcp-preview")]
     C5Pulsar,
     #[cfg(feature = "mcp-preview")]
@@ -108,7 +110,7 @@ enum CalculatedResults {
     #[cfg(feature = "mcp-preview")]
     FittedAmmunition(crate::refine_fitted_ammunition::FittedAmmunitionEvaluation),
     #[cfg(feature = "mcp-preview")]
-    BoosterEffects(crate::refine_booster::BoosterEffectsEvaluation),
+    BoosterEffects(crate::FittedBoosterEvaluation<crate::BoosterEffectsEvaluation>),
     #[cfg(feature = "mcp-preview")]
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     #[cfg(feature = "mcp-preview")]
@@ -594,7 +596,9 @@ impl RefineEvaluator {
         &self,
         fit: &Fit,
         scenario: &Scenario,
-    ) -> Result<crate::refine_booster::BoosterEffectsEvaluation, EvaluationError> {
+        include_fitted_boosters: bool,
+    ) -> Result<crate::FittedBoosterEvaluation<crate::BoosterEffectsEvaluation>, EvaluationError>
+    {
         if !self.local
             || scenario.pilot.default_skill_level != 5
             || !scenario.pilot.skill_levels.is_empty()
@@ -609,7 +613,14 @@ impl RefineEvaluator {
                 "Use All 5, high security, fitted implants, uniform damage and Factor Reload off.",
             ));
         }
-        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::BoosterEffects)? {
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::BoosterEffects {
+                include_fitted_boosters,
+            },
+        )? {
             CalculatedResults::BoosterEffects(result) => Ok(result),
             _ => unreachable!("requested booster effects"),
         }
@@ -620,8 +631,15 @@ impl RefineEvaluator {
         &self,
         fit: &Fit,
         pilot_level: u8,
-    ) -> Result<crate::BoosterTurretEvaluation, EvaluationError> {
-        crate::refine_booster::evaluate_merlin(&self.source, fit, pilot_level)
+        include_fitted_boosters: bool,
+    ) -> Result<crate::FittedBoosterEvaluation<crate::BoosterTurretEvaluation>, EvaluationError>
+    {
+        crate::refine_booster::evaluate_merlin(
+            &self.source,
+            fit,
+            pilot_level,
+            include_fitted_boosters,
+        )
     }
 
     /// Compare the qualified Kestrel with and without the fit-wide environment effect.
@@ -1215,7 +1233,7 @@ impl RefineEvaluator {
         #[cfg(not(feature = "mcp-preview"))]
         let propulsion = false;
         #[cfg(feature = "mcp-preview")]
-        let booster_effects = matches!(request, CalculationRequest::BoosterEffects);
+        let booster_effects = matches!(request, CalculationRequest::BoosterEffects { .. });
         #[cfg(not(feature = "mcp-preview"))]
         let booster_effects = false;
         let tempest_fitting = self.local
@@ -1582,6 +1600,16 @@ impl RefineEvaluator {
         if booster_effects {
             extra_skills.extend(refine_data::BLUE_PILL_SKILLS);
         }
+        #[cfg(feature = "mcp-preview")]
+        if matches!(
+            request,
+            CalculationRequest::BoosterEffects {
+                include_fitted_boosters: true
+            }
+        ) && !fit.boosters.is_empty()
+        {
+            extra_skills.insert(refine_data::BIOLOGY);
+        }
         let active_drones = refine_drones::collect_skills(
             fit,
             &scenario.pilot,
@@ -1908,12 +1936,19 @@ impl RefineEvaluator {
             .map(CalculatedResults::FittedAmmunition);
         }
         #[cfg(feature = "mcp-preview")]
-        if booster_effects {
+        if let CalculationRequest::BoosterEffects {
+            include_fitted_boosters,
+        } = request
+        {
             if let Some(booster) = fit.boosters.first() {
                 crate::refine_booster::install(&mut calculation, booster)?;
             }
-            return crate::refine_booster::measure(&mut calculation, scenario.damage_pattern)
-                .map(CalculatedResults::BoosterEffects);
+            return crate::refine_booster::measure(
+                &mut calculation,
+                scenario.damage_pattern,
+                include_fitted_boosters,
+            )
+            .map(CalculatedResults::BoosterEffects);
         }
         #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::C5Pulsar) {

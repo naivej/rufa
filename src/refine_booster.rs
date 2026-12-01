@@ -6,13 +6,24 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    CapacitorOutcome, EvaluationError, Fit, FitBooster, refine_data,
+    CapacitorOutcome, EvaluationError, Fit, FitBooster, TypeId, refine_data,
     refine_scenario::{CapacitorSchedule, MERLIN},
 };
 
-pub(crate) const SIDE_EFFECTS: [u32; 4] = [2737, 2739, 2745, 2749];
 const NEUROTOXIN_CONTROL: u32 = 25538;
 const SHARPSHOOTER: u32 = 3311;
+
+// Pyfa displays these effects in this order, with their English display names.
+const SIDE_EFFECTS: [(u32, i32, &str); 4] = [
+    (2737, 1143, "Shield Capacity"),
+    (2739, 1144, "Turret Optimal Range"),
+    (2745, 1150, "Cap Capacity"),
+    (2749, 1147, "Missile Explosion Velocity"),
+];
+
+pub(crate) fn supports_side_effect(effect_id: u32) -> bool {
+    SIDE_EFFECTS.iter().any(|&(id, _, _)| id == effect_id)
+}
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct BoosterEffectsEvaluation {
@@ -29,6 +40,36 @@ pub struct BoosterEffectsEvaluation {
 pub struct BoosterTurretEvaluation {
     /// The Merlin's fitted railgun optimal range with its loaded charge, in metres.
     pub turret_optimal_m: f64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FittedBoosterEvaluation<T> {
+    #[serde(flatten)]
+    pub metrics: T,
+    /// The fitted Standard Blue Pill row, or an empty list.
+    pub fitted_boosters: Vec<FittedBooster>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FittedBooster {
+    pub type_id: TypeId,
+    pub active: bool,
+    /// The booster slot number displayed in Pyfa, starting at one.
+    pub slot: i32,
+    /// All selectable effects in stock display order, including disabled effects.
+    pub side_effects: Vec<FittedBoosterSideEffect>,
+    /// Duration in milliseconds as modified by the pilot's Biology skill.
+    pub duration_ms: f64,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct FittedBoosterSideEffect {
+    pub effect_id: u32,
+    pub display_name: &'static str,
+    /// A selected effect remains selected while the parent booster is inactive.
+    pub selected: bool,
+    /// The signed penalty in percentage points after Neurotoxin Control.
+    pub penalty_percent: f64,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -96,7 +137,7 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<CheckedBoosterFit<'_>, EvaluationEr
                     .iter()
                     .enumerate()
                     .all(|(index, id)| {
-                        SIDE_EFFECTS.contains(id)
+                        supports_side_effect(*id)
                             && !booster.active_side_effect_ids[..index].contains(id)
                     })
             {
@@ -137,7 +178,8 @@ pub(crate) fn evaluate_merlin(
     source: &Src,
     fit: &Fit,
     pilot_level: u8,
-) -> Result<BoosterTurretEvaluation, EvaluationError> {
+    include_fitted_boosters: bool,
+) -> Result<FittedBoosterEvaluation<BoosterTurretEvaluation>, EvaluationError> {
     let mut sol = SolOwned::new_with_pyfa_compatibility(source);
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let mut calculation = sol.add_fit();
@@ -145,7 +187,12 @@ pub(crate) fn evaluate_merlin(
     calculation.set_character(refine_data::item_id(refine_data::LOCAL_CHARACTER));
     let level =
         SkillLevel::from_i32_checked(i32::from(pilot_level)).expect("qualified Merlin pilot level");
-    for skill in [SHARPSHOOTER, NEUROTOXIN_CONTROL] {
+    let biology =
+        (include_fitted_boosters && !fit.boosters.is_empty()).then_some(refine_data::BIOLOGY);
+    for skill in [SHARPSHOOTER, NEUROTOXIN_CONTROL]
+        .into_iter()
+        .chain(biology)
+    {
         calculation
             .add_skill(refine_data::item_id(skill), level)
             .map_err(|error| {
@@ -159,22 +206,25 @@ pub(crate) fn evaluate_merlin(
     let error = |detail: String| {
         EvaluationError::new("refine_engine_error", "metrics.turret_optimal_m", detail)
     };
-    let mut modules = calculation.iter_modules(ModRack::High);
-    let mut turret = modules
+    let optimal = calculation
+        .iter_modules(ModRack::High)
         .next()
-        .ok_or_else(|| error("Missing the qualified railgun.".into()))?;
-    let optimal = turret
+        .ok_or_else(|| error("Missing the qualified railgun.".into()))?
         .get_attr(&refine_data::aid(54))
         .map_err(|failure| error(failure.to_string()))?;
-    Ok(BoosterTurretEvaluation {
-        turret_optimal_m: optimal.modified.into_f64(),
+    Ok(FittedBoosterEvaluation {
+        metrics: BoosterTurretEvaluation {
+            turret_optimal_m: optimal.modified.into_f64(),
+        },
+        fitted_boosters: fitted_boosters(&mut calculation, include_fitted_boosters)?,
     })
 }
 
 pub(crate) fn measure(
     fit: &mut RefineFit<'_>,
     damage_pattern: [f64; 4],
-) -> Result<BoosterEffectsEvaluation, EvaluationError> {
+    include_fitted_boosters: bool,
+) -> Result<FittedBoosterEvaluation<BoosterEffectsEvaluation>, EvaluationError> {
     let error = |detail: String| {
         EvaluationError::new("refine_engine_error", "metrics.booster_effects", detail)
     };
@@ -199,11 +249,10 @@ pub(crate) fn measure(
         .map_err(|failure| error(failure.to_string()))?
         .into_f64();
     let outcome = crate::refine_scenario::measure(fit, false, None)?.outcome;
-    let mut modules = fit.iter_modules(ModRack::High);
-    let mut launcher = modules
+    let explosion_velocity = fit
+        .iter_modules(ModRack::High)
         .next()
-        .ok_or_else(|| error("Missing the qualified launcher.".into()))?;
-    let explosion_velocity = launcher
+        .ok_or_else(|| error("Missing the qualified launcher.".into()))?
         .get_charge()
         .ok_or_else(|| error("Missing the qualified launcher charge.".into()))?
         .get_attr(&refine_data::aid(653))
@@ -211,14 +260,70 @@ pub(crate) fn measure(
         .modified
         .into_f64();
 
-    Ok(BoosterEffectsEvaluation {
-        shield_hp,
-        effective_shield_repair_hp_per_s: tank.local.into_f64(),
-        effective_passive_shield_hp_per_s: tank.regen.into_f64(),
-        capacitor: BoosterCapacitor {
-            capacity_gj,
-            outcome,
+    Ok(FittedBoosterEvaluation {
+        metrics: BoosterEffectsEvaluation {
+            shield_hp,
+            effective_shield_repair_hp_per_s: tank.local.into_f64(),
+            effective_passive_shield_hp_per_s: tank.regen.into_f64(),
+            capacitor: BoosterCapacitor {
+                capacity_gj,
+                outcome,
+            },
+            missile_explosion_velocity_m_per_s: explosion_velocity,
         },
-        missile_explosion_velocity_m_per_s: explosion_velocity,
+        fitted_boosters: fitted_boosters(fit, include_fitted_boosters)?,
     })
+}
+
+fn fitted_boosters(
+    fit: &mut RefineFit<'_>,
+    include_fitted_boosters: bool,
+) -> Result<Vec<FittedBooster>, EvaluationError> {
+    if !include_fitted_boosters {
+        return Ok(Vec::new());
+    }
+    let error = |detail: String| {
+        EvaluationError::new(
+            "refine_engine_error",
+            "metrics.fitted_booster_effects",
+            detail,
+        )
+    };
+    let mut boosters = fit.iter_boosters();
+    let Some(mut booster) = boosters.next() else {
+        return Ok(Vec::new());
+    };
+    let side_effects = SIDE_EFFECTS
+        .iter()
+        .map(|&(effect_id, penalty_attr, display_name)| {
+            let effect = EffectId::Dogma(DogmaEffectId::from_i32(effect_id as i32));
+            Ok(FittedBoosterSideEffect {
+                effect_id,
+                display_name,
+                selected: booster
+                    .get_side_effect(&effect)
+                    .map_err(|failure| error(failure.to_string()))?
+                    .get_state(),
+                penalty_percent: booster
+                    .get_attr(&refine_data::aid(penalty_attr))
+                    .map_err(|failure| error(failure.to_string()))?
+                    .modified
+                    .into_f64(),
+            })
+        })
+        .collect::<Result<Vec<_>, EvaluationError>>()?;
+    Ok(vec![FittedBooster {
+        type_id: booster.get_type_id().into_i32() as TypeId,
+        active: booster.get_state(),
+        slot: booster
+            .get_slot()
+            .ok_or_else(|| error("Missing the fitted booster slot.".into()))?
+            .into_i32(),
+        side_effects,
+        duration_ms: booster
+            .get_attr(&refine_data::aid(330))
+            .map_err(|failure| error(failure.to_string()))?
+            .modified
+            .into_f64(),
+    }])
 }

@@ -500,6 +500,8 @@ pub enum ComparisonRequest {
     /// Compare fitted launcher magazines on a scoped All 5 Kestrel or Caracal.
     FittedAmmunition {},
     BoosterEffects,
+    /// Compare booster effects with fitted slots, selected effects, signed penalties and duration.
+    FittedBoosterEffects,
     C5Pulsar,
     /// Compare incoming Hornet EC-300 projections on the capacitor example Kestrel at All 5.
     IncomingEcm {
@@ -1322,6 +1324,8 @@ pub enum ComparisonMetrics {
     Activation(crate::refine_activation::ActivationMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     BoosterTurret(crate::BoosterTurretEvaluation),
+    FittedBoosterEffects(Box<crate::FittedBoosterEvaluation<crate::BoosterEffectsEvaluation>>),
+    FittedBoosterTurret(crate::FittedBoosterEvaluation<crate::BoosterTurretEvaluation>),
     RackHeat(crate::refine_rack_heat::RackHeatEvaluation),
     FittedAmmunition(crate::refine_fitted_ammunition::FittedAmmunitionEvaluation),
     C5Pulsar(Box<crate::C5PulsarEvaluation>),

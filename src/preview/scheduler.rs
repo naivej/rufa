@@ -70,7 +70,7 @@ enum MetricKey {
     Fitting,
     RackHeat,
     FittedAmmunition,
-    BoosterEffects,
+    BoosterEffects { include_fitted_boosters: bool },
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
     IncomingTargeting([Option<crate::refine_incoming_targeting::TargetingProjection>; 3]),
@@ -104,7 +104,14 @@ impl MetricKey {
             ComparisonRequest::RackHeat {} => Self::RackHeat,
             ComparisonRequest::FittedAmmunition {} => Self::FittedAmmunition,
             ComparisonRequest::ShieldRepair => Self::LocalShieldRepair,
-            ComparisonRequest::BoosterEffects => Self::BoosterEffects,
+            ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects => {
+                Self::BoosterEffects {
+                    include_fitted_boosters: matches!(
+                        request,
+                        ComparisonRequest::FittedBoosterEffects
+                    ),
+                }
+            }
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
             ComparisonRequest::IncomingEcm {
                 active_drones,
@@ -404,9 +411,14 @@ impl Scheduler {
                         .evaluate_fitted_ammunition(fit, scenario)
                         .map(|result| Arc::new(ComparisonMetrics::FittedAmmunition(result)));
                 }
-                if matches!(metrics, ComparisonRequest::BoosterEffects) {
+                if matches!(
+                    metrics,
+                    ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects
+                ) {
                     use crate::refine_booster::CheckedBoosterFit;
 
+                    let include_fitted_boosters =
+                        matches!(metrics, ComparisonRequest::FittedBoosterEffects);
                     let preset = match pilot {
                         ScheduledPilot::Preset(PilotPreset::All5) => PilotPreset::All5,
                         ScheduledPilot::Preset(PilotPreset::All0)
@@ -439,13 +451,27 @@ impl Scheduler {
                     check_cancelled()?;
                     return match fit {
                         CheckedBoosterFit::Kestrel(fit) => evaluator
-                            .evaluate_booster_effects(fit, &scenario)
+                            .evaluate_booster_effects(fit, &scenario, include_fitted_boosters)
                             .map(|result| {
-                                Arc::new(ComparisonMetrics::BoosterEffects(Box::new(result)))
+                                Arc::new(if include_fitted_boosters {
+                                    ComparisonMetrics::FittedBoosterEffects(Box::new(result))
+                                } else {
+                                    ComparisonMetrics::BoosterEffects(Box::new(result.metrics))
+                                })
                             }),
                         CheckedBoosterFit::Merlin(fit) => evaluator
-                            .evaluate_booster_turret(fit, scenario.pilot.default_skill_level)
-                            .map(|result| Arc::new(ComparisonMetrics::BoosterTurret(result))),
+                            .evaluate_booster_turret(
+                                fit,
+                                scenario.pilot.default_skill_level,
+                                include_fitted_boosters,
+                            )
+                            .map(|result| {
+                                Arc::new(if include_fitted_boosters {
+                                    ComparisonMetrics::FittedBoosterTurret(result)
+                                } else {
+                                    ComparisonMetrics::BoosterTurret(result.metrics)
+                                })
+                            }),
                     };
                 }
                 if matches!(metrics, ComparisonRequest::C5Pulsar) {
@@ -1209,13 +1235,48 @@ impl Scheduler {
                 _ => unreachable!("fit key returns fit result"),
             };
         }
+        let compatible = matches!(
+            metric_key,
+            MetricKey::BoosterEffects {
+                include_fitted_boosters: false
+            }
+        )
+        .then_some(Key::Fit(
+            content_key,
+            pilot.key(),
+            MetricKey::BoosterEffects {
+                include_fitted_boosters: true,
+            },
+        ));
+        let fallback = compatible.map(|_| (fit.clone(), pilot.clone()));
         let work = self.shared.work.clone();
-        match self
-            .schedule(key, request, move |cancellation| {
+        let (selected_key, result) = self
+            .schedule_with_policy(key, request, false, compatible, move |cancellation| {
                 work(&fit, pilot, metrics, cancellation).map(Product::Fit)
             })
+            .await;
+        let result = if selected_key != key && result.is_err() && !request.is_cancelled() {
+            // A fitted attribute read can fail after computing the legacy metrics.
+            let (fit, pilot) = fallback.expect("ordinary booster request");
+            let work = self.shared.work.clone();
+            self.schedule(key, request, move |cancellation| {
+                work(&fit, pilot, ComparisonRequest::BoosterEffects, cancellation).map(Product::Fit)
+            })
             .await?
-        {
+        } else {
+            result?
+        };
+        match result {
+            Product::Fit(result) if selected_key != key => Ok(match result.as_ref() {
+                ComparisonMetrics::FittedBoosterEffects(value) => Arc::new(
+                    ComparisonMetrics::BoosterEffects(Box::new(value.metrics.clone())),
+                ),
+                ComparisonMetrics::FittedBoosterTurret(value) => {
+                    Arc::new(ComparisonMetrics::BoosterTurret(value.metrics.clone()))
+                }
+                // An ordinary fallback already has the requested shape.
+                _ => result,
+            }),
             Product::Fit(result) => Ok(result),
             _ => unreachable!("fit cache key returns fit metrics"),
         }
@@ -1379,10 +1440,11 @@ impl Scheduler {
         let key = Key::Fit(content_key, pilot.key(), MetricKey::Fitting);
         let work = self.shared.work.clone();
         match self
-            .schedule_with_policy(key, request, true, move |cancellation| {
+            .schedule_with_policy(key, request, true, None, move |cancellation| {
                 work(&fit, pilot, ComparisonRequest::Fitting, cancellation).map(Product::Fit)
             })
-            .await?
+            .await
+            .1?
         {
             Product::Fit(result) => Ok(result),
             _ => unreachable!("fit cache key returns fit metrics"),
@@ -1395,7 +1457,9 @@ impl Scheduler {
         request: &CancellationToken,
         work: impl FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send + 'static,
     ) -> Result<Product, Issue> {
-        self.schedule_with_policy(key, request, false, work).await
+        self.schedule_with_policy(key, request, false, None, work)
+            .await
+            .1
     }
 
     async fn schedule_with_policy(
@@ -1403,30 +1467,48 @@ impl Scheduler {
         key: Key,
         request: &CancellationToken,
         finish_running: bool,
+        compatible: Option<Key>,
         work: impl FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send + 'static,
-    ) -> Result<Product, Issue> {
+    ) -> (Key, Result<Product, Issue>) {
         if request.is_cancelled() {
-            return Err(cancelled());
+            return (key, Err(cancelled()));
         }
-        let (entry, mut receiver, start) = {
+        let (key, entry, mut receiver, start) = {
             let mut state = self.shared.state.lock().unwrap();
-            if let Some(index) = state.cache.iter().position(|(cached, _)| *cached == key) {
+            let cache_index = |key| state.cache.iter().position(|(cached, _)| *cached == key);
+            let exact = cache_index(key);
+            let (key, cached) = if exact.is_some() || state.entries.contains_key(&key) {
+                (key, exact)
+            } else if let Some(compatible) = compatible {
+                let cached = cache_index(compatible);
+                if cached.is_some() || state.entries.contains_key(&compatible) {
+                    (compatible, cached)
+                } else {
+                    (key, None)
+                }
+            } else {
+                (key, None)
+            };
+            if let Some(index) = cached {
                 let item = state.cache.remove(index).unwrap();
                 let result = item.1.clone();
                 state.cache.push_back(item);
-                return Ok(result);
+                return (key, Ok(result));
             }
             if let Some((entry, waiters)) = state.entries.get_mut(&key) {
                 *waiters += 1;
-                (entry.clone(), entry.result.subscribe(), false)
+                (key, entry.clone(), entry.result.subscribe(), false)
             } else {
                 if state.outstanding >= MAX_EVALUATIONS {
-                    return Err(Issue::new(
-                        "resource_limit",
-                        "evaluation",
-                        "The evaluation queue is full. Retry after work finishes.",
-                        true,
-                    ));
+                    return (
+                        key,
+                        Err(Issue::new(
+                            "resource_limit",
+                            "evaluation",
+                            "The evaluation queue is full. Retry after work finishes.",
+                            true,
+                        )),
+                    );
                 }
                 let (sender, receiver) = watch::channel(None);
                 let entry = Arc::new(Entry {
@@ -1436,7 +1518,7 @@ impl Scheduler {
                 });
                 state.entries.insert(key, (entry.clone(), 1));
                 state.outstanding += 1;
-                (entry, receiver, true)
+                (key, entry, receiver, true)
             }
         };
         let waiter = Waiter {
@@ -1502,31 +1584,32 @@ impl Scheduler {
             });
         }
         let mut wait_for_result = false;
-        loop {
+        let result = loop {
             tokio::select! {
                 biased;
                 _ = request.cancelled(), if !wait_for_result => {
                     if !finish_running {
-                        return Err(cancelled());
+                        break Err(cancelled());
                     }
                     let started = entry.started.lock().unwrap();
                     if !*started {
                         // Unsubscribe before a queued worker can announce its start.
                         drop(waiter);
-                        return Err(cancelled());
+                        break Err(cancelled());
                     }
                     wait_for_result = true;
                 }
                 changed = receiver.changed() => {
                     if changed.is_err() {
-                        return Err(Issue::new("evaluation_failed", "evaluation", "The evaluation worker stopped.", true));
+                        break Err(Issue::new("evaluation_failed", "evaluation", "The evaluation worker stopped.", true));
                     }
                     if let Some(result) = receiver.borrow_and_update().clone() {
-                        return result.map_err(Issue::from);
+                        break result.map_err(Issue::from);
                     }
                 }
             }
-        }
+        };
+        (key, result)
     }
 }
 
@@ -2252,5 +2335,166 @@ mod tests {
                 distinct.push(calculated);
             }
         });
+    }
+
+    fn booster_turret_result(metrics: ComparisonRequest) -> Arc<ComparisonMetrics> {
+        let metrics_result = crate::BoosterTurretEvaluation {
+            turret_optimal_m: 12_000.0,
+        };
+        Arc::new(match metrics {
+            ComparisonRequest::BoosterEffects => ComparisonMetrics::BoosterTurret(metrics_result),
+            ComparisonRequest::FittedBoosterEffects => {
+                ComparisonMetrics::FittedBoosterTurret(crate::FittedBoosterEvaluation {
+                    metrics: metrics_result,
+                    fitted_boosters: Vec::new(),
+                })
+            }
+            _ => unreachable!("test requests only booster comparisons"),
+        })
+    }
+
+    #[test]
+    fn ordinary_booster_comparison_reuses_fitted_cache_and_prefers_its_exact_cache() {
+        runtime().block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let work_calls = calls.clone();
+            let scheduler = Scheduler::with_work(move |_, _, metrics, _| {
+                work_calls.fetch_add(1, Ordering::SeqCst);
+                Ok(booster_turret_result(metrics))
+            });
+            let token = CancellationToken::new();
+            let run = |key, metrics| {
+                scheduler.evaluate(
+                    fit(),
+                    [key; 32],
+                    ScheduledPilot::Preset(PilotPreset::All5),
+                    metrics,
+                    &token,
+                )
+            };
+            let fitted = run(1, ComparisonRequest::FittedBoosterEffects)
+                .await
+                .unwrap();
+            let ordinary = run(1, ComparisonRequest::BoosterEffects).await.unwrap();
+            assert!(matches!(
+                fitted.as_ref(),
+                ComparisonMetrics::FittedBoosterTurret(_)
+            ));
+            assert!(
+                matches!(ordinary.as_ref(), ComparisonMetrics::BoosterTurret(value)
+                if value.turret_optimal_m == 12_000.0)
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+            let ordinary = run(2, ComparisonRequest::BoosterEffects).await.unwrap();
+            let fitted = run(2, ComparisonRequest::FittedBoosterEffects)
+                .await
+                .unwrap();
+            assert!(matches!(
+                fitted.as_ref(),
+                ComparisonMetrics::FittedBoosterTurret(_)
+            ));
+            assert_eq!(calls.load(Ordering::SeqCst), 3);
+            assert!(Arc::ptr_eq(
+                &ordinary,
+                &run(2, ComparisonRequest::BoosterEffects).await.unwrap()
+            ));
+        });
+    }
+
+    #[test]
+    fn ordinary_booster_waiter_survives_fitted_waiter_cancellation_or_optional_failure() {
+        for fail_after_join in [false, true] {
+            runtime().block_on(async {
+                let calls = Arc::new(AtomicUsize::new(0));
+                let work_calls = calls.clone();
+                let gate = Arc::new((Mutex::new(false), Condvar::new()));
+                let work_gate = gate.clone();
+                let gate = TestGate(gate);
+                let scheduler =
+                    Arc::new(Scheduler::with_work(move |_, _, metrics, cancellation| {
+                        let first = work_calls.fetch_add(1, Ordering::SeqCst) == 0;
+                        if first {
+                            let mut open = work_gate.0.lock().unwrap();
+                            while !*open {
+                                open = work_gate.1.wait(open).unwrap();
+                            }
+                            assert!(!cancellation.is_cancelled());
+                            if fail_after_join {
+                                return Err(EvaluationError::new(
+                                    "refine_engine_error",
+                                    "metrics.fitted_booster_effects",
+                                    "test fitted attribute failure",
+                                ));
+                            }
+                        }
+                        Ok(booster_turret_result(metrics))
+                    }));
+                let spawn = |metrics, token| {
+                    let scheduler = scheduler.clone();
+                    tokio::spawn(async move {
+                        scheduler
+                            .evaluate(
+                                fit(),
+                                [1; 32],
+                                ScheduledPilot::Preset(PilotPreset::All5),
+                                metrics,
+                                &token,
+                            )
+                            .await
+                    })
+                };
+                let token = CancellationToken::new();
+                let fitted = spawn(ComparisonRequest::FittedBoosterEffects, token.clone());
+                until(|| calls.load(Ordering::SeqCst) == 1).await;
+                let ordinary = spawn(ComparisonRequest::BoosterEffects, CancellationToken::new());
+                until(|| {
+                    scheduler
+                        .shared
+                        .state
+                        .lock()
+                        .unwrap()
+                        .entries
+                        .values()
+                        .any(|(_, n)| *n == 2)
+                })
+                .await;
+                if !fail_after_join {
+                    token.cancel();
+                    assert_eq!(fitted.await.unwrap().unwrap_err().code, "cancelled");
+                    gate.open();
+                    assert_eq!(calls.load(Ordering::SeqCst), 1);
+                } else {
+                    gate.open();
+                    assert_eq!(
+                        fitted.await.unwrap().unwrap_err().field,
+                        "metrics.fitted_booster_effects"
+                    );
+                }
+                assert!(matches!(
+                    ordinary.await.unwrap().unwrap().as_ref(),
+                    ComparisonMetrics::BoosterTurret(_)
+                ));
+                assert_eq!(
+                    calls.load(Ordering::SeqCst),
+                    if fail_after_join { 2 } else { 1 }
+                );
+                let retry = spawn(
+                    ComparisonRequest::FittedBoosterEffects,
+                    CancellationToken::new(),
+                )
+                .await
+                .unwrap()
+                .unwrap();
+                assert!(matches!(
+                    retry.as_ref(),
+                    ComparisonMetrics::FittedBoosterTurret(_)
+                ));
+                assert_eq!(
+                    calls.load(Ordering::SeqCst),
+                    if fail_after_join { 3 } else { 1 }
+                );
+            });
+        }
     }
 }

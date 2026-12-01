@@ -2076,8 +2076,11 @@ impl Preview {
                         )
                     }
                     Some(input)
-                        if matches!(request.metrics, ComparisonRequest::BoosterEffects)
-                            && input.has_captured_context() =>
+                        if matches!(
+                            request.metrics,
+                            ComparisonRequest::BoosterEffects
+                                | ComparisonRequest::FittedBoosterEffects
+                        ) && input.has_captured_context() =>
                     {
                         (
                             Err(Issue::new(
@@ -2217,10 +2220,12 @@ impl Preview {
                     coverage: crate::refine_fitted_ammunition::COVERAGE,
                     ..implementation()
                 },
-                ComparisonRequest::BoosterEffects => Implementation {
-                    coverage: "The example All 5 Kestrel or the All 0 or All 5 Merlin railgun schedule fit with no booster or one Standard Blue Pill Booster",
-                    ..implementation()
-                },
+                ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects => {
+                    Implementation {
+                        coverage: "The example All 5 Kestrel or the All 0 or All 5 Merlin railgun schedule fit with no booster or one Standard Blue Pill Booster",
+                        ..implementation()
+                    }
+                }
                 ComparisonRequest::C5Pulsar => Implementation {
                     coverage: "Class 5 Pulsar before and after on the example All 5 Kestrel",
                     ..implementation()
@@ -2343,6 +2348,7 @@ impl Preview {
                     }
                 }
                 ComparisonRequest::BoosterEffects
+                | ComparisonRequest::FittedBoosterEffects
                 | ComparisonRequest::IncomingEcm { .. }
                 | ComparisonRequest::IncomingTargeting { .. }
                 | ComparisonRequest::Graph { .. }
@@ -3628,7 +3634,7 @@ fn edit_booster(
             FitEdit::SetBoosterSideEffect {
                 effect_id, active, ..
             } => {
-                if !crate::refine_booster::SIDE_EFFECTS.contains(&effect_id) {
+                if !crate::refine_booster::supports_side_effect(effect_id) {
                     return Err(Issue::new(
                         "unsupported_booster_side_effect",
                         field("effect_id"),
