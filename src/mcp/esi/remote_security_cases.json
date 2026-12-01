@@ -1,0 +1,32 @@
+[
+  {
+    "name": "negative",
+    "character_id": 90001234,
+    "status": 200,
+    "body": {"name": "Fixture Pilot", "corporation_id": 98000123, "security_status": -1.12500037}
+  },
+  {
+    "name": "forbidden",
+    "character_id": 90001234,
+    "status": 403,
+    "body": {"error": "Synthetic permission denial"}
+  },
+  {
+    "name": "zero",
+    "character_id": 90001234,
+    "status": 200,
+    "body": {"name": "Fixture Pilot", "corporation_id": 98000123, "security_status": 0}
+  },
+  {
+    "name": "unavailable",
+    "character_id": 90001234,
+    "status": 503,
+    "body": {"error": "Synthetic service unavailable"}
+  },
+  {
+    "name": "positive",
+    "character_id": 90005678,
+    "status": 200,
+    "body": {"name": "Second Fixture Pilot", "corporation_id": 98000456, "security_status": 4.23456789}
+  }
+]

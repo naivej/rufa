@@ -36,6 +36,7 @@ pub(crate) struct Character {
 pub(crate) enum ReadResource {
     Skills,
     Fittings,
+    SecurityStatus,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct Skill {
@@ -65,11 +66,16 @@ pub(crate) struct Fitting {
     pub ship_type_id: u32,
     pub items: Vec<FittingItem>,
 }
+#[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
+pub(crate) struct SecurityStatus {
+    pub security_status: f64,
+}
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "resource", content = "data", rename_all = "snake_case")]
 pub(crate) enum ReadResult {
     Skills(Skills),
     Fittings(Vec<Fitting>),
+    SecurityStatus(SecurityStatus),
 }
 
 pub(crate) struct Grant {
@@ -104,6 +110,8 @@ pub(crate) struct EveProvider {
     client_id: String,
     redirect_uri: String,
     jwks: Mutex<Option<(Instant, Arc<JwkSet>)>>,
+    #[cfg(test)]
+    read_fixture_port: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -212,6 +220,8 @@ impl EveProvider {
             client_id,
             redirect_uri,
             jwks: Mutex::new(None),
+            #[cfg(test)]
+            read_fixture_port: None,
         })
     }
 
@@ -536,14 +546,14 @@ impl EsiProvider for EveProvider {
                 ReadResource::Fittings => {
                     format!("{ESI}/v2/characters/{character_id}/fittings/?datasource=tranquility")
                 }
+                ReadResource::SecurityStatus => {
+                    format!("{ESI}/v5/characters/{character_id}/?datasource=tranquility")
+                }
             };
-            let response = self
-                .client
-                .get(path)
-                .bearer_auth(access_token)
-                .send()
-                .await
-                .map_err(|_| upstream())?;
+            let request = self.client.get(path).bearer_auth(access_token);
+            #[cfg(test)]
+            let request = self.route_fixture_read(request)?;
+            let response = request.send().await.map_err(|_| upstream())?;
             match response.status() {
                 StatusCode::UNAUTHORIZED => {
                     return Err(issue(
@@ -571,8 +581,45 @@ impl EsiProvider for EveProvider {
                 ReadResource::Fittings => {
                     Ok(ReadResult::Fittings(self.json(response, MAX_JSON).await?))
                 }
+                ReadResource::SecurityStatus => Ok(ReadResult::SecurityStatus(
+                    self.json(response, MAX_JSON).await?,
+                )),
             }
         })
+    }
+}
+
+#[cfg(test)]
+impl EveProvider {
+    pub(super) fn with_read_fixture(mut self, port: u16) -> Self {
+        self.client = Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .retry(reqwest::retry::never())
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        self.read_fixture_port = Some(port);
+        self
+    }
+
+    fn route_fixture_read(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, Issue> {
+        let Some(port) = self.read_fixture_port else {
+            return Ok(builder);
+        };
+        let (client, request) = builder.build_split();
+        let mut request = request.map_err(|_| upstream())?;
+        let url = request.url_mut();
+        assert_eq!(url.scheme(), "https");
+        assert_eq!(url.host_str(), Some("esi.evetech.net"));
+        assert_eq!(url.port(), None);
+        url.set_scheme("http").unwrap();
+        url.set_host(Some("127.0.0.1")).unwrap();
+        url.set_port(Some(port)).unwrap();
+        Ok(reqwest::RequestBuilder::from_parts(client, request))
     }
 }
 

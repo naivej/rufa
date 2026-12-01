@@ -316,7 +316,7 @@ impl Server {
 
     #[cfg(windows)]
     #[tool(
-        description = "Read the connected character’s skills or saved EVE fittings. Supply the connection handle and resource skills or fittings. Skills include trained and active levels. Use trained levels for fit skill requirements. For an ordinary Kestrel or a supported Vexor with an empty description, serialize one entry from fittings data as a JSON string for derive_fit with operation import and format esi. Keep the original item flags and quantities. The importer retains supported named Cargo and Vexor DroneBay rows and reports esi_named_cargo_preserved and esi_named_drone_bay_preserved as applicable. If Rufa reports esi_reauth_required, start a new EVE sign-in."
+        description = "Supply the connection handle and choose resource skills, fittings, or security_status for the connected EVE character. Skills include trained and active levels. Use trained levels for fit skill requirements. Choose security_status for the unrounded EVE security status in data.security_status under the existing connection. For an ordinary Kestrel or a supported Vexor with an empty description, serialize one entry from fittings data as a JSON string for derive_fit with operation import and format esi. Keep the original item flags and quantities. The importer retains supported named Cargo and Vexor DroneBay rows and reports esi_named_cargo_preserved and esi_named_drone_bay_preserved as applicable. If Rufa reports esi_reauth_required, start a new EVE sign-in."
     )]
     async fn read_esi_character(
         &self,
