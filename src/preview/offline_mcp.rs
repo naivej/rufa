@@ -3,10 +3,12 @@ use super::{
     Issue, Preview, ProfileAccess, RevisionSource,
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
-        CoordinatedOfflineProfile, MetadataWrite, NewFitCommand, OfflineEditNotes, OfflineRename,
-        OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, ReceiptScope, SavedFitWrite,
-        SelectiveRestoreCommand, read_offline_receipt, validate_effective_revision,
-        validate_operation_id, verify_offline_save, verify_receipt_and_scope,
+        CapturedSaveBase, CoordinatedOfflineProfile, MetadataWrite, NewFitCommand,
+        OPEN_SAVED_CRYSTAL, OfflineEditNotes, OfflineRename, OfflineSaveCommand,
+        OfflineSaveReceipt, OfflineSavedFit, ReceiptScope, SavedFitWrite, ScopedSaveReceipt,
+        SelectiveRestoreCommand, crystal_copy_offline_only, read_scoped_offline_receipt,
+        validate_effective_revision, validate_operation_id, verify_offline_save,
+        verify_offline_save_scoped, verify_receipt_and_scope,
     },
 };
 use crate::{
@@ -205,19 +207,20 @@ pub enum SavedRevisionStatus {
     NotVerified,
 }
 #[derive(Debug, Serialize, JsonSchema)]
-pub struct SaveResult {
+#[schemars(rename = "SaveResult")]
+pub struct SaveResult<R = OfflineSaveReceipt> {
     pub outcome: SaveOutcome,
     pub persistence: Persistence,
     pub desktop_visibility: DesktopVisibility,
     pub open_action: OpenAction,
     pub saved_revision_status: SavedRevisionStatus,
-    pub receipt: OfflineSaveReceipt,
+    pub receipt: R,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<Issue>,
 }
-impl SaveResult {
+impl<R> SaveResult<R> {
     pub(super) fn committed(
-        receipt: OfflineSaveReceipt,
+        receipt: R,
         desktop_visibility: DesktopVisibility,
         open_action: OpenAction,
         verified: bool,
@@ -242,8 +245,34 @@ impl SaveResult {
         }
     }
 
+    #[doc(hidden)]
+    pub fn map_receipt<T>(self, map: impl FnOnce(R) -> T) -> SaveResult<T> {
+        SaveResult {
+            outcome: self.outcome,
+            persistence: self.persistence,
+            desktop_visibility: self.desktop_visibility,
+            open_action: self.open_action,
+            saved_revision_status: self.saved_revision_status,
+            receipt: map(self.receipt),
+            issues: self.issues,
+        }
+    }
+}
+
+impl SaveResult {
     fn from_disk(
         receipt: OfflineSaveReceipt,
+        verification: Result<(), Issue>,
+        copy_hull: Option<TypeId>,
+    ) -> Self {
+        SaveResult::from_scoped_disk(receipt.into(), verification, copy_hull)
+            .map_receipt(|scoped| scoped.receipt)
+    }
+}
+
+impl SaveResult<ScopedSaveReceipt> {
+    fn from_scoped_disk(
+        receipt: ScopedSaveReceipt,
         verification: Result<(), Issue>,
         copy_hull: Option<TypeId>,
     ) -> Self {
@@ -254,6 +283,8 @@ impl SaveResult {
                 "The save committed. Verify the current saved revision before opening it."
             } else if receipt.new_fit.is_some() {
                 OPEN_NEW_CARACAL
+            } else if receipt.crystal_implant_source.is_some() {
+                OPEN_SAVED_CRYSTAL
             } else if copy_hull == Some(VEXOR) {
                 "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
             } else {
@@ -284,6 +315,7 @@ pub(super) struct CapturedSave {
     pub(super) source_revision: String,
     pub(super) pilot_revision: String,
     pub(super) effective_revisions: Option<(String, String)>,
+    pub(super) crystal_implant_source: Option<crate::ImplantSource>,
 }
 
 pub(super) fn join_error(error: tokio::task::JoinError) -> Issue {
@@ -591,6 +623,20 @@ impl Preview {
                 false,
             ));
         }
+        let crystal_implant_source = match &revision.source {
+            RevisionSource::Saved(source) => match &source.crystal_implants {
+                Some(crystal) => {
+                    if request.mode != SaveMode::Create
+                        || source.provenance.settings.implant_source != "character"
+                    {
+                        return Err(crystal_copy_offline_only());
+                    }
+                    Some(crystal.source)
+                }
+                None => None,
+            },
+            _ => None,
+        };
         revision.require_saved_reload_off()?;
         let (profile, source_fit_id, source_revision, pilot_revision, effective_revisions) = match (
             &revision.source,
@@ -691,6 +737,7 @@ impl Preview {
             source_revision,
             pilot_revision,
             effective_revisions,
+            crystal_implant_source,
         })
     }
 
@@ -700,6 +747,17 @@ impl Preview {
         request: SaveFit,
         cancellation: &CancellationToken,
     ) -> Result<SaveResult, Issue> {
+        self.save_fit_scoped(request, cancellation)
+            .await
+            .map(|result| result.map_receipt(|scoped| scoped.receipt))
+    }
+
+    #[doc(hidden)]
+    pub async fn save_fit_scoped(
+        &self,
+        request: SaveFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult<ScopedSaveReceipt>, Issue> {
         if request.mode == SaveMode::Replace {
             return Err(Issue::new(
                 "desktop_unavailable",
@@ -717,15 +775,22 @@ impl Preview {
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {
             let directory = attachment.directory_checked()?;
-            let receipt = coordinator.create_captured(
+            let receipt = coordinator.create_captured_scoped(
                 &capture.command,
-                &capture.source_revision,
-                &capture.pilot_revision,
+                CapturedSaveBase {
+                    source_revision: &capture.source_revision,
+                    pilot_revision: &capture.pilot_revision,
+                    crystal_implant_source: capture.crystal_implant_source,
+                },
                 &cancellation,
             )?;
-            let verification = verify_offline_save(directory, &receipt.operation_id)
-                .and_then(|_| attachment.directory_checked().map(|_| ()));
-            Ok(SaveResult::from_disk(
+            let receipt = ScopedSaveReceipt {
+                receipt,
+                crystal_implant_source: capture.crystal_implant_source,
+            };
+            let verification = verify_offline_save_scoped(directory, &receipt.operation_id)
+                .and_then(|observed| compare_receipt(&attachment, &receipt, observed));
+            Ok(SaveResult::from_scoped_disk(
                 receipt,
                 verification,
                 Some(capture.command.candidate.ship_type_id),
@@ -794,6 +859,17 @@ impl Preview {
         request: RecoverSaveReceipt,
         cancellation: &CancellationToken,
     ) -> Result<SaveResult, Issue> {
+        self.recover_save_receipt_scoped(request, cancellation)
+            .await
+            .map(|result| result.map_receipt(|scoped| scoped.receipt))
+    }
+
+    #[doc(hidden)]
+    pub async fn recover_save_receipt_scoped(
+        &self,
+        request: RecoverSaveReceipt,
+        cancellation: &CancellationToken,
+    ) -> Result<SaveResult<ScopedSaveReceipt>, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
         let registration = self.offline_registration_for(&attachment)?;
         if registration.coordinator.generation() != request.profile_generation {
@@ -830,6 +906,12 @@ impl Preview {
                 )
             } else if scope == ReceiptScope::NewCaracal {
                 ("desktop_presentation_unsupported", OPEN_NEW_CARACAL, false)
+            } else if scope == ReceiptScope::CrystalCopy {
+                (
+                    "desktop_presentation_unsupported",
+                    OPEN_SAVED_CRYSTAL,
+                    false,
+                )
             } else if copy_hull == Some(VEXOR) {
                 (
                     "desktop_unavailable",
@@ -859,7 +941,7 @@ impl Preview {
         attachment: Arc<super::profiles::Attachment>,
         request: RecoverSaveReceipt,
         cancellation: &CancellationToken,
-    ) -> Result<(SaveResult, ReceiptScope), Issue> {
+    ) -> Result<(SaveResult<ScopedSaveReceipt>, ReceiptScope), Issue> {
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {
             if cancellation.is_cancelled() {
@@ -871,7 +953,7 @@ impl Preview {
                 ));
             }
             let directory = attachment.directory_checked()?;
-            let receipt = read_offline_receipt(directory, &request.operation_id)?;
+            let receipt = read_scoped_offline_receipt(directory, &request.operation_id)?;
             if receipt.profile_generation != request.profile_generation {
                 return Err(Issue::new(
                     "profile_changed",
@@ -882,21 +964,12 @@ impl Preview {
             }
             let verification = verify_receipt_and_scope(directory, &request.operation_id).and_then(
                 |(observed, scope)| {
-                    if observed != receipt {
-                        return Err(Issue::new(
-                            "saved_revision_changed",
-                            "operation_id",
-                            "The durable receipt changed during verification.",
-                            false,
-                        ));
-                    }
-                    attachment.directory_checked()?;
-                    Ok(scope)
+                    compare_receipt(&attachment, &receipt, observed).map(|()| scope)
                 },
             );
             let scope = verification.as_ref().ok().copied().unwrap_or_default();
             Ok((
-                SaveResult::from_disk(receipt, verification.map(|_| ()), scope.copy_hull()),
+                SaveResult::from_scoped_disk(receipt, verification.map(|_| ()), scope.copy_hull()),
                 scope,
             ))
         })
@@ -910,6 +983,22 @@ impl Preview {
             )
         })?
     }
+}
+
+fn compare_receipt(
+    attachment: &super::profiles::Attachment,
+    expected: &ScopedSaveReceipt,
+    observed: ScopedSaveReceipt,
+) -> Result<(), Issue> {
+    if &observed != expected {
+        return Err(Issue::new(
+            "saved_revision_changed",
+            "operation_id",
+            "The durable receipt changed during verification.",
+            false,
+        ));
+    }
+    attachment.directory_checked().map(|_| ())
 }
 
 #[cfg(test)]

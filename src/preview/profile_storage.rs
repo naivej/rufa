@@ -26,7 +26,8 @@ mod managed_save_tests;
 #[cfg(test)]
 mod offline_save_probe;
 use crate::{
-    CargoStack, DroneStack, Fit, Module, ModuleState, Pilot, Slot, TypeId,
+    CargoStack, DroneStack, Fit, FitImplant, ImplantSource, Module, ModuleState, Pilot, Slot,
+    TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{
         CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET, MODULES, ROCKET_LAUNCHER_I, VEXOR,
@@ -444,7 +445,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         || mode.is_some()
         || booster != 0
         || if crystal_implants {
-            security != Some(0) || implants != 1
+            security != Some(0) || !matches!(implants, 0 | 1)
         } else {
             !(hisec_fit_implants || (implants == 1 && matches!(security, None | Some(2))))
         }
@@ -711,8 +712,20 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         }
         crate::refine_tank::check_crystal_repair(&fit).map_err(Issue::from)?;
         crate::refine_tank::check_crystal_implants(&character_implants).map_err(Issue::from)?;
+        let source = if implants == 1 {
+            ImplantSource::Character
+        } else {
+            check_saved_crystal_copy_shape(
+                db,
+                id,
+                &fit.implants,
+                &character_implants,
+                ImplantSource::Fit,
+            )?;
+            ImplantSource::Fit
+        };
         Some(super::model::CrystalImplantContext {
-            source: crate::ImplantSource::Character,
+            source,
             character_implants,
         })
     } else {
@@ -737,6 +750,76 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         undo_rows: None,
         combat_profiles,
     })
+}
+
+const CRYSTAL_OMEGA: TypeId = crate::refine_data::HIGH_GRADE_CRYSTALS[5];
+
+fn check_saved_crystal_copy_shape(
+    db: &Connection,
+    id: i64,
+    local: &[FitImplant],
+    character_implants: &[FitImplant],
+    source: ImplantSource,
+) -> Result<(), Issue> {
+    use crate::refine_data::{HIGH_GRADE_CRYSTALS, LOW_GRADE_CRYSTAL_OMEGA};
+
+    let qualified: bool = db
+        .query_row(
+            "SELECT count(*)=13 AND coalesce(sum(CASE
+                WHEN position BETWEEN 0 AND 3 THEN itemID IS 499 AND chargeID IS 210 AND state IS 1
+                ELSE itemID IS CASE position WHEN 4 THEN 439 WHEN 5 THEN 399 WHEN 6 THEN 1195
+                    WHEN 7 THEN 377 WHEN 8 THEN 12274 WHEN 9 THEN 2046 END
+                    AND chargeID IS NULL AND state IS (position IN (4, 5))
+                    AND dummySlot IS CASE WHEN position >= 10 THEN 4 END
+                END),0)=13 FROM modules WHERE fitID=?1",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    let complete_set = |rows: &[FitImplant], omega_optional: bool| {
+        rows.len() == HIGH_GRADE_CRYSTALS.len()
+            && HIGH_GRADE_CRYSTALS.iter().all(|&type_id| {
+                rows.iter().any(|row| {
+                    row.type_id == type_id
+                        && (row.active == Some(true)
+                            || (type_id == CRYSTAL_OMEGA
+                                && omega_optional
+                                && row.active == Some(false)))
+                })
+            })
+    };
+    let row = |type_id, active| FitImplant {
+        type_id,
+        active: Some(active),
+    };
+    let omega_on = row(CRYSTAL_OMEGA, true);
+    let omega_off = row(CRYSTAL_OMEGA, false);
+    let alpha = row(HIGH_GRADE_CRYSTALS[0], true);
+    let clone_omega_on = character_implants.contains(&omega_on);
+    let qualified_local = if clone_omega_on {
+        match source {
+            ImplantSource::Character => local.is_empty() || local == [omega_off],
+            ImplantSource::Fit => local == [omega_on] || local == [omega_off],
+        }
+    } else if complete_set(local, false) {
+        true
+    } else {
+        match source {
+            ImplantSource::Character => {
+                let collision = row(LOW_GRADE_CRYSTAL_OMEGA, false);
+                local == [collision.clone(), alpha.clone()] || local == [alpha, collision]
+            }
+            ImplantSource::Fit => local == [alpha, omega_on],
+        }
+    };
+    if qualified && complete_set(character_implants, true) && qualified_local {
+        return Ok(());
+    }
+    Err(problem(
+        "unsupported_fit_settings",
+        "fit.implants",
+        "Use the qualified Crystal Kestrel and its saved clone, local Crystal set or Omega Add result.",
+    ))
 }
 
 pub(super) fn read_notes(

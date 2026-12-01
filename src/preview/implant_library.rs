@@ -108,7 +108,7 @@ pub(super) fn normalize_crystal_kestrel(mut fit: Fit) -> Result<Fit, Issue> {
     Ok(normalized)
 }
 
-fn add_crystal(implants: &mut Vec<FitImplant>, type_id: TypeId) -> Option<FitImplant> {
+pub(super) fn add_crystal(implants: &mut Vec<FitImplant>, type_id: TypeId) -> Option<FitImplant> {
     let slot = crystal_slot(type_id);
     let replaced = implants
         .iter()

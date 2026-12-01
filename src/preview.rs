@@ -150,8 +150,8 @@ pub use profile_storage::managed_save::NewFitDefaults;
 pub use profile_storage::managed_save::{
     CoordinatedOfflineProfile, HistoryDirection, HistoryStep, HistoryStepReceipt,
     LiveHistoryStepWrite, LiveReplacement, ManagedLiveProfile, ManagedWrite, OfflineSaveCommand,
-    OfflineSaveReceipt, ReplacementBase, inspect_profile_generation, verify_live_install,
-    verify_offline_save,
+    OfflineSaveReceipt, ReplacementBase, ScopedSaveReceipt, inspect_profile_generation,
+    verify_live_install, verify_offline_save, verify_offline_save_scoped,
 };
 use profiles::{Attachment, MAX_PROFILES, Profiles, SAVED_DATA_SCHEMA, SavedSource};
 pub use purchase_plan::{PlanSavedFitPurchase, SavedFitPurchase};

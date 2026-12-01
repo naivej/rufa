@@ -223,7 +223,7 @@ impl CoordinatedOfflineProfile {
         check_cancel(cancellation)?;
 
         let before = tx.total_changes();
-        let saved = saved_fit::insert_copy(tx, source_id, &command.name, MODULE_ROWS)?;
+        let saved = saved_fit::insert_copy(tx, source_id, &command.name, MODULE_ROWS, None)?;
         let created = super::pyfa_modified_now(tx)?;
         let moved = move_rows(tx, &loaded, saved, order, &created)?;
         let cargo = tx

@@ -22,7 +22,10 @@ use super::{
         DesktopVisibility, OPEN_NEW_CARACAL, OPEN_RESTORED_VEXOR, OpenAction, SaveFit, SaveOutcome,
         SavedRevisionStatus, join_error,
     },
-    profile_storage::managed_save::{ReceiptScope, validate_operation_id},
+    profile_storage::managed_save::{
+        OPEN_SAVED_CRYSTAL, ReceiptScope, ScopedSaveReceipt, crystal_copy_offline_only,
+        validate_operation_id,
+    },
     profiles::Attachment,
     vexor::check_archived_shape,
 };
@@ -86,7 +89,7 @@ async fn verify_vexor_presentation_receipt(
             true,
         )
     })??;
-    if confirmed.receipt != *receipt {
+    if confirmed.receipt.receipt != *receipt || confirmed.receipt.crystal_implant_source.is_some() {
         return Err(Issue::new(
             "saved_revision_changed",
             "operation_id",
@@ -1056,6 +1059,9 @@ impl LiveDesktop {
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
         let capture = preview.resolve_save(request)?;
+        if capture.crystal_implant_source.is_some() {
+            return Err(crystal_copy_offline_only());
+        }
         if capture.command.candidate.ship_type_id == VEXOR {
             return Err(Issue::new(
                 "unsupported_capture_scope",
@@ -1125,7 +1131,7 @@ impl LiveDesktop {
         preview: &Preview,
         request: RecoverSaveReceipt,
         cancellation: &CancellationToken,
-    ) -> Result<SaveResult, Issue> {
+    ) -> Result<SaveResult<ScopedSaveReceipt>, Issue> {
         let deadline = Instant::now() + SAVE_TIMEOUT;
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
@@ -1139,7 +1145,9 @@ impl LiveDesktop {
                 || stored.receipt.notes_edited
                 || matches!(
                     scope,
-                    ReceiptScope::RestoredVexor | ReceiptScope::NewCaracal
+                    ReceiptScope::RestoredVexor
+                        | ReceiptScope::NewCaracal
+                        | ReceiptScope::CrystalCopy
                 ))
         {
             stored.outcome = SaveOutcome::Partial;
@@ -1151,6 +1159,8 @@ impl LiveDesktop {
                 OPEN_RESTORED_VEXOR
             } else if scope == ReceiptScope::NewCaracal {
                 OPEN_NEW_CARACAL
+            } else if scope == ReceiptScope::CrystalCopy {
+                OPEN_SAVED_CRYSTAL
             } else {
                 "Use browse_saved_fits to inspect the profile after deletion."
             };
@@ -1167,7 +1177,7 @@ impl LiveDesktop {
         }
         let desktop = self.clone();
         let desktop_attachment = attachment.clone();
-        let receipt = stored.receipt.clone();
+        let receipt = stored.receipt.receipt.clone();
         let copy_hull = scope.copy_hull();
         let vexor = copy_hull == Some(VEXOR);
         let presented = run_desktop_request(
@@ -1254,7 +1264,7 @@ impl LiveDesktop {
         )
         .await;
         match presented {
-            Ok(result) => Ok(result),
+            Ok(result) => Ok(result.map_receipt(ScopedSaveReceipt::from)),
             Err(mut issue) => {
                 let verification = if vexor {
                     verify_vexor_presentation_receipt(

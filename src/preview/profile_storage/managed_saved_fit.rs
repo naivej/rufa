@@ -287,7 +287,7 @@ fn verified_copy(
     settings: &ProfileSettings,
     pilot_revision: &str,
 ) -> Result<(u64, String), Issue> {
-    let copied = insert_copy(tx, source, title, KESTREL_MODULE_ROWS)?;
+    let copied = insert_copy(tx, source, title, KESTREL_MODULE_ROWS, None)?;
     let saved_fit_id = u64::try_from(copied).map_err(storage_error)?;
     let written = read_fit_with_revisions(tx, copied)?;
     let (saved_revision, written_pilot_revision) =
@@ -311,6 +311,7 @@ pub(super) fn insert_copy(
     source: i64,
     title: &str,
     module_rows: usize,
+    implant_source: Option<crate::ImplantSource>,
 ) -> Result<i64, Issue> {
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -321,9 +322,10 @@ pub(super) fn insert_copy(
         "INSERT OR ABORT INTO fits (ownerID, shipID, name, timestamp, characterID, damagePatternID,
          builtinDamagePatternID, booster, targetResistsID, builtinTargetResistsID, modeID, implantLocation,
          notes, ignoreRestrictions, created, modified, systemSecurity, pilotSecurity)
-         SELECT ownerID, shipID, ?1, ?2, characterID, NULL, -1, 0, NULL, NULL, NULL, implantLocation,
+         SELECT ownerID, shipID, ?1, ?2, characterID, NULL, -1, 0, NULL, NULL, NULL,
+                coalesce(?5, implantLocation),
                 notes, 0, ?3, ?3, systemSecurity, pilotSecurity FROM fits WHERE ID=?4",
-        params![title, timestamp, created, source],
+        params![title, timestamp, created, source, implant_source.map(|source| i64::from(source == crate::ImplantSource::Character))],
     ).map_err(storage_error)?;
     if roots != 1 {
         return Err(problem(

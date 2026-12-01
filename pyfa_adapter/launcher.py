@@ -1682,6 +1682,9 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
 
         with eos.db.sd_lock:
             receipt = verify()
+            if receipt.get("crystal_implant_source") is not None:
+                fail("desktop_presentation_unsupported", "Open the saved Crystal Kestrel from Pyfa's Ship Browser.")
+                return
             if receipt.get("replacement") is not None:
                 finish_replacement(receipt, None, profile, verifier, library, wx, app, result, done)
                 return

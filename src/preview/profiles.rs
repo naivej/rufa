@@ -214,9 +214,13 @@ impl Attachment {
             strict_skill_levels: before.strict_skill_levels,
             ..if loaded.hisec_fit_implants {
                 super::model::LOCAL_SETTINGS
-            } else if loaded.crystal_implants.is_some() {
+            } else if let Some(crystal) = &loaded.crystal_implants {
                 super::model::Settings {
                     security: "hisec",
+                    implant_source: match crystal.source {
+                        crate::ImplantSource::Character => "character",
+                        crate::ImplantSource::Fit => "fit",
+                    },
                     ..SETTINGS
                 }
             } else {

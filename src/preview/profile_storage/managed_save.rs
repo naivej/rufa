@@ -27,6 +27,7 @@ use super::{
     params, problem, read_fit_with_revisions,
 };
 use crate::{
+    ImplantSource,
     preview::{content_hash, profile_settings::ProfileSettings, profiles::saved_revisions, vexor},
     refine_data::{CARACAL, VEXOR},
     refine_evaluation::{check_captured_fit, supported_captured_pilot},
@@ -34,6 +35,11 @@ use crate::{
 
 #[path = "managed_caracal_copy.rs"]
 mod caracal_copy;
+#[path = "managed_crystal_copy.rs"]
+mod crystal_copy;
+pub(in crate::preview) use crystal_copy::{
+    OPEN_SAVED_CRYSTAL, offline_only as crystal_copy_offline_only,
+};
 #[path = "managed_metadata.rs"]
 mod metadata;
 #[path = "managed_new_fit.rs"]
@@ -228,7 +234,11 @@ impl ManagedLiveProfile {
         }
         CoordinatedOfflineProfile::open(&self.directory, &self.backup_directory)?.write_under_lease(
             command,
-            Some((captured_source_revision, captured_pilot_revision)),
+            Some(CapturedSaveBase {
+                source_revision: captured_source_revision,
+                pilot_revision: captured_pilot_revision,
+                crystal_implant_source: None,
+            }),
             replacement,
             cancellation,
             &self.lease,
@@ -262,7 +272,7 @@ impl ManagedLiveProfile {
                 "The command does not match the registered profile generation.",
             ));
         }
-        validate_command(command, effective_revision.is_some())?;
+        validate_command(command, effective_revision.is_some(), None)?;
         let profile = CoordinatedOfflineProfile::open(&self.directory, &self.backup_directory)?;
         profile.check_identity()?;
         if command.profile_generation != profile.generation {
@@ -338,6 +348,13 @@ struct ReplacementGuard<'a> {
     expected: &'a str,
     captured: &'a str,
     observed: &'a str,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::preview) struct CapturedSaveBase<'a> {
+    pub source_revision: &'a str,
+    pub pilot_revision: &'a str,
+    pub crystal_implant_source: Option<ImplantSource>,
 }
 
 fn write_request_hash(
@@ -431,6 +448,34 @@ pub struct RenamedFit {
     pub name: String,
 }
 
+/// The durable receipt with any additional verification scope.
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct ScopedSaveReceipt<R = OfflineSaveReceipt> {
+    #[serde(flatten)]
+    pub(crate) receipt: R,
+    /// Verified selector for an offline Crystal Kestrel copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) crystal_implant_source: Option<ImplantSource>,
+}
+
+impl From<OfflineSaveReceipt> for ScopedSaveReceipt {
+    fn from(receipt: OfflineSaveReceipt) -> Self {
+        Self {
+            receipt,
+            crystal_implant_source: None,
+        }
+    }
+}
+
+impl std::ops::Deref for ScopedSaveReceipt {
+    type Target = OfflineSaveReceipt;
+
+    fn deref(&self) -> &Self::Target {
+        &self.receipt
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct DeletedFit {
@@ -512,7 +557,7 @@ impl CoordinatedOfflineProfile {
             }
             return Ok(prior);
         }
-        let original = lookup_receipt(
+        let original = lookup_scoped_receipt(
             &tx,
             &format!("rufa.operation.v1/{}", command.original_operation_id),
         )?
@@ -530,6 +575,13 @@ impl CoordinatedOfflineProfile {
                 "profile_changed",
                 "original_operation_id",
                 "The original receipt belongs to another generation.",
+            ));
+        }
+        if original.crystal_implant_source.is_some() {
+            return Err(problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                "Use recover_save_receipt to verify this Crystal copy. Its preimage is a whole-profile backup.",
             ));
         }
         if original.copied_from.is_some() {
@@ -827,29 +879,41 @@ impl CoordinatedOfflineProfile {
         captured_pilot_revision: &str,
         cancellation: &CancellationToken,
     ) -> Result<OfflineSaveReceipt, Issue> {
+        self.create_captured_scoped(
+            command,
+            CapturedSaveBase {
+                source_revision: captured_source_revision,
+                pilot_revision: captured_pilot_revision,
+                crystal_implant_source: None,
+            },
+            cancellation,
+        )
+    }
+
+    pub(in crate::preview) fn create_captured_scoped(
+        &self,
+        command: &OfflineSaveCommand,
+        captured: CapturedSaveBase<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<OfflineSaveReceipt, Issue> {
         check_cancel(cancellation)?;
         let lease = acquire_lease(self.storage.directory())?;
-        self.write_under_lease(
-            command,
-            Some((captured_source_revision, captured_pilot_revision)),
-            None,
-            cancellation,
-            &lease,
-        )
-        .map(|write| write.receipt)
+        self.write_under_lease(command, Some(captured), None, cancellation, &lease)
+            .map(|write| write.receipt)
     }
 
     fn write_under_lease(
         &self,
         command: &OfflineSaveCommand,
-        captured: Option<(&str, &str)>,
+        captured: Option<CapturedSaveBase<'_>>,
         replacement: Option<ReplacementGuard<'_>>,
         cancellation: &CancellationToken,
         _lease: &File,
     ) -> Result<ManagedWrite, Issue> {
-        let source_fit_id = validate_command(command, replacement.is_some())?;
+        let crystal = captured.and_then(|base| base.crystal_implant_source);
+        let source_fit_id = validate_command(command, replacement.is_some(), crystal)?;
         let hull = command.candidate.ship_type_id;
-        let scoped_copy = matches!(hull, CARACAL | VEXOR);
+        let scoped_copy = crystal.is_some() || matches!(hull, CARACAL | VEXOR);
         if scoped_copy && captured.is_none() {
             return Err(problem(
                 "unsupported_save",
@@ -857,7 +921,14 @@ impl CoordinatedOfflineProfile {
                 "Use save_fit with a committed capture and its workspace candidate.",
             ));
         }
-        let request_hash = write_request_hash(command, replacement.map(|guard| guard.expected))?;
+        let request_hash = if let Some(source) = crystal {
+            format!(
+                "{:x}",
+                content_hash(&("crystal_copy", command, source), "save")?
+            )
+        } else {
+            write_request_hash(command, replacement.map(|guard| guard.expected))?
+        };
         let key = format!("rufa.operation.v1/{}", command.operation_id);
         check_cancel(cancellation)?;
         let profile = self.storage.directory();
@@ -875,10 +946,11 @@ impl CoordinatedOfflineProfile {
             .map_err(begin_error)?;
         check_schema(&tx)?;
         check_cancel(cancellation)?;
-        if let Some(previous) = lookup_receipt(&tx, &key)? {
+        if let Some(previous) = lookup_scoped_receipt(&tx, &key)? {
             if previous.request_hash != request_hash
                 || previous.operation_id != command.operation_id
                 || previous.profile_generation != self.generation
+                || previous.crystal_implant_source != crystal
             {
                 return Err(problem(
                     "operation_id_conflict",
@@ -887,19 +959,19 @@ impl CoordinatedOfflineProfile {
                 ));
             }
             return Ok(ManagedWrite {
-                receipt: previous,
+                receipt: previous.receipt,
                 newly_committed: false,
             });
         }
-        if let Some((source_revision, pilot_revision)) = captured {
-            if command.expected_source_revision != source_revision {
+        if let Some(captured) = captured {
+            if command.expected_source_revision != captured.source_revision {
                 return Err(problem(
                     "source_conflict",
                     "expected_source_revision",
                     "The candidate was captured from a different source revision.",
                 ));
             }
-            if command.expected_pilot_revision != pilot_revision {
+            if command.expected_pilot_revision != captured.pilot_revision {
                 return Err(problem(
                     "pilot_conflict",
                     "expected_pilot_revision",
@@ -908,20 +980,34 @@ impl CoordinatedOfflineProfile {
             }
         }
         if scoped_copy {
-            let stage = if hull == CARACAL {
-                Self::stage_caracal_copy
+            let (receipt, backup) = if let Some(source) = crystal {
+                self.stage_crystal_copy(
+                    &tx,
+                    command,
+                    source_fit_id,
+                    source,
+                    (&key, request_hash),
+                    cancellation,
+                )?
+            } else if hull == CARACAL {
+                self.stage_caracal_copy(
+                    &tx,
+                    command,
+                    source_fit_id,
+                    &key,
+                    request_hash,
+                    cancellation,
+                )?
             } else {
-                Self::stage_vexor_copy
+                self.stage_vexor_copy(
+                    &tx,
+                    command,
+                    source_fit_id,
+                    &key,
+                    request_hash,
+                    cancellation,
+                )?
             };
-            let (receipt, backup) = stage(
-                self,
-                &tx,
-                command,
-                source_fit_id,
-                &key,
-                request_hash,
-                cancellation,
-            )?;
             check_cancel(cancellation)?;
             let backup = backup.publish_for_commit().map_err(backup_error)?;
             if let Err(issue) = check_commit(tx.commit(), &db) {
@@ -931,9 +1017,9 @@ impl CoordinatedOfflineProfile {
                 return Err(issue);
             }
             drop(backup);
-            let observed = verify_offline_save(profile, &command.operation_id)
+            let observed = verify_offline_save_scoped(profile, &command.operation_id)
                 .map_err(unknown_outcome_issue)?;
-            if observed != receipt {
+            if observed.receipt != receipt || observed.crystal_implant_source != crystal {
                 return Err(unknown_outcome(
                     "The fresh reader could not confirm the committed copy receipt.",
                 ));
@@ -1125,7 +1211,28 @@ impl CoordinatedOfflineProfile {
         settings: &ProfileSettings,
         cancellation: &CancellationToken,
     ) -> Result<(), Issue> {
-        let record = serde_json::to_string(receipt).map_err(storage_error)?;
+        self.stage_scoped_fit_receipt(
+            tx,
+            key,
+            ScopedSaveReceipt {
+                receipt,
+                crystal_implant_source: None,
+            },
+            settings,
+            cancellation,
+        )
+    }
+
+    fn stage_scoped_fit_receipt(
+        &self,
+        tx: &Connection,
+        key: &str,
+        scoped: ScopedSaveReceipt<&OfflineSaveReceipt>,
+        settings: &ProfileSettings,
+        cancellation: &CancellationToken,
+    ) -> Result<(), Issue> {
+        let record = serde_json::to_string(&scoped).map_err(storage_error)?;
+        let receipt = scoped.receipt;
         // A custom REPLACE policy could otherwise displace unrelated data;
         // SQLite excludes such implicit deletions from total_changes().
         tx.execute(
@@ -1294,10 +1401,16 @@ impl CoordinatedOfflineProfile {
                 source,
                 fit_revision,
                 pilot_revision,
+            }
+            | BackupGuard::Crystal {
+                source,
+                fit_revision,
+                pilot_revision,
             } => {
                 let loaded = match guard {
                     BackupGuard::Caracal { .. } => caracal_copy::read(&backup_db, source)?,
                     BackupGuard::Vexor { .. } => vexor_copy::read(&backup_db, source)?,
+                    BackupGuard::Crystal { .. } => crystal_copy::read(&backup_db, source)?,
                     _ => read_fit_with_revisions(&backup_db, source)?,
                 };
                 let (revision, pilot) = saved_revisions(source as u64, &loaded, settings)?;
@@ -1371,6 +1484,11 @@ enum BackupGuard<'a> {
         pilot_revision: &'a str,
     },
     Vexor {
+        source: i64,
+        fit_revision: &'a str,
+        pilot_revision: &'a str,
+    },
+    Crystal {
         source: i64,
         fit_revision: &'a str,
         pilot_revision: &'a str,
@@ -1622,10 +1740,18 @@ fn database_generation(profile: &Path) -> Result<String, Issue> {
 }
 
 /// Recover the durable receipt even if the saved fit was edited after commit.
+#[cfg(test)]
 pub fn read_offline_receipt(
     profile: &Path,
     operation_id: &str,
 ) -> Result<OfflineSaveReceipt, Issue> {
+    read_scoped_offline_receipt(profile, operation_id).map(|scoped| scoped.receipt)
+}
+
+pub(in crate::preview) fn read_scoped_offline_receipt(
+    profile: &Path,
+    operation_id: &str,
+) -> Result<ScopedSaveReceipt, Issue> {
     validate_operation_id(operation_id)?;
     if !profile.is_absolute() {
         return Err(problem(
@@ -1641,7 +1767,7 @@ pub fn read_offline_receipt(
     let snapshot = reader.transaction().map_err(storage_error)?;
     check_schema(&snapshot)?;
     let key = format!("rufa.operation.v1/{operation_id}");
-    let receipt = lookup_receipt(&snapshot, &key)?.ok_or_else(|| {
+    let receipt = lookup_scoped_receipt(&snapshot, &key)?.ok_or_else(|| {
         problem(
             "unknown_operation",
             "operation_id",
@@ -1692,6 +1818,14 @@ pub fn verify_offline_save(
     profile: &Path,
     operation_id: &str,
 ) -> Result<OfflineSaveReceipt, Issue> {
+    verify_offline_save_scoped(profile, operation_id).map(|scoped| scoped.receipt)
+}
+
+/// Verify the durable receipt and retain the scope used to read its saved fit.
+pub fn verify_offline_save_scoped(
+    profile: &Path,
+    operation_id: &str,
+) -> Result<ScopedSaveReceipt, Issue> {
     verify_receipt_and_scope(profile, operation_id).map(|(receipt, _)| receipt)
 }
 
@@ -1700,6 +1834,7 @@ pub(in crate::preview) enum ReceiptScope {
     #[default]
     Ordinary,
     Copy(crate::TypeId),
+    CrystalCopy,
     RestoredVexor,
     NewCaracal,
 }
@@ -1708,7 +1843,7 @@ impl ReceiptScope {
     pub(in crate::preview) fn copy_hull(self) -> Option<crate::TypeId> {
         match self {
             Self::Copy(hull) => Some(hull),
-            Self::Ordinary | Self::RestoredVexor | Self::NewCaracal => None,
+            Self::Ordinary | Self::CrystalCopy | Self::RestoredVexor | Self::NewCaracal => None,
         }
     }
 }
@@ -1716,7 +1851,7 @@ impl ReceiptScope {
 pub(in crate::preview) fn verify_receipt_and_scope(
     profile: &Path,
     operation_id: &str,
-) -> Result<(OfflineSaveReceipt, ReceiptScope), Issue> {
+) -> Result<(ScopedSaveReceipt, ReceiptScope), Issue> {
     validate_operation_id(operation_id)?;
     if !profile.is_absolute() {
         return Err(problem(
@@ -1732,7 +1867,7 @@ pub(in crate::preview) fn verify_receipt_and_scope(
     let snapshot = reader.transaction().map_err(storage_error)?;
     check_schema(&snapshot)?;
     let key = format!("rufa.operation.v1/{operation_id}");
-    let receipt = lookup_receipt(&snapshot, &key)?.ok_or_else(|| {
+    let receipt = lookup_scoped_receipt(&snapshot, &key)?.ok_or_else(|| {
         problem(
             "unknown_operation",
             "operation_id",
@@ -1747,6 +1882,25 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         ));
     }
     let id = i64::try_from(receipt.saved_fit_id).map_err(storage_error)?;
+    let crystal = receipt.crystal_implant_source;
+    if crystal.is_some()
+        && (receipt.copied_from.is_none_or(|source| {
+            source == receipt.saved_fit_id
+                || receipt
+                    .backup_attestation
+                    .as_ref()
+                    .is_none_or(|backup| backup.source_fit_id != source)
+        }) || receipt.deleted.is_some()
+            || receipt.replacement.is_some()
+            || receipt.new_fit.is_some()
+            || receipt.recovered_from.is_some())
+    {
+        return Err(problem(
+            "saved_revision_changed",
+            "saved_revision",
+            "The Crystal copy receipt does not identify its saved copy and preimage.",
+        ));
+    }
     if receipt.deleted.is_some() {
         if recovery_graph::has_owned_rows(&snapshot, id)?
             || database_generation(profile)? != generation
@@ -1761,10 +1915,15 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         return Ok((receipt, ReceiptScope::Ordinary));
     }
     let settings = ProfileSettings::read(profile)?;
-    let copy_hull = scoped_copy_hull(&snapshot, &receipt, id)?;
+    let copy_hull = if crystal.is_none() {
+        scoped_copy_hull(&snapshot, &receipt, id)?
+    } else {
+        None
+    };
     let restored_vexor = receipt.recovered_from.is_some()
         && RecoveryShape::for_saved_fit(&snapshot, id)? == RecoveryShape::Vexor;
     let scoped_read = match copy_hull {
+        _ if crystal.is_some() => Some(crystal_copy::read(&snapshot, id)),
         Some(CARACAL) => Some(caracal_copy::read(&snapshot, id)),
         Some(VEXOR) => Some(vexor_copy::read(&snapshot, id)),
         _ if restored_vexor => Some(vexor_copy::read(&snapshot, id)),
@@ -1794,6 +1953,12 @@ pub(in crate::preview) fn verify_receipt_and_scope(
     };
     let (revision, _) = saved_revisions(receipt.saved_fit_id, &loaded, &settings)?;
     if revision != receipt.saved_revision
+        || crystal.is_some_and(|source| {
+            loaded
+                .crystal_implants
+                .as_ref()
+                .is_none_or(|context| context.source != source)
+        })
         || ProfileSettings::read(profile)? != settings
         || database_generation(profile)? != generation
     {
@@ -1803,7 +1968,9 @@ pub(in crate::preview) fn verify_receipt_and_scope(
             "The current saved fit, pilot or settings differ from the receipt.",
         ));
     }
-    let scope = if receipt.new_fit.is_some() {
+    let scope = if crystal.is_some() {
+        ReceiptScope::CrystalCopy
+    } else if receipt.new_fit.is_some() {
         ReceiptScope::NewCaracal
     } else if restored_vexor {
         ReceiptScope::RestoredVexor
@@ -1829,10 +1996,19 @@ pub(in crate::preview) fn validate_operation_id(id: &str) -> Result<(), Issue> {
     Ok(())
 }
 
-fn validate_command(command: &OfflineSaveCommand, replacing: bool) -> Result<i64, Issue> {
+fn validate_command(
+    command: &OfflineSaveCommand,
+    replacing: bool,
+    crystal: Option<ImplantSource>,
+) -> Result<i64, Issue> {
     validate_operation_id(&command.operation_id)?;
     validate_save_title(&command.name)?;
-    if command.candidate.ship_type_id == CARACAL {
+    if crystal.is_some() {
+        if replacing || command.caracal_high_order.is_some() {
+            return Err(crystal_copy::offline_only());
+        }
+        crate::refine_tank::check_crystal_repair(&command.candidate).map_err(Issue::from)?;
+    } else if command.candidate.ship_type_id == CARACAL {
         if replacing {
             return Err(problem(
                 "unsupported_captured_fit",
@@ -2146,6 +2322,10 @@ fn write_fit(tx: &Connection, source: i64, title: &str) -> Result<i64, Issue> {
 }
 
 fn lookup_receipt(db: &Connection, key: &str) -> Result<Option<OfflineSaveReceipt>, Issue> {
+    lookup_scoped_receipt(db, key).map(|receipt| receipt.map(|scoped| scoped.receipt))
+}
+
+fn lookup_scoped_receipt(db: &Connection, key: &str) -> Result<Option<ScopedSaveReceipt>, Issue> {
     let value: Option<String> = db.query_row(
         "SELECT CASE WHEN length(CAST(fieldValue AS BLOB)) <= 4096 THEN fieldValue ELSE NULL END
          FROM miscdata WHERE fieldName=?1", [key], |row| row.get(0),

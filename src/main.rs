@@ -111,7 +111,7 @@ fn verify_offline_save(mut args: impl Iterator<Item = std::ffi::OsString>) -> Ex
         eprintln!("The operation ID must be UTF-8.");
         return ExitCode::from(2);
     };
-    match rufa::preview::verify_offline_save(&PathBuf::from(profile), operation_id) {
+    match rufa::preview::verify_offline_save_scoped(&PathBuf::from(profile), operation_id) {
         Ok(receipt) => match serde_json::to_string(&receipt) {
             Ok(json) => {
                 println!("{json}");

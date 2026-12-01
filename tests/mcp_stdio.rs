@@ -43,6 +43,66 @@ fn managed_live_profile_access_retains_public_constructor() {
     assert!(access.get("live_crystal_implant_capture").is_none());
 }
 
+#[cfg(windows)]
+#[test]
+fn external_callers_can_construct_existing_save_commands_and_receipts() {
+    use rufa::preview::{OfflineSaveCommand, OfflineSaveReceipt, ScopedSaveReceipt};
+
+    let command = OfflineSaveCommand {
+        operation_id: "external".into(),
+        profile_generation: "generation".into(),
+        source_fit_id: 1,
+        expected_source_revision: "source".into(),
+        expected_pilot_revision: "pilot".into(),
+        name: "Copy".into(),
+        candidate: serde_json::from_value(json!({"ship_type_id": 602})).unwrap(),
+        caracal_high_order: None,
+        open_after_save: false,
+    };
+    let mut wire_command = serde_json::to_value(command).unwrap();
+    assert_eq!(
+        wire_command,
+        json!({
+            "operation_id": "external", "profile_generation": "generation", "source_fit_id": 1,
+            "expected_source_revision": "source", "expected_pilot_revision": "pilot", "name": "Copy",
+            "candidate": {"ship_type_id": 602, "modules": []},
+        })
+    );
+    wire_command["crystal_implant_source"] = json!("fit");
+    assert!(serde_json::from_value::<OfflineSaveCommand>(wire_command).is_err());
+
+    let receipt = OfflineSaveReceipt {
+        operation_id: "external".into(),
+        profile_generation: "generation".into(),
+        request_hash: "request".into(),
+        saved_fit_id: 2,
+        saved_revision: "fit".into(),
+        backup_id: "preimage.db".into(),
+        backup_attestation: None,
+        new_fit: None,
+        open_after_save: false,
+        replacement: None,
+        renamed: None,
+        notes_edited: false,
+        copied_from: None,
+        deleted: None,
+        undo_revisions: None,
+        history_step: None,
+        recovered_from: None,
+    };
+    let old_wire = serde_json::to_string(&receipt).unwrap();
+    assert_eq!(
+        serde_json::to_string(&ScopedSaveReceipt::from(receipt.clone())).unwrap(),
+        old_wire
+    );
+    assert_eq!(
+        serde_json::from_str::<ScopedSaveReceipt>(&old_wire)
+            .unwrap()
+            .operation_id,
+        receipt.operation_id
+    );
+}
+
 // Guards stdio negotiation, generated schemas, structured results, tool errors and EOF.
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
