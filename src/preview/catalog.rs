@@ -252,6 +252,18 @@ struct MarketOverrides {
 // distinct from zero without widening the index used by Item Compare.
 const MISSING_META_LEVEL: u8 = u8::MAX;
 
+// Filter item groups before looking up each type and attribute through the composite index.
+const ADDITION_SLOT_QUERY: &str = "
+    SELECT t.typeID, a.attributeID, a.value FROM invtypes t
+    JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 1087
+    WHERE t.groupID = 303 AND a.value IS NOT NULL
+    UNION ALL
+    SELECT t.typeID, a.attributeID, a.value FROM invtypes t
+    JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 331
+    WHERE t.groupID IN (
+        SELECT groupID FROM invgroups WHERE categoryID = 20 AND groupID != 303
+    ) AND a.value IS NOT NULL";
+
 static MARKET: LazyLock<MarketOverrides> = LazyLock::new(|| {
     serde_json::from_str(include_str!("pyfa_market.json"))
         .expect("valid pinned Pyfa Market overrides")
@@ -404,15 +416,7 @@ impl BrowseIndex {
             })
             .collect();
         variation_edges.sort_unstable();
-        let mut slot_query = db.prepare(
-            "SELECT t.typeID, a.attributeID, a.value FROM invtypes t
-            JOIN invgroups g ON g.groupID = t.groupID
-            JOIN dgmtypeattribs a ON a.typeID = t.typeID
-            WHERE a.value IS NOT NULL AND (
-                (t.groupID = 303 AND a.attributeID = 1087) OR
-                (g.categoryID = 20 AND t.groupID != 303 AND a.attributeID = 331)
-            )",
-        )?;
+        let mut slot_query = db.prepare(ADDITION_SLOT_QUERY)?;
         let mut implant_slots = HashMap::new();
         let mut booster_slots = HashMap::new();
         let mut slots = slot_query.query([])?;
@@ -1098,4 +1102,69 @@ fn effective_parent(item: &CatalogItem) -> Option<u32> {
         .get(&item.type_id)
         .map(|pair| pair.1)
         .or(item.variation_parent_type_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{env, path::PathBuf};
+
+    use super::*;
+
+    // Guards the startup query with the same bundled SQLite and verified bytes as the server.
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn addition_slots_use_indexed_attribute_lookups_with_identical_rows() {
+        let path =
+            PathBuf::from(env::var_os("RUFA_EVE_DB").expect("Set RUFA_EVE_DB to pinned eve.db"));
+        let db = crate::catalog::open_verified(&path).unwrap();
+        let mut explain = db
+            .prepare(&format!("EXPLAIN QUERY PLAN {ADDITION_SLOT_QUERY}"))
+            .unwrap();
+        let steps: Vec<String> = explain
+            .query_map([], |row| row.get(3))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert!(
+            steps.iter().all(|step| !step.starts_with("SCAN a")),
+            "slot query scanned dgmtypeattribs: {steps:?}"
+        );
+        assert_eq!(
+            steps
+                .iter()
+                .filter(|step| {
+                    step.starts_with("SEARCH a ") && step.contains("typeID=? AND attributeID=?")
+                })
+                .count(),
+            2,
+            "{steps:?}"
+        );
+
+        let read = |query| {
+            let mut statement = db.prepare(query).unwrap();
+            let mut rows = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, u32>(0)?,
+                        row.get::<_, u32>(1)?,
+                        row.get::<_, f64>(2)?.to_bits(),
+                    ))
+                })
+                .unwrap()
+                .collect::<Result<Vec<_>, _>>()
+                .unwrap();
+            rows.sort_unstable();
+            rows
+        };
+        let reference = read(
+            "SELECT t.typeID, a.attributeID, a.value FROM invtypes t
+            JOIN invgroups g ON g.groupID = t.groupID
+            JOIN dgmtypeattribs a ON a.typeID = t.typeID
+            WHERE a.value IS NOT NULL AND (
+                (t.groupID = 303 AND a.attributeID = 1087) OR
+                (g.categoryID = 20 AND t.groupID != 303 AND a.attributeID = 331)
+            )",
+        );
+        assert_eq!(read(ADDITION_SLOT_QUERY), reference);
+    }
 }
