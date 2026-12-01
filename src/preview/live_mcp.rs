@@ -11,9 +11,9 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    AttachProfile, AttachResult, CaptureLiveFit, CaptureResult, HistoryStep, Issue,
-    OfflineSaveReceipt, Preview, ProfileAccess, RecoverSaveReceipt, Revision, RevisionSource,
-    SaveResult, content_hash, inspect_profile_generation,
+    AttachProfile, AttachResult, CaptureLiveFit, CaptureResult, CrystalImplantContext, HistoryStep,
+    Issue, OfflineSaveReceipt, Preview, ProfileAccess, RecoverSaveReceipt, Revision,
+    RevisionSource, SaveResult, content_hash, inspect_profile_generation,
     live_client::{DesktopObservation, LiveClient},
     model::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
@@ -27,9 +27,9 @@ use super::{
     vexor::check_archived_shape,
 };
 use crate::{
-    CargoStack, DroneStack, Fit, Module, ModuleState, Pilot, TypeId,
+    CargoStack, DroneStack, Fit, FitImplant, Module, ModuleState, Pilot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
-    refine_data::{CARACAL, KESTREL, VEXOR},
+    refine_data::{CARACAL, HIGH_GRADE_CRYSTALS, KESTREL, VEXOR},
 };
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -126,6 +126,7 @@ pub struct LiveDesktop {
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
     kestrel_heat_capture: bool,
+    crystal_implant_capture: bool,
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
@@ -443,6 +444,7 @@ impl LiveDesktop {
             capture_enabled: client.capture_enabled(),
             caracal_ammunition_capture: client.caracal_ammunition_capture(),
             kestrel_heat_capture: client.kestrel_heat_capture(),
+            crystal_implant_capture: client.crystal_implant_capture(),
             vexor_drone_capture: client.vexor_drone_capture(),
             vexor_copy_presentation: client.vexor_copy_presentation(),
             caracal_copy: client.caracal_copy(),
@@ -497,6 +499,10 @@ impl LiveDesktop {
                 step_replacement_history: self.history_step_enabled,
             })
         })
+    }
+
+    pub fn live_crystal_implant_capture(&self) -> bool {
+        self.crystal_implant_capture
     }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
@@ -833,6 +839,19 @@ impl LiveDesktop {
                 false,
             ));
         }
+        let crystal = capture.crystal_implants.is_some();
+        if crystal
+            && (capture.ship_type_id != KESTREL
+                || capture.kestrel_heat
+                || !self.crystal_implant_capture)
+        {
+            return Err(Issue::new(
+                "desktop_mismatch",
+                "fit",
+                "The desktop returned implants outside its negotiated Crystal capture capability.",
+                false,
+            ));
+        }
         let (settings, settings_source, settings_provenance) = capture.resolved_settings()?;
         let fit = capture.fitting()?;
         capture.check_temporary_skills()?;
@@ -840,6 +859,7 @@ impl LiveDesktop {
             CARACAL => Some((self.caracal_ammunition_capture, "Caracal")),
             VEXOR => Some((self.vexor_drone_capture, "Vexor")),
             KESTREL if capture.kestrel_heat => Some((self.kestrel_heat_capture, "Kestrel Heat")),
+            KESTREL if crystal => Some((self.crystal_implant_capture, "Crystal Kestrel")),
             _ => None,
         };
         let scenario = if let Some((negotiated, hull)) = read_only_capability {
@@ -853,15 +873,17 @@ impl LiveDesktop {
                     false,
                 ));
             }
-            capture.check_all_five(hull)?;
-            if capture.kestrel_heat {
+            capture.check_all_five(hull, crystal)?;
+            if crystal {
+                check_crystal_modules(&fit)?;
+            } else if capture.kestrel_heat {
                 crate::refine_rack_heat::check_saved_fit(&fit).map_err(Issue::from)?;
             } else if capture.ship_type_id == VEXOR {
                 check_archived_shape(&fit)?;
             } else {
                 crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
             }
-            // Every explicit built-in level equals the default. Keep the actual
+            // Every explicit level equals the default. Keep the actual
             // levels in provenance and use the compact equivalent for calculation.
             settings.scenario(Pilot {
                 default_skill_level: 5,
@@ -898,6 +920,12 @@ impl LiveDesktop {
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
         let origin = LiveSource {
             kestrel_heat: capture.kestrel_heat,
+            crystal_implants: capture
+                .crystal_implants
+                .map(|implants| CrystalImplantContext {
+                    source: scenario.implant_source,
+                    character_implants: implants.character,
+                }),
             provenance: LiveProvenance {
                 source_state: "effective",
                 profile: request.profile,
@@ -1265,6 +1293,7 @@ impl LiveDesktop {
 
 pub(super) struct LiveSource {
     pub(super) kestrel_heat: bool,
+    pub(super) crystal_implants: Option<CrystalImplantContext>,
     pub(super) provenance: LiveProvenance,
     pub(super) scenario: Arc<crate::Scenario>,
     pub(super) scenario_hash: [u8; 32],
@@ -1308,7 +1337,10 @@ pub(crate) fn inspect_live_replacement(
         )
     })?;
     let capture = inspection.capture;
-    if capture.kestrel_heat || matches!(capture.ship_type_id, CARACAL | VEXOR) {
+    if capture.kestrel_heat
+        || capture.crystal_implants.is_some()
+        || matches!(capture.ship_type_id, CARACAL | VEXOR)
+    {
         return Err(Issue::new(
             "unsupported_captured_fit",
             "fit",
@@ -1423,6 +1455,74 @@ struct ActiveFit {
     details: Option<ActiveDetails>,
     #[serde(default)]
     kestrel_heat: bool,
+    crystal_implants: Option<ActiveCrystalImplants>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ActiveCrystalImplants {
+    fit: Vec<FitImplant>,
+    character: Vec<FitImplant>,
+}
+
+impl ActiveCrystalImplants {
+    fn check(&self) -> Result<(), Issue> {
+        let expected =
+            |rows: &[FitImplant], use_fit| {
+                rows.len() == HIGH_GRADE_CRYSTALS.len()
+                    && rows.iter().zip(HIGH_GRADE_CRYSTALS).enumerate().all(
+                        |(slot, (row, type_id))| {
+                            row.type_id == type_id && row.active == Some(use_fit || slot != 5)
+                        },
+                    )
+            };
+        if !expected(&self.fit, true) || !expected(&self.character, false) {
+            return Err(Issue::new(
+                "unsupported_live_fit",
+                "fit.implants",
+                "Use all six active High-grade Crystal implants on the fit and the same implants on the pilot with only Omega disabled.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+}
+
+fn check_crystal_modules(fit: &Fit) -> Result<(), Issue> {
+    let modules = [
+        (499, 0, ModuleState::Active, Some(210)),
+        (499, 1, ModuleState::Active, Some(210)),
+        (499, 2, ModuleState::Active, Some(210)),
+        (499, 3, ModuleState::Active, Some(210)),
+        (439, 0, ModuleState::Active, None),
+        (399, 1, ModuleState::Active, None),
+        (1195, 2, ModuleState::Online, None),
+        (377, 3, ModuleState::Online, None),
+        (12274, 0, ModuleState::Online, None),
+        (2046, 1, ModuleState::Online, None),
+    ];
+    if fit.modules.len() != modules.len()
+        || !fit
+            .modules
+            .iter()
+            .zip(modules)
+            .all(|(module, (type_id, slot, state, charge))| {
+                (
+                    module.type_id,
+                    module.slot_index,
+                    module.state,
+                    module.charge_type_id,
+                ) == (type_id, Some(slot), Some(state), charge)
+            })
+    {
+        return Err(Issue::new(
+            "unsupported_live_fit",
+            "fit.modules",
+            "Use the Crystal Kestrel's four active Scourge-loaded launchers and the qualified medium and low racks.",
+            false,
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -1469,18 +1569,20 @@ impl ActiveFit {
             .map(|d| (d.skill_edits.as_slice(), d.unlearned_skill_ids.as_slice()))
             .unwrap_or_default();
         let settings_revision = format!("{:x}", content_hash(&(settings, provenance), "settings")?);
+        let pilot = (
+            self.pilot_id,
+            &self.pilot_name,
+            &self.pilot,
+            edits,
+            unlearned,
+        );
         let pilot_revision = format!(
             "{:x}",
-            content_hash(
-                &(
-                    self.pilot_id,
-                    &self.pilot_name,
-                    &self.pilot,
-                    edits,
-                    unlearned
-                ),
-                "pilot"
-            )?
+            if let Some(implants) = &self.crystal_implants {
+                content_hash(&(pilot, &implants.character), "pilot")?
+            } else {
+                content_hash(&pilot, "pilot")?
+            }
         );
         let effective_revision = format!(
             "{:x}",
@@ -1536,7 +1638,16 @@ impl ActiveFit {
             ));
         };
         let settings = &details.settings;
-        let qualified = if self.kestrel_heat || matches!(self.ship_type_id, CARACAL | VEXOR) {
+        let qualified = if self.crystal_implants.is_some() {
+            Settings {
+                implant_source: if settings.implant_source == "character" {
+                    "character"
+                } else {
+                    "fit"
+                },
+                ..LOCAL_SETTINGS
+            }
+        } else if self.kestrel_heat || matches!(self.ship_type_id, CARACAL | VEXOR) {
             LOCAL_SETTINGS
         } else {
             SETTINGS
@@ -1591,8 +1702,13 @@ impl ActiveFit {
         ))
     }
 
-    fn check_all_five(&self, hull: &str) -> Result<(), Issue> {
-        if self.pilot_name != "All 5"
+    fn check_all_five(&self, hull: &str, custom: bool) -> Result<(), Issue> {
+        let named_pilot = if custom {
+            !self.pilot_name.is_empty() && !matches!(self.pilot_name.as_str(), "All 0" | "All 5")
+        } else {
+            self.pilot_name == "All 5"
+        };
+        if !named_pilot
             || self.pilot.default_skill_level != 5
             || self.pilot.skill_levels.values().any(|&level| level != 5)
             || self.details.as_ref().is_none_or(|details| {
@@ -1602,7 +1718,11 @@ impl ActiveFit {
             return Err(Issue::new(
                 "unsupported_pilot",
                 "fit.pilot",
-                format!("Live {hull} capture requires Pyfa's built-in All 5 pilot."),
+                if custom {
+                    "Live Crystal Kestrel capture requires a saved custom All 5 pilot.".into()
+                } else {
+                    format!("Live {hull} capture requires Pyfa's built-in All 5 pilot.")
+                },
                 false,
             ));
         }
@@ -1709,6 +1829,10 @@ impl ActiveFit {
         let mut fit = Fit::from_modules(self.ship_type_id, modules);
         fit.cargo = cargo;
         fit.drones = drones;
+        if let Some(implants) = &self.crystal_implants {
+            implants.check()?;
+            fit.implants.clone_from(&implants.fit);
+        }
         Ok(fit)
     }
 }

@@ -15,8 +15,8 @@ use rufa::preview::{
     EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph,
     EvaluationResult, ExportFit, ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation,
     ImportFitFiles, ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences,
-    Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, PyfaPreferences,
-    RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
+    Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, ProfileAccess,
+    PyfaPreferences, RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
     RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedFitPage, SavedFitPurchase,
     SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits,
     SearchStatus, ShipGroupPage,
@@ -36,6 +36,43 @@ use rufa::preview::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+#[derive(Serialize, JsonSchema)]
+struct AttachProfileResponse {
+    profile: u64,
+    saved_data_schema: u32,
+    source_state: &'static str,
+    pyfa_target: rufa::Build,
+    profile_version_status: &'static str,
+    access: ProfileAccessResponse,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct ProfileAccessResponse {
+    #[serde(flatten)]
+    access: ProfileAccess,
+    /// Effective source capture for the qualified Crystal Kestrel on a managed desktop.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_crystal_implant_capture: Option<bool>,
+}
+
+impl From<AttachResult> for AttachProfileResponse {
+    fn from(result: AttachResult) -> Self {
+        Self {
+            profile: result.profile,
+            saved_data_schema: result.saved_data_schema,
+            source_state: result.source_state,
+            pyfa_target: result.pyfa_target,
+            profile_version_status: result.profile_version_status,
+            access: ProfileAccessResponse {
+                access: result.access,
+                #[cfg(windows)]
+                live_crystal_implant_capture: None,
+            },
+        }
+    }
+}
 
 #[cfg(windows)]
 mod esi;
@@ -466,15 +503,24 @@ impl Server {
     fn attach_profile(
         &self,
         Parameters(request): Parameters<AttachProfile>,
-    ) -> Result<Json<AttachResult>, Json<Issue>> {
+    ) -> Result<Json<AttachProfileResponse>, Json<Issue>> {
         #[cfg(windows)]
         if let Some(desktop) = &self.live {
-            return desktop
-                .attach_profile(&self.preview, request)
-                .map(Json)
-                .map_err(Json);
+            let mut result = AttachProfileResponse::from(
+                desktop
+                    .attach_profile(&self.preview, request)
+                    .map_err(Json)?,
+            );
+            if matches!(result.access.access, ProfileAccess::ManagedLive { .. }) {
+                result.access.live_crystal_implant_capture =
+                    Some(desktop.live_crystal_implant_capture());
+            }
+            return Ok(Json(result));
         }
-        self.preview.attach_profile(request).map(Json).map_err(Json)
+        self.preview
+            .attach_profile(request)
+            .map(|result| Json(result.into()))
+            .map_err(Json)
     }
 
     #[tool(
@@ -775,7 +821,7 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
 
     #[cfg(windows)]
     #[tool(
-        description = "Capture the active, visible Pyfa fit from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from the attach_profile access result. Omit workspace to create one. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. The four-launcher Kestrel supports Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Compare with pilots [\"captured\"] and metrics omitted. With access.live_kestrel_heat_capture, enable the Heat column and select the Kestrel with only three Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2, active or overheated. Compare with pilots [\"captured\"] and metrics.kind rack_heat. Overload and Undo in Pyfa, then capture again in the same workspace. Heat revisions support read-only comparison. With access.live_caracal_ammunition_capture, capture a selected Caracal with zero to five Rocket Launcher I in physical high slots, active, online or offline, with optional Mjolnir Rocket charges and cargo. Compare with pilots [\"captured\"] and metrics.kind fitted_ammunition. With access.live_vexor_drone_capture, capture the archived Vexor with offline Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I in the first positions of their racks. Load Antimatter Charge M in the rail and carry a separate stack of 200 rounds. Keep one stack of five Hobgoblin I, all stowed or deployed. Recapture in the same workspace after changing drone deployment in Pyfa. Compare with pilots [\"captured\"] and metrics omitted. The three-launcher Kestrel, Caracal and Vexor use Pyfa built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. Live capture is read-only and the Vexor revision supports fitting comparison only."
+        description = "Capture the active, visible Pyfa fit from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from the attach_profile access result. Omit workspace to create one. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. The four-launcher Kestrel supports Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Compare with pilots [\"captured\"] and metrics omitted. With access.live_kestrel_heat_capture, enable the Heat column and select the Kestrel with only three Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2, active or overheated. Compare with pilots [\"captured\"] and metrics.kind rack_heat. Overload and Undo in Pyfa, then capture again in the same workspace. Heat revisions support read-only comparison. With access.live_crystal_implant_capture, select the Implant pane of the high-security Crystal Kestrel with four active Light Missile Launcher I loaded with Scourge Light Missiles, medium slots 0–3 holding active 439 and 399 and online 1195 and 377, online 12274 and 2046 in low slots 0–1, empty rigs and a custom saved All 5 pilot. Keep six active High-grade Crystals on the fit and the same clone implants with Omega disabled. Capture preserves both lists and the selected source. Use the stock Implant radio and Undo to change source, then capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind shield_repair. With access.live_caracal_ammunition_capture, capture a selected Caracal with zero to five Rocket Launcher I in physical high slots, active, online or offline, with optional Mjolnir Rocket charges and cargo. Compare with pilots [\"captured\"] and metrics.kind fitted_ammunition. With access.live_vexor_drone_capture, capture the archived Vexor with offline Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I in the first positions of their racks. Load Antimatter Charge M in the rail and carry a separate stack of 200 rounds. Keep one stack of five Hobgoblin I, all stowed or deployed. Recapture in the same workspace after changing drone deployment in Pyfa. Compare with pilots [\"captured\"] and metrics omitted. The three-launcher Kestrel, Caracal and Vexor use Pyfa built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. Live capture is read-only and the Vexor revision supports fitting comparison only."
     )]
     async fn capture_live_fit(
         &self,
@@ -1082,7 +1128,7 @@ For Vexor ESI use {"operation":"import","format":"esi","inputs":["{\"name\":\"Ex
     #[tool(
         input_schema = object_schema::<EvaluateRequest>(),
         output_schema = object_schema::<EvaluateResponse>(),
-        description = r#"Compare workspace revisions with {"workspace":1,"revisions":[1,2],"pilots":["all_0","all_5"]}. Use captured for a saved pilot. Omit metrics for fitting. A saved Kestrel with Factor Reload enabled requires fitting metrics and the captured pilot. For a qualified saved Crystal Kestrel captured with crystal_implants=true, use {"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"shield_repair"}} to compare the selected implant source in each revision. An add_implant edit changes the child to fit-local implants, even if the type was already fitted. Reuse the parent to restore the captured character source. Review each variant's outcome and issue.
+        description = r#"Compare workspace revisions with {"workspace":1,"revisions":[1,2],"pilots":["all_0","all_5"]}. Use captured for a saved pilot. Omit metrics for fitting. A saved Kestrel with Factor Reload enabled requires fitting metrics and the captured pilot. For a qualified saved Crystal Kestrel captured with crystal_implants=true, use {"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"shield_repair"}} to compare the selected implant source in each revision. An add_implant edit changes the child to fit-local implants, even if the type was already fitted. Reuse the parent to restore the captured character source. For the managed Crystal Kestrel, use the same comparison after capture_live_fit with access.live_crystal_implant_capture. Change source or undo in the Pyfa Implant pane and recapture to compare the revisions. Review each variant's outcome and issue.
 Use {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"booster_effects"}} to compare a revision from describe_environment.capacitor with and without Standard Blue Pill Booster or selected side effects. The example Kestrel returns shield capacity in HP, effective active and passive shield rates in EHP/s, capacitor capacity in GJ and its stability or depletion, and missile explosion velocity in m/s. The Merlin schedule fit with one active 125mm Railgun I and Iron Charge S returns turret_optimal_m under All 0 or All 5. View the fitted booster and its selected effect IDs on the revision.
 Set metrics to {"kind":"fitted_booster_effects"} to include fitted_boosters alongside the same calculated values for those Kestrel and Merlin fits. Each row gives its type ID, active state, one-based slot, duration_ms after Biology, and all side effects in Pyfa order. Display the selected effects with their signed penalty_percent and English display_name. A disabled booster retains those selections and their pilot-modified values. An empty fit gives an empty list. Look up type names and stored slots with inspect_catalog_item. For Crystal Kestrel implants, use capture_fit with crystal_implants=true and read implant_context.source to choose implants or implant_context.character_implants. Character-source implants have the character owner indicator and online state icon in Pyfa, including disabled implants. For prices on exact additions, pass their distinct IDs to resolve_market_quotes with an attached profile. Read its stored timestamp, status and unit_isk to distinguish a cached zero from an absent price.
 Compare Heat for a Kestrel with only Light Missile Launcher I (499) loaded with Scourge Light Missile (210) in high slots 0 through 2. Each launcher can be active or overheated. For an imported EFT use {"workspace":1,"revisions":[1,2,3],"pilots":["all_5"],"metrics":{"kind":"rack_heat"}}. For a committed fit, call capture_fit with combat_profiles=true and use pilots ["captured"] with the returned revision. For the selected managed Pyfa fit, show the Heat column and call capture_live_fit if attach_profile reports access.live_kestrel_heat_capture. Use pilots ["captured"] for each live revision. Captured Heat uses the built-in All 5 pilot, high security, fit implant source, default combat profiles, Factor Reload off and global overrides off. The modules array follows physical slot order and gives each fitted cycle in milliseconds. The heat field is null for active launchers. For overheated launchers it gives damage probabilities as fractions after 10 and 60 seconds from a cold start, estimated burnout cycles and elapsed seconds.
@@ -1182,7 +1228,7 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 

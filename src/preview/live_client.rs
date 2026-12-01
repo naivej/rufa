@@ -107,6 +107,7 @@ pub struct LiveClient {
     capture_enabled: bool,
     caracal_ammunition_capture: bool,
     kestrel_heat_capture: bool,
+    crystal_implant_capture: bool,
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
@@ -313,6 +314,7 @@ impl LiveClient {
             capture_enabled: false,
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
+            crystal_implant_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -348,6 +350,9 @@ impl LiveClient {
         client.kestrel_heat_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_kestrel_heat");
+        client.crystal_implant_capture = client.capture_enabled
+            && client.temporary_skill_capture
+            && supports("capture_crystal_implants");
         client.vexor_drone_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_vexor_drones");
@@ -407,6 +412,10 @@ impl LiveClient {
 
     pub(super) fn kestrel_heat_capture(&self) -> bool {
         self.kestrel_heat_capture
+    }
+
+    pub(super) fn crystal_implant_capture(&self) -> bool {
+        self.crystal_implant_capture
     }
 
     pub(super) fn vexor_drone_capture(&self) -> bool {
@@ -552,6 +561,9 @@ impl LiveClient {
         }
         if self.kestrel_heat_capture {
             request["include_kestrel_heat"] = json!(true);
+        }
+        if self.crystal_implant_capture {
+            request["include_crystal_implants"] = json!(true);
         }
         self.exchange(request, timeout, cancellation)
     }
@@ -832,6 +844,7 @@ mod tests {
             capture_enabled: false,
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
+            crystal_implant_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -909,6 +922,7 @@ for line in sys.stdin.buffer:
             capture_enabled: false,
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
+            crystal_implant_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -987,6 +1001,7 @@ for line in sys.stdin.buffer:
             capture_enabled: false,
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
+            crystal_implant_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,

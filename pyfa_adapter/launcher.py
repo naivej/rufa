@@ -255,7 +255,50 @@ def local_capture_options(options):
             and not eos.config.settings["useStaticAdaptiveArmorHardener"])
 
 
-def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False, allow_kestrel_heat=False):
+def capture_crystal_implants(frame, fit, pilot, stale_view):
+    """Copy both implant lists only when the stock Implant pane has painted the effective list."""
+    from eos.const import ImplantLocation
+    from gui.builtinAdditionPanes.implantView import ImplantView
+    from gui.builtinViewColumns.baseIcon import BaseIcon
+    from gui.builtinViewColumns.baseName import BaseName
+    from gui.builtinViewColumns.state import State
+
+    if len(fit.implants) > 6 or len(pilot.implants) > 6:
+        raise CaptureIssue("resource_limit", "fit.implants", "Crystal capture supports up to six implants per source.")
+    if len(fit.implants) != 6 or len(pilot.implants) != 6 or any(
+            type(row.ID) is not int or row.ID <= 0 or type(row.itemID) is not int
+            or type(row.active) is not bool or row.character != characters or row.owner != owners
+            for rows, characters, owners in ((fit.implants, [], [fit]), (pilot.implants, [pilot], []))
+            for row in rows):
+        raise CaptureIssue("unsupported_live_fit", "fit.implants", "Use the six saved High-grade Crystal rows on both the fit and the pilot.")
+    additions = frame.additionsPane
+    pane = additions.implant
+    display = pane.implantDisplay
+    state, icon, name = (display.getColIndex(column) for column in (State, BaseIcon, BaseName))
+    if (not isinstance(pane, ImplantView) or additions.notebook.GetSelectedPage() is not pane
+            or not display.IsShownOnScreen() or any(
+                column is None or display.GetColumnWidth(column) <= 0 for column in (state, icon, name))):
+        raise CaptureIssue("unsupported_live_view", "fit.implants", "Select Pyfa's Implant pane with its State, Base Icon and Base Name columns.")
+    use_fit = fit.implantLocation == ImplantLocation.FIT
+    local = sorted(fit.implants, key=lambda row: row.slot)
+    character = sorted(pilot.implants, key=lambda row: row.slot)
+    effective = local if use_fit else character
+    if (display.lastFitId != fit.ID or getattr(pane, "source", None) != fit.implantLocation
+            or pane.rbFit.GetValue() != use_fit or pane.rbChar.GetValue() == use_fit
+            or not pane.rbFit.IsEnabled() or not pane.rbChar.IsEnabled()
+            or display.GetItemCount() != len(effective) or len(display.implants or ()) != len(effective)
+            or any(visible is not row or display.GetItemData(index) != index
+                   or display.GetItemText(index, name) != display.activeColumns[name].getText(row)
+                   or any(display.GetItem(index, column).GetImage() != display.activeColumns[column].getImageId(row)
+                          for column in (state, icon))
+                   for index, (visible, row) in enumerate(zip(display.implants or (), effective)))):
+        raise stale_view()
+    return dict(fit=[dict(type_id=row.itemID, active=row.active) for row in local],
+                character=[dict(type_id=row.itemID, active=row.active) for row in character])
+
+
+def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False, allow_kestrel_heat=False,
+                       allow_crystal_implants=False):
     """Copy the completed visible fit and its calculation inputs on the wx lane."""
     import eos.config
     import eos.db
@@ -309,9 +352,11 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         vexor = allow_vexor and fit is not None and fit.ID == fit_id and fit.shipID == 626
         # Fit.character can create and commit a built-in pilot if the relationship is absent.
         pilot = fit._Fit__character if fit is not None else None
-        kestrel_heat = (allow_kestrel_heat and fit is not None and fit.ID == fit_id and fit.shipID == 602
+        crystal = (allow_crystal_implants and fit is not None and fit.ID == fit_id and fit.shipID == 602
+                   and pilot is not None and bool(fit.implants or pilot.implants))
+        kestrel_heat = (allow_kestrel_heat and not crystal and fit is not None and fit.ID == fit_id and fit.shipID == 602
                         and pilot is not None and pilot.savedName == "All 5")
-        read_only = caracal or vexor or kestrel_heat
+        read_only = caracal or vexor or kestrel_heat or crystal
         pending_work(read_only, pilot)
         if fit is None:
             detail = ("Select a qualified Kestrel, Caracal or Vexor." if allow_vexor
@@ -330,20 +375,22 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         explicit_damage_pattern = (fit._Fit__builtinDamagePatternID is not None
                                    or fit._Fit__userDamagePattern is not None)
         qualified_security = FitSystemSecurity.HISEC if read_only else FitSystemSecurity.NULLSEC
-        qualified_implants = ImplantLocation.FIT if read_only else ImplantLocation.CHARACTER
+        qualified_implants = ((ImplantLocation.CHARACTER, ImplantLocation.FIT) if crystal
+                              else (ImplantLocation.FIT,) if read_only else (ImplantLocation.CHARACTER,))
         if (fit.mode or fit.booster or fit.ignoreRestrictions or fit.pilotSecurity is not None
-                or implant_source != qualified_implants or security != qualified_security
+                or implant_source not in qualified_implants or security != qualified_security
                 or damage_pattern.ID != -1 or fit.targetProfile is not None
                 or fit._Fit__userDamagePattern is not None
                 or fit._Fit__builtinDamagePatternID not in (None, -1)):
+            sources = " or ".join(source.name.lower() for source in qualified_implants)
             raise CaptureIssue("unsupported_fit_settings", "fit.settings",
                                f"Effective settings are {FitSystemSecurity(security).name.lower()} with {ImplantLocation(implant_source).name.lower()} implants. "
-                               f"Capture requires {qualified_security.name.lower()}, {qualified_implants.name.lower()} implants, default profiles and fitting restrictions.")
+                               f"Capture requires {qualified_security.name.lower()}, {sources} implants, default profiles and fitting restrictions.")
         options = Fit.getInstance().serviceFittingOptions
         if fit.factorReload or not local_capture_options(options):
             raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires local pilot and damage choices, reload off, strict skills and default spool.")
-        if ((fit.cargo and not (caracal or vexor)) or (fit.drones and not vexor)
-                or any((fit.fighters, fit.implants, fit.boosters, fit.commandLinks,
+        if ((fit.cargo and not (caracal or vexor)) or (fit.drones and not vexor) or (fit.implants and not crystal)
+                or any((fit.fighters, fit.boosters, fit.commandLinks,
                  fit.projectedFitDict, fit.commandFitDict, fit.projectedModules,
                  fit.projectedDrones, fit.projectedFighters))
                 or session.connection().exec_driver_sql("SELECT EXISTS(SELECT 1 FROM overrides)").scalar()):
@@ -415,11 +462,13 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         if vexor and next_slot_index != {FittingSlot.HIGH: 4, FittingSlot.MED: 4,
                                         FittingSlot.LOW: 5, FittingSlot.RIG: 3}:
             raise CaptureIssue("unsupported_live_fit", "fit.modules", "Vexor capture requires the standard physical racks.")
+        kestrel_racks = {FittingSlot.HIGH: 4, FittingSlot.MED: 4, FittingSlot.LOW: 2, FittingSlot.RIG: 3}
+        if crystal and next_slot_index != kestrel_racks:
+            raise CaptureIssue("unsupported_live_fit", "fit.modules", "Crystal capture requires the standard physical racks.")
         if kestrel_heat:
             from gui.builtinViewColumns.heat import Heat
 
-            if len(modules) != 3 or next_slot_index != {FittingSlot.HIGH: 4, FittingSlot.MED: 4,
-                                                        FittingSlot.LOW: 2, FittingSlot.RIG: 3}:
+            if len(modules) != 3 or next_slot_index != kestrel_racks:
                 raise CaptureIssue("unsupported_live_fit", "fit.modules", "Kestrel Heat requires the standard physical racks and all three qualified launchers.")
             column = view.getColIndex(Heat)
             if column is None or view.GetColumnWidth(column) <= 0:
@@ -434,17 +483,21 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
             raise CaptureIssue("unsupported_pilot", "fit.pilot", "Select Pyfa's built-in All 5 for a read-only capture or the qualified custom pilot for the four-launcher Kestrel.")
         if frame.charSelection.getActiveCharacter() != fit.characterID:
             raise refreshing()
-        if (pilot is None or fit.characterID != pilot.ID or pilot.alphaCloneID is not None or pilot.implants
-                or (pilot.savedName != "All 5" if read_only else pilot.savedName in ("All 0", "All 5"))):
+        if (pilot is None or fit.characterID != pilot.ID or pilot.alphaCloneID is not None
+                or (pilot.implants and not crystal)
+                or (pilot.savedName != "All 5" if read_only and not crystal else pilot.savedName in ("All 0", "All 5"))):
+            if crystal:
+                raise CaptureIssue("unsupported_pilot", "fit.pilot", "Crystal capture requires a custom saved All 5 pilot without clone limits.")
             raise CaptureIssue("unsupported_pilot", "fit.pilot", "Capture requires the built-in All 5 pilot for a read-only capture or the qualified custom pilot for the four-launcher Kestrel, without implants or clone limits.")
         if len(pilot.skills) > 1000 or any(len(name.encode("utf-8")) > 512 for name in (fit.name, pilot.name)):
             raise CaptureIssue("resource_limit", "fit", "The live pilot or name exceeds the capture limit.")
         captured_pilot, pilot_skill_edits, unlearned_skills = capture_skill_levels(pilot)
         if read_only and (pilot.defaultLevel != 5 or pilot_skill_edits or unlearned_skills
                           or any(level != 5 for level in captured_pilot["skill_levels"].values())):
-            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Read-only capture requires the effective built-in All 5 levels.")
+            raise CaptureIssue("unsupported_pilot", "fit.pilot", "Read-only capture requires effective All 5 levels.")
         if frame.charSelection.charChoice.GetStringSelection() != pilot.name:
             raise refreshing()
+        implants = capture_crystal_implants(frame, fit, pilot, refreshing) if crystal else None
         settings = dict(security=FitSystemSecurity(security).name.lower(),
                         default_security=fit.systemSecurity is None,
                         implant_source=ImplantLocation(implant_source).name.lower(),
@@ -467,6 +520,8 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
             capture["drones"] = drones
         if kestrel_heat:
             capture["kestrel_heat"] = True
+        if implants is not None:
+            capture["crystal_implants"] = implants
         return capture
 
 
@@ -830,7 +885,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
             elif request.get("method") in ("step_replacement_history", "select_live_fit"):
                 fields.add("command")
             elif request.get("method") == "capture_active_fit":
-                for capability in ("include_vexor_drones", "include_kestrel_heat"):
+                for capability in ("include_vexor_drones", "include_kestrel_heat", "include_crystal_implants"):
                     if capability in request:
                         if request[capability] is not True:
                             raise ValueError("Invalid read-only capture request")
@@ -910,7 +965,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                 if request["method"] == "hello":
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills", "capture_caracal_ammunition",
-                                                           "capture_vexor_drones", "capture_kestrel_heat",
+                                                           "capture_vexor_drones", "capture_kestrel_heat", "capture_crystal_implants",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
                     if history_steps:
@@ -944,8 +999,10 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                         result["capture"] = capture_active_fit(
                             app, wx, profile, allow_caracal=True, allow_vexor=request.get("include_vexor_drones", False),
                             allow_kestrel_heat=request.get("include_kestrel_heat", False),
+                            allow_crystal_implants=request.get("include_crystal_implants", False),
                         )
-                        if result["capture"]["ship_type_id"] not in (621, 626) and not result["capture"].get("kestrel_heat"):
+                        if (result["capture"]["ship_type_id"] not in (621, 626)
+                                and not result["capture"].get("kestrel_heat") and "crystal_implants" not in result["capture"]):
                             result["save_base"] = inspect_replace(library, result["capture"], True)
                 elif request["method"] == "replace":
                     replace_live(request,profile,verifier,library,wx,app,result,done,cancelled)

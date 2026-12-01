@@ -785,6 +785,9 @@ impl Preview {
                 false,
             ));
         }
+        if revision.is_live_crystal() {
+            return Err(live_crystal_scope("revision"));
+        }
         if revision.crystal_implants().is_some() {
             return Err(Issue::new(
                 "unsupported_capture_scope",
@@ -1499,6 +1502,9 @@ impl Preview {
         if original.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("base"));
         }
+        if original.is_live_crystal() {
+            return Err(live_crystal_scope("base"));
+        }
         let captured_vexor = original.is_captured_vexor();
         if captured_vexor {
             if !matches!(original.source, RevisionSource::Saved(_)) {
@@ -2116,7 +2122,7 @@ impl Preview {
                                 Ok((requested, profiles)) => {
                                     let outcome = match (&fighter_target, &requested) {
                                         (_, ComparisonRequest::ShieldRepair) => {
-                                            self.evaluate_saved_crystal_repair(
+                                            self.evaluate_crystal_repair(
                                                 input,
                                                 scheduled,
                                                 cancellation,
@@ -2369,7 +2375,7 @@ impl Preview {
         })
     }
 
-    async fn evaluate_saved_crystal_repair(
+    async fn evaluate_crystal_repair(
         &self,
         revision: &Revision,
         pilot: ScheduledPilot,
@@ -2382,7 +2388,7 @@ impl Preview {
             return Err(Issue::new(
                 "unsupported_pilot",
                 "pilots",
-                "Use captured for the saved Crystal Kestrel.",
+                "Use captured for the Crystal Kestrel.",
                 false,
             ));
         };
@@ -2904,10 +2910,22 @@ fn live_kestrel_heat_scope(field: &str) -> Issue {
     )
 }
 
+fn live_crystal_scope(field: &str) -> Issue {
+    Issue::new(
+        "unsupported_capture_scope",
+        field,
+        "Use evaluate_fits with shield_repair and the captured pilot for the live Crystal Kestrel. Change implant source or undo in Pyfa and capture again.",
+        false,
+    )
+}
+
 impl Revision {
     fn check_calculation_origin(&self) -> Result<(), Issue> {
         if self.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("revision"));
+        }
+        if self.is_live_crystal() {
+            return Err(live_crystal_scope("revision"));
         }
         if self.is_captured_caracal() {
             return Err(captured_caracal_read_scope("revision"));
@@ -2964,6 +2982,14 @@ impl Revision {
         }
     }
 
+    fn is_live_crystal(&self) -> bool {
+        match &self.source {
+            #[cfg(windows)]
+            RevisionSource::Live(source) => source.crystal_implants.is_some(),
+            _ => false,
+        }
+    }
+
     fn check_local_source(&self) -> Result<(), Issue> {
         self.check_calculation_origin()?;
         if !self.has_captured_context() {
@@ -2980,6 +3006,8 @@ impl Revision {
     fn crystal_implants(&self) -> Option<&CrystalImplantContext> {
         match &self.source {
             RevisionSource::Saved(saved) => saved.crystal_implants.as_ref(),
+            #[cfg(windows)]
+            RevisionSource::Live(source) => source.crystal_implants.as_ref(),
             _ => None,
         }
     }
@@ -2993,6 +3021,13 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if self.is_live_crystal() {
+            return if matches!(metrics, ComparisonRequest::ShieldRepair) {
+                Ok((metrics, None))
+            } else {
+                Err(live_crystal_scope("metrics"))
+            };
+        }
         if self.is_live_kestrel_heat() {
             return if matches!(metrics, ComparisonRequest::RackHeat {}) {
                 Ok((metrics, None))

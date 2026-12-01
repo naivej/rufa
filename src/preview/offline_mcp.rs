@@ -564,6 +564,14 @@ impl Preview {
                 false,
             ));
         }
+        if revision.is_live_crystal() {
+            return Err(Issue::new(
+                "unsupported_captured_fit",
+                "revision",
+                "Live Crystal Kestrel revisions support shield repair comparison. Apply and undo source changes in Pyfa.",
+                false,
+            ));
+        }
         if revision.is_captured_vexor() {
             if request.mode != SaveMode::Create
                 || !matches!(&revision.source, RevisionSource::Saved(_))

@@ -17,6 +17,32 @@ fn fixture_root() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../fixtures"))
 }
 
+#[cfg(windows)]
+#[test]
+fn managed_live_profile_access_retains_public_constructor() {
+    use rufa::preview::ProfileAccess;
+
+    let access = ProfileAccess::ManagedLive {
+        profile_generation: "test-generation".into(),
+        effective_fit_capture: true,
+        live_caracal_ammunition_capture: false,
+        live_kestrel_heat_capture: false,
+        live_vexor_drone_capture: false,
+        live_vexor_copy_presentation: false,
+        live_caracal_copy: false,
+        temporary_skill_capture: false,
+        replace_active_fit: false,
+        live_tab_inventory: false,
+        live_fit_selection: false,
+        live_tab_notes: false,
+        live_fit_history: false,
+        step_replacement_history: false,
+    };
+    let access = serde_json::to_value(access).unwrap();
+    assert_eq!(access["mode"], "managed_live");
+    assert!(access.get("live_crystal_implant_capture").is_none());
+}
+
 // Guards stdio negotiation, generated schemas, structured results, tool errors and EOF.
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
@@ -91,6 +117,26 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         assert!(
             tool.get("outputSchema").is_some(),
             "missing output schema for {name}"
+        );
+    }
+    #[cfg(windows)]
+    {
+        let attach = tools
+            .iter()
+            .find(|tool| tool["name"] == "attach_profile")
+            .unwrap();
+        let schema = &attach["outputSchema"];
+        let access_ref = schema["properties"]["access"]["$ref"].as_str().unwrap();
+        let access = schema
+            .pointer(access_ref.strip_prefix('#').unwrap())
+            .unwrap();
+        let capability = "live_crystal_implant_capture";
+        assert!(access["properties"].get(capability).is_some(), "{access}");
+        assert!(
+            !access["required"]
+                .as_array()
+                .is_some_and(|required| required.iter().any(|field| field == capability)),
+            "{access}"
         );
     }
     send(
