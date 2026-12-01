@@ -3,7 +3,8 @@ mod application_profile;
 mod target_sweep;
 
 pub use application_profile::{
-    ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationTier,
+    ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationProfileSeries,
+    ApplicationTier,
 };
 pub(crate) use application_profile::{
     prepare_application_candidates, prepare_crossover_candidates, sample_crossover,

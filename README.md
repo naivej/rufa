@@ -370,10 +370,10 @@ For a saved target, capture a supported hisec Kestrel that uses fit implants and
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_graph","missile_graph":{"ranges_m":[0,25000],"ignore_lock_range":false}}}
 ```
 
-The Application Profile reports the best ammunition by distance for the original Kestrel with All 5. The T1, Navy and All tiers use the two documented targets and resistance patterns. An EFT fit with four Light Missile Launcher II modules supports the large target, zero resistance and All tier. It reports ammunition changes and separate plot segments. Use `describe_environment` for the exact scope.
+The Application Profile reports the best ammunition by distance for the original Kestrel with All 5. The T1, Navy and All tiers use the two documented targets and resistance patterns. Omit `series` or set it to `dps` for HP/s; set it to `volley` for HP per four-launcher volley. Marker and plot-segment values use the selected series. An EFT fit with four Light Missile Launcher II modules supports the large target, zero resistance and All tier. It reports winning ammunition for each marker, ammunition changes and separate plot segments; the crossover transition volley is per launcher. The single-segment T1 slice reports its winner in `ammo`. Use `describe_environment` for the exact scope.
 
 ```json
-{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"application_profile","application_profile":{"tier":"t1","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0,0],"distances_m":[0,10000],"include_plot":true}}}
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"application_profile","application_profile":{"tier":"t1","series":"volley","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0,0],"distances_m":[0,10000],"include_plot":true}}}
 ```
 
 For the T2 crossover, import the full example Kestrel as EFT with four Light Missile Launcher II modules and Scourge Light Missile. Use that returned revision with the large target and All tier.

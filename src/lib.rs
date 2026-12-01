@@ -101,8 +101,8 @@ pub use refine_incoming_ecm::{IncomingEcmEvaluation, SensorType};
 pub use refine_incoming_targeting::IncomingTargetingEvaluation;
 #[cfg(feature = "mcp-preview")]
 pub use refine_missile_graph::{
-    ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationTier,
-    MissileGraphEvaluation, MissileGraphRequest, MissileTarget, MissileTargetAxis,
+    ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationProfileSeries,
+    ApplicationTier, MissileGraphEvaluation, MissileGraphRequest, MissileTarget, MissileTargetAxis,
     MissileTargetGraphEvaluation, MissileTargetGraphRequest, MissileTimeGraphEvaluation,
     MissileTimeGraphRequest,
 };

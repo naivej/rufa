@@ -127,23 +127,25 @@ fn best_ammunition(charges: &[PreparedAmmunition], distance: f64) -> (f64, Optio
 #[derive(Debug)]
 struct SingleWinnerProfile {
     ammo: String,
-    marker_dps: Vec<f64>,
+    marker_values: Vec<f64>,
     segment: Option<Vec<(f64, f64)>>,
 }
 
 fn single_winner_profile(
     candidates: &[Candidate],
     loaded: &ApplicationLauncher,
-    target: (f64, f64),
-    resistances: [f64; 4],
-    markers: &[f64],
-    include_plot: bool,
+    request: &ApplicationProfileRequest,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<SingleWinnerProfile, &'static str> {
     if candidates.is_empty() || candidates.len() > 25 {
         return Err("outside qualified Kestrel profile scope");
     }
-    let charges = prepare_ammunition(candidates, loaded, target, resistances)?;
+    let charges = prepare_ammunition(
+        candidates,
+        loaded,
+        (request.target.speed_m_per_s, request.target.signature_m),
+        request.target_resistances,
+    )?;
     let geometry = charges[0].charge.geometry();
     if charges
         .iter()
@@ -153,8 +155,9 @@ fn single_winner_profile(
     }
     let (_, winner) = best_ammunition(&charges, 0.0);
     let ammo = &charges[winner.ok_or("no positive ammunition")?];
-    let dps = |volley: f64| volley / (loaded.cycle_ms / 1000.0) * 4.0;
-    let segment = if include_plot {
+    let series = request.series.unwrap_or_default();
+    let value = |volley| series.group_value(volley, loaded.cycle_ms);
+    let segment = if request.include_plot {
         let mut points = Vec::with_capacity(251);
         for index in 0..251 {
             if is_cancelled() {
@@ -169,30 +172,32 @@ fn single_winner_profile(
                 return Err("unqualified ammunition crossover");
             }
             // Preserve the public coordinate after the Pyfa plot's km conversion.
-            points.push((distance / 1000.0 * 1000.0, dps(winner)));
+            points.push((distance / 1000.0 * 1000.0, value(winner)));
         }
         Some(points)
     } else {
         None
     };
-    let mut marker_dps = Vec::with_capacity(markers.len());
-    for distance in markers {
+    let mut marker_values = Vec::with_capacity(request.distances_m.len());
+    for distance in &request.distances_m {
         if is_cancelled() {
             return Err("cancelled");
         }
-        marker_dps.push(dps(ammo.charge.applied_volley(distance / 1000.0 * 1000.0)));
+        marker_values.push(value(
+            ammo.charge.applied_volley(distance / 1000.0 * 1000.0),
+        ));
     }
     if segment
         .iter()
         .flatten()
         .any(|(_, value)| !value.is_finite())
-        || marker_dps.iter().any(|value| !value.is_finite())
+        || marker_values.iter().any(|value| !value.is_finite())
     {
         return Err("profile arithmetic overflow");
     }
     Ok(SingleWinnerProfile {
         ammo: ammo.name.clone(),
-        marker_dps,
+        marker_values,
         segment,
     })
 }
@@ -204,10 +209,39 @@ pub enum ApplicationTier {
     Navy,
     All,
 }
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApplicationProfileSeries {
+    #[default]
+    Dps,
+    Volley,
+}
+
+impl ApplicationProfileSeries {
+    fn group_value(self, single_launcher_volley: f64, cycle_ms: f64) -> f64 {
+        match self {
+            Self::Dps => single_launcher_volley / (cycle_ms / 1000.0) * 4.0,
+            Self::Volley => single_launcher_volley * 4.0,
+        }
+    }
+
+    fn dps_unit(self) -> Option<&'static str> {
+        matches!(self, Self::Dps).then_some("HP/s")
+    }
+
+    fn volley_unit(self) -> Option<&'static str> {
+        matches!(self, Self::Volley).then_some("HP")
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ApplicationProfileRequest {
     pub tier: ApplicationTier,
+    /// Select DPS or applied volley for markers and plot points. Defaults to DPS.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub series: Option<ApplicationProfileSeries>,
     pub target: MissileTarget,
     pub target_resistances: [f64; 4],
     pub distances_m: Vec<f64>,
@@ -280,7 +314,10 @@ pub struct ApplicationProfileSettings {
 #[derive(Clone, Debug, Serialize, schemars::JsonSchema)]
 pub struct ApplicationProfileEvaluation {
     pub x_unit: &'static str,
-    pub dps_unit: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dps_unit: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub volley_unit: Option<&'static str>,
     pub settings: ApplicationProfileSettings,
     /// Ammunition selected at zero distance. For the single-segment T1 slice it applies throughout.
     pub ammo: String,
@@ -528,10 +565,7 @@ impl MissileGraphEvaluator {
         let result = single_winner_profile(
             &application_candidates[tier],
             loaded.as_ref().expect("four launchers"),
-            (request.target.speed_m_per_s, request.target.signature_m),
-            request.target_resistances,
-            &request.distances_m,
-            request.include_plot,
+            request,
             cancelled,
         )
         .map_err(|e| {
@@ -553,11 +587,13 @@ impl MissileGraphEvaluator {
             .distances_m
             .iter()
             .copied()
-            .zip(result.marker_dps)
+            .zip(result.marker_values)
             .collect();
+        let series = request.series.unwrap_or_default();
         Ok(ApplicationProfileEvaluation {
             x_unit: "m",
-            dps_unit: "HP/s",
+            dps_unit: series.dps_unit(),
+            volley_unit: series.volley_unit(),
             settings: ApplicationProfileSettings {
                 lock_range_cutoff_applied: false,
                 target_resistances_applied: true,
@@ -616,21 +652,30 @@ mod application_profile_presentation_tests {
         (candidates.into(), loaded)
     }
 
+    fn request(distances_m: Vec<f64>, include_plot: bool) -> ApplicationProfileRequest {
+        ApplicationProfileRequest {
+            tier: ApplicationTier::All,
+            series: None,
+            target: MissileTarget {
+                radius_m: 25.0,
+                signature_m: 38.0,
+                speed_m_per_s: 350.0,
+                angle_deg: 90.0,
+            },
+            target_resistances: [0.0; 4],
+            distances_m,
+            include_plot,
+        }
+    }
+
     #[test]
     fn marker_only_profile_uses_pyfa_tie_order_and_omits_plot() {
         let (candidates, loaded) = matching_candidates();
-        let profile = single_winner_profile(
-            &candidates,
-            &loaded,
-            (350.0, 38.0),
-            [0.0; 4],
-            &[0.0],
-            false,
-            &|| false,
-        )
-        .unwrap();
+        let profile =
+            single_winner_profile(&candidates, &loaded, &request(vec![0.0], false), &|| false)
+                .unwrap();
         assert_eq!(profile.ammo, "Mjolnir Light Missile");
-        assert_eq!(profile.marker_dps.len(), 1);
+        assert_eq!(profile.marker_values.len(), 1);
         assert!(profile.segment.is_none());
     }
 
@@ -646,10 +691,7 @@ mod application_profile_presentation_tests {
             let error = single_winner_profile(
                 &candidates,
                 &loaded,
-                (350.0, 38.0),
-                [0.0; 4],
-                &[0.0, 1000.0],
-                include_plot,
+                &request(vec![0.0, 1000.0], include_plot),
                 &cancel,
             )
             .unwrap_err();
@@ -663,16 +705,8 @@ mod application_profile_presentation_tests {
         let (candidates, mut loaded) = matching_candidates();
         loaded.cycle_ms = f64::NAN;
         assert_eq!(
-            single_winner_profile(
-                &candidates,
-                &loaded,
-                (350.0, 38.0),
-                [0.0; 4],
-                &[0.0],
-                false,
-                &|| false
-            )
-            .unwrap_err(),
+            single_winner_profile(&candidates, &loaded, &request(vec![0.0], false), &|| false)
+                .unwrap_err(),
             "invalid loaded modifiers",
         );
     }
@@ -680,18 +714,7 @@ mod application_profile_presentation_tests {
     #[test]
     fn both_profile_views_reject_nonfinite_and_out_of_scope_markers() {
         for include_plot in [false, true] {
-            let mut request = ApplicationProfileRequest {
-                tier: ApplicationTier::All,
-                target: MissileTarget {
-                    radius_m: 250.0,
-                    signature_m: 400.0,
-                    speed_m_per_s: 60.0,
-                    angle_deg: 90.0,
-                },
-                target_resistances: [0.0; 4],
-                distances_m: vec![0.0],
-                include_plot,
-            };
+            let mut request = request(vec![0.0], include_plot);
             for marker in [-1.0, f64::NAN, f64::INFINITY, 100001.0] {
                 request.distances_m[0] = marker;
                 let error = request.validate().unwrap_err();

@@ -362,6 +362,7 @@ pub(crate) fn sample_crossover(
     }
     let charges = &prepared.charges;
     let [first, second] = prepared.changes;
+    let series = request.series.unwrap_or_default();
     let query = |distance| {
         let selected = if distance >= second.0 {
             second.1
@@ -369,7 +370,7 @@ pub(crate) fn sample_crossover(
             first.1
         };
         let volley = charges[selected].charge.applied_volley(distance);
-        (volley / (prepared.cycle_ms / 1000.0) * 4.0, selected)
+        (series.group_value(volley, prepared.cycle_ms), selected)
     };
     let mut markers = Vec::with_capacity(request.distances_m.len());
     let mut marker_ammunition = Vec::with_capacity(request.distances_m.len());
@@ -377,8 +378,8 @@ pub(crate) fn sample_crossover(
         if cancelled() {
             return Err(crossover_error("cancelled"));
         }
-        let (dps, chosen) = query(distance / 1000.0 * 1000.0);
-        markers.push((distance, dps));
+        let (value, chosen) = query(distance / 1000.0 * 1000.0);
+        markers.push((distance, value));
         marker_ammunition.push(charges[chosen].name.clone());
     }
     let segments = if request.include_plot {
@@ -426,7 +427,8 @@ pub(crate) fn sample_crossover(
         .collect();
     Ok(ApplicationProfileEvaluation {
         x_unit: "m",
-        dps_unit: "HP/s",
+        dps_unit: series.dps_unit(),
+        volley_unit: series.volley_unit(),
         ammo: charges[first.1].name.clone(),
         segment: None,
         marker_ammunition: Some(marker_ammunition),
