@@ -1423,6 +1423,11 @@ const FLEET_EFFECTS: &[EffectTiming] = &[
         .duration(73)
         .optimal(54)
         .falloff(2044),
+    EffectTiming::new(6185, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
     EffectTiming::new(6186, TARGET)
         .capacitor(6)
         .duration(73)
@@ -1569,6 +1574,7 @@ pub(crate) const MAGNATE_EFT_MODULES: &[TypeId] = &[
 ];
 pub(crate) const TEMPEST_EFT_MODULES: &[TypeId] = &[LARGE_ARMOR_REPAIRER_II, HOWITZER_ARTILLERY_II];
 pub(crate) const REMOTE_SHIELD_BOOSTER: TypeId = 3608;
+pub(crate) const SMALL_REMOTE_HULL_REPAIRER_I: TypeId = 27932;
 pub(crate) const ZARMAZD: TypeId = 49713;
 pub(crate) const MOROS: TypeId = 19724;
 pub(crate) const MUTADAPTIVE_ARMOR_REPAIRER: TypeId = 49770;
@@ -1734,6 +1740,7 @@ pub(crate) const FLEET_MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(SIEGE_MODULE_I, ModRack::High, true, &[]),
     ModuleSupport::new(CAPITAL_ARMOR_REPAIRER_I, ModRack::Low, true, &[]),
     ModuleSupport::new(REMOTE_SHIELD_BOOSTER, ModRack::High, true, &[]),
+    ModuleSupport::new(SMALL_REMOTE_HULL_REPAIRER_I, ModRack::High, true, &[]),
     ModuleSupport::new(
         ANCILLARY_REMOTE_SHIELD_BOOSTER,
         ModRack::High,
@@ -2373,6 +2380,7 @@ fn prepare_slice_inner(
             SIEGE_MODULE_I,
             CAPITAL_ARMOR_REPAIRER_I,
             REMOTE_SHIELD_BOOSTER,
+            SMALL_REMOTE_HULL_REPAIRER_I,
             ANCILLARY_REMOTE_SHIELD_BOOSTER,
             NAVY_CAP_BOOSTER_200,
             REMOTE_CAPACITOR_TRANSMITTER,
@@ -2696,7 +2704,8 @@ fn prepare_slice_inner(
                             && !catalog_profile
                             && effect == 2971
                             && id == crate::refine_scenario::VOID_BOMB)
-                        || (fleet && matches!(effect, 27 | 6184 | 6186 | 6582 | 6652 | 7166))
+                        || (fleet
+                            && matches!(effect, 27 | 6184 | 6185 | 6186 | 6582 | 6652 | 7166))
                         || (local
                             && [
                                 haul::DEFAULT_EFFECTS,

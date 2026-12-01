@@ -25,7 +25,8 @@ use crate::{
         CAPITAL_ARMOR_REPAIRER_I, EWAR_MODULES, FLEET_MODULES, KESTREL, MODULES, MOROS,
         MUTADAPTIVE_ARMOR_REPAIRER, ModuleSupport, NAVY_CAP_BOOSTER_200, NEUTRALIZER_II,
         REMOTE_CAPACITOR_TRANSMITTER, REMOTE_SHIELD_BOOSTER, SHIELD_COMMAND_BURST, SHIELD_MINDLINK,
-        SIEGE_MODULE_I, SMALL_SHIELD_EXTENDER_I, VULTURE, WEBIFIER_II, ZARMAZD, aid,
+        SIEGE_MODULE_I, SMALL_REMOTE_HULL_REPAIRER_I, SMALL_SHIELD_EXTENDER_I, VULTURE,
+        WEBIFIER_II, ZARMAZD, aid,
         fleet_bursts::{generic_harmonizing_charge, harmonizing_score},
         item_id,
     },
@@ -205,6 +206,13 @@ pub enum FleetLink {
         range_m: f64,
         active: bool,
     },
+    /// Project one Small Remote Hull Repairer I between qualified All 5 Kestrels at 5,000 or 12,000 m.
+    HullRepair {
+        source: String,
+        recipient: String,
+        range_m: f64,
+        active: bool,
+    },
     ShieldRepair {
         source: String,
         recipient: String,
@@ -252,6 +260,9 @@ impl FleetLink {
                 source, recipient, ..
             }
             | Self::ArmorRepair {
+                source, recipient, ..
+            }
+            | Self::HullRepair {
                 source, recipient, ..
             }
             | Self::ShieldRepair {
@@ -320,7 +331,7 @@ pub struct FleetMetrics {
     pub hp: LayerValues<f64>,
     pub resonance: ResonanceLayers,
     pub paper_dps: Damage,
-    /// Incoming repair in HP/s. The Zarmazd and Moros comparisons report
+    /// Incoming repair in HP/s. The Zarmazd, Moros and Kestrel hull repair comparisons report
     /// Pyfa's displayed rate before recipient HP capacity and repair impedance.
     /// Range, spool, diminishing returns and recipient assistance blocks apply.
     pub remote_incoming_per_s: LayerValues<f64>,
@@ -402,7 +413,7 @@ pub(super) fn environment() -> FleetEnvironment {
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
         shield_repair_range_m_max: MAX_RANGE_M,
-        incoming_repair_coverage: "At All 5, register a Zarmazd (49713) with only a Heavy Mutadaptive Remote Armor Repairer I (49770) and use the fitted Kestrel example. Set the repairer's spool to kind spool_scale, amount 0 or 1. Use one armor_repair link at 7500 m. For the fitted Basilisk example and a Moros (19724) with Siege Module I (20280) online or active, optionally fit one active Capital Armor Repairer I (20701) on the Moros. Use shield_repair and capacitor_transfer links at 5000 m. Use one pair at a time. For these pairs, remote_incoming_per_s shows Pyfa's displayed HP/s before recipient HP capacity and repair impedance. The Moros capacitor result includes its exact capacitor impedance. The siege result exposes all three fitted impedance values.",
+        incoming_repair_coverage: "At All 5, register a Zarmazd (49713) with only a Heavy Mutadaptive Remote Armor Repairer I (49770) and use the fitted Kestrel example. Set the repairer's spool to kind spool_scale, amount 0 or 1. Use one armor_repair link at 7500 m. For the fitted Basilisk example and a Moros (19724) with Siege Module I (20280) online or active, optionally fit one active Capital Armor Repairer I (20701) on the Moros. Use shield_repair and capacitor_transfer links at 5000 m. For hull repair, register a Kestrel (602) with only one active or online Small Remote Hull Repairer I (27932) in the first high slot. Use All 5 for the source and one or two fitted Kestrel examples. Supply at most one hull_repair link at 5000 or 12000 m. For these comparisons, remote_incoming_per_s shows Pyfa's displayed HP/s before recipient HP capacity and repair impedance. The Moros capacitor result includes its exact capacitor impedance. The siege result exposes all three fitted impedance values.",
         remote_repair_graph_coverage: "Active Basilisk example with All 0 or All 5. Average shield HP/s from 0 to 300000 m with an explicit lock range option.",
         remote_repair_graph_max_samples: 201,
         remote_repair_time_graph_coverage: "Use the ordinary Basilisk example or register fleet.ancillary_repair_fit. Use All 0 or All 5 and set the repairer active or online. Supply up to 201 marker times, a step plot, or both, from 0 through 2500 seconds. Optional distance is 0 through 300000 metres. Ancillary reload defaults on.",
@@ -495,6 +506,8 @@ pub(super) fn module_support(id: TypeId) -> Option<&'static ModuleSupport> {
 pub(super) fn normalize_fit(mut fit: Fit) -> Result<Fit, Issue> {
     let expected = if fit.ship_type_id == MOROS && fit.modules.len() == 2 {
         &[(SIEGE_MODULE_I, None), (CAPITAL_ARMOR_REPAIRER_I, None)]
+    } else if is_hull_repair_source(&fit) {
+        &[(SMALL_REMOTE_HULL_REPAIRER_I, None)]
     } else {
         equipment(fit.ship_type_id)
     };
@@ -542,6 +555,7 @@ pub(super) fn normalize_fit(mut fit: Fit) -> Result<Fit, Issue> {
         let inactive_repair = matches!(
             module.type_id,
             REMOTE_SHIELD_BOOSTER
+                | SMALL_REMOTE_HULL_REPAIRER_I
                 | REMOTE_CAPACITOR_TRANSMITTER
                 | SHIELD_COMMAND_BURST
                 | SIEGE_MODULE_I
@@ -818,6 +832,22 @@ fn resolve_links(
     fits: &[Arc<Fit>],
     levels: &[u8],
 ) -> Result<Vec<Link>, Issue> {
+    let hull_repair_sources = fits.iter().filter(|fit| is_hull_repair_source(fit)).count();
+    if hull_repair_sources > 0
+        && (hull_repair_sources != 1
+            || !matches!(fits.len(), 2 | 3)
+            || levels.iter().any(|&level| level != 5)
+            || fits
+                .iter()
+                .any(|fit| !is_hull_repair_source(fit) && !is_fitted_kestrel(fit)))
+    {
+        return Err(Issue::new(
+            "unsupported_fleet_fit",
+            "fleet.ships",
+            "Use one Kestrel with a Small Remote Hull Repairer I and one or two fitted Kestrels, all at All 5.",
+            false,
+        ));
+    }
     if fits
         .iter()
         .any(|fit| matches!(fit.ship_type_id, MOROS | ZARMAZD))
@@ -845,6 +875,12 @@ fn resolve_links(
     let mut resolved = Vec::new();
     let mut generic_boosts = BTreeMap::<usize, u8>::new();
     for (index, (link, &(source, recipient))) in links.iter().zip(endpoints).enumerate() {
+        if hull_repair_sources > 0 && !matches!(link, FleetLink::HullRepair { .. }) {
+            return Err(link_issue(
+                index,
+                "Use only a hull_repair link in this comparison.",
+            ));
+        }
         if let FleetLink::GenericCommandBoost {
             strength,
             mindlink,
@@ -945,6 +981,27 @@ fn resolve_links(
                     return Err(link_issue(
                         index,
                         "Use one Zarmazd-to-Kestrel armor repair link at 7500 metres.",
+                    ));
+                }
+                if active {
+                    resolved.push(Link::Repair {
+                        source,
+                        recipient,
+                        range_m,
+                    });
+                }
+            }
+            FleetLink::HullRepair {
+                range_m, active, ..
+            } => {
+                if !is_hull_repair_source(&fits[source])
+                    || !is_fitted_kestrel(&fits[recipient])
+                    || !matches!(range_m, 5000.0 | 12000.0)
+                    || index != 0
+                {
+                    return Err(link_issue(
+                        index,
+                        "Use one hull repair link from the repairer Kestrel to a fitted Kestrel at 5000 or 12000 metres.",
                     ));
                 }
                 if active {
@@ -1069,6 +1126,11 @@ fn is_web_source(fit: &Fit) -> bool {
 fn is_neutralizer_source(fit: &Fit) -> bool {
     fit.ship_type_id == KESTREL
         && matches!(fit.modules.as_slice(), [module] if module.type_id == NEUTRALIZER_II)
+}
+
+fn is_hull_repair_source(fit: &Fit) -> bool {
+    fit.ship_type_id == KESTREL
+        && matches!(fit.modules.as_slice(), [module] if module.type_id == SMALL_REMOTE_HULL_REPAIRER_I)
 }
 
 fn is_fitted_kestrel(fit: &Fit) -> bool {
@@ -1734,6 +1796,7 @@ fn install_fleet(
             if matches!(
                 module.type_id,
                 REMOTE_SHIELD_BOOSTER
+                    | SMALL_REMOTE_HULL_REPAIRER_I
                     | ANCILLARY_REMOTE_SHIELD_BOOSTER
                     | MUTADAPTIVE_ARMOR_REPAIRER
             ) {
@@ -1795,7 +1858,7 @@ fn calculate(
     let mut fighter_damage = None;
     let pyfa_repairs = fits
         .iter()
-        .any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS));
+        .any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS) || is_hull_repair_source(fit));
     for link in links {
         let (projector, recipient, range_m) = match *link {
             Link::Fighter {

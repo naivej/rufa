@@ -434,6 +434,12 @@ The result gives per-ship HP, resonance, paper DPS and incoming and outgoing rem
 
 For an All 5 Zarmazd (49713), register a single active Heavy Mutadaptive Remote Armor Repairer I (49770). Set the module's `spool` to `{"kind":"spool_scale","amount":0}` for pre-spool or use amount `1` for full spool. Pair it with the fitted All 5 Kestrel example. Use one `armor_repair` link at 7,500 m. Read armor HP/s in the source's `remote_outgoing_per_s.armor` and the recipient's `remote_incoming_per_s.armor`.
 
+For hull repair, register a Kestrel (602) with one Small Remote Hull Repairer I (27932) in its high slot and no other equipment. Set the repairer `active` or `online`, and pair it with the fitted Kestrel example. Use `all_5` for both ships and one active `hull_repair` link at 5,000 or 12,000 m. Read HP/s from the source's `remote_outgoing_per_s.hull` and the recipient's `remote_incoming_per_s.hull`. Omit the link to compare the unlinked fleet.
+
+```json
+{"workspace":1,"fleet":{"ships":[{"id":"source","revision":1,"pilot":"all_5"},{"id":"recipient","revision":2,"pilot":"all_5"}],"links":[{"kind":"hull_repair","source":"source","recipient":"recipient","active":true,"range_m":5000}]}}
+```
+
 Pair the fitted All 5 Basilisk example with an All 5 Moros (19724) carrying Siege Module I (20280). Set Siege online or active. Add an optional active Capital Armor Repairer I (20701). Use `shield_repair` and `capacitor_transfer` at 5,000 m. The Zarmazd and Moros comparisons report Pyfa's displayed incoming repair in HP/s before recipient HP capacity and repair impedance. Range, spool, diminishing returns and assistance blocks still apply. The Moros incoming capacitor rate in GJ/s includes its exact fitted capacitor impedance. Its `siege` result reports repair, assistance and capacitor impedance, along with effective local armor repair. Set either link's `active` to false to control its contribution.
 
 For a Vulture link, use `{"kind":"command_boost","source":"booster","recipient":"combat","active":true}` and include the named ships in the same fleet request.
