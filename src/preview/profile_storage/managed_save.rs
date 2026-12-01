@@ -37,6 +37,8 @@ use crate::{
 mod caracal_copy;
 #[path = "managed_crystal_copy.rs"]
 mod crystal_copy;
+#[path = "managed_implant_set_import.rs"]
+mod implant_set_import;
 pub(in crate::preview) use crystal_copy::{
     OPEN_SAVED_CRYSTAL, offline_only as crystal_copy_offline_only,
 };
@@ -557,6 +559,7 @@ impl CoordinatedOfflineProfile {
             }
             return Ok(prior);
         }
+        reject_import_operation_id(&tx, &key)?;
         let original = lookup_scoped_receipt(
             &tx,
             &format!("rufa.operation.v1/{}", command.original_operation_id),
@@ -1282,13 +1285,11 @@ impl CoordinatedOfflineProfile {
         Ok((id, attestation))
     }
 
-    fn prepare_backup(
+    fn prepare_checked_backup(
         &self,
         tx: &Connection,
-        guard: BackupGuard<'_>,
-        settings: &ProfileSettings,
         cancellation: &CancellationToken,
-    ) -> Result<(String, Option<BackupAttestation>, ManagedBackup), Issue> {
+    ) -> Result<(String, Connection, ManagedBackup), Issue> {
         let pages: i64 = tx
             .query_row("PRAGMA page_count", [], |row| row.get(0))
             .map_err(backup_error)?;
@@ -1308,7 +1309,7 @@ impl CoordinatedOfflineProfile {
             .as_nanos();
         let id = format!("rufa-{}-{timestamp}.db", std::process::id());
         // The stage holds the backup-root lock while checking its capacity.
-        let mut file =
+        let file =
             ManagedBackup::create(&self.backup_directory, OsStr::new(&id)).map_err(backup_error)?;
         let mut count = 0;
         for (index, entry) in std::fs::read_dir(&self.backup_directory)
@@ -1386,6 +1387,18 @@ impl CoordinatedOfflineProfile {
                 "The pre-write backup failed SQLite quick_check.",
             ));
         }
+        check_cancel(cancellation)?;
+        Ok((id, backup_db, file))
+    }
+
+    fn prepare_backup(
+        &self,
+        tx: &Connection,
+        guard: BackupGuard<'_>,
+        settings: &ProfileSettings,
+        cancellation: &CancellationToken,
+    ) -> Result<(String, Option<BackupAttestation>, ManagedBackup), Issue> {
+        let (id, backup_db, mut file) = self.prepare_checked_backup(tx, cancellation)?;
         let attested = match guard {
             BackupGuard::Existing {
                 source,
@@ -2330,9 +2343,34 @@ fn lookup_scoped_receipt(db: &Connection, key: &str) -> Result<Option<ScopedSave
         "SELECT CASE WHEN length(CAST(fieldValue AS BLOB)) <= 4096 THEN fieldValue ELSE NULL END
          FROM miscdata WHERE fieldName=?1", [key], |row| row.get(0),
     ).optional().map_err(storage_error)?;
+    if value.is_none() {
+        reject_import_operation_id(db, key)?;
+    }
     value
         .map(|value| serde_json::from_str(&value).map_err(storage_error))
         .transpose()
+}
+
+fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issue> {
+    if let Some(operation_id) = fit_key.strip_prefix("rufa.operation.v1/")
+        && has_receipt_key(db, &implant_set_import::receipt_key(operation_id))?
+    {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to an implant set import. To recover its result, retry the original import commit with the same inputs.",
+        ));
+    }
+    Ok(())
+}
+
+fn has_receipt_key(db: &Connection, key: &str) -> Result<bool, Issue> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM miscdata WHERE fieldName=?1)",
+        [key],
+        |row| row.get(0),
+    )
+    .map_err(storage_error)
 }
 
 fn check_cancel(token: &CancellationToken) -> Result<(), Issue> {

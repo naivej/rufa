@@ -838,6 +838,11 @@ impl BrowseIndex {
         self.index_of(id).map(|i| &self.items[i])
     }
 
+    #[cfg(windows)]
+    pub(super) fn implant_slot(&self, id: u32) -> Option<i64> {
+        self.implant_slots.get(&id).copied()
+    }
+
     fn index_of(&self, id: u32) -> Option<usize> {
         self.items
             .binary_search_by_key(&id, |item| item.type_id)

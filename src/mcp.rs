@@ -29,10 +29,10 @@ use rufa::preview::{
 };
 #[cfg(windows)]
 use rufa::preview::{
-    CaptureLiveFit, CopySavedFit, DeleteSavedFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop,
-    LiveHistory, LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt,
-    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
-    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    CaptureLiveFit, CopySavedFit, DeleteSavedFit, ImportSavedImplantSets, ImportedSavedImplantSets,
+    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults,
+    RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest, SaveResult,
+    SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -429,6 +429,22 @@ impl Server {
     ) -> Result<Json<ExportedSavedImplantSets>, Json<Issue>> {
         self.preview
             .export_saved_implant_sets(request, context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = r#"Preview or commit English Pyfa Implant Set Editor clipboard text for High-grade Crystal Alpha through Omega and Low-grade Crystal Omega. Use {"operation":"preview","profile":1,"text":"[Crystal]\nHigh-grade Crystal Omega"} to see the planned set destinations, one-based line outcomes and library_revision. Comments starting with # and blank lines are skipped. The first implant in a block for each slot wins. A saved occupant keeps its type and active state. New implants enter active. Repeated headers for an existing name merge into its latest saved ID, while repeated headers for a new name create separate sets. Use up to 64 KiB, 128 lines and 32 headers with names of up to 4096 UTF-8 bytes. To commit use a registered offline attachment, setting operation to commit. Supply the same text and profile, profile_generation from attach_profile, expected_library_revision from preview and a new operation_id. The preview revision binds the exact text and matching saved rows. Libraries can contain up to 4096 saved sets and 1024 matching joined rows. Changed sets and a protected pre-write backup are returned in a committed or partial result. A partial result commits valid sets and lists skipped unrecognized, non-implant or pre-header lines. Unchanged and no_sets results make no write. After an uncertain commit retry the same inputs and operation_id to recover its original result. Inspect the returned set IDs with inspect_saved_implant_set and apply a saved High-grade Crystal set with derive_fit."#
+    )]
+    async fn import_saved_implant_sets(
+        &self,
+        Parameters(request): Parameters<ImportSavedImplantSets>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ImportedSavedImplantSets>, Json<Issue>> {
+        self.preview
+            .import_saved_implant_sets(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

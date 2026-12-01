@@ -11,8 +11,8 @@ use super::{
 };
 use crate::{Fit, FitImplant, TypeId, refine_data::HIGH_GRADE_CRYSTALS, refine_tank::crystal_slot};
 
-const NAME_BYTES: usize = 4096;
-const IMPLANT_CATEGORY_ID: u32 = 20;
+pub(super) const NAME_BYTES: usize = 4096;
+pub(super) const IMPLANT_CATEGORY_ID: u32 = 20;
 const EXPORT_HEADER: &str = "# Exported from pyfa\n#\n# Values are in following format:\n# [Implant Set name]\n# [Implant name]\n# [Implant name]\n# ...\n\n";
 
 #[derive(Deserialize, JsonSchema)]

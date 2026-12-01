@@ -21,6 +21,8 @@ mod fitting_restrictions;
 mod fleet;
 mod implant_library;
 #[cfg(windows)]
+mod implant_set_import;
+#[cfg(windows)]
 pub mod live_client;
 #[cfg(windows)]
 mod live_mcp;
@@ -93,6 +95,11 @@ pub use fleet::{
 pub use implant_library::{
     BrowseSavedImplantSets, ExportSavedImplantSets, ExportedSavedImplantSets,
     InspectSavedImplantSet, SavedImplantSetDetail, SavedImplantSetPage,
+};
+#[cfg(windows)]
+pub use implant_set_import::{
+    BlockOutcome, ImplantImportReceipt, ImportOutcome, ImportSavedImplantSets, ImportedBlock,
+    ImportedLine, ImportedSavedImplantSets, LineOutcome,
 };
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
@@ -251,6 +258,8 @@ pub struct Preview {
     searches: search::Searches,
     #[cfg(windows)]
     offline_registration: Option<offline_mcp::OfflineRegistration>,
+    #[cfg(windows)]
+    implant_set_imports: Arc<Semaphore>,
 }
 
 impl Preview {
@@ -271,6 +280,8 @@ impl Preview {
             searches: search::Searches::new(),
             #[cfg(windows)]
             offline_registration: None,
+            #[cfg(windows)]
+            implant_set_imports: Arc::new(Semaphore::new(2)),
         })
     }
 

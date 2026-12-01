@@ -331,7 +331,7 @@ pub(super) fn join_error(error: tokio::task::JoinError) -> Issue {
 /// Operator-controlled authorization configured before the MCP server starts.
 pub(super) struct OfflineRegistration {
     profile_directory: PathBuf,
-    coordinator: Arc<CoordinatedOfflineProfile>,
+    pub(super) coordinator: Arc<CoordinatedOfflineProfile>,
 }
 impl Preview {
     pub async fn copy_saved_fit(
@@ -550,7 +550,7 @@ impl Preview {
         });
         Ok(())
     }
-    fn offline_registration_for(
+    pub(super) fn offline_registration_for(
         &self,
         attachment: &super::profiles::Attachment,
     ) -> Result<&OfflineRegistration, Issue> {

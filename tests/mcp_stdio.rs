@@ -471,6 +471,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "copy_saved_fit",
                     "delete_saved_fit",
                     "edit_saved_fit_notes",
+                    "import_saved_implant_sets",
                     "inspect_live_tabs",
                     "select_live_fit",
                     "inspect_live_history",
