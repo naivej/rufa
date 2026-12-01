@@ -553,13 +553,25 @@ impl Scheduler {
                     _ => None,
                 };
                 if let Some(projections) = targeting {
-                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
-                        return Err(EvaluationError::new(
-                            "unsupported_incoming_targeting_pilot",
-                            "pilots",
-                            "Use All 5 for the incoming targeting comparison.",
-                        ));
-                    }
+                    let preset;
+                    let scenario = match &pilot {
+                        ScheduledPilot::Preset(PilotPreset::All5) => {
+                            preset = PilotPreset::All5
+                                .known_scenario(LOCAL_SETTINGS)
+                                .expect("All 5 preset");
+                            &preset
+                        }
+                        ScheduledPilot::Saved { scenario, .. } if owned_targeting.is_some() => {
+                            scenario.as_ref()
+                        }
+                        _ => {
+                            return Err(EvaluationError::new(
+                                "unsupported_incoming_targeting_pilot",
+                                "pilots",
+                                "Use All 5 for the incoming targeting comparison.",
+                            ));
+                        }
+                    };
                     crate::refine_incoming_targeting::check_kestrel(fit)?;
                     let evaluator = local_evaluator()?;
                     if cancellation.is_cancelled() {
@@ -569,11 +581,8 @@ impl Scheduler {
                             "The incoming targeting comparison was cancelled.",
                         ));
                     }
-                    let scenario = PilotPreset::All5
-                        .known_scenario(LOCAL_SETTINGS)
-                        .expect("All 5 preset");
                     let result =
-                        evaluator.evaluate_incoming_targeting(fit, &scenario, projections)?;
+                        evaluator.evaluate_incoming_targeting(fit, scenario, projections)?;
                     let metrics = if owned_targeting.is_some() {
                         ComparisonMetrics::OwnedIncomingTargeting {
                             target_range_m: result.target_range_m,

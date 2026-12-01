@@ -33,6 +33,7 @@ use crate::{
     CargoStack, DroneStack, Fit, FitImplant, Module, ModuleState, Pilot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{CARACAL, HIGH_GRADE_CRYSTALS, KESTREL, VEXOR},
+    refine_incoming_targeting::{PAINTER, RANGE_M, TargetingProjection, check_kestrel},
 };
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -130,6 +131,7 @@ pub struct LiveDesktop {
     caracal_ammunition_capture: bool,
     kestrel_heat_capture: bool,
     crystal_implant_capture: bool,
+    projected_targeting_capture: bool,
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
@@ -448,6 +450,7 @@ impl LiveDesktop {
             caracal_ammunition_capture: client.caracal_ammunition_capture(),
             kestrel_heat_capture: client.kestrel_heat_capture(),
             crystal_implant_capture: client.crystal_implant_capture(),
+            projected_targeting_capture: client.projected_targeting_capture(),
             vexor_drone_capture: client.vexor_drone_capture(),
             vexor_copy_presentation: client.vexor_copy_presentation(),
             caracal_copy: client.caracal_copy(),
@@ -506,6 +509,10 @@ impl LiveDesktop {
 
     pub fn live_crystal_implant_capture(&self) -> bool {
         self.crystal_implant_capture
+    }
+
+    pub fn live_projected_targeting_capture(&self) -> bool {
+        self.projected_targeting_capture
     }
 
     fn check(&self, attachment: &Attachment, generation: &str) -> Result<(), Issue> {
@@ -774,6 +781,25 @@ impl LiveDesktop {
         request: CaptureLiveFit,
         cancellation: &CancellationToken,
     ) -> Result<CaptureResult, Issue> {
+        self.capture(preview, request, false, cancellation).await
+    }
+
+    pub async fn capture_projected_targeting(
+        &self,
+        preview: &Preview,
+        request: CaptureLiveFit,
+        cancellation: &CancellationToken,
+    ) -> Result<CaptureResult, Issue> {
+        self.capture(preview, request, true, cancellation).await
+    }
+
+    async fn capture(
+        &self,
+        preview: &Preview,
+        request: CaptureLiveFit,
+        projected_targeting: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<CaptureResult, Issue> {
         let deadline = Instant::now() + CAPTURE_TIMEOUT;
         let attachment = preview.profiles()?.get(request.profile)?;
         let desktop = self.clone();
@@ -808,6 +834,7 @@ impl LiveDesktop {
                 })?;
                 desktop.check(&attachment, &request.profile_generation)?;
                 let reply = client.capture_active_fit(
+                    projected_targeting,
                     deadline.saturating_duration_since(Instant::now()),
                     &cancellation,
                 )?;
@@ -834,6 +861,7 @@ impl LiveDesktop {
         )
         .await?;
         capture.check_protocol(self.temporary_skill_capture)?;
+        capture.check_targeting_request(projected_targeting)?;
         if capture.kestrel_heat && (capture.ship_type_id != KESTREL || !self.kestrel_heat_capture) {
             return Err(Issue::new(
                 "desktop_mismatch",
@@ -863,6 +891,10 @@ impl LiveDesktop {
             VEXOR => Some((self.vexor_drone_capture, "Vexor")),
             KESTREL if capture.kestrel_heat => Some((self.kestrel_heat_capture, "Kestrel Heat")),
             KESTREL if crystal => Some((self.crystal_implant_capture, "Crystal Kestrel")),
+            KESTREL if projected_targeting => Some((
+                self.projected_targeting_capture,
+                "projected targeting Kestrel",
+            )),
             _ => None,
         };
         let scenario = if let Some((negotiated, hull)) = read_only_capability {
@@ -879,6 +911,8 @@ impl LiveDesktop {
             capture.check_all_five(hull, crystal)?;
             if crystal {
                 check_crystal_modules(&fit)?;
+            } else if projected_targeting {
+                check_kestrel(&fit).map_err(Issue::from)?;
             } else if capture.kestrel_heat {
                 crate::refine_rack_heat::check_saved_fit(&fit).map_err(Issue::from)?;
             } else if capture.ship_type_id == VEXOR {
@@ -923,6 +957,7 @@ impl LiveDesktop {
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
         let origin = LiveSource {
             kestrel_heat: capture.kestrel_heat,
+            projected_targeting,
             crystal_implants: capture
                 .crystal_implants
                 .map(|implants| CrystalImplantContext {
@@ -952,12 +987,13 @@ impl LiveDesktop {
             scenario: Arc::new(scenario),
             scenario_hash,
         };
-        let revision = Revision::new(
+        let mut revision = Revision::new(
             None,
             capture.title.into(),
             RevisionSource::Live(Arc::new(origin)),
             Arc::new(fit),
         )?;
+        revision.projected_modules = capture.targeting_projections.unwrap_or_default();
         let mut workspaces = preview.lock()?;
         if cancellation.is_cancelled() {
             return Err(Issue::new(
@@ -1303,6 +1339,7 @@ impl LiveDesktop {
 
 pub(super) struct LiveSource {
     pub(super) kestrel_heat: bool,
+    pub(super) projected_targeting: bool,
     pub(super) crystal_implants: Option<CrystalImplantContext>,
     pub(super) provenance: LiveProvenance,
     pub(super) scenario: Arc<crate::Scenario>,
@@ -1349,6 +1386,7 @@ pub(crate) fn inspect_live_replacement(
     let capture = inspection.capture;
     if capture.kestrel_heat
         || capture.crystal_implants.is_some()
+        || capture.targeting_projections.is_some()
         || matches!(capture.ship_type_id, CARACAL | VEXOR)
     {
         return Err(Issue::new(
@@ -1466,6 +1504,7 @@ struct ActiveFit {
     #[serde(default)]
     kestrel_heat: bool,
     crystal_implants: Option<ActiveCrystalImplants>,
+    targeting_projections: Option<Vec<TargetingProjection>>,
 }
 
 #[derive(Deserialize)]
@@ -1566,6 +1605,35 @@ struct ActiveModule {
 }
 
 impl ActiveFit {
+    fn check_targeting_request(&self, requested: bool) -> Result<(), Issue> {
+        let invalid_reply = || {
+            Issue::new(
+                "desktop_mismatch",
+                "fit.projected_modules",
+                "The capture reply differs from the requested live targeting scope.",
+                false,
+            )
+        };
+        match (&self.targeting_projections, requested) {
+            (None, false) => Ok(()),
+            (Some(rows), true)
+                if self.ship_type_id == KESTREL
+                    && !self.kestrel_heat
+                    && self.crystal_implants.is_none()
+                    && rows.len() <= 1
+                    && rows.iter().all(|row| {
+                        row.type_id == PAINTER
+                            && row.charge_type_id.is_none()
+                            && matches!(row.state, ModuleState::Active | ModuleState::Offline)
+                            && matches!(row.range_m, None | Some(RANGE_M))
+                    }) =>
+            {
+                Ok(())
+            }
+            _ => Err(invalid_reply()),
+        }
+    }
+
     fn fingerprints(
         &self,
         generation: &str,
@@ -1594,19 +1662,21 @@ impl ActiveFit {
                 content_hash(&pilot, "pilot")?
             }
         );
+        let effective = (
+            generation,
+            self.fit_id,
+            &self.title,
+            fit,
+            &pilot_revision,
+            &settings_revision,
+        );
         let effective_revision = format!(
             "{:x}",
-            content_hash(
-                &(
-                    generation,
-                    self.fit_id,
-                    &self.title,
-                    fit,
-                    &pilot_revision,
-                    &settings_revision
-                ),
-                "fit"
-            )?
+            if let Some(rows) = &self.targeting_projections {
+                content_hash(&("live_projected_targeting", effective, rows), "fit")?
+            } else {
+                content_hash(&effective, "fit")?
+            }
         );
         Ok((effective_revision, pilot_revision, settings_revision))
     }
@@ -1657,7 +1727,10 @@ impl ActiveFit {
                 },
                 ..LOCAL_SETTINGS
             }
-        } else if self.kestrel_heat || matches!(self.ship_type_id, CARACAL | VEXOR) {
+        } else if self.kestrel_heat
+            || self.targeting_projections.is_some()
+            || matches!(self.ship_type_id, CARACAL | VEXOR)
+        {
             LOCAL_SETTINGS
         } else {
             SETTINGS

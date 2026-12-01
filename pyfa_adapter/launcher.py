@@ -297,8 +297,64 @@ def capture_crystal_implants(frame, fit, pilot, stale_view):
                 character=[dict(type_id=row.itemID, active=row.active) for row in character])
 
 
+def capture_targeting_projection(frame, fit, stale_view):
+    """Copy the selected fit's painter only after the stock Projected pane agrees."""
+    import wx
+    from eos.const import FittingModuleState
+    from gui.builtinAdditionPanes.projectedView import DummyEntry, ProjectedView
+    from gui.builtinViewColumns.ammo import Ammo
+    from gui.builtinViewColumns.baseName import BaseName
+    from gui.builtinViewColumns.projectionRange import ProjectionRangeColumn
+    from gui.builtinViewColumns.state import State
+
+    additions = frame.additionsPane
+    pane = additions.projectedPage
+    state, name, ammo, distance = (pane.getColIndex(column)
+                                   for column in (State, BaseName, Ammo, ProjectionRangeColumn))
+    if (not isinstance(pane, ProjectedView) or additions.notebook.GetSelectedPage() is not pane
+            or not pane.IsShownOnScreen() or any(
+                column is None or pane.GetColumnWidth(column) <= 0 for column in (state, name, ammo, distance))):
+        raise CaptureIssue("unsupported_live_view", "fit.projected_modules",
+                           "Select Pyfa's Projected pane with its State, Base Name, Ammo and Projection Range columns.")
+    rows = fit.projectedModules
+    if len(rows) > 1:
+        raise CaptureIssue("unsupported_live_fit", "fit.projected_modules", "Use at most one projected Target Painter II.")
+    visible = getattr(pane, "modules", ())
+    if (pane.lastFitId != fit.ID or getattr(pane, "originalModules", None) is not rows
+            or pane.GetItemCount() != max(len(rows), 1) or len(visible) != len(rows)
+            or any(getattr(pane, collection, None) != [] for collection in ("fits", "drones", "fighters"))
+            or pane.GetItemData(0) != 0):
+        raise stale_view()
+    if not rows:
+        row = DummyEntry(wx.GetTranslation("Drag an item or fit, or use right-click menu for wormhole effects"))
+    else:
+        row = rows[0]
+        if (row.owner is not fit or not row.projected or type(row.ID) is not int or row.ID <= 0
+                or row.itemID != 19806 or row.chargeID is not None or row.baseItemID is not None
+                or row.mutaplasmidID is not None or row.spoolType is not None or row.spoolAmount is not None
+                or row.forceReload is not None
+                or row.state not in (FittingModuleState.ACTIVE, FittingModuleState.OFFLINE)
+                or row.projectionRange not in (None, 10000)):
+            raise CaptureIssue("unsupported_live_fit", "fit.projected_modules",
+                               "Use an uncharged active or disabled Target Painter II with its range unset or 10,000 m.")
+        if visible[0] is not row:
+            raise stale_view()
+    if pane.get(0) is not (row if rows else None):
+        raise stale_view()
+    for column in (state, name, ammo, distance):
+        item = pane.GetItem(0, column)
+        renderer = pane.activeColumns[column]
+        if item.GetText() != renderer.getText(row) or item.GetImage() != renderer.getImageId(row):
+            raise stale_view()
+    if not rows:
+        return []
+    return [dict(type_id=row.itemID, charge_type_id=None,
+                 state="active" if row.state == FittingModuleState.ACTIVE else "offline",
+                 range_m=None if row.projectionRange is None else 10000)]
+
+
 def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False, allow_kestrel_heat=False,
-                       allow_crystal_implants=False):
+                       allow_crystal_implants=False, projected_targeting=False):
     """Copy the completed visible fit and its calculation inputs on the wx lane."""
     import eos.config
     import eos.db
@@ -348,15 +404,15 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
             owner = displayed[0][1].owner
             if owner is not None and owner.shipID == 621:
                 fit = owner
-        caracal = allow_caracal and fit is not None and fit.ID == fit_id and fit.shipID == 621
-        vexor = allow_vexor and fit is not None and fit.ID == fit_id and fit.shipID == 626
+        caracal = allow_caracal and not projected_targeting and fit is not None and fit.ID == fit_id and fit.shipID == 621
+        vexor = allow_vexor and not projected_targeting and fit is not None and fit.ID == fit_id and fit.shipID == 626
         # Fit.character can create and commit a built-in pilot if the relationship is absent.
         pilot = fit._Fit__character if fit is not None else None
-        crystal = (allow_crystal_implants and fit is not None and fit.ID == fit_id and fit.shipID == 602
+        crystal = (allow_crystal_implants and not projected_targeting and fit is not None and fit.ID == fit_id and fit.shipID == 602
                    and pilot is not None and bool(fit.implants or pilot.implants))
-        kestrel_heat = (allow_kestrel_heat and not crystal and fit is not None and fit.ID == fit_id and fit.shipID == 602
+        kestrel_heat = (allow_kestrel_heat and not (crystal or projected_targeting) and fit is not None and fit.ID == fit_id and fit.shipID == 602
                         and pilot is not None and pilot.savedName == "All 5")
-        read_only = caracal or vexor or kestrel_heat or crystal
+        read_only = caracal or vexor or kestrel_heat or crystal or projected_targeting
         pending_work(read_only, pilot)
         if fit is None:
             detail = ("Select a qualified Kestrel, Caracal or Vexor." if allow_vexor
@@ -364,6 +420,8 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
             raise CaptureIssue("unsupported_live_fit", "fit", detail)
         if fit.ID != fit_id or not fit.calculated:
             raise refreshing()
+        if projected_targeting and fit.shipID != 602:
+            raise CaptureIssue("unsupported_live_fit", "fit", "Select the qualified capacitor Kestrel for projected targeting capture.")
         slot_count = 17 if caracal else 16 if vexor else 13
         if (not read_only and fit.shipID != 602) or len(fit.modules) != slot_count:
             detail = ("Capture covers the qualified 13-slot Kestrel, rocket-only Caracal or archived Vexor." if allow_vexor
@@ -390,8 +448,9 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         if fit.factorReload or not local_capture_options(options):
             raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires local pilot and damage choices, reload off, strict skills and default spool.")
         if ((fit.cargo and not (caracal or vexor)) or (fit.drones and not vexor) or (fit.implants and not crystal)
+                or (fit.projectedModules and not projected_targeting)
                 or any((fit.fighters, fit.boosters, fit.commandLinks,
-                 fit.projectedFitDict, fit.commandFitDict, fit.projectedModules,
+                 fit.projectedFitDict, fit.commandFitDict,
                  fit.projectedDrones, fit.projectedFighters))
                 or session.connection().exec_driver_sql("SELECT EXISTS(SELECT 1 FROM overrides)").scalar()):
             raise CaptureIssue("unsupported_profile_input", "fit", "Capture covers local modules and charges without extra equipment, projections, boosts or game data overrides.")
@@ -465,6 +524,9 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         kestrel_racks = {FittingSlot.HIGH: 4, FittingSlot.MED: 4, FittingSlot.LOW: 2, FittingSlot.RIG: 3}
         if crystal and next_slot_index != kestrel_racks:
             raise CaptureIssue("unsupported_live_fit", "fit.modules", "Crystal capture requires the standard physical racks.")
+        if projected_targeting and next_slot_index != kestrel_racks:
+            raise CaptureIssue("unsupported_live_fit", "fit.modules",
+                               "Projected targeting capture requires the standard physical Kestrel racks.")
         if kestrel_heat:
             from gui.builtinViewColumns.heat import Heat
 
@@ -498,6 +560,7 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         if frame.charSelection.charChoice.GetStringSelection() != pilot.name:
             raise refreshing()
         implants = capture_crystal_implants(frame, fit, pilot, refreshing) if crystal else None
+        projections = capture_targeting_projection(frame, fit, refreshing) if projected_targeting else None
         settings = dict(security=FitSystemSecurity(security).name.lower(),
                         default_security=fit.systemSecurity is None,
                         implant_source=ImplantLocation(implant_source).name.lower(),
@@ -522,6 +585,8 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
             capture["kestrel_heat"] = True
         if implants is not None:
             capture["crystal_implants"] = implants
+        if projections is not None:
+            capture["targeting_projections"] = projections
         return capture
 
 
@@ -885,7 +950,8 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
             elif request.get("method") in ("step_replacement_history", "select_live_fit"):
                 fields.add("command")
             elif request.get("method") == "capture_active_fit":
-                for capability in ("include_vexor_drones", "include_kestrel_heat", "include_crystal_implants"):
+                for capability in ("include_vexor_drones", "include_kestrel_heat", "include_crystal_implants",
+                                   "include_projected_targeting"):
                     if capability in request:
                         if request[capability] is not True:
                             raise ValueError("Invalid read-only capture request")
@@ -966,6 +1032,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills", "capture_caracal_ammunition",
                                                            "capture_vexor_drones", "capture_kestrel_heat", "capture_crystal_implants",
+                                                           "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
                     if history_steps:
@@ -1000,9 +1067,11 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                             app, wx, profile, allow_caracal=True, allow_vexor=request.get("include_vexor_drones", False),
                             allow_kestrel_heat=request.get("include_kestrel_heat", False),
                             allow_crystal_implants=request.get("include_crystal_implants", False),
+                            projected_targeting=request.get("include_projected_targeting", False),
                         )
                         if (result["capture"]["ship_type_id"] not in (621, 626)
-                                and not result["capture"].get("kestrel_heat") and "crystal_implants" not in result["capture"]):
+                                and not result["capture"].get("kestrel_heat") and "crystal_implants" not in result["capture"]
+                                and "targeting_projections" not in result["capture"]):
                             result["save_base"] = inspect_replace(library, result["capture"], True)
                 elif request["method"] == "replace":
                     replace_live(request,profile,verifier,library,wx,app,result,done,cancelled)

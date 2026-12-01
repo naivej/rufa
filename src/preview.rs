@@ -1512,6 +1512,9 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
+        if original.is_live_projected_targeting() {
+            return Err(live_projected_targeting_scope("base"));
+        }
         if original.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("base"));
         }
@@ -2983,9 +2986,20 @@ fn owned_targeting_scope(field: impl Into<String>) -> Issue {
     )
 }
 
+fn live_projected_targeting_scope(field: &str) -> Issue {
+    Issue::new(
+        "unsupported_capture_scope",
+        field,
+        "Compare this read-only live revision with revision_incoming_targeting and the captured pilot. Change the projection in Pyfa and capture again.",
+        false,
+    )
+}
+
 impl Revision {
     fn check_no_owned_targeting(&self, field: &str) -> Result<(), Issue> {
-        if self.projected_modules.is_empty() {
+        if self.is_live_projected_targeting() {
+            Err(live_projected_targeting_scope(field))
+        } else if self.projected_modules.is_empty() {
             Ok(())
         } else {
             Err(owned_targeting_scope(field))
@@ -3063,6 +3077,14 @@ impl Revision {
         }
     }
 
+    fn is_live_projected_targeting(&self) -> bool {
+        match &self.source {
+            #[cfg(windows)]
+            RevisionSource::Live(source) => source.projected_targeting,
+            _ => false,
+        }
+    }
+
     fn check_local_source(&self) -> Result<(), Issue> {
         self.check_calculation_origin()?;
         if !self.has_captured_context() {
@@ -3095,11 +3117,12 @@ impl Revision {
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
         if matches!(metrics, ComparisonRequest::RevisionIncomingTargeting {}) {
-            if !matches!(self.source, RevisionSource::Typed) {
+            if !matches!(self.source, RevisionSource::Typed) && !self.is_live_projected_targeting()
+            {
                 return Err(Issue::new(
                     "unsupported_incoming_targeting_revision",
                     "revision",
-                    "Register the typed charged capacitor Kestrel before evaluating its stored targeting projections.",
+                    "Register the typed charged capacitor Kestrel or capture its visible Projected pane before evaluating revision targeting.",
                     false,
                 ));
             }
@@ -3503,6 +3526,22 @@ impl Revision {
         pilot: PilotPreset,
         comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if self.is_live_projected_targeting() {
+            if !matches!(
+                comparison,
+                Some(ComparisonRequest::RevisionIncomingTargeting {})
+            ) {
+                return Err(live_projected_targeting_scope("metrics"));
+            }
+            if pilot != PilotPreset::Captured {
+                return Err(Issue::new(
+                    "unsupported_incoming_targeting_pilot",
+                    "pilots",
+                    "Use captured for live projected targeting.",
+                    false,
+                ));
+            }
+        }
         if self.is_live_kestrel_heat() {
             if !matches!(comparison, Some(ComparisonRequest::RackHeat {})) {
                 return Err(live_kestrel_heat_scope("metrics"));

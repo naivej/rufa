@@ -14,6 +14,8 @@ pub(crate) const RANGE_M: u32 = 10_000;
 pub(crate) const MAX_PROJECTIONS: usize = 3;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[cfg_attr(windows, derive(serde::Deserialize, Serialize))]
+#[cfg_attr(windows, serde(deny_unknown_fields))]
 pub(crate) struct TargetingProjection {
     pub(crate) type_id: TypeId,
     pub(crate) charge_type_id: Option<TypeId>,

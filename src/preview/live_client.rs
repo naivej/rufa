@@ -108,6 +108,7 @@ pub struct LiveClient {
     caracal_ammunition_capture: bool,
     kestrel_heat_capture: bool,
     crystal_implant_capture: bool,
+    projected_targeting_capture: bool,
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
@@ -315,6 +316,7 @@ impl LiveClient {
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -353,6 +355,9 @@ impl LiveClient {
         client.crystal_implant_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_crystal_implants");
+        client.projected_targeting_capture = client.capture_enabled
+            && client.temporary_skill_capture
+            && supports("capture_projected_targeting");
         client.vexor_drone_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_vexor_drones");
@@ -416,6 +421,10 @@ impl LiveClient {
 
     pub(super) fn crystal_implant_capture(&self) -> bool {
         self.crystal_implant_capture
+    }
+
+    pub(super) fn projected_targeting_capture(&self) -> bool {
+        self.projected_targeting_capture
     }
 
     pub(super) fn vexor_drone_capture(&self) -> bool {
@@ -545,6 +554,7 @@ impl LiveClient {
 
     pub(super) fn capture_active_fit(
         &mut self,
+        projected_targeting: bool,
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
@@ -556,6 +566,17 @@ impl LiveClient {
             ));
         }
         let mut request = json!({"method":"capture_active_fit"});
+        if projected_targeting {
+            if !self.projected_targeting_capture {
+                return Err(problem(
+                    "desktop_unavailable",
+                    "The registered launcher does not support live projected targeting capture.",
+                    false,
+                ));
+            }
+            request["include_projected_targeting"] = json!(true);
+            return self.exchange(request, timeout, cancellation);
+        }
         if self.vexor_drone_capture {
             request["include_vexor_drones"] = json!(true);
         }
@@ -845,6 +866,7 @@ mod tests {
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -923,6 +945,7 @@ for line in sys.stdin.buffer:
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
@@ -1002,6 +1025,7 @@ for line in sys.stdin.buffer:
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,

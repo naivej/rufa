@@ -558,7 +558,7 @@ pub enum ComparisonRequest {
         #[schemars(length(max = 3))]
         projected_modules: Vec<crate::Module>,
     },
-    /// Compare revision-owned targeting modules on the registered capacitor Kestrel at All 5.
+    /// Compare stored targeting projections on a qualified registered or live capacitor Kestrel.
     RevisionIncomingTargeting {},
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]
