@@ -1,9 +1,10 @@
-//! Read-only enumeration and skill snapshots for committed Pyfa characters.
+//! Read-only enumeration and snapshots for committed Pyfa characters.
 use std::{collections::BTreeMap, sync::Arc};
 
 use rusqlite::{OptionalExtension, Row, params};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     catalog_browse::BrowseIndex,
@@ -161,6 +162,62 @@ pub struct SavedCharacterImplant {
     pub type_id: Option<i64>,
     /// Raw saved enabled state. Null when the saved value is absent.
     pub active: Option<bool>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CharacterSecurityStatus {
+    /// Raw SQL value. Null for a saved NULL or a profile-free preset.
+    pub stored_value: Option<f64>,
+    /// The unrounded number used by the Character Editor label.
+    pub effective_value: f64,
+    /// The English Character Editor button label.
+    pub editor_display: String,
+    pub source: CharacterSecurityStatusSource,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterSecurityStatusSource {
+    Saved,
+    NullDefault,
+    Preset,
+}
+
+impl CharacterSecurityStatus {
+    pub(super) fn for_character(
+        stored_value: Option<f64>,
+        preset: Option<CharacterPreset>,
+    ) -> Self {
+        let (effective_value, source) = match (preset, stored_value) {
+            (Some(preset), _) => (
+                f64::from(preset.level()),
+                CharacterSecurityStatusSource::Preset,
+            ),
+            // Pyfa uses 0.0 for either signed zero before formatting the label.
+            (None, Some(value)) => (value + 0.0, CharacterSecurityStatusSource::Saved),
+            (None, None) => (0.0, CharacterSecurityStatusSource::NullDefault),
+        };
+        Self {
+            stored_value,
+            effective_value,
+            editor_display: format!("Sec Status: {effective_value:.2}"),
+            source,
+        }
+    }
+}
+
+pub(super) fn check_inspection_cancelled(
+    cancellation: Option<&CancellationToken>,
+) -> Result<(), Issue> {
+    if cancellation.is_some_and(CancellationToken::is_cancelled) {
+        return Err(Issue::new(
+            "cancelled",
+            "profile",
+            "Character inspection was cancelled.",
+            true,
+        ));
+    }
+    Ok(())
 }
 
 impl PyfaCharacter {
@@ -344,40 +401,87 @@ impl Attachment {
         include_implants: bool,
         requested: Vec<(TypeId, Arc<str>)>,
         index: &SkillIndex,
-    ) -> Result<PyfaCharacter, Issue> {
-        let (character, saved_default, saved_levels, unresolved_skill_type_ids, implants) =
-            self.read_snapshot(|db| {
-                let sql = format!("SELECT {NAME_COLUMNS}, defaultLevel FROM characters WHERE ID=?1");
-                let (character, saved_default) = db
-                    .query_row(&sql, params![character_id, MAX_NAME_BYTES], |row| {
-                        Ok((character_row(row)?, row.get::<_, Option<i64>>(4)?))
-                    })
-                    .optional()
-                    .map_err(db_error)?
-                    .ok_or_else(|| Issue::new(
-                        "character_not_found", "character_id",
-                        "The character is absent from this profile. Use browse_saved_characters.", false,
-                    ))?;
-                let mut saved_levels = BTreeMap::new();
-                let mut unresolved = Vec::new();
-                if character.preset.is_none() {
-                    visit_pilot_skills(db, character_id, None, |id, level| {
-                        if index.contains(id) {
-                            saved_levels.insert(id, level);
-                        } else {
-                            unresolved.push(id);
-                        }
-                    })?;
-                }
-                let implants = include_implants
-                    .then(|| read_saved_implants(db, character_id))
-                    .transpose()?;
-                Ok((character, saved_default, saved_levels, unresolved, implants))
-            })?;
+        security_inspection: Option<&CancellationToken>,
+    ) -> Result<(PyfaCharacter, Option<f64>), Issue> {
+        let snapshot = self.read_snapshot(|db| {
+            check_inspection_cancelled(security_inspection)?;
+            if let Some(token) = security_inspection.cloned() {
+                db.progress_handler(1000, Some(move || token.is_cancelled()))
+                    .map_err(db_error)?;
+            }
+            let security_column = if security_inspection.is_some() {
+                "secStatus"
+            } else {
+                "NULL"
+            };
+            let sql = format!(
+                "SELECT {NAME_COLUMNS}, defaultLevel, {security_column} FROM characters WHERE ID=?1"
+            );
+            let (character, saved_default, stored_security) = db
+                .query_row(&sql, params![character_id, MAX_NAME_BYTES], |row| {
+                    Ok((
+                        character_row(row)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, Option<f64>>(5),
+                    ))
+                })
+                .optional()
+                .map_err(db_error)?
+                .ok_or_else(|| {
+                    Issue::new(
+                        "character_not_found",
+                        "character_id",
+                        "The character is absent from this profile. Use browse_saved_characters.",
+                        false,
+                    )
+                })?;
+            let stored_security = stored_security
+                .ok()
+                .filter(|value| value.is_none_or(f64::is_finite))
+                .ok_or_else(|| {
+                    Issue::new(
+                        "invalid_security_status",
+                        "character.secStatus",
+                        "The saved security status must be a finite number or NULL.",
+                        false,
+                    )
+                })?;
+            let mut saved_levels = BTreeMap::new();
+            let mut unresolved = Vec::new();
+            if character.preset.is_none() {
+                visit_pilot_skills(db, character_id, None, |id, level| {
+                    if index.contains(id) {
+                        saved_levels.insert(id, level);
+                    } else {
+                        unresolved.push(id);
+                    }
+                })?;
+            }
+            let implants = include_implants
+                .then(|| read_saved_implants(db, character_id))
+                .transpose()?;
+            Ok((
+                character,
+                saved_default,
+                saved_levels,
+                unresolved,
+                implants,
+                stored_security,
+            ))
+        });
+        check_inspection_cancelled(security_inspection)?;
+        let (
+            character,
+            saved_default,
+            saved_levels,
+            unresolved_skill_type_ids,
+            implants,
+            stored_security,
+        ) = snapshot?;
         if let Some(preset) = character.preset {
             let mut result = preset_character(preset, Some(character), requested);
             result.implants = implants;
-            return Ok(result);
+            return Ok((result, stored_security));
         }
 
         let default = level(saved_default, "pilot.default_skill_level")?;
@@ -434,7 +538,7 @@ impl Attachment {
                 }
             })
             .collect();
-        Ok(PyfaCharacter {
+        let result = PyfaCharacter {
             source_state: "persisted",
             name: character.name.clone(),
             character: Some(character),
@@ -446,7 +550,8 @@ impl Attachment {
             alpha_skill_limits_applied: caps.is_some(),
             unresolved_skill_type_ids,
             skills,
-        })
+        };
+        Ok((result, stored_security))
     }
 }
 

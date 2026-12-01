@@ -74,8 +74,9 @@ pub use catalog_prices::{
     CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
 };
 pub use characters::{
-    BrowseSavedCharacters, CharacterPreset, CharacterSkill, CharacterSkillSource,
-    InspectPyfaCharacter, PyfaCharacter, SavedCharacter, SavedCharacterPage,
+    BrowseSavedCharacters, CharacterPreset, CharacterSecurityStatus, CharacterSecurityStatusSource,
+    CharacterSkill, CharacterSkillSource, InspectPyfaCharacter, PyfaCharacter, SavedCharacter,
+    SavedCharacterPage,
 };
 pub use combat_profile_export::{ExportCombatProfiles, ExportedCombatProfiles};
 pub use combat_profile_library::{
@@ -579,7 +580,28 @@ impl Preview {
         &self,
         request: InspectPyfaCharacter,
     ) -> Result<PyfaCharacter, Issue> {
-        let (mut character, include_skill_text, fit_requirements) = match request {
+        self.inspect_character(request, None)
+            .map(|(character, _)| character)
+    }
+
+    pub fn inspect_pyfa_character_with_security_status(
+        &self,
+        request: InspectPyfaCharacter,
+        cancellation: &CancellationToken,
+    ) -> Result<(PyfaCharacter, CharacterSecurityStatus), Issue> {
+        let (character, stored) = self.inspect_character(request, Some(cancellation))?;
+        let security_status = CharacterSecurityStatus::for_character(stored, character.preset);
+        Ok((character, security_status))
+    }
+
+    fn inspect_character(
+        &self,
+        request: InspectPyfaCharacter,
+        security_inspection: Option<&CancellationToken>,
+    ) -> Result<(PyfaCharacter, Option<f64>), Issue> {
+        characters::check_inspection_cancelled(security_inspection)?;
+        let ((mut character, stored_security), include_skill_text, fit_requirements) = match request
+        {
             InspectPyfaCharacter::Preset {
                 preset,
                 skill_type_ids,
@@ -588,7 +610,7 @@ impl Preview {
             } => {
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
                 (
-                    characters::preset_character(preset, None, skills),
+                    (characters::preset_character(preset, None, skills), None),
                     include_skill_text,
                     fit_requirements,
                 )
@@ -609,6 +631,7 @@ impl Preview {
                         include_implants,
                         skills,
                         &self.skill_index,
+                        security_inspection,
                     )?,
                     include_skill_text,
                     fit_requirements,
@@ -629,7 +652,8 @@ impl Preview {
                 request,
             )?);
         }
-        Ok(character)
+        characters::check_inspection_cancelled(security_inspection)?;
+        Ok((character, stored_security))
     }
 
     pub fn inspect_pyfa_preferences(

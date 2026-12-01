@@ -23,9 +23,9 @@ use rufa::preview::{
 };
 use rufa::preview::{
     BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, BrowseSavedImplantSets,
-    ExportCombatProfiles, ExportSavedImplantSets, ExportedCombatProfiles, ExportedSavedImplantSets,
-    InspectPyfaCharacter, InspectSavedImplantSet, MarketGroupPage, MarketItemPage, PyfaCharacter,
-    SavedCharacterPage, SavedImplantSetDetail, SavedImplantSetPage,
+    CharacterSecurityStatus, ExportCombatProfiles, ExportSavedImplantSets, ExportedCombatProfiles,
+    ExportedSavedImplantSets, InspectPyfaCharacter, InspectSavedImplantSet, MarketGroupPage,
+    MarketItemPage, PyfaCharacter, SavedCharacterPage, SavedImplantSetDetail, SavedImplantSetPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -112,6 +112,39 @@ fn object_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
     let mut schema = (*rmcp::handler::server::common::schema_for_type::<T>()).clone();
     schema.insert("type".into(), "object".into());
     Arc::new(schema)
+}
+
+#[derive(Deserialize)]
+struct CharacterInspectionRequest {
+    #[serde(flatten)]
+    character: InspectPyfaCharacter,
+    #[serde(default)]
+    include_security_status: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct CharacterInspectionResponse {
+    #[serde(flatten)]
+    character: PyfaCharacter,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    security_status: Option<CharacterSecurityStatus>,
+}
+
+fn character_inspection_schema() -> Arc<rmcp::model::JsonObject> {
+    let mut schema = object_schema::<InspectPyfaCharacter>();
+    let selectors = Arc::make_mut(&mut schema)
+        .get_mut("anyOf")
+        .and_then(serde_json::Value::as_array_mut)
+        .expect("character inspection selectors");
+    // Each selector rejects additional properties, so the option belongs in each branch.
+    for selector in selectors {
+        selector["properties"]["include_security_status"] = serde_json::json!({
+            "type": "boolean",
+            "default": false,
+            "description": "Include the saved security status and effective Character Editor value.",
+        });
+    }
+    schema
 }
 
 #[derive(JsonSchema)]
@@ -504,16 +537,41 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
     }
 
     #[tool(
-        input_schema = object_schema::<InspectPyfaCharacter>(),
-        description = "Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show English names, effective level, uncapped_level, learned state, and whether a level came from the preset, a saved row, or the character default. uncapped_level shows the nullable saved or default level before Alpha caps, or the fixed preset level. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. Set include_skill_text to true for all skills or to super_condensed for trained skills above their implied prerequisites. For an ordinary workspace fit or its edits, add fit_requirements with workspace and revision to see missing training by fitted item. Add export plain, super_condensed or evemon inside fit_requirements for Pyfa training text. For a saved character, set include_implants=true to return up to 64 committed implant rows in saved ID order, including disabled rows. Each row has implant_id, type_id and active. Nulls identify missing saved values. To try resolved implants on a supported inline fit, pass their type_id and active values in fit.implants. That field is separate from the returned pilot skills."
+        input_schema = character_inspection_schema(),
+        description = "Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show English names, effective level, uncapped_level, learned state, and whether a level came from the preset, a saved row, or the character default. uncapped_level shows the nullable saved or default level before Alpha caps, or the fixed preset level. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. Set include_skill_text to true for all skills or to super_condensed for trained skills above their implied prerequisites. For an ordinary workspace fit or its edits, add fit_requirements with workspace and revision to see missing training by fitted item. Add export plain, super_condensed or evemon inside fit_requirements for Pyfa training text. For a saved character, set include_implants=true to return up to 64 committed implant rows in saved ID order, including disabled rows. Each row has implant_id, type_id and active. Nulls identify missing saved values. To try resolved implants on a supported inline fit, pass their type_id and active values in fit.implants. That field is separate from the returned pilot skills. Set include_security_status=true for security_status. stored_value preserves the full saved number or SQL null. A profile-free preset has no saved row. effective_value is the unrounded input to editor_display, the two-decimal English label. source is saved, null_default (zero for a saved null), or preset (fixed zero or five, including saved preset names). source_state identifies a preset without a profile. A malformed saved value returns invalid_security_status. Use the security status to inspect the committed character alongside the pilot skills."
     )]
-    fn inspect_pyfa_character(
+    async fn inspect_pyfa_character(
         &self,
-        Parameters(request): Parameters<InspectPyfaCharacter>,
-    ) -> Result<Json<PyfaCharacter>, Json<Issue>> {
-        self.preview
-            .inspect_pyfa_character(request)
-            .map(Json)
+        Parameters(request): Parameters<CharacterInspectionRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<CharacterInspectionResponse>, Json<Issue>> {
+        let result = if request.include_security_status {
+            let preview = Arc::clone(&self.preview);
+            tokio::task::spawn_blocking(move || {
+                preview.inspect_pyfa_character_with_security_status(request.character, &context.ct)
+            })
+            .await
+            .map_err(|_| {
+                Json(Issue::new(
+                    "read_failed",
+                    "profile",
+                    "The character reader stopped.",
+                    true,
+                ))
+            })?
+            .map(|(character, status)| (character, Some(status)))
+        } else {
+            self.preview
+                .inspect_pyfa_character(request.character)
+                .map(|character| (character, None))
+        };
+        result
+            .map(|(character, security_status)| {
+                Json(CharacterInspectionResponse {
+                    character,
+                    security_status,
+                })
+            })
             .map_err(Json)
     }
 
