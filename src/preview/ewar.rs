@@ -1,11 +1,11 @@
 //! Qualified EWAR graph fit registration.
 use super::Issue;
-use crate::{Fit, ModuleState};
+use crate::{EwarGraphSeries, Fit, ModuleState};
 
 pub(super) fn applies(fit: &Fit) -> bool {
     fit.modules
         .iter()
-        .any(|m| matches!(m.type_id, 527 | 12267 | 1969))
+        .any(|module| EwarGraphSeries::for_module(module.type_id).is_some())
 }
 
 pub(super) fn normalize(mut fit: Fit) -> Result<Fit, Issue> {
@@ -13,7 +13,7 @@ pub(super) fn normalize(mut fit: Fit) -> Result<Fit, Issue> {
         Issue::new(
             "unsupported_graph_fit",
             "fit",
-            "Use a Kestrel with one or two identical Stasis Webifier II, Medium Energy Neutralizer II, or range-scripted Remote Sensor Dampener II modules, active or online, without other equipment.",
+            "Use a Kestrel with one or two identical qualified EWAR modules in active or online states and no other equipment. See ewar_coverage.",
             false,
         )
     };
@@ -28,7 +28,7 @@ pub(super) fn normalize(mut fit: Fit) -> Result<Fit, Issue> {
     {
         return Err(invalid());
     }
-    let type_id = fit.modules[0].type_id;
+    let series = EwarGraphSeries::for_module(fit.modules[0].type_id);
     for (index, module) in fit.modules.iter_mut().enumerate() {
         let field_issue = |field: &str, message: &str| {
             Issue::new(
@@ -38,17 +38,16 @@ pub(super) fn normalize(mut fit: Fit) -> Result<Fit, Issue> {
                 false,
             )
         };
-        if module.type_id != type_id || !matches!(type_id, 527 | 12267 | 1969) {
-            return Err(field_issue(
-                "type_id",
-                "Use one or two matching 527 webs, 12267 neutralizers, or 1969 range dampeners.",
-            ));
-        }
-        if module.charge_type_id != if type_id == 1969 { Some(29015) } else { None } {
-            return Err(field_issue(
-                "charge_type_id",
-                "A 1969 dampener requires targeting range script 29015; webs and neutralizers take no charge.",
-            ));
+        let series = series
+            .filter(|series| module.type_id == series.module_type_id())
+            .ok_or_else(|| {
+                field_issue(
+                    "type_id",
+                    "Use one or two matching qualified EWAR modules. See ewar_coverage.",
+                )
+            })?;
+        if module.charge_type_id != series.required_charge() {
+            return Err(field_issue("charge_type_id", series.charge_requirement()));
         }
         for (invalid, field) in [
             (module.range_m.is_some(), "range_m"),

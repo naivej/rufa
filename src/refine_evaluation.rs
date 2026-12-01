@@ -946,11 +946,7 @@ impl RefineEvaluator {
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::EwarGraphEvaluation, EvaluationError> {
         request.validate()?;
-        let expected = match request.series {
-            crate::EwarGraphSeries::Web => 527,
-            crate::EwarGraphSeries::Neutralizer => 12267,
-            crate::EwarGraphSeries::LockRangeDamp => 1969,
-        };
+        let expected = request.series.module_type_id();
         if let Some((index, _)) = fit
             .modules
             .iter()
@@ -966,18 +962,16 @@ impl RefineEvaluator {
                 ),
             ));
         }
-        if let Some((index, _)) = fit.modules.iter().enumerate().find(|(_, module)| {
-            module.charge_type_id != if expected == 1969 { Some(29015) } else { None }
-        }) {
-            let detail = if expected == 1969 {
-                "Load Targeting Range Dampening Script 29015."
-            } else {
-                "This EWAR module takes no charge."
-            };
+        if let Some((index, _)) = fit
+            .modules
+            .iter()
+            .enumerate()
+            .find(|(_, module)| module.charge_type_id != request.series.required_charge())
+        {
             return Err(EvaluationError::new(
                 "unsupported_graph_fit",
                 format!("fit.modules[{index}].charge_type_id"),
-                detail,
+                request.series.charge_requirement(),
             ));
         }
         if let Some((index, _)) = fit.modules.iter().enumerate().find(|(_, module)| {
@@ -1006,16 +1000,10 @@ impl RefineEvaluator {
             || !scenario.projected_modules.is_empty()
             || scenario.factor_reload
             || fit.modules.iter().enumerate().any(|(i, m)| {
-                m.type_id != expected
-                    || m.charge_type_id != if expected == 1969 { Some(29015) } else { None }
-                    || m.range_m.is_some()
+                m.range_m.is_some()
                     || m.spool.is_some()
                     || m.mutation.is_some()
                     || m.slot_index.is_some_and(|p| p != i as u32)
-                    || !matches!(
-                        m.state.unwrap_or(ModuleState::Active),
-                        ModuleState::Active | ModuleState::Online
-                    )
             })
         {
             return Err(EvaluationError::new(
@@ -1076,7 +1064,15 @@ impl RefineEvaluator {
         request: CalculationRequest<'_>,
     ) -> Result<CalculatedResults, EvaluationError> {
         #[cfg(feature = "mcp-preview")]
-        let ewar_request = matches!(request, CalculationRequest::EwarGraph { .. });
+        let ewar_series = match request {
+            CalculationRequest::EwarGraph { request, .. } => Some(request.series),
+            _ => None,
+        };
+        #[cfg(feature = "mcp-preview")]
+        let ewar_catalog = ewar_series.map(crate::EwarGraphSeries::catalog_module);
+        #[cfg(not(feature = "mcp-preview"))]
+        let ewar_catalog = None;
+        let ewar_request = ewar_catalog.is_some();
         #[cfg(feature = "mcp-preview")]
         let report_request = matches!(request, CalculationRequest::Report(_));
         #[cfg(not(feature = "mcp-preview"))]
@@ -1086,8 +1082,6 @@ impl RefineEvaluator {
             && fit.modules.iter().any(|m| m.type_id == 1969);
         #[cfg(not(feature = "mcp-preview"))]
         let ecm_damps = false;
-        #[cfg(not(feature = "mcp-preview"))]
-        let ewar_request = false;
         let captured_fitting = captured && matches!(request, CalculationRequest::Fitting);
         if scenario.factor_reload && !self.local && !captured_fitting {
             return Err(EvaluationError::new(
@@ -1553,6 +1547,10 @@ impl RefineEvaluator {
             extra_skills.extend([3428, 19759, 19760, 19766]);
         }
         #[cfg(feature = "mcp-preview")]
+        if let Some(skill) = ewar_series.and_then(crate::EwarGraphSeries::bonus_skill) {
+            extra_skills.insert(skill);
+        }
+        #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::IncomingEcm { .. }) {
             extra_skills.insert(crate::refine_incoming_ecm::GRAVIMETRIC_COMPENSATION);
         }
@@ -1751,13 +1749,8 @@ impl RefineEvaluator {
                     rack: 13,
                     active: true,
                 })
-            } else if ewar_request {
-                let rack = match module.type_id {
-                    527 | 1969 => 13,
-                    12267 => 12,
-                    _ => unreachable!("validated EWAR source"),
-                };
-                Some(refine_data::CatalogModule { rack, active: true })
+            } else if let Some(catalog) = ewar_catalog {
+                Some(catalog)
             } else if ecm_damps && module.type_id == 1969 {
                 Some(refine_data::CatalogModule {
                     rack: 13,

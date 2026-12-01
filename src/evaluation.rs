@@ -817,7 +817,7 @@ fn percent_factor(percent: f64) -> f64 {
     1.0 + percent / 100.0
 }
 
-fn stacking_multiplier(multipliers: &mut [f64]) -> f64 {
+pub(crate) fn stacking_multiplier(multipliers: &mut [f64]) -> f64 {
     multipliers.sort_unstable_by(f64::total_cmp);
     let split = multipliers.partition_point(|&factor| factor < 1.0);
     let (decreases, increases) = multipliers.split_at(split);

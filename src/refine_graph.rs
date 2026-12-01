@@ -212,6 +212,83 @@ pub enum EwarGraphSeries {
     Web,
     Neutralizer,
     LockRangeDamp,
+    /// Sum the strongest racial sensor strength of each active ECM module.
+    EcmStrength,
+    /// Turret optimal-range reduction from fitted tracking disruptors.
+    TrackingDisruptorOptimal,
+    /// Missile flight-range reduction from fitted guidance disruptors.
+    GuidanceDisruptorRange,
+    /// Signature-radius increase from fitted target painters.
+    TargetPainterStrength,
+}
+
+#[cfg(feature = "mcp-preview")]
+impl EwarGraphSeries {
+    pub(crate) fn for_module(type_id: crate::TypeId) -> Option<Self> {
+        [
+            Self::Web,
+            Self::Neutralizer,
+            Self::LockRangeDamp,
+            Self::EcmStrength,
+            Self::TrackingDisruptorOptimal,
+            Self::GuidanceDisruptorRange,
+            Self::TargetPainterStrength,
+        ]
+        .into_iter()
+        .find(|series| series.module_type_id() == type_id)
+    }
+
+    pub(crate) fn module_type_id(self) -> crate::TypeId {
+        match self {
+            Self::Web => 527,
+            Self::Neutralizer => 12267,
+            Self::LockRangeDamp => 1969,
+            Self::EcmStrength => 2575,
+            Self::TrackingDisruptorOptimal => 2109,
+            Self::GuidanceDisruptorRange => 37546,
+            Self::TargetPainterStrength => 19806,
+        }
+    }
+
+    pub(crate) fn required_charge(self) -> Option<crate::TypeId> {
+        match self {
+            Self::LockRangeDamp => Some(29015),
+            Self::TrackingDisruptorOptimal => Some(29005),
+            Self::GuidanceDisruptorRange => Some(40334),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn charge_requirement(self) -> &'static str {
+        match self {
+            Self::LockRangeDamp => "Load Targeting Range Dampening Script 29015.",
+            Self::TrackingDisruptorOptimal => "Load Optimal Range Disruption Script 29005.",
+            Self::GuidanceDisruptorRange => "Load Missile Range Disruption Script 40334.",
+            _ => "This EWAR module takes no charge.",
+        }
+    }
+
+    pub(crate) fn catalog_module(self) -> crate::refine_data::CatalogModule {
+        crate::refine_data::CatalogModule {
+            rack: if matches!(self, Self::Neutralizer) {
+                12
+            } else {
+                13
+            },
+            active: true,
+        }
+    }
+
+    pub(crate) fn bonus_skill(self) -> Option<crate::TypeId> {
+        match self {
+            Self::EcmStrength => Some(19761), // Signal Dispersion
+            Self::TrackingDisruptorOptimal | Self::GuidanceDisruptorRange => {
+                Some(19767) // Weapon Destabilization
+            }
+            Self::TargetPainterStrength => Some(19922), // Signature Focusing
+            _ => None,
+        }
+    }
 }
 
 #[cfg(feature = "mcp-preview")]
@@ -219,7 +296,7 @@ pub enum EwarGraphSeries {
 #[serde(deny_unknown_fields)]
 pub struct EwarGraphRequest {
     pub series: EwarGraphSeries,
-    /// 1–201 strictly increasing distances in meters. Lock range damp accepts 0 through 400000. Web and neutralizer accept 0 through 300000.
+    /// 1–201 strictly increasing distances in meters. Lock range damp accepts 0 through 400000, target painter strength through 500000, and the other series through 300000.
     pub ranges_m: Vec<f64>,
     /// Fraction of EWAR strength resisted by the target, from 0 through 1.
     pub target_resistance: f64,
@@ -236,10 +313,10 @@ impl EwarGraphRequest {
                 "Supply 1 through 201 distances.",
             ));
         }
-        let max_range = if matches!(self.series, EwarGraphSeries::LockRangeDamp) {
-            400000.0
-        } else {
-            300000.0
+        let max_range = match self.series {
+            EwarGraphSeries::LockRangeDamp => 400000.0,
+            EwarGraphSeries::TargetPainterStrength => 500000.0,
+            _ => 300000.0,
         };
         if self.ranges_m.iter().any(|x| !(0.0..=max_range).contains(x))
             || self.ranges_m.windows(2).any(|p| p[0] >= p[1])
@@ -247,7 +324,9 @@ impl EwarGraphRequest {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
                 "metrics.ewar_graph.ranges_m",
-                "Supply finite, strictly increasing distances within the series range limit (400000 m for lock range damp, 300000 m otherwise).",
+                format!(
+                    "Supply finite, strictly increasing distances from 0 through {max_range} m for this series."
+                ),
             ));
         }
         if !(0.0..=1.0).contains(&self.target_resistance) {
@@ -278,6 +357,7 @@ pub(crate) fn measure_ewar(
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<EwarGraphEvaluation, EvaluationError> {
     use crate::refine_data::{aid, item_id};
+    use EwarGraphSeries::*;
     use refine_core::pyfa_graph::{
         PyfaEwarSource, pyfa_ewar_neut_gj_per_s, pyfa_ewar_web_percentage,
     };
@@ -289,11 +369,12 @@ pub(crate) fn measure_ewar(
         .get_stat_lock_range()
         .map_err(|_| invalid_source())?
         .into_f64();
-    let (rack, module_type, strength_attr) = match request.series {
-        EwarGraphSeries::Web => (ModRack::Mid, 527, 20),
-        EwarGraphSeries::LockRangeDamp => (ModRack::Mid, 1969, 309),
-        EwarGraphSeries::Neutralizer => (ModRack::High, 12267, 97),
+    let rack = if matches!(request.series, Neutralizer) {
+        ModRack::High
+    } else {
+        ModRack::Mid
     };
+    let module_type = item_id(request.series.module_type_id());
     let blank = PyfaEwarSource {
         optimal_m: 0.0,
         falloff_m: 0.0,
@@ -301,10 +382,11 @@ pub(crate) fn measure_ewar(
         cycle_s: 1.0,
     };
     let mut sources = [blank; 2];
+    let mut flight_time_sources = [blank; 2];
     let mut count = 0;
     let mut modules = fit.iter_modules(rack);
     while let Some(mut module) = modules.next() {
-        if module.get_type_id() != item_id(module_type) {
+        if module.get_type_id() != module_type {
             return Err(invalid_source());
         }
         if module.get_state() != ModuleState::Active {
@@ -317,34 +399,78 @@ pub(crate) fn measure_ewar(
                 .map(|v| v.modified.into_f64())
                 .map_err(|_| invalid_source())
         };
+        let strength = match request.series {
+            Web => attr(20)?,
+            LockRangeDamp => attr(309)?,
+            Neutralizer => attr(97)?,
+            EcmStrength => attr(238)?.max(attr(239)?).max(attr(240)?).max(attr(241)?),
+            TrackingDisruptorOptimal => attr(351)?,
+            GuidanceDisruptorRange => attr(547)?,
+            TargetPainterStrength => attr(554)?,
+        };
         *slot = PyfaEwarSource {
             optimal_m: attr(54)?,
             falloff_m: attr(2044)?,
-            strength: attr(strength_attr)?,
-            cycle_s: attr(73)? / 1000.0,
+            strength,
+            cycle_s: if matches!(request.series, Neutralizer) {
+                attr(73)? / 1000.0
+            } else {
+                1.0
+            },
         };
+        if matches!(request.series, GuidanceDisruptorRange) {
+            flight_time_sources[count] = PyfaEwarSource {
+                strength: attr(596)?,
+                ..*slot
+            };
+        }
         count += 1;
     }
-    let sample = match request.series {
-        EwarGraphSeries::Web | EwarGraphSeries::LockRangeDamp => pyfa_ewar_web_percentage,
-        EwarGraphSeries::Neutralizer => pyfa_ewar_neut_gj_per_s,
-    };
+    let sources = &sources[..count];
+    let flight_time_sources = &flight_time_sources[..count];
     let points = sample_points(&request.ranges_m, is_cancelled, |distance| {
-        sample(
-            &sources[..count],
-            distance,
-            lock_range_m,
-            request.ignore_lock_range,
-            request.target_resistance,
-        )
-        .ok_or_else(|| graph_error("Invalid EWAR graph source or result"))
+        let sample = |sampler: fn(&[PyfaEwarSource], f64, f64, bool, f64) -> Option<f64>,
+                      sources| {
+            sampler(
+                sources,
+                distance,
+                lock_range_m,
+                request.ignore_lock_range,
+                request.target_resistance,
+            )
+            .ok_or_else(|| graph_error("Invalid EWAR graph source or result"))
+        };
+        match request.series {
+            Web | LockRangeDamp | TrackingDisruptorOptimal => {
+                sample(pyfa_ewar_web_percentage, sources)
+            }
+            // With a unit cycle the additive sampler applies only distance and resistance.
+            Neutralizer | EcmStrength => sample(pyfa_ewar_neut_gj_per_s, sources),
+            GuidanceDisruptorRange => {
+                let velocity = 1.0 - sample(pyfa_ewar_web_percentage, sources)? / 100.0;
+                let time = 1.0 - sample(pyfa_ewar_web_percentage, flight_time_sources)? / 100.0;
+                Ok((1.0 - velocity * time) * 100.0)
+            }
+            TargetPainterStrength => {
+                let mut multipliers = [1.0; 2];
+                for (factor, source) in multipliers.iter_mut().zip(sources) {
+                    *factor +=
+                        sample(pyfa_ewar_neut_gj_per_s, std::slice::from_ref(source))? / 100.0;
+                }
+                Ok(
+                    (crate::evaluation::stacking_multiplier(&mut multipliers[..count]) - 1.0)
+                        * 100.0,
+                )
+            }
+        }
     })?;
     Ok(EwarGraphEvaluation {
         series: request.series,
         x_unit: "m",
         y_unit: match request.series {
-            EwarGraphSeries::Web | EwarGraphSeries::LockRangeDamp => "%",
-            EwarGraphSeries::Neutralizer => "GJ/s",
+            Neutralizer => "GJ/s",
+            EcmStrength => "strength",
+            _ => "%",
         },
         source_lock_range_m: lock_range_m,
         points,

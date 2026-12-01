@@ -369,6 +369,9 @@ impl ed::EveDataHandlerCore for Handler {
                     3598 if e.local && e.catalog.is_none() => {
                         vec![modifier("ItemModifier", "otherID", 1313, 309, 8, None)]
                     }
+                    3599 => vec![modifier("ItemModifier", "otherID", 1316, 767, 8, None)],
+                    3600 => vec![modifier("ItemModifier", "otherID", 1315, 351, 8, None)],
+                    3686 => vec![modifier("ItemModifier", "otherID", 1332, 349, 8, None)],
                     6426 => vec![modifier("ItemModifier", "targetID", 20, 37, 6, None)],
                     // Pyfa Effect6582 applies the fitted Siege assistance
                     // attributes and its local Capital Armor Repairer modifiers.
@@ -454,6 +457,13 @@ impl ed::EveDataHandlerCore for Handler {
                 value: ed::EPrimitive::Int(group),
             });
             m
+        };
+        let ewar_range = |source, target| {
+            let mut mods = vec![scope(source, target, 3433)];
+            if cfg!(feature = "mcp-preview") {
+                mods.extend([201, 291, 379].map(|id| group(source, target, id)));
+            }
+            mods
         };
         // Each skill handler scales the per-level attribute and then creates a stacking-immune boost.
         // Pyfa's charge modifiers check Missile Launcher Operation on the
@@ -805,8 +815,8 @@ impl ed::EveDataHandlerCore for Handler {
             .chain(
                 (e.local && e.catalog.is_none())
                     .then_some([
-                        (3_101_445, 19759, 294, vec![scope(294, 54, 3433)]),
-                        (3_101_449, 19760, 349, vec![scope(349, 2044, 3433)]),
+                        (3_101_445, 19759, 294, ewar_range(294, 54)),
+                        (3_101_449, 19760, 349, ewar_range(349, 2044)),
                         (
                             3_103_591,
                             19766,
@@ -814,6 +824,35 @@ impl ed::EveDataHandlerCore for Handler {
                             vec![group(828, 309, 208), group(828, 566, 208)],
                         ),
                     ])
+                    .into_iter()
+                    .flatten(),
+            )
+            .chain(
+                (cfg!(feature = "mcp-preview") && e.local && e.catalog.is_none())
+                    .then(|| {
+                        [
+                            // Pyfa EWAR skill effects 1318, 1550, 3561, 5793 and 6386.
+                            (
+                                3_101_318,
+                                19761,
+                                828,
+                                [238, 239, 240, 241]
+                                    .into_iter()
+                                    .map(|attr| group(828, attr, 201))
+                                    .collect(),
+                            ),
+                            (3_101_550, 19922, 832, vec![group(832, 554, 379)]),
+                            (
+                                3_105_793,
+                                19767,
+                                828,
+                                [351, 349, 767, 547, 596, 847, 848]
+                                    .into_iter()
+                                    .map(|attr| scope(828, attr, 3434))
+                                    .collect(),
+                            ),
+                        ]
+                    })
                     .into_iter()
                     .flatten(),
             )
@@ -1414,6 +1453,26 @@ const EWAR_DAMP_EFFECTS: &[EffectTiming] = &[
         .optimal(54)
         .falloff(2044),
 ];
+const EWAR_GRAPH_EFFECTS: &[EffectTiming] = &[
+    EffectTiming::new(3599, PASSIVE),
+    EffectTiming::new(3600, PASSIVE),
+    EffectTiming::new(3686, PASSIVE),
+    EffectTiming::new(6423, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
+    EffectTiming::new(6424, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
+    EffectTiming::new(6470, TARGET)
+        .capacitor(6)
+        .duration(73)
+        .optimal(54)
+        .falloff(2044),
+];
 const TARGET_PAINTER_EFFECT: EffectTiming = EffectTiming::new(6425, TARGET)
     .capacitor(6)
     .duration(73)
@@ -1657,6 +1716,15 @@ pub(crate) const EWAR_MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(527, ModRack::Mid, true, &[]),
     ModuleSupport::new(1969, ModRack::Mid, true, &[29013, 29015]),
     ModuleSupport::new(NEUTRALIZER_II, ModRack::High, true, &[]),
+    ModuleSupport::new(2575, ModRack::Mid, true, &[]),
+    ModuleSupport::new(2109, ModRack::Mid, true, &[29005]),
+    ModuleSupport::new(37546, ModRack::Mid, true, &[40334]),
+    ModuleSupport::new(
+        crate::refine_incoming_targeting::PAINTER,
+        ModRack::Mid,
+        true,
+        &[],
+    ),
 ];
 
 #[cfg(feature = "mcp-preview")]
@@ -2411,6 +2479,7 @@ fn prepare_slice_inner(
     if local_mcp_effects {
         ids.extend([STANDARD_BLUE_PILL, C5_PULSAR, THERMODYNAMICS]);
         ids.extend(BLUE_PILL_SKILLS);
+        ids.extend([2109, 2575, 29005, 37546, 40334, 19761, 19767, 19922]);
         #[cfg(feature = "mcp-preview")]
         {
             ids.insert(crate::refine_incoming_targeting::PAINTER);
@@ -2474,6 +2543,7 @@ fn prepare_slice_inner(
                 .iter()
                 .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
                 .chain(local_mcp_effects.then_some(&TARGET_PAINTER_EFFECT))
+                .chain(EWAR_GRAPH_EFFECTS.iter().filter(|_| local_mcp_effects))
                 .chain(RACK_HEAT_EFFECTS.iter().filter(|_| local_mcp_effects))
                 .chain(
                     EWAR_DAMP_EFFECTS
@@ -2605,6 +2675,7 @@ fn prepare_slice_inner(
                         || effect == refine_fighters::PRIMARY_ATTACK
                         || (local && !catalog_profile && effect == 6422)
                         || (local_mcp_effects && effect == TARGET_PAINTER_EFFECT.id)
+                        || (local_mcp_effects && matches!(effect, 6423 | 6424 | 6470))
                         || (local
                             && !catalog_profile
                             && effect == archived_missile::MISSILE_GUIDANCE_EFFECT)
