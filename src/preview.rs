@@ -2396,7 +2396,7 @@ impl Preview {
                     ..implementation()
                 },
                 ComparisonRequest::Graph { .. } => Implementation {
-                    coverage: "Kestrel shield and capacitor graphs by charge or passive time",
+                    coverage: "Kestrel shield and capacitor graphs by charge or passive time, including Cap Recharger I online or offline for All 5 capacitor recharge by percentage",
                     ..implementation()
                 },
                 ComparisonRequest::EcmBurstGraph { .. } => Implementation {

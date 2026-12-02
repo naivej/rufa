@@ -774,7 +774,11 @@ impl RefineEvaluator {
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::GraphEvaluation, EvaluationError> {
         request.validate()?;
-        self.check_graph_scope(fit, scenario)?;
+        let allow_offline_cap_recharger = request.series
+            == crate::GraphSeries::CapacitorRechargeGjPerS
+            && request.x_axis == crate::GraphAxis::Percentage
+            && scenario.pilot.default_skill_level == 5;
+        self.check_graph_scope(fit, scenario, allow_offline_cap_recharger)?;
         let request = CalculationRequest::Graph {
             request,
             is_cancelled,
@@ -785,12 +789,21 @@ impl RefineEvaluator {
         }
     }
 
-    fn check_graph_scope(&self, fit: &Fit, scenario: &Scenario) -> Result<(), EvaluationError> {
+    fn check_graph_scope(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        allow_offline_cap_recharger: bool,
+    ) -> Result<(), EvaluationError> {
         let mut local_scope = scenario.clone();
         local_scope.damage_pattern = [25.0; 4];
-        crate::refine_scenario::check_scope(fit, &local_scope, self.local).map_err(|issue| {
-            EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
-        })
+        crate::refine_scenario::check_scope_with_cap_recharger(
+            fit,
+            &local_scope,
+            self.local,
+            allow_offline_cap_recharger,
+        )
+        .map_err(|issue| EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail))
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -801,7 +814,7 @@ impl RefineEvaluator {
         start_pct: f64,
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::refine_graph::SimulatedTimeline, EvaluationError> {
-        self.check_graph_scope(fit, scenario)?;
+        self.check_graph_scope(fit, scenario, false)?;
         match self.evaluate_with_pilot(
             fit,
             scenario,

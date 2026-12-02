@@ -583,7 +583,16 @@ pub(crate) fn check_scope(
     scenario: &Scenario,
     local: bool,
 ) -> Result<(), EvaluationError> {
-    let modules_match = check_kestrel_module_layout(fit, true)?;
+    check_scope_with_cap_recharger(fit, scenario, local, false)
+}
+
+pub(crate) fn check_scope_with_cap_recharger(
+    fit: &Fit,
+    scenario: &Scenario,
+    local: bool,
+    allow_offline_cap_recharger: bool,
+) -> Result<(), EvaluationError> {
+    let modules_match = check_kestrel_module_states(fit, true, allow_offline_cap_recharger)?;
     if !local
         || fit.ship_type_id != 602
         || !modules_match
@@ -615,6 +624,14 @@ pub(crate) fn check_kestrel_module_layout(
     fit: &Fit,
     allow_online_propulsion_and_repair: bool,
 ) -> Result<bool, EvaluationError> {
+    check_kestrel_module_states(fit, allow_online_propulsion_and_repair, false)
+}
+
+fn check_kestrel_module_states(
+    fit: &Fit,
+    allow_online_propulsion_and_repair: bool,
+    allow_offline_cap_recharger: bool,
+) -> Result<bool, EvaluationError> {
     if fit.modules.len() != 10 {
         return Err(EvaluationError::new(
             "unsupported_capacitor_scope",
@@ -638,6 +655,7 @@ pub(crate) fn check_kestrel_module_layout(
         };
         let can_be_online =
             allow_online_propulsion_and_repair && matches!(module.type_id, 439 | 399);
+        let can_be_offline = allow_offline_cap_recharger && module.type_id == 1195;
         let default_state = if matches!(module.type_id, 499 | 439 | 399) {
             crate::ModuleState::Active
         } else {
@@ -646,6 +664,7 @@ pub(crate) fn check_kestrel_module_layout(
         if let Some(state) = module.state
             && state != default_state
             && !(can_be_online && state == crate::ModuleState::Online)
+            && !(can_be_offline && state == crate::ModuleState::Offline)
         {
             let requirement = match (module.type_id, can_be_online) {
                 (439, true) => "The afterburner must be active or online.",
@@ -653,6 +672,7 @@ pub(crate) fn check_kestrel_module_layout(
                 (439, false) => "The afterburner must be active.",
                 (399, false) => "The shield booster must be active.",
                 (499, _) => "The launcher must be active.",
+                (1195, _) if can_be_offline => "The Cap Recharger I must be online or offline.",
                 _ => "This module must be online.",
             };
             return Err(EvaluationError::new(
