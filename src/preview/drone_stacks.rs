@@ -1,11 +1,17 @@
 //! Drone stack edits scoped to the pinned Pyfa command fixtures.
 
+use std::sync::Arc;
+
 use crate::{DroneStack, Evaluation, Fit, Resource, TypeId, refine_drones};
 
-use super::{Change, Issue, model::FittingLimit};
+use super::{
+    Change, Issue,
+    model::{DroneStackChange, FittingLimit},
+};
 
 pub(super) const DOMINIX: TypeId = 645;
 const DRONES: [TypeId; 2] = [refine_drones::HOBGOBLIN_I, 2488];
+const MARKET_STACK_SIZE: u32 = 5;
 pub(super) const MAX_STACKS: usize = 64;
 const MAX_DRONES: u64 = 256;
 
@@ -79,18 +85,175 @@ pub(super) fn check_total(total: u64, field: impl FnOnce() -> String) -> Result<
     Ok(())
 }
 
+fn check_type(type_id: TypeId, field: impl FnOnce() -> String) -> Result<(), Issue> {
+    if !DRONES.contains(&type_id) {
+        return Err(unsupported(
+            field(),
+            "Use Hobgoblin I (2454) or Warrior II (2488) in the Dominix drone bay.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn add(
+    fit: &mut Fit,
+    type_id: TypeId,
+    quantity: Option<u32>,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    let total = validate_bay(fit)?;
+    check_type(type_id, || field("type_id"))?;
+    let quantity = quantity.unwrap_or(MARKET_STACK_SIZE);
+    check_positive(quantity, &field)?;
+    check_total(total + u64::from(quantity), || field("quantity"))?;
+    if let Some((stack_index, stack)) = fit.drones.iter_mut().enumerate().find(|(_, stack)| {
+        stack.type_id == type_id
+            && stack.active_quantity == 0
+            && stack.quantity + quantity <= MARKET_STACK_SIZE
+    }) {
+        let before = Some(stack.clone());
+        stack.quantity += quantity;
+        return Ok(Change::DroneStack(DroneStackChange {
+            stack_index,
+            before,
+            after: Some(stack.clone()),
+        }));
+    }
+    append(
+        fit,
+        DroneStack {
+            type_id,
+            quantity,
+            active_quantity: 0,
+        },
+    )
+}
+
+pub(super) fn set_quantity(
+    fit: &mut Fit,
+    stack_index: usize,
+    quantity: u32,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    let total = validate_bay(fit)?;
+    let before = get(&fit.drones, stack_index, field("stack_index"))?.clone();
+    check_total(
+        total - u64::from(before.quantity) + u64::from(quantity),
+        || field("quantity"),
+    )?;
+    let active_quantity = if before.active_quantity == 0 {
+        0
+    } else {
+        quantity.saturating_sub(before.quantity - before.active_quantity)
+    };
+    Ok(Change::DroneStack(resize(
+        &mut fit.drones,
+        stack_index,
+        before,
+        quantity,
+        active_quantity,
+    )))
+}
+
+pub(super) fn clone_stack(
+    fit: &mut Fit,
+    stack_index: usize,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    let total = validate_bay(fit)?;
+    let stack = get(&fit.drones, stack_index, field("stack_index"))?.clone();
+    check_total(total + u64::from(stack.quantity), || field("stack_index"))?;
+    append(fit, stack)
+}
+
+pub(super) fn remove(
+    fit: &mut Fit,
+    mut stack_indices: Vec<usize>,
+    quantity: Option<u32>,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    validate_bay(fit)?;
+    super::check_length(&field("stack_indices"), stack_indices.len(), MAX_STACKS)?;
+    let quantity = quantity.unwrap_or(u32::MAX);
+    check_positive(quantity, &field)?;
+    stack_indices.sort_unstable_by(|left, right| right.cmp(left));
+    if stack_indices.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(Issue::new(
+            "duplicate_drone_stack",
+            field("stack_indices"),
+            "Select each drone stack only once per removal.",
+            false,
+        ));
+    }
+    let mut updates = Vec::with_capacity(stack_indices.len());
+    for stack_index in stack_indices {
+        let before = get(&fit.drones, stack_index, field("stack_indices"))?.clone();
+        let remaining = before.quantity.saturating_sub(quantity);
+        let active_quantity = before.active_quantity.min(remaining);
+        updates.push(resize(
+            &mut fit.drones,
+            stack_index,
+            before,
+            remaining,
+            active_quantity,
+        ));
+    }
+    Ok(Change::DroneStackRemoval { updates })
+}
+
+fn check_positive(quantity: u32, field: impl FnOnce(&str) -> String) -> Result<(), Issue> {
+    if quantity == 0 {
+        return Err(Issue::new(
+            "invalid_drone_quantity",
+            field("quantity"),
+            "Supply a positive drone quantity.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn append(fit: &mut Fit, stack: DroneStack) -> Result<Change, Issue> {
+    let stack_index = fit.drones.len();
+    super::check_length("fit.drones", stack_index + 1, MAX_STACKS)?;
+    fit.drones.push(stack.clone());
+    Ok(Change::DroneStack(DroneStackChange {
+        stack_index,
+        before: None,
+        after: Some(stack),
+    }))
+}
+
+fn resize(
+    stacks: &mut Vec<DroneStack>,
+    stack_index: usize,
+    before: DroneStack,
+    quantity: u32,
+    active_quantity: u32,
+) -> DroneStackChange {
+    let after = if quantity == 0 {
+        stacks.remove(stack_index);
+        None
+    } else {
+        let stack = &mut stacks[stack_index];
+        stack.quantity = quantity;
+        stack.active_quantity = active_quantity;
+        Some(stack.clone())
+    };
+    DroneStackChange {
+        stack_index,
+        before: Some(before),
+        after,
+    }
+}
+
 pub(super) fn stow(
     fit: &mut Fit,
     type_id: TypeId,
     quantity: u32,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
-    if !DRONES.contains(&type_id) {
-        return Err(unsupported(
-            field("type_id"),
-            "Use Hobgoblin I (2454) or Warrior II (2488) in the Dominix drone bay.",
-        ));
-    }
+    check_type(type_id, || field("type_id"))?;
     let stack_index = fit.drones.len();
     super::check_length(&field("type_id"), stack_index + 1, MAX_STACKS)?;
     let stack = DroneStack {
@@ -292,4 +455,45 @@ pub(super) fn volume_issue(metrics: &Evaluation, field: String) -> Option<Issue>
         unit,
     }));
     Some(issue)
+}
+
+pub(super) fn without_empty_stacks(fit: &Arc<Fit>) -> (Arc<Fit>, bool) {
+    if fit.drones.iter().all(|stack| stack.quantity > 0) {
+        return (fit.clone(), false);
+    }
+    // A zero row occupies no resources. Keep it in the revision and omit it
+    // only from the action's resource calculation.
+    let mut measurable = fit.as_ref().clone();
+    measurable.drones.retain(|stack| stack.quantity > 0);
+    (Arc::new(measurable), true)
+}
+
+pub(super) fn growth_issues(
+    metrics: &Evaluation,
+    bay_increases: bool,
+    active_increases: bool,
+    field: impl Fn() -> String,
+) -> impl Iterator<Item = Issue> {
+    let bay = if bay_increases {
+        volume_issue(metrics, field())
+    } else {
+        None
+    };
+    let values @ [required, available] = metrics.resources[&Resource::DronesActive];
+    let active = if active_increases && crate::refine_resources::is_over_capacity(values) {
+        let mut issue = Issue::new(
+            "active_drone_limit_exceeded",
+            field(),
+            format!("The edit leaves {required} active drones. The fit supports {available}."),
+            false,
+        );
+        issue.fitting_limit = Some(Box::new(FittingLimit::DronesActive {
+            required,
+            available,
+        }));
+        Some(issue)
+    } else {
+        None
+    };
+    [bay, active].into_iter().flatten()
 }

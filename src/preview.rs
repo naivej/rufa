@@ -1933,6 +1933,11 @@ impl Preview {
                     false,
                 ));
             }
+            let drone_limit_field = match edit {
+                FitEdit::AddDrone { .. } | FitEdit::SetDroneQuantity { .. } => Some("quantity"),
+                FitEdit::CloneDroneStack { .. } => Some("stack_index"),
+                _ => None,
+            };
             let clamped_quantity = match edit {
                 FitEdit::SetFighterQuantity { quantity, .. }
                     if quantity > refine_fighters::FIRBOLG_MAX_QUANTITY =>
@@ -2049,6 +2054,34 @@ impl Preview {
                 }
                 checked_hash = Some(fit_hash);
             }
+            if let (Some(field), Change::DroneStack(change)) = (drone_limit_field, &change)
+                && let Some(after) = &change.after
+            {
+                let bay_increases =
+                    after.quantity > change.before.as_ref().map_or(0, |s| s.quantity);
+                let active_increases =
+                    after.active_quantity > change.before.as_ref().map_or(0, |s| s.active_quantity);
+                if bay_increases || active_increases {
+                    let (fitting, has_empty_stack) = drone_stacks::without_empty_stacks(&fit);
+                    let hash = content_hash(fitting.as_ref(), "fit")?.into();
+                    let metrics = self.all_five_fitting(&fitting, hash, cancellation).await?;
+                    check_derive_cancellation(cancellation, "edits")?;
+                    for issue in drone_stacks::growth_issues(
+                        fitting_metrics(&metrics),
+                        bay_increases,
+                        active_increases,
+                        || format!("edits[{index}].{field}"),
+                    ) {
+                        if enforce_rufa_limits {
+                            return Err(issue);
+                        }
+                        warnings.push(issue);
+                    }
+                    if !has_empty_stack {
+                        checked_hash = Some(hash);
+                    }
+                }
+            }
             changes.push(change);
         }
         if !changes.is_empty()
@@ -2061,6 +2094,8 @@ impl Preview {
                     source_after,
                 } => implants_before == implants_after && source_before == source_after,
                 Change::Slot { before, after, .. } if only_mutations => before == after,
+                Change::DroneStack(change) => matches!((&change.before, &change.after),
+                    (Some(before), Some(after)) if before.quantity == after.quantity),
                 Change::SystemSecurity {
                     before_system_security,
                     after_system_security,
@@ -4258,6 +4293,20 @@ fn apply_edit(
         | FitEdit::AddImplant { .. }
         | FitEdit::RemoveImplants { .. }
         | FitEdit::ToggleImplantStates { .. } => unreachable!("applied an implant edit"),
+        FitEdit::AddDrone { type_id, quantity } => {
+            return drone_stacks::add(fit, type_id, quantity, field);
+        }
+        FitEdit::SetDroneQuantity {
+            stack_index,
+            quantity,
+        } => return drone_stacks::set_quantity(fit, stack_index, quantity, field),
+        FitEdit::CloneDroneStack { stack_index } => {
+            return drone_stacks::clone_stack(fit, stack_index, field);
+        }
+        FitEdit::RemoveDroneStacks {
+            stack_indices,
+            quantity,
+        } => return drone_stacks::remove(fit, stack_indices, quantity, field),
         FitEdit::SplitDroneStack {
             stack_index,
             quantity,
@@ -4451,6 +4500,10 @@ fn apply_edit(
         | FitEdit::AddImplant { .. }
         | FitEdit::RemoveImplants { .. }
         | FitEdit::ToggleImplantStates { .. }
+        | FitEdit::AddDrone { .. }
+        | FitEdit::SetDroneQuantity { .. }
+        | FitEdit::CloneDroneStack { .. }
+        | FitEdit::RemoveDroneStacks { .. }
         | FitEdit::SplitDroneStack { .. }
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }
@@ -5591,7 +5644,7 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
-    fn cancelling_scheduled_helios_derivations_publishes_no_revisions() {
+    fn cancelling_scheduled_helios_and_dominix_derivations_publishes_no_revisions() {
         let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
         let mut preview = Preview::open(Path::new(&database)).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
@@ -5605,6 +5658,14 @@ mod tests {
                 &CancellationToken::new(),
             ).await.unwrap() else { panic!("expected typed revision"); };
             let base = revision.id;
+            let DeriveResult::Register { workspace: dominix_workspace, revision: dominix, .. } = preview.derive(
+                serde_json::from_value(serde_json::json!({
+                    "operation": "register", "title": "Dominix",
+                    "fit": {"ship_type_id": 645,
+                        "drones": [{"type_id": 2454, "quantity": 1, "active_quantity": 0}]}
+                })).unwrap(),
+                &CancellationToken::new(),
+            ).await.unwrap() else { panic!("expected typed Dominix revision"); };
             for request in [
                 DeriveFit::Edit {
                     workspace, base, enforce_rufa_limits: false,
@@ -5615,6 +5676,10 @@ mod tests {
                     ship_type_id: Some(refine_drones::HELIOS),
                     inputs: vec!["[Stowed sibling]\nDrones_Inactive=Hobgoblin I,1\n".into(),
                         "[Observed]\nWarp Core Stabilizer I\nDrones_Active=Hobgoblin I,1\n".into()],
+                },
+                DeriveFit::Edit {
+                    workspace: dominix_workspace, base: dominix.id, enforce_rufa_limits: true,
+                    edits: FitEdits::Typed(vec![FitEdit::AddDrone { type_id: 2454, quantity: Some(1) }]),
                 },
             ] {
                 let started = Arc::new(tokio::sync::Notify::new());
@@ -5641,8 +5706,11 @@ mod tests {
                 assert!(matches!(outcome, Err(issue) if issue.code == "cancelled"));
                 let workspaces = preview.lock().unwrap();
                 assert_eq!(workspaces.get(workspace).unwrap().len(), 1);
-                assert_eq!(workspaces.next_revision, base);
+                assert_eq!(workspaces.get(dominix_workspace).unwrap().len(), 1);
+                assert_eq!(workspaces.next_revision, dominix.id);
                 assert_eq!(workspaces.revision(workspace, base, "base").unwrap().fit.drones[0].active_quantity, 0);
+                assert_eq!(workspaces.revision(dominix_workspace, dominix.id, "base")
+                    .unwrap().fit.drones[0].quantity, 1);
             }
         });
     }

@@ -47,6 +47,10 @@ pub enum FittingLimit {
         available: f64,
         unit: &'static str,
     },
+    DronesActive {
+        required: f64,
+        available: f64,
+    },
     FighterLightSlots {
         required: f64,
         available: f64,
@@ -462,6 +466,29 @@ pub enum FitEdit {
         type_id: TypeId,
         effect_id: u32,
         active: bool,
+    },
+    /// Add stowed Hobgoblin I or Warrior II to a drone-only Dominix.
+    AddDrone {
+        type_id: TypeId,
+        /// Use 1 for a normal addition. Omit to use the Dominix's five-drone Market stack.
+        quantity: Option<u32>,
+    },
+    /// Set a Dominix drone stack's size. Preserve the stowed count where possible.
+    SetDroneQuantity {
+        stack_index: usize,
+        /// Zero removes the selected stack.
+        quantity: u32,
+    },
+    /// Append a separate copy of the selected Dominix drone stack, including its active count.
+    CloneDroneStack {
+        stack_index: usize,
+    },
+    /// Remove drones from selected Dominix stacks, keeping active drones where possible.
+    RemoveDroneStacks {
+        /// Distinct zero-based indices in the revision immediately before this edit.
+        stack_indices: Vec<usize>,
+        /// Positive count to remove per stack. Omit to remove the selected stacks entirely.
+        quantity: Option<u32>,
     },
     /// Split a quantity smaller than the stack and append it. Drone indices start at zero.
     SplitDroneStack {
@@ -1495,6 +1522,10 @@ pub enum Change {
         stack_index: usize,
         stack: crate::DroneStack,
     },
+    DroneStack(DroneStackChange),
+    DroneStackRemoval {
+        updates: Vec<DroneStackChange>,
+    },
     DroneMerge {
         source_index: usize,
         target_index: usize,
@@ -1515,6 +1546,13 @@ pub enum Change {
         /// Null when the squadron was removed.
         after: Option<crate::FighterStack>,
     },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DroneStackChange {
+    pub stack_index: usize,
+    pub before: Option<crate::DroneStack>,
+    pub after: Option<crate::DroneStack>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
