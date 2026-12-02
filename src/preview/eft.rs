@@ -396,6 +396,7 @@ impl EftCatalog {
             .into_iter()
             .chain([
                 super::xml::HOBGOBLIN_I,
+                super::CORE_SCANNER_PROBE_I,
                 SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
                 MJOLNIR_ROCKET,
                 crate::refine_data::LARGE_SHIELD_EXTENDER_I,

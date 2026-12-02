@@ -161,7 +161,7 @@ pub enum DeriveFit {
         /// Set false to observe an audited Rufa limit as a warning. Pyfa restrictions still apply.
         #[serde(default = "default_enforce_rufa_limits")]
         enforce_rufa_limits: bool,
-        /// Apply typed edits, paste ammunition cargo, or paste stowed drone or fighter stacks.
+        /// Apply typed edits, paste qualified cargo, or paste stowed drone or fighter stacks.
         edits: FitEdits,
     },
     /// Copy an immutable revision into a new, independent workspace.
@@ -264,7 +264,7 @@ pub enum FitEdits {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CargoText {
-    /// Pasted lines in Pyfa's "item xquantity" format for the hull's qualified ammunition.
+    /// Pasted lines in Pyfa's "item xquantity" format for the hull's qualified cargo.
     pub cargo_text: String,
 }
 
@@ -409,7 +409,7 @@ pub enum FitEdit {
         slot_index: u32,
         to_slot_index: u32,
     },
-    /// Add units to the first matching carried ammunition stack or create a stack.
+    /// Add units to the first matching carried stack or create a stack.
     AddCargo {
         type_id: TypeId,
         quantity: u32,

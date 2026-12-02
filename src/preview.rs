@@ -188,6 +188,7 @@ const MAX_EFT_BYTES: usize = 4096;
 const MAX_EFT_LINES: usize = 32;
 // The only admitted equipment whose group has a one-module fitting restriction.
 const DAMAGE_CONTROL_I: crate::TypeId = 2046;
+const CORE_SCANNER_PROBE_I: crate::TypeId = 30013;
 const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
@@ -1651,7 +1652,7 @@ impl Preview {
         let mut projected_modules = original.projected_modules.clone();
         let mut source = original.source.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
-        let can_edit_heat =
+        let in_memory_kestrel =
             !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
         let vexor_import = original.fit.ship_type_id == refine_data::VEXOR
             && matches!(
@@ -1944,7 +1945,7 @@ impl Preview {
                 Arc::make_mut(&mut fit),
                 index,
                 edit,
-                can_edit_heat,
+                in_memory_kestrel,
                 &self.catalog,
             )?;
             if crate::refine_scrambler::has_mutation(&fit) {
@@ -4182,7 +4183,7 @@ fn apply_edit(
     fit: &mut Fit,
     index: usize,
     edit: FitEdit,
-    can_edit_heat: bool,
+    in_memory_kestrel: bool,
     catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
     let field = |name: &str| format!("edits[{index}].{name}");
@@ -4244,10 +4245,10 @@ fn apply_edit(
         | FitEdit::SetProjectedModuleRange { .. }
         | FitEdit::RemoveProjectedModule { .. } => unreachable!("applied a projected-module edit"),
         FitEdit::AddCargo { type_id, quantity } => {
-            return edit_cargo(fit, type_id, quantity, true, field);
+            return edit_cargo(fit, type_id, quantity, true, in_memory_kestrel, field);
         }
         FitEdit::SetCargoQuantity { type_id, quantity } => {
-            return edit_cargo(fit, type_id, quantity, false, field);
+            return edit_cargo(fit, type_id, quantity, false, in_memory_kestrel, field);
         }
         FitEdit::AddBooster { .. }
         | FitEdit::RemoveBooster { .. }
@@ -4405,7 +4406,7 @@ fn apply_edit(
             module.charge_type_id = Some(charge_type_id);
         }
         FitEdit::SetState { state, .. } => {
-            if (state == ModuleState::Overheated && !(can_edit_heat && module.type_id == 499))
+            if (state == ModuleState::Overheated && !(in_memory_kestrel && module.type_id == 499))
                 || (state == ModuleState::Active
                     && !supported.is_some_and(|supported| supported.has_active_state))
             {
@@ -4735,12 +4736,15 @@ fn edit_cargo(
     type_id: crate::TypeId,
     quantity: u32,
     add: bool,
+    in_memory_kestrel: bool,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
     use crate::fit::CargoStack;
 
     let hull = fit.ship_type_id;
-    if !ordinary_modules(hull).any(|spec| editing_charges(hull, spec).contains(&type_id))
+    let supported = (in_memory_kestrel && matches!(type_id, 499 | CORE_SCANNER_PROBE_I))
+        || ordinary_modules(hull).any(|spec| editing_charges(hull, spec).contains(&type_id));
+    if !supported
         || fit
             .modules
             .iter()
@@ -4749,7 +4753,7 @@ fn edit_cargo(
         return Err(Issue::new(
             "unsupported_cargo",
             field("type_id"),
-            "Select ammunition from the hull's qualified fitting scope.",
+            "Select a carried item in the hull's qualified cargo scope.",
             false,
         ));
     }
@@ -4785,7 +4789,7 @@ fn edit_cargo(
         return Err(Issue::new(
             "cargo_not_found",
             field("type_id"),
-            "The fit does not carry this ammunition.",
+            "The fit does not carry this item.",
             false,
         ));
     }
