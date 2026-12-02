@@ -32,6 +32,8 @@ enum CalculationRequest<'a> {
     TacticalMode,
     #[cfg(feature = "mcp-preview")]
     Propulsion,
+    #[cfg(feature = "mcp-preview")]
+    BaySurvival(&'a dyn Fn() -> bool),
     Tank,
     ShieldRepair {
         include_tank: bool,
@@ -104,6 +106,8 @@ enum CalculationRequest<'a> {
 
 enum CalculatedResults {
     Fitting(Box<Evaluation>, Option<Box<crate::TankEvaluation>>),
+    #[cfg(feature = "mcp-preview")]
+    BaySurvival(crate::refine_bay_survival::BaySurvivalMetrics),
     #[cfg(feature = "mcp-preview")]
     Report(Box<crate::refine_report::FitReport>),
     #[cfg(feature = "mcp-preview")]
@@ -203,6 +207,24 @@ impl RefineEvaluator {
         fit: &Fit,
     ) -> Result<crate::refine_procurer::MiningMetrics, EvaluationError> {
         crate::refine_procurer::evaluate(&self.source, fit)
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_bay_survival(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<crate::refine_bay_survival::BaySurvivalMetrics, EvaluationError> {
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::BaySurvival(is_cancelled),
+        )? {
+            CalculatedResults::BaySurvival(result) => Ok(result),
+            _ => unreachable!("requested bay survival results"),
+        }
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -1164,6 +1186,10 @@ impl RefineEvaluator {
         #[cfg(not(feature = "mcp-preview"))]
         let ecm_damps = false;
         let fitting = matches!(request, CalculationRequest::Fitting(_));
+        #[cfg(feature = "mcp-preview")]
+        let bay_survival = matches!(request, CalculationRequest::BaySurvival(_));
+        #[cfg(not(feature = "mcp-preview"))]
+        let bay_survival = false;
         let captured_fitting = captured && fitting;
         if scenario.factor_reload && !self.local && !captured_fitting {
             return Err(EvaluationError::new(
@@ -1221,13 +1247,13 @@ impl RefineEvaluator {
             ));
         }
         let thanatos_fitting = self.local
-            && (fitting || fighter_range_graph)
+            && (fitting || fighter_range_graph || bay_survival)
             && fit.ship_type_id == refine_fighters::THANATOS;
         let (fighter_shape_issue, fighter_scenario_issue) =
             if thanatos_fitting || fighter_range_graph {
                 (
                     refine_fighters::fit_shape_issue(fit),
-                    refine_fighters::fitting_scenario_issue(scenario),
+                    refine_fighters::fitting_scenario_issue(scenario, bay_survival),
                 )
             } else {
                 (None, None)
@@ -1563,7 +1589,7 @@ impl RefineEvaluator {
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
                 || (scenario.factor_reload && !fighter_reload && !golem && !cyclone_repair)
                 || !qualified_local_settings
-                || (scenario.damage_pattern != [25.0; 4] && !rupture_armor))
+                || (scenario.damage_pattern != [25.0; 4] && !rupture_armor && !bay_survival))
         {
             return Err(EvaluationError::new(
                 "unsupported_scenario",
@@ -1613,6 +1639,12 @@ impl RefineEvaluator {
         }
         if qualified_fighter {
             extra_skills.extend(&self.fighter_skills);
+        }
+        if bay_survival && (!fit.drones.is_empty() || qualified_fighter) {
+            extra_skills.extend([
+                refine_data::DRONE_DURABILITY_SKILL,
+                refine_data::DRONE_NAVIGATION_SKILL,
+            ]);
         }
         if fighter_range_graph {
             extra_skills.insert(3428);
@@ -1946,7 +1978,25 @@ impl RefineEvaluator {
             fitted_per_rack[resolved.slot as usize] += 1.0;
             modules.push(resolved);
         }
-        refine_drones::add(&mut calculation, &fit.drones);
+        let mut drone_row_ids = Vec::new();
+        refine_drones::add(
+            &mut calculation,
+            &fit.drones,
+            bay_survival.then_some(&mut drone_row_ids),
+        );
+
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::BaySurvival(is_cancelled) = request {
+            return crate::refine_bay_survival::measure(
+                &mut sol,
+                fit,
+                &drone_row_ids,
+                &fighter_ids,
+                crate::refine_tank::damage_profile(scenario.damage_pattern)?,
+                is_cancelled,
+            )
+            .map(CalculatedResults::BaySurvival);
+        }
 
         let validation = calculation.validate_verbose(
             &ValOptions::with_override_capacity(false, 16)

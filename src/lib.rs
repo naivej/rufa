@@ -10,6 +10,8 @@ pub mod preview;
 #[cfg(feature = "mcp-preview")]
 mod refine_activation;
 #[cfg(feature = "mcp-preview")]
+mod refine_bay_survival;
+#[cfg(feature = "mcp-preview")]
 mod refine_booster;
 #[cfg(feature = "refine-engine")]
 mod refine_breacher;

@@ -123,7 +123,7 @@ use model::{
     ExportFormat, FitEdit, FitEdits, FittedModule, GraphEnvironment, Implementation, Imported,
     LOCAL_SETTINGS, Limits, LocalCandidate, LocalFittingEnvironment, LocalRevisionReference,
     LocalVariant, ModuleMutation, PilotPreset, RevisionOrigin, RevisionView, SETTINGS, Settings,
-    StructureSecurity, SupportedModule, Variant,
+    StructureSecurity, SupportedModule, SystemSecuritySelection, Variant,
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
@@ -477,6 +477,7 @@ impl Preview {
                 coverage: concat!(
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
+                    "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I (2454) or Warrior II (2488), or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
@@ -507,6 +508,7 @@ impl Preview {
                     "armor_resonance",
                     RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC,
                     RefineEvaluator::WARP_SCRAMBLERS_METRIC,
+                    "bay_survival",
                     "travel",
                 ],
                 resource_fields: &[
@@ -2780,6 +2782,7 @@ impl Preview {
         check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
         let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
         let structure_service = matches!(request.metrics, LocalFitMetrics::StructureService);
+        let bay_survival = matches!(request.metrics, LocalFitMetrics::BaySurvival);
         let settings = Settings {
             security: if targeting {
                 "nullsec"
@@ -2876,6 +2879,23 @@ impl Preview {
             let explicit_security = system_security.and_then(|security| security.0);
             let rupture_fitting = matches!(request.metrics, LocalFitMetrics::Fitting)
                 && refine_data::rupture::applies(&fit);
+            if bay_survival
+                && let Err(issue) = check_bay_survival(
+                    &fit,
+                    &pilot,
+                    system_security,
+                    settings.factor_reload,
+                    incoming_damage_weights,
+                )
+            {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue,
+                });
+                continue;
+            }
             if reactive_armor_pattern.is_some() && !rupture_fitting {
                 variants.push(LocalVariant::Failed {
                     index,
@@ -2917,7 +2937,7 @@ impl Preview {
                 });
                 continue;
             }
-            if incoming_damage_weights.is_some() && !rupture_fitting {
+            if incoming_damage_weights.is_some() && !rupture_fitting && !bay_survival {
                 variants.push(LocalVariant::Failed {
                     index,
                     pilot,
@@ -2925,7 +2945,7 @@ impl Preview {
                     issue: Issue::new(
                         "unsupported_damage_pattern",
                         "incoming_damage_weights",
-                        "Use incoming damage weights for the qualified Rupture fitting comparison.",
+                        "Use incoming damage weights for qualified Rupture fitting or bay_survival.",
                         false,
                     ),
                 });
@@ -3046,6 +3066,9 @@ impl Preview {
                         ComparisonMetrics::StructureService(metrics) => {
                             (LocalMetrics::StructureService(metrics.clone()), Vec::new())
                         }
+                        ComparisonMetrics::BaySurvival(metrics) => {
+                            (LocalMetrics::BaySurvival(metrics.clone()), Vec::new())
+                        }
                         _ => {
                             let metrics = fitting_metrics(&result);
                             let mutation_clips =
@@ -3090,6 +3113,7 @@ impl Preview {
                             LocalMetrics::Fitting(metrics) if metrics.armor_resonance.is_some() => {
                                 Some(damage_pattern)
                             }
+                            LocalMetrics::BaySurvival(_) => Some(damage_pattern),
                             _ => None,
                         },
                         reactive_armor_pattern: rupture_fitting
@@ -4195,6 +4219,82 @@ fn fitting_metrics(result: &ComparisonMetrics) -> &crate::Evaluation {
         unreachable!("Local comparisons request fitting metrics")
     };
     metrics
+}
+
+fn check_bay_survival(
+    fit: &Fit,
+    pilot: &Pilot,
+    security: Option<SystemSecuritySelection>,
+    factor_reload: bool,
+    weights: Option<[f64; 4]>,
+) -> Result<(), Issue> {
+    match fit.ship_type_id {
+        drone_stacks::DOMINIX => {
+            drone_stacks::validate_bay(fit).map_err(|mut issue| {
+                if issue.code == "unsupported_drone_stack_fit" {
+                    issue.code = "unsupported_bay_survival_fit";
+                }
+                issue
+            })?;
+        }
+        refine_fighters::THANATOS => {
+            if !fit.modules.is_empty() {
+                return Err(Issue::new(
+                    "unsupported_bay_survival_fit",
+                    "fit.modules",
+                    "Use a Thanatos carrying only Firbolg I squadrons.",
+                    false,
+                ));
+            }
+            if let Some((field, detail)) = refine_fighters::fit_shape_issue(fit) {
+                return Err(Issue::new(
+                    "unsupported_bay_survival_fit",
+                    field,
+                    detail,
+                    false,
+                ));
+            }
+        }
+        _ => {
+            return Err(Issue::new(
+                "unsupported_bay_survival_fit",
+                "fit.ship_type_id",
+                "Use the qualified Dominix (645) or Thanatos (23911).",
+                false,
+            ));
+        }
+    }
+    for (invalid, code, field, detail) in [
+        (
+            pilot.default_skill_level != 5 || !pilot.skill_levels.is_empty(),
+            "unsupported_bay_survival_pilot",
+            "pilot",
+            "Use default skill level 5 with no individual overrides.",
+        ),
+        (
+            security.is_some(),
+            "unsupported_system_security",
+            "system_security",
+            "Omit system_security for the qualified bay survival comparison.",
+        ),
+        (
+            factor_reload,
+            "unsupported_reload",
+            "factor_reload",
+            "Keep factor_reload false for bay survival.",
+        ),
+        (
+            weights.is_some_and(|values| values == [0.0; 4]),
+            "invalid_damage_pattern",
+            "incoming_damage_weights",
+            "Use a positive weight for at least one damage type.",
+        ),
+    ] {
+        if invalid {
+            return Err(Issue::new(code, field, detail, false));
+        }
+    }
+    Ok(())
 }
 
 fn mutation_clamp_issue(field: &str, (requested_m, applied_m): (f64, f64)) -> Issue {

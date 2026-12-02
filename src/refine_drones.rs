@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use refine_core::{Fit as RefineFit, ItemCommon, Lender, MinionState};
+use refine_core::{Fit as RefineFit, ItemCommon, ItemId, Lender, MinionState};
 
 use crate::{
     DroneStack, EvaluationError, Fit, ModuleState, Pilot, TravelMetrics, TypeId,
@@ -10,6 +10,7 @@ use crate::{
 };
 
 pub(crate) const HELIOS: TypeId = 11172;
+pub(crate) const DOMINIX: TypeId = 645;
 pub(crate) const HOBGOBLIN_I: TypeId = 2454;
 pub(crate) const COVERT_OPS_CLOAK: TypeId = 11578;
 pub(crate) const INTERDICTION_NULLIFIER: TypeId = 58919;
@@ -284,14 +285,25 @@ pub(crate) fn collect_skills(
     Ok(active)
 }
 
-pub(crate) fn add(fit: &mut RefineFit<'_>, drones: &[DroneStack]) {
+pub(crate) fn add(
+    fit: &mut RefineFit<'_>,
+    drones: &[DroneStack],
+    mut row_ids: Option<&mut Vec<ItemId>>,
+) {
     for stack in drones {
         let item = item_id(stack.type_id);
-        for _ in 0..stack.active_quantity {
-            fit.add_drone(item, MinionState::Engaging, None, None);
-        }
-        for _ in stack.active_quantity..stack.quantity {
-            fit.add_drone(item, MinionState::InBay, None, None);
+        for index in 0..stack.quantity {
+            let state = if index < stack.active_quantity {
+                MinionState::Engaging
+            } else {
+                MinionState::InBay
+            };
+            let drone = fit.add_drone(item, state, None, None);
+            if index == 0
+                && let Some(ids) = row_ids.as_deref_mut()
+            {
+                ids.push(drone.get_item_id());
+            }
         }
     }
 }

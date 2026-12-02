@@ -139,6 +139,12 @@ impl CatalogDogma {
         self.defaults.extend(service.defaults);
     }
 
+    pub(super) fn include_bay_survival(&mut self) {
+        let bay: Self = serde_json::from_str(include_str!("../catalog_bay_survival_dogma.json"))
+            .expect("valid pinned bay survivability metadata");
+        self.effects.extend(bay.effects);
+    }
+
     pub(super) fn include_blue_pill(&mut self) {
         let booster: Self = serde_json::from_str(include_str!("../catalog_blue_pill_dogma.json"))
             .expect("valid pinned Standard Blue Pill catalog metadata");

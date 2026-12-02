@@ -162,7 +162,8 @@ fn owner_skill(source: i32, target: i32, operation: i32, skill: i32) -> Mod {
 
 // Fighter missile, turret and primary attack multipliers in Pyfa's damage effects.
 const FIGHTER_DAMAGE_MULTIPLIERS: [i32; 3] = [2130, 2178, 2226];
-const DRONE_NAVIGATION_SKILL: TypeId = 12305;
+pub(crate) const DRONE_NAVIGATION_SKILL: TypeId = 12305;
+pub(crate) const DRONE_DURABILITY_SKILL: TypeId = 23618;
 const LIGHT_FIGHTERS_SKILL: TypeId = 40572;
 
 fn fighter_damage(source: i32, operation: i32) -> impl Iterator<Item = Mod> {
@@ -182,6 +183,8 @@ impl ed::EveDataHandlerCore for Handler {
 
     fn get_data(&self) -> Result<ed::EData, EveDataHandlerError> {
         let e = &self.0;
+        let bay_survival_effects =
+            e.local && e.catalog.is_none() && e.catalog_item_effects.contains(&(24313, 6585));
         let mut data = ed::EData::new();
         let raw_attrs: HashMap<(i32, i32), f64> = e
             .item_attrs
@@ -763,7 +766,12 @@ impl ed::EveDataHandlerCore for Handler {
                 // selector used by fitted modules does not match them.
                 let drone_damage = |source| owner_skill(source, 64, 8, 3436);
                 [
-                    (2187, 645, 0, vec![drone_damage(561)]),
+                    (
+                        2187,
+                        refine_drones::DOMINIX as i32,
+                        0,
+                        vec![drone_damage(561)],
+                    ),
                     (2188, 626, 0, vec![drone_damage(658)]),
                     (
                         2_000_561,
@@ -937,14 +945,17 @@ impl ed::EveDataHandlerCore for Handler {
                     .into_iter()
                     .flatten(),
             )
-            .chain((e.fleet || e.local && e.catalog.is_none()).then(|| {
-                (
-                    6585,
-                    24313,
-                    0,
-                    vec![modifier("ItemModifier", "shipID", 280, 2367, 0, None)],
-                )
-            }))
+            .chain(
+                ((e.fleet || e.local && e.catalog.is_none()) && !bay_survival_effects).then(|| {
+                    // The compact bay table already supplies this skill effect.
+                    (
+                        6585,
+                        24313,
+                        0,
+                        vec![modifier("ItemModifier", "shipID", 280, 2367, 0, None)],
+                    )
+                }),
+            )
             .chain(fleet_effects)
             .chain(
                 e.fleet
@@ -1257,6 +1268,9 @@ impl ed::EveDataHandlerCore for Handler {
                 .any(|&(id, _)| id == crate::refine_structure_service::MANUFACTURING_PLANT as i32)
             {
                 compact.include_structure_service();
+            }
+            if bay_survival_effects {
+                compact.include_bay_survival();
             }
             compact.augment(&mut data, &e.catalog_item_effects);
         }
@@ -2314,6 +2328,9 @@ fn prepare_slice_inner(
         }
 
         ids.insert(refine_drones::DRONE_INTERFACING);
+        if local_mcp_effects {
+            ids.extend([DRONE_DURABILITY_SKILL, DRONE_NAVIGATION_SKILL]);
+        }
         // The pinned schema makes resultingTypeID non-null. SQLite can build
         // the exclusion set once instead of rescanning it for each type.
         let mut drone_types = db.prepare(
@@ -2677,7 +2694,16 @@ fn prepare_slice_inner(
                     || crate::refine_structure_targeting::CATALOG_TYPES.contains(&id));
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
-            if catalog_effects {
+            if catalog_effects
+                || local_mcp_effects
+                    && matches!(
+                        (id, effect),
+                        (refine_drones::DOMINIX, 2186)
+                            | (refine_fighters::THANATOS, 6662)
+                            | (DRONE_DURABILITY_SKILL, 251 | 270 | 280 | 6665)
+                            | (24313, 6585)
+                    )
+            {
                 export.catalog_item_effects.push((item_row.0, effect));
             }
             if (effect == 10

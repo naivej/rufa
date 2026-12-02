@@ -695,7 +695,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting or structure service for qualified hulls.
+    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting, structure service or bay survival for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -716,6 +716,7 @@ pub enum LocalFitMetrics {
     WarpScramblers,
     Targeting,
     StructureService,
+    BaySurvival,
 }
 
 /// Select hisec, lowsec, nullsec or wspace. Null means unset.
@@ -734,7 +735,7 @@ pub enum LocalCandidate {
         target_hp: Option<u32>,
         /// For activation, use hisec (the default) or nullsec. For targeting, omit or use null for unset, or select a security zone.
         system_security: Option<SystemSecuritySelection>,
-        /// Qualified Rupture fitting only. Use EM, thermal, kinetic and explosive order.
+        /// For qualified Rupture fitting or bay_survival. Use EM, thermal, kinetic and explosive order.
         incoming_damage_weights: Option<[f64; 4]>,
     },
     Revision {
@@ -746,7 +747,7 @@ pub enum LocalCandidate {
         target_hp: Option<u32>,
         /// For activation, use hisec (the default) or nullsec. For targeting, omit to use the revision setting or use null for unset.
         system_security: Option<SystemSecuritySelection>,
-        /// Qualified Rupture fitting only. Use EM, thermal, kinetic and explosive order.
+        /// For qualified Rupture fitting or bay_survival. Use EM, thermal, kinetic and explosive order.
         incoming_damage_weights: Option<[f64; 4]>,
     },
 }
@@ -812,7 +813,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
     pub implementation: Implementation,
-    /// Comparison defaults. Activation and targeting report effective security, and qualified Rupture fitting reports effective damage weights per candidate.
+    /// Comparison defaults. Activation and targeting report effective security. Rupture fitting and bay_survival report the incoming damage weights per candidate.
     pub settings: Settings,
     pub variants: Vec<LocalVariant>,
 }
@@ -861,6 +862,7 @@ pub enum LocalMetrics {
         stats: crate::refine_structure_targeting::TargetingStats,
     },
     StructureService(crate::refine_structure_service::ServiceMetrics),
+    BaySurvival(crate::refine_bay_survival::BaySurvivalMetrics),
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
@@ -1623,6 +1625,8 @@ pub enum ComparisonMetrics {
     StructureTargeting(crate::refine_structure_targeting::TargetingStats),
     #[schemars(skip)]
     StructureService(crate::refine_structure_service::ServiceMetrics),
+    #[schemars(skip)]
+    BaySurvival(crate::refine_bay_survival::BaySurvivalMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     BoosterTurret(crate::BoosterTurretEvaluation),
     FittedBoosterEffects(Box<crate::FittedBoosterEvaluation<crate::BoosterEffectsEvaluation>>),

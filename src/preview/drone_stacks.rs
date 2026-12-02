@@ -9,7 +9,7 @@ use super::{
     model::{DroneStackChange, FittingLimit},
 };
 
-pub(super) const DOMINIX: TypeId = 645;
+pub(super) use refine_drones::DOMINIX;
 const DRONES: [TypeId; 2] = [refine_drones::HOBGOBLIN_I, 2488];
 const MARKET_STACK_SIZE: u32 = 5;
 pub(super) const MAX_STACKS: usize = 64;
@@ -52,10 +52,7 @@ fn validate_dominix(fit: &Fit, allow_empty: bool) -> Result<u64, Issue> {
         (fit.mode_type_id.is_none(), "fit.mode_type_id"),
     ] {
         if !empty {
-            return Err(unsupported(
-                field,
-                "Drone stack edits require a fit carrying only drones.",
-            ));
+            return Err(unsupported(field, "Use a Dominix carrying only drones."));
         }
     }
     let mut total = 0;

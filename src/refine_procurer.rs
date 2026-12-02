@@ -235,7 +235,7 @@ mod mining {
                 stack.active_quantity = stack.quantity;
             }
         }
-        refine_drones::add(&mut fit, &mining_drones);
+        refine_drones::add(&mut fit, &mining_drones, None);
         let mut mining = |kind| -> OreRate {
             fit.stats()
                 .get_stat_mps(kind, Default::default(), StatMiningResourceKind::Regular)

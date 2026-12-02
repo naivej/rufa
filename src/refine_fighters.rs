@@ -162,7 +162,10 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(String, &'static str)> {
     .find_map(|(invalid, field, detail)| invalid.then(|| (field.into(), detail)))
 }
 
-pub(crate) fn fitting_scenario_issue(scenario: &Scenario) -> Option<(&'static str, &'static str)> {
+pub(crate) fn fitting_scenario_issue(
+    scenario: &Scenario,
+    allow_damage_weights: bool,
+) -> Option<(&'static str, &'static str)> {
     [
         (
             scenario.pilot.default_skill_level != 5,
@@ -180,7 +183,7 @@ pub(crate) fn fitting_scenario_issue(scenario: &Scenario) -> Option<(&'static st
             "Use high security.",
         ),
         (
-            scenario.damage_pattern != [25.0; 4],
+            !allow_damage_weights && scenario.damage_pattern != [25.0; 4],
             "scenario.damage_pattern",
             "Use a weight of 25 for each of the four damage types.",
         ),
@@ -257,19 +260,8 @@ pub(crate) fn observe(
     let mut fighter = sol
         .get_fighter(item_id)
         .map_err(|issue| error(issue.to_string()))?;
-    let mut effective_active_effect_ids = fighter
-        .iter_effects()
-        .map_err(|issue| error(issue.to_string()))?
-        .filter_map(|(id, info)| match id {
-            EffectId::Dogma(id) if info.running && supports_ability(id.into_i32() as u32) => {
-                Some(id.into_i32() as u32)
-            }
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    effective_active_effect_ids.sort_unstable();
-    let mut active_effect_ids = active_effect_ids(stack).to_vec();
-    active_effect_ids.sort_unstable();
+    let (active_effect_ids, effective_active_effect_ids) =
+        observe_abilities(&mut fighter, stack).map_err(error)?;
     let mut attr = |id| {
         fighter
             .get_attr(&refine_data::aid(id))
@@ -286,4 +278,24 @@ pub(crate) fn observe(
         max_velocity_m_per_s: attr(37)?,
         signature_radius_m: attr(552)?,
     })
+}
+
+pub(crate) fn observe_abilities(
+    fighter: &mut refine_core::Fighter<'_>,
+    stack: &FighterStack,
+) -> Result<(Vec<u32>, Vec<u32>), String> {
+    let mut effective_active_effect_ids = fighter
+        .iter_effects()
+        .map_err(|issue| issue.to_string())?
+        .filter_map(|(id, info)| match id {
+            EffectId::Dogma(id) if info.running && supports_ability(id.into_i32() as u32) => {
+                Some(id.into_i32() as u32)
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    effective_active_effect_ids.sort_unstable();
+    let mut active_effect_ids = active_effect_ids(stack).to_vec();
+    active_effect_ids.sort_unstable();
+    Ok((active_effect_ids, effective_active_effect_ids))
 }
