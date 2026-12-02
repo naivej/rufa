@@ -14,6 +14,7 @@ use super::ship_groups::ShipGroups;
 use super::{
     Issue,
     catalog_prices::{CatalogPriceComparison, CompareCatalogPrices},
+    item_effects::CatalogEffect,
     replacements::{MarketReplacements, ReplacementIndex},
     skill_text::{CatalogSkillInfo, InspectCatalogSkills},
 };
@@ -71,6 +72,9 @@ pub struct CatalogItemDetails {
     /// Raw item damage in EM, thermal, kinetic, explosive order. Present when requested and at least one damage attribute has a value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub damage_weights: Option<[f64; 4]>,
+    /// Pinned Pyfa Item Stats Effects sorted by name. An empty array represents an empty page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effects: Option<Vec<&'static CatalogEffect>>,
     /// Slot Pyfa uses to order and fit this implant or booster, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<i64>,
@@ -173,7 +177,7 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, include_effects, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
@@ -192,6 +196,9 @@ pub enum InspectCatalogItem {
         /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
         #[serde(default)]
         include_damage_weights: bool,
+        /// Include the selected item's pinned Pyfa Effects page.
+        #[serde(default)]
+        include_effects: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -216,6 +223,9 @@ pub enum InspectCatalogItem {
         /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
         #[serde(default)]
         include_damage_weights: bool,
+        /// Include the selected item's pinned Pyfa Effects page.
+        #[serde(default)]
+        include_effects: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -890,6 +900,7 @@ impl BrowseIndex {
                         None
                     },
                     damage_weights: None,
+                    effects: None,
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
                             type_ids: Vec::new(),

@@ -4,3 +4,4 @@ src/*.json text eol=lf
 src/preview/pyfa_market_item_attributes.json text eol=lf
 src/preview/pyfa_market_damage_weights.json text eol=lf
 src/preview/pyfa_market_search.json text eol=lf
+src/preview/pyfa_item_effects.json text eol=lf

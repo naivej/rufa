@@ -22,6 +22,7 @@ mod fleet;
 mod implant_library;
 #[cfg(windows)]
 mod implant_set_import;
+mod item_effects;
 #[cfg(windows)]
 pub mod live_client;
 #[cfg(windows)]
@@ -103,6 +104,7 @@ pub use implant_set_import::{
     BlockOutcome, ImplantImportReceipt, ImportOutcome, ImportSavedImplantSets, ImportedBlock,
     ImportedLine, ImportedSavedImplantSets, LineOutcome,
 };
+pub use item_effects::CatalogEffect;
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
@@ -334,15 +336,17 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let include_damage_weights = match &request {
+        let (include_damage_weights, include_effects) = match &request {
             InspectCatalogItem::Id {
                 include_damage_weights,
+                include_effects,
                 ..
             }
             | InspectCatalogItem::Name {
                 include_damage_weights,
+                include_effects,
                 ..
-            } => *include_damage_weights,
+            } => (*include_damage_weights, *include_effects),
         };
         let (type_id, rigs, compare, skill_info, description, traits, language, item_columns) =
             match request {
@@ -410,6 +414,9 @@ impl Preview {
         )?;
         if include_damage_weights {
             details.damage_weights = catalog_browse::item_damage_weights(type_id);
+        }
+        if include_effects {
+            details.effects = Some(item_effects::for_item(type_id));
         }
         if let Some(request) = skill_info {
             details.skill_info = Some(self.skill_index.inspect(
