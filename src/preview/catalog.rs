@@ -68,6 +68,9 @@ pub struct CatalogItemDetails {
     /// Capacity per container as shown in Pyfa cargo labels, when item columns are requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cargo_container_capacity_m3: Option<f64>,
+    /// Raw item damage in EM, thermal, kinetic, explosive order. Present when requested and at least one damage attribute has a value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub damage_weights: Option<[f64; 4]>,
     /// Slot Pyfa uses to order and fit this implant or booster, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<i64>,
@@ -170,7 +173,7 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
@@ -186,6 +189,9 @@ pub enum InspectCatalogItem {
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
         include_item_columns: bool,
+        /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
+        #[serde(default)]
+        include_damage_weights: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -207,6 +213,9 @@ pub enum InspectCatalogItem {
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
         include_item_columns: bool,
+        /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
+        #[serde(default)]
+        include_damage_weights: bool,
         /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
         replacement_rigs: Option<Vec<u32>>,
         /// Read the variation family's prices from an attached Pyfa profile.
@@ -272,6 +281,23 @@ static MARKET: LazyLock<MarketOverrides> = LazyLock::new(|| {
     serde_json::from_str(include_str!("pyfa_market.json"))
         .expect("valid pinned Pyfa Market overrides")
 });
+
+type ItemDamageWeights = (u32, [f64; 4]);
+
+// The Market attribute generator records Pyfa's raw values in type ID order.
+// Parse on the first opt-in lookup to avoid scanning dogma on startup.
+static ITEM_DAMAGE_WEIGHTS: LazyLock<Box<[ItemDamageWeights]>> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("pyfa_market_damage_weights.json"))
+        .expect("valid pinned Pyfa Market damage weights")
+});
+
+pub(super) fn item_damage_weights(type_id: u32) -> Option<[f64; 4]> {
+    let weights = &*ITEM_DAMAGE_WEIGHTS;
+    weights
+        .binary_search_by_key(&type_id, |&(id, _)| id)
+        .ok()
+        .map(|index| weights[index].1)
+}
 
 // English name fragments removed by Market.getVariationsByItems. Each implant
 // in the pinned catalog matches at most one distinct fragment.
@@ -509,6 +535,7 @@ impl BrowseIndex {
     pub(super) fn command_burst_ids(&self) -> &[i64] {
         &self.command_burst_ids
     }
+
     pub(super) fn skills_by_name(&self) -> impl Iterator<Item = &CatalogItem> {
         self.skills_by_name.iter().map(|&i| &self.items[i])
     }
@@ -862,6 +889,7 @@ impl BrowseIndex {
                     } else {
                         None
                     },
+                    damage_weights: None,
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
                             type_ids: Vec::new(),

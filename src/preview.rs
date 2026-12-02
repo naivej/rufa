@@ -334,6 +334,16 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
+        let include_damage_weights = match &request {
+            InspectCatalogItem::Id {
+                include_damage_weights,
+                ..
+            }
+            | InspectCatalogItem::Name {
+                include_damage_weights,
+                ..
+            } => *include_damage_weights,
+        };
         let (type_id, rigs, compare, skill_info, description, traits, language, item_columns) =
             match request {
                 InspectCatalogItem::Id {
@@ -345,6 +355,7 @@ impl Preview {
                     include_traits,
                     game_data_language,
                     include_item_columns,
+                    ..
                 } => (
                     type_id,
                     replacement_rigs,
@@ -364,6 +375,7 @@ impl Preview {
                     include_traits,
                     game_data_language,
                     include_item_columns,
+                    ..
                 } => {
                     if name.len() > 256 {
                         return Err(Issue::new(
@@ -396,6 +408,9 @@ impl Preview {
             language.unwrap_or_default(),
             item_columns,
         )?;
+        if include_damage_weights {
+            details.damage_weights = catalog_browse::item_damage_weights(type_id);
+        }
         if let Some(request) = skill_info {
             details.skill_info = Some(self.skill_index.inspect(
                 type_id,
