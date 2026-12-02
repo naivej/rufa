@@ -306,6 +306,8 @@ Use `metrics.kind: graph` for the qualified Kestrel charge graphs. The six serie
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"graph","graph":{"series":"capacitor_recharge_gj_per_s","samples_pct":[0,25,100]}}}
 ```
 
+To recover the Cap Recharger I **Capacitor Usage** cell on the example All 5 Kestrel, set the module in `med` slot 2 offline with `derive_fit`. Compare the original and child in one `evaluate_fits` request with the default percentage axis and `samples_pct` set to `[25]`. Subtract the child's peak GJ/s from the original's peak GJ/s.
+
 For a passive time graph, set `x_axis` to `time`. Supply `starting_pct` from 0 to 100 and 1–201 strictly increasing `samples_s` from 0 to 3,600 seconds. The same six series are available. Capacitor time graphs show passive recharge without simulation events. The result reports the starting percentage, axis units and ordered points.
 
 ```json
