@@ -16,7 +16,7 @@ const INFERNO: TypeId = 211;
 const THREE_LAUNCHERS: [&[TypeId]; 3] = [&[LAUNCHER; 3], &[], &[]];
 const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [&[LAUNCHER; 4], &[439, 399, 1195, 377], &[12274, 2046]];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2 and no other equipment, or the capacitor example. Each can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge Light Missile, Inferno Light Missile, or spare Light Missile Launcher I cargo. Also supports the cargo-free capacitor example. Either Kestrel can use Scourge Light Missile, Inferno Light Missile or no charge in its launchers. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo.";
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FittedAmmunitionEvaluation {
@@ -59,8 +59,23 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
     if fit.ship_type_id != KESTREL {
         return Err(unsupported_fit("fit.ship_type_id"));
     }
-    if let Some(equipment) = fit.unsupported_equipment(false) {
+    if fit.mode_type_id.is_some() {
+        return Err(unsupported_fit("fit.mode_type_id"));
+    }
+    if !fit.drones.is_empty() {
+        return Err(unsupported_fit("fit.drones"));
+    }
+    if let Some(equipment) = fit.unsupported_equipment(true) {
         return Err(unsupported_fit(format!("fit.{equipment}")));
+    }
+    if !fit.cargo.is_empty()
+        && (fit.modules.len() != THREE_LAUNCHERS[0].len()
+            || fit
+                .cargo
+                .iter()
+                .any(|stack| !matches!(stack.type_id, SCOURGE | INFERNO | LAUNCHER)))
+    {
+        return Err(unsupported_fit("fit.cargo"));
     }
     let racks = match fit.modules.len() {
         3 => &THREE_LAUNCHERS,

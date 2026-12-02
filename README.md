@@ -248,7 +248,7 @@ Use `set_state` edits with `slot: "high"` and `state: "overheated"` to heat slot
 
 Each result lists the three fitted launchers in physical slot order with their state and cycle in milliseconds. Active launchers return `heat: null`. Overheated launchers return the probability of heat damage as a fraction at 10 and 60 seconds from a cold start, plus estimated burnout cycles and elapsed seconds.
 
-Use `metrics.kind: "fitted_ammunition"` with All 5 to compare launcher magazines on an EFT revision of the three-launcher Kestrel above with all launchers active, or the four-launcher capacitor example from `describe_environment`. Use `set_charge` to load Scourge Light Missile (210) or Inferno Light Missile (211) and `unload_charge` to empty a launcher. Use the original revision to restore its starting loadout.
+Use `metrics.kind: "fitted_ammunition"` with All 5 to compare launcher magazines on an EFT revision of the three-launcher Kestrel above with all launchers active, or on the four-launcher capacitor example from `describe_environment` with an empty hold. The three-launcher fit can carry loose Scourge Light Missile (210), Inferno Light Missile (211) and spare Light Missile Launcher I (499). Add these stacks with `add_cargo` and read their quantities from the revision's `cargo`. Use `set_charge` on a physical high slot to load Scourge or Inferno, or `unload_charge` to empty a launcher. Compare the original revision and the edited child to see the fitted loadout change.
 
 ```json
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"fitted_ammunition"}}
