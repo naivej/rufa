@@ -18,7 +18,7 @@ use super::{
     replacements::{MarketReplacements, ReplacementIndex},
     skill_text::{CatalogSkillInfo, InspectCatalogSkills},
 };
-use crate::catalog::CatalogError;
+use crate::{TypeId, catalog::CatalogError};
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -764,44 +764,29 @@ impl BrowseIndex {
 
     pub(super) fn browse_market_items(
         &self,
-        request: BrowseMarketItems,
+        request: &BrowseMarketItems,
+        market_group_id: u32,
     ) -> Result<MarketItemPage, Issue> {
-        if !(1..=100).contains(&request.limit) {
-            return Err(Issue::new(
-                "invalid_page",
-                "limit",
-                "Use a limit from 1 to 100.",
-                false,
-            ));
-        }
-        if request
-            .meta_group_ids
-            .as_ref()
-            .is_some_and(|ids| ids.len() > 32)
-        {
-            return Err(Issue::new(
-                "resource_limit",
-                "meta_group_ids",
-                "Supply at most 32 meta group IDs.",
-                false,
-            ));
-        }
-        let group = self.market_tree.group(request.market_group_id)?;
-        if request.after_type_id == Some(u32::MAX)
-            || request.meta_group_ids.as_ref().is_some_and(Vec::is_empty)
-        {
-            return Ok(MarketItemPage {
-                items: Vec::new(),
-                next_after_type_id: None,
-            });
-        }
-        let ids = if request.include_variations {
+        let group = self.market_tree.group(market_group_id)?;
+        let ids = if request.empty_filter() {
+            &[]
+        } else if request.include_variations {
             group
                 .expanded_members
                 .get_or_init(|| self.market_members(&group.direct_members))
+                .as_slice()
         } else {
             &group.direct_members
         };
+        Ok(self.market_item_page(request, ids, Some(&group.direct_members)))
+    }
+
+    pub(super) fn market_item_page(
+        &self,
+        request: &BrowseMarketItems,
+        ids: &[TypeId],
+        direct_members: Option<&[TypeId]>,
+    ) -> MarketItemPage {
         let start = request
             .after_type_id
             .map_or(0, |after| ids.partition_point(|&id| id <= after));
@@ -813,7 +798,8 @@ impl BrowseIndex {
                 .expect("market members use verified catalog IDs");
             let item = &self.items[index];
             let meta_group_id = effective_meta_group(item).unwrap_or(0);
-            if !market_publication(item, request.debug)
+            if (request.fit_charges.is_some() && !item.published)
+                || !market_publication(item, request.debug)
                 || request
                     .meta_group_ids
                     .as_ref()
@@ -829,16 +815,18 @@ impl BrowseIndex {
                 type_id,
                 name: item.name.clone(),
                 meta_group_id,
-                direct_member: group.direct_members.binary_search(&type_id).is_ok(),
+                direct_member: direct_members
+                    .map(|members| members.binary_search(&type_id).is_ok()),
                 item_columns: request
                     .include_item_columns
                     .then(|| market_item_columns(type_id, self.market_icon_ids[index])),
             });
         }
-        Ok(MarketItemPage {
+        MarketItemPage {
             items,
             next_after_type_id,
-        })
+            fit_charges: request.fit_charges,
+        }
     }
 
     pub(super) fn inspect(

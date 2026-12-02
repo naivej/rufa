@@ -39,11 +39,14 @@ pub struct MarketGroupPage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseMarketItems {
-    pub market_group_id: u32,
-    /// Expand eligible variations as Pyfa does by default.
+    /// Select a visible Pyfa Market group. Supply this or fit_charges.
+    pub market_group_id: Option<u32>,
+    /// Select published charges compatible with the fitted modules on this revision.
+    pub fit_charges: Option<FitMarketCharges>,
+    /// Expand eligible Market group variations. Defaults to true for a group.
     #[serde(default = "with_variations")]
     pub include_variations: bool,
-    /// Use Pyfa's debug publication overrides.
+    /// Use Pyfa's debug publication overrides for a Market group.
     #[serde(default)]
     pub debug: bool,
     /// Include the Omega indicator, item icon ID, base powergrid and base CPU.
@@ -58,19 +61,76 @@ pub struct BrowseMarketItems {
     pub limit: usize,
 }
 
-fn with_variations() -> bool {
-    true
+#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FitMarketCharges {
+    pub workspace: u64,
+    pub revision: u64,
+}
+
+impl BrowseMarketItems {
+    pub(super) fn validate(&self) -> Result<(), Issue> {
+        if self.market_group_id.is_some() == self.fit_charges.is_some() {
+            return Err(Issue::new(
+                "invalid_market_selection",
+                "fit_charges",
+                "Supply exactly one of market_group_id and fit_charges.",
+                false,
+            ));
+        }
+        if self.fit_charges.is_some() && (self.debug || !self.include_variations) {
+            return Err(Issue::new(
+                "invalid_market_selection",
+                "fit_charges",
+                "Use debug and include_variations only with market_group_id.",
+                false,
+            ));
+        }
+        if !(1..=100).contains(&self.limit) {
+            return Err(Issue::new(
+                "invalid_page",
+                "limit",
+                "Use a limit from 1 to 100.",
+                false,
+            ));
+        }
+        if self
+            .meta_group_ids
+            .as_ref()
+            .is_some_and(|ids| ids.len() > 32)
+        {
+            return Err(Issue::new(
+                "resource_limit",
+                "meta_group_ids",
+                "Supply at most 32 meta group IDs.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn empty_filter(&self) -> bool {
+        self.after_type_id == Some(u32::MAX)
+            || self.meta_group_ids.as_ref().is_some_and(Vec::is_empty)
+    }
 }
 
 fn default_limit() -> usize {
     50
 }
 
+fn with_variations() -> bool {
+    true
+}
+
 #[derive(Serialize, JsonSchema)]
 pub struct MarketItemPage {
     pub items: Vec<MarketMember>,
-    /// Pass this as after_type_id with the same group and filters.
+    /// Pass this as after_type_id with the same selector and filters.
     pub next_after_type_id: Option<TypeId>,
+    /// The revision used for a fit charge list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fit_charges: Option<FitMarketCharges>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -78,8 +138,9 @@ pub struct MarketMember {
     pub type_id: TypeId,
     pub name: Arc<str>,
     pub meta_group_id: u32,
-    /// True when Pyfa includes this item without variation expansion.
-    pub direct_member: bool,
+    /// For a Market group, true when Pyfa includes this item without variation expansion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub direct_member: Option<bool>,
     /// Present when include_item_columns was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_columns: Option<MarketItemColumns>,

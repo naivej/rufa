@@ -115,8 +115,8 @@ pub use live_mcp::{
 #[cfg(windows)]
 pub use market_recent::{BrowseRecentMarketItems, RecentMarketItems};
 pub use market_tree::{
-    BrowseMarketGroups, BrowseMarketItems, MarketGroup, MarketGroupPage, MarketItemColumns,
-    MarketItemPage, MarketMember,
+    BrowseMarketGroups, BrowseMarketItems, FitMarketCharges, MarketGroup, MarketGroupPage,
+    MarketItemColumns, MarketItemPage, MarketMember,
 };
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
@@ -324,7 +324,50 @@ impl Preview {
     }
 
     pub fn browse_market_items(&self, request: BrowseMarketItems) -> Result<MarketItemPage, Issue> {
-        self.browse_index.browse_market_items(request)
+        request.validate()?;
+        if let Some(group) = request.market_group_id {
+            return self.browse_index.browse_market_items(&request, group);
+        }
+        let selection = request.fit_charges.expect("validated Market selector");
+        let revision = self
+            .lock()?
+            .revision(
+                selection.workspace,
+                selection.revision,
+                "fit_charges.revision",
+            )
+            .map_err(|mut issue| {
+                if issue.field == "workspace" {
+                    issue.field = "fit_charges.workspace".into();
+                }
+                issue
+            })?;
+        let fit = &revision.fit;
+        let hull = fit.ship_type_id;
+        if !matches!(hull, refine_data::KESTREL | refine_data::CARACAL)
+            || !revision.projected_modules.is_empty()
+            || fit.modules.iter().any(|module| {
+                module.mutation.is_some()
+                    || !(eft::supports_rig(hull, module.type_id)
+                        || ordinary_modules(hull).any(|spec| spec.id == module.type_id))
+            })
+        {
+            return Err(Issue::new(
+                "unsupported_market_charge_fit",
+                "fit_charges.revision",
+                "Use an ordinary Kestrel or Caracal revision with standard fitting modules and without projected or mutated modules.",
+                false,
+            ));
+        }
+        let mut ids = Vec::new();
+        if !request.empty_filter() {
+            for module in &fit.modules {
+                ids.extend_from_slice(self.catalog.compatible_charges(module.type_id));
+            }
+            ids.sort_unstable();
+            ids.dedup();
+        }
+        Ok(self.browse_index.market_item_page(&request, &ids, None))
     }
 
     pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {

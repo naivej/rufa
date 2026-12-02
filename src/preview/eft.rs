@@ -2,7 +2,7 @@
 //!
 //! Section and stub handling follows Pyfa `service/port/eft.py`.
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, VecDeque},
     fmt::Write,
     sync::{Arc, LazyLock, Mutex},
 };
@@ -129,7 +129,7 @@ pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
     names: HashMap<Arc<str>, TypeId>,
-    compatible_charges: HashSet<(TypeId, TypeId)>,
+    compatible_charges: HashMap<TypeId, Vec<TypeId>>,
     fitting_restrictions: FittingRestrictions,
     export_items: HashMap<TypeId, ExportItem>,
     pub(super) xml_files: super::xml::FileRules,
@@ -344,7 +344,7 @@ fn issue(code: &'static str, line: usize, detail: impl Into<String>) -> ImportIs
     }
 }
 
-fn load_compatible_charges(db: &Connection) -> Result<HashSet<(TypeId, TypeId)>, CatalogError> {
+fn load_compatible_charges(db: &Connection) -> Result<HashMap<TypeId, Vec<TypeId>>, CatalogError> {
     let modules: Vec<_> = MODULES
         .iter()
         .chain(APPLICATION_T2_MODULES)
@@ -373,14 +373,25 @@ fn load_compatible_charges(db: &Connection) -> Result<HashSet<(TypeId, TypeId)>,
            AND (module_capacity.value IS NULL OR charge_volume.value IS NULL OR charge_volume.value <= module_capacity.value)
            AND (COALESCE(module_size.value, 0) <= 0 OR module_size.value = charge_size.value)"
     ))?;
-    Ok(query
-        .query_map(params_from_iter(modules), |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })?
-        .collect::<Result<_, _>>()?)
+    let mut matches = HashMap::<TypeId, Vec<TypeId>>::new();
+    let mut rows = query.query(params_from_iter(modules))?;
+    while let Some(row) = rows.next()? {
+        matches.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    for charges in matches.values_mut() {
+        charges.sort_unstable();
+        charges.dedup();
+    }
+    Ok(matches)
 }
 
 impl EftCatalog {
+    pub(super) fn compatible_charges(&self, module: TypeId) -> &[TypeId] {
+        self.compatible_charges
+            .get(&module)
+            .map_or(&[], Vec::as_slice)
+    }
+
     pub(super) fn from_verified(
         db: &Connection,
         names: impl Iterator<Item = (Arc<str>, TypeId)>,
@@ -1194,7 +1205,7 @@ impl EftCatalog {
                 format!("The pinned catalog has no charge named '{charge_name}'. The charge was omitted."),
             )),
             Some(charge) if module.supported_charges.contains(&charge) => return Ok(Some(charge)),
-            Some(charge) if self.compatible_charges.contains(&(module.type_id, charge)) => {
+            Some(charge) if self.compatible_charges(module.type_id).binary_search(&charge).is_ok() => {
                 return Err(issue(
                     "unsupported_charge",
                     line,
@@ -1218,7 +1229,7 @@ mod tests {
     fn catalog() -> EftCatalog {
         EftCatalog {
             export_items: HashMap::new(),
-            compatible_charges: HashSet::new(),
+            compatible_charges: HashMap::new(),
             fitting_restrictions: Default::default(),
             xml_files: Default::default(),
             names: [
