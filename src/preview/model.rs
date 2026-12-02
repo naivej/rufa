@@ -376,6 +376,12 @@ pub enum FitEdit {
         slot_index: u32,
         type_id: TypeId,
     },
+    /// Replace a fitted Light Missile Launcher I (499) or Arbalest Compact Light Missile Launcher (8089) in a qualified Kestrel EFT high slot, retaining its charge and state.
+    SetModuleVariation {
+        slot: Slot,
+        slot_index: u32,
+        type_id: TypeId,
+    },
     RemoveModule {
         slot: Slot,
         slot_index: u32,

@@ -1713,6 +1713,10 @@ pub(crate) const PASSIVE_HULL_MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(2603, ModRack::Low, false, &[]),
 ];
 
+#[cfg(feature = "mcp-preview")]
+pub(crate) const COMPACT_LIGHT_LAUNCHER: ModuleSupport =
+    ModuleSupport::new(8089, ModRack::High, true, &[210, 211]);
+
 pub(crate) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(499, ModRack::High, true, &[210, 211]),
     ModuleSupport::new(ROCKET_LAUNCHER_I, ModRack::High, true, &[SCOURGE_ROCKET]),
@@ -2274,6 +2278,10 @@ fn prepare_slice_inner(
     for module in MODULES {
         ids.insert(module.id);
         ids.extend(module.charges);
+    }
+    #[cfg(feature = "mcp-preview")]
+    if local_mcp_effects {
+        ids.insert(COMPACT_LIGHT_LAUNCHER.id);
     }
     if crossover {
         for module in APPLICATION_T2_MODULES {

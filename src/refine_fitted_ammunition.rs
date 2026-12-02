@@ -5,18 +5,72 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::{
-    EvaluationError, Fit, ModuleState, ResolvedModule, Slot, TypeId,
-    refine_data::{self, CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET},
+    EvaluationError, Fit, Module, ModuleState, ResolvedModule, Slot, TypeId,
+    refine_data::{
+        self, CARACAL, CARACAL_HIGH_SLOTS, COMPACT_LIGHT_LAUNCHER, KESTREL, MJOLNIR_ROCKET,
+        ROCKET_LAUNCHER_I,
+    },
     refine_evaluation::engine_error,
 };
 
 const LAUNCHER: TypeId = 499;
+const COMPACT: TypeId = COMPACT_LIGHT_LAUNCHER.id;
 const SCOURGE: TypeId = 210;
 const INFERNO: TypeId = 211;
 const THREE_LAUNCHERS: [&[TypeId]; 3] = [&[LAUNCHER; 3], &[], &[]];
 const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [&[LAUNCHER; 4], &[439, 399, 1195, 377], &[12274, 2046]];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. Also supports the cargo-free capacitor example. Either Kestrel can use Scourge Light Missile, Inferno Light Missile or no charge in its launchers. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. Also supports the cargo-free capacitor example and the cargo-free workspace launcher variation layouts. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
+
+pub(crate) const KESTREL_VARIATION_LAYOUT: &str = "Use a cargo-free Kestrel with three Light Missile Launcher I or Arbalest Compact Light Missile Launcher in physical high slots 0–2, or with an active unloaded Rocket Launcher I in high slot 0 and light launchers in physical high slots 1–3. Light launchers can be active, overheated, or offline. Use Scourge or Inferno Light Missile or leave the light launchers unloaded.";
+
+pub(crate) fn is_light_launcher(type_id: TypeId) -> bool {
+    matches!(type_id, LAUNCHER | COMPACT)
+}
+
+pub(crate) fn is_kestrel_variation_layout(fit: &Fit) -> bool {
+    if fit.ship_type_id != KESTREL || fit.unsupported_equipment(false).is_some() {
+        return false;
+    }
+    let mut high = [None; 4];
+    for module in &fit.modules {
+        let Some(slot) = module
+            .slot_index
+            .and_then(|index| high.get_mut(index as usize))
+        else {
+            return false;
+        };
+        if slot.replace(module).is_some()
+            || module.range_m.is_some()
+            || module.spool.is_some()
+            || module.mutation.is_some()
+        {
+            return false;
+        }
+    }
+    let light_launcher = |module: &Module| {
+        is_light_launcher(module.type_id)
+            && matches!(
+                module.state.unwrap_or(ModuleState::Active),
+                ModuleState::Offline | ModuleState::Active | ModuleState::Overheated
+            )
+            && module
+                .charge_type_id
+                .is_none_or(|charge| matches!(charge, SCOURGE | INFERNO))
+    };
+    match high {
+        [Some(first), Some(second), Some(third), None] => {
+            [first, second, third].into_iter().all(light_launcher)
+        }
+        [Some(rocket), Some(first), Some(second), Some(third)] => {
+            rocket.type_id == ROCKET_LAUNCHER_I
+                && rocket.state.unwrap_or(ModuleState::Active) == ModuleState::Active
+                && rocket.charge_type_id.is_none()
+                && [first, second, third].into_iter().all(light_launcher)
+        }
+        _ => false,
+    }
+}
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FittedAmmunitionEvaluation {
@@ -63,6 +117,9 @@ pub(crate) fn check_workspace_fit(fit: &Fit) -> Result<(), EvaluationError> {
 fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
     if fit.ship_type_id == CARACAL {
         return check_caracal(fit, workspace);
+    }
+    if workspace && is_kestrel_variation_layout(fit) {
+        return Ok(());
     }
     if fit.ship_type_id != KESTREL {
         return Err(unsupported_fit("fit.ship_type_id"));

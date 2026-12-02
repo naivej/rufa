@@ -248,6 +248,8 @@ Use `set_state` edits with `slot: "high"` and `state: "overheated"` to heat slot
 
 Each result lists the three fitted launchers in physical slot order with their state and cycle in milliseconds. Active launchers return `heat: null`. Overheated launchers return the probability of heat damage as a fraction at 10 and 60 seconds from a cold start, plus estimated burnout cycles and elapsed seconds.
 
+On the cargo-free three-launcher Kestrel EFT, use `inspect_catalog_item` to check the clicked launcher's variation family. Pass `{"edit":"set_module_variation","slot":"high","slot_index":0,"type_id":8089}` to `derive_fit` to replace the launcher in high slot 0 with an Arbalest Compact Light Missile Launcher. Compare the parent and child with `evaluate_local_fits` under All 5 for CPU, powergrid and damage. Use `evaluate_fits` with the fitted ammunition request below to check the charge and magazine in each physical slot.
+
 Use `metrics.kind: "fitted_ammunition"` with All 5 to compare launcher magazines on an EFT revision of the three-launcher Kestrel above with all launchers active, or on the four-launcher capacitor example from `describe_environment` with an empty hold. The three-launcher fit can carry Scourge Light Missile (210), Inferno Light Missile (211), spare Light Missile Launcher I (499), Caldari Navy or Guristas Scourge Light Missile (27361, 27353), and Arbalest Compact Light Missile Launcher (8089). Add these stacks with `add_cargo` and read their quantities from the revision's `cargo`. Use `set_charge` on a physical high slot to load ordinary Scourge or Inferno, or `unload_charge` to empty a launcher.
 
 ```json

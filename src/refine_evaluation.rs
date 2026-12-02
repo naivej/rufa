@@ -1187,6 +1187,42 @@ impl RefineEvaluator {
         let ecm_damps = false;
         let fitting = matches!(request, CalculationRequest::Fitting(_));
         #[cfg(feature = "mcp-preview")]
+        let compact_light_launcher = if self.local
+            && !self.catalog_profile
+            && (fitting || matches!(request, CalculationRequest::FittedAmmunition))
+            && fit
+                .modules
+                .iter()
+                .any(|module| module.type_id == refine_data::COMPACT_LIGHT_LAUNCHER.id)
+        {
+            use crate::refine_fitted_ammunition::{
+                KESTREL_VARIATION_LAYOUT, is_kestrel_variation_layout,
+            };
+            if !is_kestrel_variation_layout(fit) {
+                return Err(EvaluationError::new(
+                    "unsupported_module_variation_fit",
+                    "fit.modules",
+                    KESTREL_VARIATION_LAYOUT,
+                ));
+            }
+            if scenario.pilot.default_skill_level != 5
+                || !scenario.pilot.skill_levels.is_empty()
+                || scenario.factor_reload
+                || scenario.system_security != SystemSecurity::Hisec
+                || scenario.implant_source != ImplantSource::Fit
+                || scenario.damage_pattern != [25.0; 4]
+            {
+                return Err(EvaluationError::new(
+                    "unsupported_module_variation_scenario",
+                    "scenario",
+                    "Compare the qualified Kestrel variation with All 5, local default settings and Factor Reload off.",
+                ));
+            }
+            Some(&refine_data::COMPACT_LIGHT_LAUNCHER)
+        } else {
+            None
+        };
+        #[cfg(feature = "mcp-preview")]
         let bay_survival = matches!(request, CalculationRequest::BaySurvival(_));
         #[cfg(not(feature = "mcp-preview"))]
         let bay_survival = false;
@@ -1952,7 +1988,17 @@ impl RefineEvaluator {
             };
             let admission = match scrambler_bounds.filter(|_| module.mutation.is_some()) {
                 Some(bounds) => ModuleAdmission::ScramblerMutation(bounds),
-                None => ModuleAdmission::Ordinary(catalog),
+                None => {
+                    #[cfg(feature = "mcp-preview")]
+                    if let Some(support) = compact_light_launcher.filter(|s| s.id == module.type_id)
+                    {
+                        ModuleAdmission::Qualified(support)
+                    } else {
+                        ModuleAdmission::Ordinary(catalog)
+                    }
+                    #[cfg(not(feature = "mcp-preview"))]
+                    ModuleAdmission::Ordinary(catalog)
+                }
             };
             let (resolved, id) = add_module_admitted(
                 &mut calculation,
@@ -2844,6 +2890,8 @@ pub(crate) fn add_module(
 
 enum ModuleAdmission {
     Ordinary(Option<refine_data::CatalogModule>),
+    #[cfg(feature = "mcp-preview")]
+    Qualified(&'static refine_data::ModuleSupport),
     ScramblerMutation(refine_scrambler::OptimalBounds),
 }
 
@@ -2856,10 +2904,12 @@ fn add_module_admitted(
     rocket_family: bool,
     admission: ModuleAdmission,
 ) -> Result<(ResolvedModule, refine_core::ItemId), EvaluationError> {
-    let (catalog, mutation) = match admission {
-        ModuleAdmission::Ordinary(catalog) => (catalog, None),
+    let (catalog, mutation, support) = match admission {
+        ModuleAdmission::Ordinary(catalog) => (catalog, None, None),
+        #[cfg(feature = "mcp-preview")]
+        ModuleAdmission::Qualified(support) => (None, None, Some(support)),
         ModuleAdmission::ScramblerMutation(bounds) => {
-            (None, module.mutation.as_ref().map(|m| (m, bounds)))
+            (None, module.mutation.as_ref().map(|m| (m, bounds)), None)
         }
     };
     let base_type = mutation.map_or(module.type_id, |(m, _)| m.base_type_id);
@@ -3003,7 +3053,7 @@ fn add_module_admitted(
             subsystem.get_item_id(),
         ));
     }
-    let support = refine_data::find_module(base_type, local);
+    let support = support.or_else(|| refine_data::find_module(base_type, local));
     let rack = support
         .map(|module| module.rack)
         .or_else(|| match catalog?.rack {

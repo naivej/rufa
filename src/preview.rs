@@ -1707,8 +1707,24 @@ impl Preview {
         let only_mutations = edits
             .iter()
             .all(|edit| matches!(edit, FitEdit::SetModuleMutation { .. }));
+        let only_module_variations = edits
+            .iter()
+            .all(|edit| matches!(edit, FitEdit::SetModuleVariation { .. }));
         for (index, mut edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if matches!(edit, FitEdit::SetModuleVariation { .. })
+                && (!matches!(source, RevisionSource::Eft(_)) || !projected_modules.is_empty())
+            {
+                return Err(Issue::new(
+                    "unsupported_module_variation_revision",
+                    format!("edits[{index}].edit"),
+                    format!(
+                        "Import a qualified Kestrel EFT before using the fitted variation edit. {}",
+                        crate::refine_fitted_ammunition::KESTREL_VARIATION_LAYOUT,
+                    ),
+                    false,
+                ));
+            }
             if let FitEdit::SetReactiveArmorPattern {
                 slot,
                 slot_index,
@@ -2170,6 +2186,22 @@ impl Preview {
             }
             changes.push(change);
         }
+        if fit
+            .modules
+            .iter()
+            .any(|module| module.type_id == refine_data::COMPACT_LIGHT_LAUNCHER.id)
+            && !crate::refine_fitted_ammunition::is_kestrel_variation_layout(&fit)
+        {
+            return Err(Issue::new(
+                "unsupported_module_variation_fit",
+                "edits",
+                format!(
+                    "The resulting fit cannot be compared with the Arbalest fitted. {} Restore that layout or remove or revert the Arbalest in the same batch.",
+                    crate::refine_fitted_ammunition::KESTREL_VARIATION_LAYOUT,
+                ),
+                false,
+            ));
+        }
         if !changes.is_empty()
             && changes.iter().all(|change| match change {
                 Change::ImplantSet { added_type_ids, .. } => added_type_ids.is_empty(),
@@ -2179,7 +2211,9 @@ impl Preview {
                     source_before,
                     source_after,
                 } => implants_before == implants_after && source_before == source_after,
-                Change::Slot { before, after, .. } if only_mutations => before == after,
+                Change::Slot { before, after, .. } if only_mutations || only_module_variations => {
+                    before == after
+                }
                 Change::DroneStack(change) => matches!((&change.before, &change.after),
                     (Some(before), Some(after)) if before.quantity == after.quantity),
                 Change::SystemSecurity {
@@ -4486,6 +4520,9 @@ fn apply_edit(
         | FitEdit::InstallModule {
             slot, slot_index, ..
         }
+        | FitEdit::SetModuleVariation {
+            slot, slot_index, ..
+        }
         | FitEdit::RemoveModule { slot, slot_index }
         | FitEdit::UnloadCharge { slot, slot_index }
         | FitEdit::MoveModule {
@@ -4621,6 +4658,56 @@ fn apply_edit(
     if let FitEdit::InstallModule { type_id, .. } = edit {
         return install_ordinary_module(fit, slot, slot_index, position, type_id, field, catalog);
     }
+    if let FitEdit::SetModuleVariation { type_id, .. } = edit {
+        use crate::refine_fitted_ammunition::{
+            KESTREL_VARIATION_LAYOUT, is_kestrel_variation_layout, is_light_launcher,
+        };
+        if slot != Slot::High {
+            return Err(Issue::new(
+                "invalid_slot",
+                field("slot"),
+                "Select the fitted light missile launcher's high rack.",
+                false,
+            ));
+        }
+        let position = position.ok_or_else(|| {
+            Issue::new(
+                "empty_slot",
+                field("slot_index"),
+                "Select a high slot containing a light missile launcher.",
+                false,
+            )
+        })?;
+        let fitted_type_id = fit.modules[position].type_id;
+        if !is_light_launcher(fitted_type_id) || !is_light_launcher(type_id) {
+            return Err(Issue::new(
+                "unsupported_module_variation",
+                field("type_id"),
+                "Select a Light Missile Launcher I (499) or Arbalest Compact Light Missile Launcher (8089) fitted in that slot and choose either type.",
+                false,
+            ));
+        }
+        let reverting =
+            fitted_type_id == refine_data::COMPACT_LIGHT_LAUNCHER.id && fitted_type_id != type_id;
+        if !reverting && !is_kestrel_variation_layout(fit) {
+            return Err(Issue::new(
+                "unsupported_module_variation_fit",
+                field("slot_index"),
+                KESTREL_VARIATION_LAYOUT,
+                false,
+            ));
+        }
+        let module = &mut fit.modules[position];
+        let before = module_view(module);
+        module.type_id = type_id;
+        return Ok(Change::Slot {
+            slot,
+            slot_index,
+            before: Some(before),
+            after: Some(module_view(module)),
+            adjusted_states: Vec::new(),
+        });
+    }
     if matches!(edit, FitEdit::SetModuleMutation { .. }) && slot != Slot::Med {
         return Err(Issue::new(
             "invalid_slot",
@@ -4700,6 +4787,7 @@ fn apply_edit(
             });
         }
         FitEdit::InstallModule { .. }
+        | FitEdit::SetModuleVariation { .. }
         | FitEdit::MoveModule { .. }
         | FitEdit::AddProjectedModule { .. }
         | FitEdit::SetProjectedModuleCharge { .. }
@@ -5341,6 +5429,9 @@ fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
                 .find_map(|hull| eft::archived_module_support(hull, module.type_id))
         })
         .or_else(|| match module.type_id {
+            id if id == refine_data::COMPACT_LIGHT_LAUNCHER.id => {
+                Some(&refine_data::COMPACT_LIGHT_LAUNCHER)
+            }
             crate::refine_scrambler::BASE | crate::refine_scrambler::ABYSSAL => {
                 refine_data::find_module(crate::refine_scrambler::BASE, true)
             }
