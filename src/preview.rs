@@ -5105,19 +5105,30 @@ fn edit_cargo(
     in_memory: bool,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
-    use crate::fit::CargoStack;
+    use crate::{
+        fit::CargoStack,
+        refine_fitted_ammunition::{
+            is_kestrel_launcher_exchange_cargo, is_kestrel_variation_layout,
+        },
+    };
 
     let hull = fit.ship_type_id;
     let supported = (in_memory
-        && ((hull == refine_data::KESTREL && matches!(type_id, 499 | CORE_SCANNER_PROBE_I))
+        && ((hull == refine_data::KESTREL && matches!(type_id, 439 | 499 | CORE_SCANNER_PROBE_I))
             || crate::refine_cargo::workspace_variation(hull, type_id)))
         || ordinary_modules(hull).any(|spec| editing_charges(hull, spec).contains(&type_id));
-    if !supported
-        || fit
-            .modules
+    let ordinary_rack = || {
+        fit.modules
             .iter()
-            .any(|module| !ordinary_modules(hull).any(|spec| spec.id == module.type_id))
-    {
+            .all(|module| ordinary_modules(hull).any(|spec| spec.id == module.type_id))
+    };
+    let launcher_exchange = || {
+        in_memory
+            && fit.modules.len() == 3
+            && is_kestrel_launcher_exchange_cargo(type_id)
+            && is_kestrel_variation_layout(fit)
+    };
+    if !supported || !(ordinary_rack() || launcher_exchange()) {
         return Err(Issue::new(
             "unsupported_cargo",
             field("type_id"),
