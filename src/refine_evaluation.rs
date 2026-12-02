@@ -103,7 +103,7 @@ enum CalculationRequest<'a> {
 }
 
 enum CalculatedResults {
-    Fitting(Evaluation, Option<Box<crate::TankEvaluation>>),
+    Fitting(Box<Evaluation>, Option<Box<crate::TankEvaluation>>),
     #[cfg(feature = "mcp-preview")]
     Report(Box<crate::refine_report::FitReport>),
     #[cfg(feature = "mcp-preview")]
@@ -141,7 +141,7 @@ enum CalculatedResults {
 impl CalculatedResults {
     fn fitting(self) -> (Evaluation, Option<crate::TankEvaluation>) {
         match self {
-            Self::Fitting(fit, tank) => (fit, tank.map(|tank| *tank)),
+            Self::Fitting(fit, tank) => (*fit, tank.map(|tank| *tank)),
             _ => unreachable!("requested fitting results"),
         }
     }
@@ -2459,7 +2459,7 @@ impl RefineEvaluator {
             Vec::new()
         };
         Ok(CalculatedResults::Fitting(
-            Evaluation {
+            Box::new(Evaluation {
                 resources,
                 modules,
                 missing_skills,
@@ -2477,7 +2477,7 @@ impl RefineEvaluator {
                 tactical_mode,
                 travel,
                 warp_scramblers,
-            },
+            }),
             tank,
         ))
     }
