@@ -130,6 +130,15 @@ impl CatalogDogma {
         self.defaults.extend(structure.defaults);
     }
 
+    #[cfg(feature = "mcp-preview")]
+    pub(super) fn include_structure_service(&mut self) {
+        let service: Self =
+            serde_json::from_str(include_str!("../catalog_structure_service_dogma.json"))
+                .expect("valid pinned Standup Manufacturing Plant I metadata");
+        self.effects.extend(service.effects);
+        self.defaults.extend(service.defaults);
+    }
+
     pub(super) fn include_blue_pill(&mut self) {
         let booster: Self = serde_json::from_str(include_str!("../catalog_blue_pill_dogma.json"))
             .expect("valid pinned Standard Blue Pill catalog metadata");

@@ -84,6 +84,7 @@ enum MetricKey {
     LocalActivation,
     LocalWarpScramblers,
     LocalTargeting,
+    LocalStructureService,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
     ProfilesWithShipGeometry(CombatProfileKey),
@@ -1121,6 +1122,11 @@ impl Scheduler {
                                     Arc::new(ComparisonMetrics::StructureTargeting(value))
                                 });
                         }
+                        LocalFitMetrics::StructureService => {
+                            return local_evaluator()?
+                                .evaluate_structure_service(fit, &scenario)
+                                .map(|value| Arc::new(ComparisonMetrics::StructureService(value)));
+                        }
                     },
                 };
                 result.map(|value| Arc::new(ComparisonMetrics::Fitting(value)))
@@ -1260,6 +1266,10 @@ impl Scheduler {
                 metrics: LocalFitMetrics::Targeting,
                 ..
             } => MetricKey::LocalTargeting,
+            ScheduledPilot::Local {
+                metrics: LocalFitMetrics::StructureService,
+                ..
+            } => MetricKey::LocalStructureService,
             _ => match owned_targeting {
                 Some(projections) => MetricKey::OwnedIncomingTargeting(projections),
                 None => MetricKey::new(&metrics)?,

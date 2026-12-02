@@ -360,7 +360,7 @@ pub enum FitEdit {
         /// Supply the compatible mutation; an empty attribute map restores defaults and null reverts to the base item.
         mutation: ModuleMutation,
     },
-    /// Install ordinary equipment into a specific empty slot.
+    /// Install qualified equipment into a specific empty slot.
     InstallModule {
         slot: Slot,
         slot_index: u32,
@@ -662,7 +662,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers or targeting for qualified hulls.
+    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting or structure service for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -682,6 +682,7 @@ pub enum LocalFitMetrics {
     Activation,
     WarpScramblers,
     Targeting,
+    StructureService,
 }
 
 /// Select hisec, lowsec, nullsec or wspace. Null means unset.
@@ -823,6 +824,7 @@ pub enum LocalMetrics {
         #[serde(flatten)]
         stats: crate::refine_structure_targeting::TargetingStats,
     },
+    StructureService(crate::refine_structure_service::ServiceMetrics),
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
@@ -1546,6 +1548,8 @@ pub enum ComparisonMetrics {
     Activation(crate::refine_activation::ActivationMetrics),
     #[schemars(skip)]
     StructureTargeting(crate::refine_structure_targeting::TargetingStats),
+    #[schemars(skip)]
+    StructureService(crate::refine_structure_service::ServiceMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     BoosterTurret(crate::BoosterTurretEvaluation),
     FittedBoosterEffects(Box<crate::FittedBoosterEvaluation<crate::BoosterEffectsEvaluation>>),

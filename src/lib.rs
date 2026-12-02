@@ -57,6 +57,8 @@ mod refine_scrambler;
 #[cfg(feature = "mcp-preview")]
 mod refine_spool_graph;
 #[cfg(feature = "mcp-preview")]
+mod refine_structure_service;
+#[cfg(feature = "mcp-preview")]
 mod refine_structure_targeting;
 #[cfg(feature = "refine-engine")]
 mod refine_tank;

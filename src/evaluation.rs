@@ -71,6 +71,7 @@ pub enum Resource {
     HighSlots,
     RigSlots,
     SubsystemSlots,
+    ServiceSlots,
     FLightSlots,
     FSupportSlots,
     FHeavySlots,
@@ -95,6 +96,7 @@ impl Resource {
             Self::HighSlots => "high_slots",
             Self::RigSlots => "rig_slots",
             Self::SubsystemSlots => "subsystem_slots",
+            Self::ServiceSlots => "service_slots",
             Self::FLightSlots => "f_light_slots",
             Self::FSupportSlots => "f_support_slots",
             Self::FHeavySlots => "f_heavy_slots",
@@ -103,13 +105,14 @@ impl Resource {
 }
 
 impl Slot {
-    fn resource(self) -> Resource {
+    pub(crate) fn resource(self) -> Resource {
         match self {
             Self::High => Resource::HighSlots,
             Self::Med => Resource::MedSlots,
             Self::Low => Resource::LowSlots,
             Self::Rig => Resource::RigSlots,
             Self::Subsystem => Resource::SubsystemSlots,
+            Self::Service => Resource::ServiceSlots,
         }
     }
 }

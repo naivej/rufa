@@ -189,6 +189,15 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_structure_service(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<crate::refine_structure_service::ServiceMetrics, EvaluationError> {
+        crate::refine_structure_service::evaluate(&self.source, fit, scenario)
+    }
+
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_mining(
         &self,
         fit: &Fit,
@@ -2345,13 +2354,7 @@ impl RefineEvaluator {
                 }
             }
             for (index, module) in modules.iter().enumerate() {
-                let rack = match module.slot {
-                    Slot::High => Resource::HighSlots,
-                    Slot::Med => Resource::MedSlots,
-                    Slot::Low => Resource::LowSlots,
-                    Slot::Rig => Resource::RigSlots,
-                    Slot::Subsystem => Resource::SubsystemSlots,
-                };
+                let rack = module.slot.resource();
                 let over = |resource| resources[&resource][0] > resources[&resource][1];
                 if over(rack) || fit_ids.contains(&module_ids[index]) {
                     fitting_issues.push(format!("module:{index}:fitting_restriction"));
