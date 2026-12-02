@@ -8,6 +8,17 @@ use crate::{CargoStack, EvaluationError, TypeId, catalog::CatalogError};
 // The largest pinned loss has 91 stacks.
 pub(crate) const MAX_CARGO_STACKS: usize = 128;
 
+/// Stock Cargo Variations qualified for workspace edits, independently of fitted equipment.
+pub(crate) fn workspace_variation(hull: TypeId, type_id: TypeId) -> bool {
+    use crate::refine_data::{CARACAL, KESTREL};
+
+    match hull {
+        KESTREL => matches!(type_id, 8089 | 27353 | 27361),
+        CARACAL => type_id == 27321,
+        _ => false,
+    }
+}
+
 #[derive(Debug)]
 struct LocalType {
     volume: f64,

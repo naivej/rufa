@@ -1694,8 +1694,7 @@ impl Preview {
         let mut projected_modules = original.projected_modules.clone();
         let mut source = original.source.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
-        let in_memory_kestrel =
-            !original.has_captured_context() && fit.ship_type_id == refine_data::KESTREL;
+        let in_memory = !original.has_captured_context();
         let vexor_import = original.fit.ship_type_id == refine_data::VEXOR
             && matches!(
                 original.source,
@@ -2026,7 +2025,7 @@ impl Preview {
                 Arc::make_mut(&mut fit),
                 index,
                 edit,
-                in_memory_kestrel,
+                in_memory,
                 &self.catalog,
             )?;
             if reactive_armor_pattern.is_some()
@@ -4433,9 +4432,10 @@ fn apply_edit(
     fit: &mut Fit,
     index: usize,
     edit: FitEdit,
-    in_memory_kestrel: bool,
+    in_memory: bool,
     catalog: &EftCatalog,
 ) -> Result<Change, Issue> {
+    let in_memory_kestrel = in_memory && fit.ship_type_id == refine_data::KESTREL;
     let field = |name: &str| format!("edits[{index}].{name}");
     if crate::refine_activation::applies(fit)
         && !matches!(
@@ -4497,10 +4497,10 @@ fn apply_edit(
         | FitEdit::SetProjectedModuleRange { .. }
         | FitEdit::RemoveProjectedModule { .. } => unreachable!("applied a projected-module edit"),
         FitEdit::AddCargo { type_id, quantity } => {
-            return edit_cargo(fit, type_id, quantity, true, in_memory_kestrel, field);
+            return edit_cargo(fit, type_id, quantity, true, in_memory, field);
         }
         FitEdit::SetCargoQuantity { type_id, quantity } => {
-            return edit_cargo(fit, type_id, quantity, false, in_memory_kestrel, field);
+            return edit_cargo(fit, type_id, quantity, false, in_memory, field);
         }
         FitEdit::AddBooster { .. }
         | FitEdit::RemoveBooster { .. }
@@ -5007,13 +5007,15 @@ fn edit_cargo(
     type_id: crate::TypeId,
     quantity: u32,
     add: bool,
-    in_memory_kestrel: bool,
+    in_memory: bool,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
     use crate::fit::CargoStack;
 
     let hull = fit.ship_type_id;
-    let supported = (in_memory_kestrel && matches!(type_id, 499 | CORE_SCANNER_PROBE_I))
+    let supported = (in_memory
+        && ((hull == refine_data::KESTREL && matches!(type_id, 499 | CORE_SCANNER_PROBE_I))
+            || crate::refine_cargo::workspace_variation(hull, type_id)))
         || ordinary_modules(hull).any(|spec| editing_charges(hull, spec).contains(&type_id));
     if !supported
         || fit

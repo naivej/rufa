@@ -16,7 +16,7 @@ const INFERNO: TypeId = 211;
 const THREE_LAUNCHERS: [&[TypeId]; 3] = [&[LAUNCHER; 3], &[], &[]];
 const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [&[LAUNCHER; 4], &[439, 399, 1195, 377], &[12274, 2046]];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge Light Missile, Inferno Light Missile, or spare Light Missile Launcher I cargo. Also supports the cargo-free capacitor example. Either Kestrel can use Scourge Light Missile, Inferno Light Missile or no charge in its launchers. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. Also supports the cargo-free capacitor example. Either Kestrel can use Scourge Light Missile, Inferno Light Missile or no charge in its launchers. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FittedAmmunitionEvaluation {
@@ -53,8 +53,16 @@ fn unsupported_fit(field: impl Into<String>) -> EvaluationError {
 }
 
 pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    check(fit, false)
+}
+
+pub(crate) fn check_workspace_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    check(fit, true)
+}
+
+fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
     if fit.ship_type_id == CARACAL {
-        return check_caracal(fit);
+        return check_caracal(fit, workspace);
     }
     if fit.ship_type_id != KESTREL {
         return Err(unsupported_fit("fit.ship_type_id"));
@@ -70,10 +78,11 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
     }
     if !fit.cargo.is_empty()
         && (fit.modules.len() != THREE_LAUNCHERS[0].len()
-            || fit
-                .cargo
-                .iter()
-                .any(|stack| !matches!(stack.type_id, SCOURGE | INFERNO | LAUNCHER)))
+            || fit.cargo.iter().any(|stack| {
+                !matches!(stack.type_id, SCOURGE | INFERNO | LAUNCHER)
+                    && !(workspace
+                        && crate::refine_cargo::workspace_variation(KESTREL, stack.type_id))
+            }))
     {
         return Err(unsupported_fit("fit.cargo"));
     }
@@ -110,7 +119,7 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
     Ok(())
 }
 
-fn check_caracal(fit: &Fit) -> Result<(), EvaluationError> {
+fn check_caracal(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
     if let Some(equipment) = fit.unsupported_equipment(true) {
         return Err(unsupported_fit(format!("fit.{equipment}")));
     }
@@ -120,11 +129,10 @@ fn check_caracal(fit: &Fit) -> Result<(), EvaluationError> {
     if !fit.drones.is_empty() {
         return Err(unsupported_fit("fit.drones"));
     }
-    if fit
-        .cargo
-        .iter()
-        .any(|stack| stack.type_id != MJOLNIR_ROCKET)
-    {
+    if fit.cargo.iter().any(|stack| {
+        stack.type_id != MJOLNIR_ROCKET
+            && !(workspace && crate::refine_cargo::workspace_variation(CARACAL, stack.type_id))
+    }) {
         return Err(unsupported_fit("fit.cargo"));
     }
     let mut occupied = BTreeSet::new();

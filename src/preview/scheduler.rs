@@ -393,7 +393,11 @@ impl Scheduler {
                         .map(|result| Arc::new(ComparisonMetrics::RackHeat(result)));
                 }
                 if matches!(metrics, ComparisonRequest::FittedAmmunition {}) {
-                    crate::refine_fitted_ammunition::check_fit(fit)?;
+                    if matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        crate::refine_fitted_ammunition::check_workspace_fit(fit)?;
+                    } else {
+                        crate::refine_fitted_ammunition::check_fit(fit)?;
+                    }
                     let preset;
                     let scenario = match &pilot {
                         ScheduledPilot::Preset(PilotPreset::All5) => {

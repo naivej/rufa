@@ -2572,10 +2572,10 @@ fn supports_local_rocket_fit(fit: &Fit, allow_unloaded: bool) -> bool {
     if (fit.ship_type_id == refine_data::RIFTER || unloaded)
         && (rockets != fit.modules.len()
             || !fit.drones.is_empty()
-            || fit
-                .cargo
-                .iter()
-                .any(|stack| stack.type_id != refine_data::MJOLNIR_ROCKET))
+            || fit.cargo.iter().any(|stack| {
+                stack.type_id != refine_data::MJOLNIR_ROCKET
+                    && !crate::refine_cargo::workspace_variation(fit.ship_type_id, stack.type_id)
+            }))
     {
         return false;
     }
