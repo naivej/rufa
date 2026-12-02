@@ -477,6 +477,7 @@ impl PreparedFit {
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,
+            armor_resonance: None,
             propulsion: None,
             subsystem_attributes: None,
             tactical_mode: None,

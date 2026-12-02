@@ -1239,6 +1239,14 @@ impl RefineEvaluator {
         let tempest_fitting = self.local
             && matches!(request, CalculationRequest::Fitting)
             && refine_data::supports_tempest_artillery_fit(fit);
+        let rupture_armor = self.local
+            && !self.catalog_profile
+            && matches!(request, CalculationRequest::Fitting)
+            && refine_data::rupture::applies(fit);
+        if rupture_armor {
+            refine_data::rupture::check_fit(fit)?;
+            refine_data::rupture::check_scenario(scenario)?;
+        }
         if self.local
             && !self.catalog_profile
             && !tempest_fitting
@@ -1469,7 +1477,7 @@ impl RefineEvaluator {
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
                 || (scenario.factor_reload && !fighter_reload && !golem && !cyclone_repair)
                 || !qualified_local_settings
-                || scenario.damage_pattern != [25.0; 4])
+                || (scenario.damage_pattern != [25.0; 4] && !rupture_armor))
         {
             return Err(EvaluationError::new(
                 "unsupported_scenario",
@@ -1513,6 +1521,9 @@ impl RefineEvaluator {
         }
         if tempest_fitting && !self.catalog_profile {
             extra_skills.extend(refine_data::tempest::EFFECT_SKILLS);
+        }
+        if rupture_armor {
+            extra_skills.extend(refine_data::rupture::SKILLS);
         }
         if qualified_fighter {
             extra_skills.extend(&self.fighter_skills);
@@ -1668,7 +1679,8 @@ impl RefineEvaluator {
             (_, SystemSecurity::Hisec) if allow_hisec => SecZone::HiSec(SecZoneCorruption::None),
             _ => SecZone::NullSec,
         });
-        if matches!(request, CalculationRequest::Graph { request, .. } if request.series.uses_incoming_damage())
+        if rupture_armor
+            || matches!(request, CalculationRequest::Graph { request, .. } if request.series.uses_incoming_damage())
         {
             sol.set_default_incoming_dps(crate::refine_tank::damage_profile(
                 scenario.damage_pattern,
@@ -2138,13 +2150,19 @@ impl RefineEvaluator {
         } else {
             None
         };
-        let effective_armor_repair_hp_per_s = tempest_fitting
+        let effective_armor_repair_hp_per_s = (tempest_fitting || rupture_armor)
             .then(|| {
                 crate::refine_tank::effective_repair(
                     &mut stats,
                     scenario.damage_pattern,
                     crate::refine_tank::RepairLayer::Armor,
                 )
+            })
+            .transpose()?;
+        let armor_resonance = rupture_armor
+            .then(|| {
+                crate::refine_tank::hp_and_resonance(&mut stats)
+                    .map(|(_, layers)| Box::new(layers.armor))
             })
             .transpose()?;
         let resource = |stat: StatResource| {
@@ -2378,6 +2396,7 @@ impl RefineEvaluator {
                 effective_shield_repair_hp_per_s,
                 effective_sustained_shield_repair_hp_per_s,
                 effective_armor_repair_hp_per_s,
+                armor_resonance,
                 propulsion,
                 subsystem_attributes,
                 tactical_mode,

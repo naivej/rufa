@@ -465,6 +465,7 @@ impl Preview {
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
                     "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit. ",
+                    "Compare an All 5 Rupture (629) with a Reactive Armor Hardener (4403) in low slot 0, online or active, and an active Medium Armor Repairer II (3530) in low slot 1. Register the modules in that order, or supply the same inline fit. Use set_state on low slot 0 to create an edited revision. With default fitting metrics and reload off, set each candidate's incoming_damage_weights to [0,0,100,0] for kinetic or [25,25,25,25] for uniform (the default). The result includes the effective weights, fitted armor_resonance as damage fractions, and effective_armor_repair_hp_per_s in EHP/s. ",
                     "Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I bay stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Vexor ESI imports the same types with an unloaded railgun and stowed bay stacks. Compare a fitted Vexor with one positive bay stack at All 0 or All 5. ",
                     "Archived Tengu EFT (29984) supports Amplification Node, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay and Fuel Catalyst in their physical subsystem positions. Use All 0 or All 5. ",
                     "The charged Tengu supports All 5 with Electronic Efficiency Gate, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay, Fuel Catalyst and an active Heavy Missile Launcher II with Scourge Heavy Missile in high slot 0. Replace the fitted Defensive subsystem in place. The comparison returns subsystem_attributes with raw shield_hp, armor_hp and capacitor_gj, along with the fitted launcher and rack capacities."
@@ -476,6 +477,7 @@ impl Preview {
                     RefineEvaluator::SHIELD_REPAIR_METRIC,
                     RefineEvaluator::SUSTAINED_SHIELD_REPAIR_METRIC,
                     RefineEvaluator::ARMOR_REPAIR_METRIC,
+                    "armor_resonance",
                     RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC,
                     "travel",
                 ],
@@ -1099,6 +1101,14 @@ impl Preview {
                 } else if fit.ship_type_id == refine_data::CONFESSOR {
                     check_bare_confessor(&fit, "fit")?;
                     *fit
+                } else if fit.ship_type_id == refine_data::rupture::RUPTURE {
+                    refine_data::rupture::check_fit(&fit)?;
+                    let mut fit = *fit;
+                    for (index, module) in fit.modules.iter_mut().enumerate() {
+                        module.slot_index.get_or_insert(index as u32);
+                        module.state.get_or_insert(ModuleState::Active);
+                    }
+                    fit
                 } else if crate::refine_breacher::has_launcher(&fit) {
                     crate::refine_breacher::check_fit(&fit)?;
                     let mut fit = *fit;
@@ -1553,6 +1563,7 @@ impl Preview {
                 false,
             ));
         }
+        let rupture_armor = refine_data::rupture::applies(&original.fit);
         let typed_thanatos = original.is_typed_thanatos();
         let bay_paste = matches!(edits.first(), Some(FitEdit::StowBayStack { .. }));
         if bay_paste && !matches!(original.source, RevisionSource::Typed) {
@@ -1587,6 +1598,23 @@ impl Preview {
         let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if rupture_armor
+                && !matches!(
+                    edit,
+                    FitEdit::SetState {
+                        slot: Slot::Low,
+                        slot_index: 0,
+                        state: ModuleState::Online | ModuleState::Active,
+                    }
+                )
+            {
+                return Err(Issue::new(
+                    "unsupported_reactive_armor_edit",
+                    format!("edits[{index}]"),
+                    "Use set_state to set the Reactive Armor Hardener in low slot 0 online or active.",
+                    false,
+                ));
+            }
             if edit.is_projected_module() {
                 if !matches!(source, RevisionSource::Typed) {
                     return Err(Issue::new(
@@ -2527,10 +2555,12 @@ impl Preview {
                         pilot,
                         target_hp,
                         system_security,
+                        incoming_damage_weights,
                     } => (
                         pilot,
                         target_hp,
                         system_security,
+                        incoming_damage_weights,
                         None,
                         Ok((Arc::<Fit>::from(fit), None)),
                     ),
@@ -2540,10 +2570,12 @@ impl Preview {
                         pilot,
                         target_hp,
                         system_security,
+                        incoming_damage_weights,
                     } => (
                         pilot,
                         target_hp,
                         system_security,
+                        incoming_damage_weights,
                         Some(LocalRevisionReference {
                             workspace,
                             revision,
@@ -2559,7 +2591,7 @@ impl Preview {
                 .collect::<Vec<_>>()
         };
         let mut variants = Vec::with_capacity(candidates.len());
-        for (index, (pilot, target_hp, system_security, source, input)) in
+        for (index, (pilot, target_hp, system_security, incoming_damage_weights, source, input)) in
             candidates.into_iter().enumerate()
         {
             if cancellation.is_cancelled() {
@@ -2606,6 +2638,23 @@ impl Preview {
                         "unsupported_target_hp",
                         "target_hp",
                         "Use fitting metrics for the qualified Tholos target comparison.",
+                        false,
+                    ),
+                });
+                continue;
+            }
+            if incoming_damage_weights.is_some()
+                && !(matches!(request.metrics, LocalFitMetrics::Fitting)
+                    && refine_data::rupture::applies(&fit))
+            {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue: Issue::new(
+                        "unsupported_damage_pattern",
+                        "incoming_damage_weights",
+                        "Use incoming damage weights for the qualified Rupture fitting comparison.",
                         false,
                     ),
                 });
@@ -2673,6 +2722,10 @@ impl Preview {
             };
             let mut scenario = settings.scenario(pilot.clone());
             scenario.target_hp = target_hp;
+            if let Some(weights) = incoming_damage_weights {
+                scenario.damage_pattern = weights;
+            }
+            let damage_pattern = scenario.damage_pattern;
             if let Some(security) = system_security {
                 scenario.system_security = security;
             }
@@ -2723,11 +2776,20 @@ impl Preview {
                         index,
                         pilot,
                         source,
+                        incoming_damage_weights: match &metrics {
+                            LocalMetrics::Fitting(metrics) if metrics.armor_resonance.is_some() => {
+                                Some(damage_pattern)
+                            }
+                            _ => None,
+                        },
                         metrics,
                         fitting_diagnostics,
                     }
                 }
                 Err(mut issue) => {
+                    if issue.field == "scenario.damage_pattern" {
+                        issue.field = "incoming_damage_weights".into();
+                    }
                     if settings.factor_reload
                         && let Some(field) = issue
                             .field
@@ -4661,6 +4723,11 @@ fn module_slot(module: &Module) -> Slot {
 fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
     fleet::module_support(module.type_id)
         .or_else(|| crate::refine_procurer::module_support(module.type_id))
+        .or_else(|| {
+            refine_data::rupture::MODULES
+                .iter()
+                .find(|spec| spec.id == module.type_id)
+        })
         .or_else(|| {
             crate::refine_activation::equipment(module.type_id).map(|equipment| &equipment.module)
         })

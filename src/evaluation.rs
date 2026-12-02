@@ -202,9 +202,13 @@ pub struct Evaluation {
     pub effective_shield_repair_hp_per_s: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_sustained_shield_repair_hp_per_s: Option<f64>,
-    /// Effective local armor repair for the qualified Tempest comparison.
+    /// Effective local armor repair in EHP/s for qualified fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_armor_repair_hp_per_s: Option<f64>,
+    /// Fitted armor fractions of EM, thermal, kinetic and explosive damage taken.
+    #[cfg(feature = "refine-engine")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub armor_resonance: Option<Box<crate::Resonance>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub propulsion: Option<Box<PropulsionMetrics>>,
     /// Modified hull capacities for the qualified charged Tengu.
@@ -413,6 +417,8 @@ impl EvaluationEngine for Evaluator<'_> {
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,
+            #[cfg(feature = "refine-engine")]
+            armor_resonance: None,
             propulsion: None,
             subsystem_attributes: None,
         })
