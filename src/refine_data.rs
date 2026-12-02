@@ -22,6 +22,7 @@ pub(crate) mod golem;
 mod haul;
 mod industry;
 mod mixed;
+pub(crate) mod rupture;
 mod scout;
 pub(crate) mod tempest;
 mod weapon;
@@ -991,7 +992,11 @@ impl ed::EveDataHandlerCore for Handler {
             )
             .chain(
                 (e.local && e.catalog.is_none())
-                    .then(|| tempest::skill_effects().chain(weapon::vexor_effects()))
+                    .then(|| {
+                        tempest::skill_effects()
+                            .chain(rupture::skill_effects())
+                            .chain(weapon::vexor_effects())
+                    })
                     .into_iter()
                     .flatten(),
             )
@@ -1884,6 +1889,7 @@ fn scoped_local_modules() -> impl Iterator<Item = &'static ModuleSupport> {
         .chain(industry::MODULES)
         .chain(scout::MODULES)
         .chain(tempest::MODULES)
+        .chain(rupture::MODULES)
 }
 
 fn local_rigs() -> impl Iterator<Item = TypeId> {
@@ -1914,6 +1920,7 @@ pub(crate) fn supports_local_module(hull: TypeId, id: TypeId) -> bool {
         || industry::supports(hull, id)
         || scout::supports(hull, id)
         || (hull == TEMPEST && id == LARGE_ARMOR_REPAIRER_II)
+        || (hull == rupture::RUPTURE && rupture::MODULES.iter().any(|module| module.id == id))
 }
 
 pub(crate) fn supports_tempest_artillery_fit(fit: &Fit) -> bool {
@@ -2296,6 +2303,7 @@ fn prepare_slice_inner(
         ids.extend(&mixed_skills);
         if !catalog_profile {
             ids.extend(tempest::EFFECT_SKILLS);
+            ids.extend(rupture::SKILLS);
         }
 
         ids.insert(refine_drones::DRONE_INTERFACING);
@@ -2605,6 +2613,7 @@ fn prepare_slice_inner(
                         .chain(industry::EFFECTS)
                         .chain(scout::EFFECTS)
                         .chain(tempest::EFFECTS.iter().filter(|_| !catalog_profile))
+                        .chain((!catalog_profile).then_some(&rupture::HARDENER_EFFECT))
                         .filter(|_| local),
                 )
         };
@@ -2704,6 +2713,7 @@ fn prepare_slice_inner(
                             && !catalog_profile
                             && effect == archived_missile::MISSILE_GUIDANCE_EFFECT)
                         || (local && !catalog_profile && effect == tempest::ARMOR_REPAIR_EFFECT)
+                        || (local && !catalog_profile && effect == rupture::HARDENER_EFFECT.id)
                         || effect == ANCILLARY_SHIELD_EFFECT
                         || DEFAULT_EFFECTS.contains(&effect)
                         || (local

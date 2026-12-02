@@ -2388,6 +2388,12 @@ pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
             (Slot::Low, 6),
             (Slot::Rig, 3),
         ],
+        crate::refine_data::rupture::RUPTURE => &[
+            (Slot::High, 5),
+            (Slot::Med, 4),
+            (Slot::Low, 5),
+            (Slot::Rig, 3),
+        ],
         crate::refine_procurer::PROCURER => &[
             (Slot::High, 2),
             (Slot::Med, 3),

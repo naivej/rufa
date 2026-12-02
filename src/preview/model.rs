@@ -700,6 +700,8 @@ pub enum LocalCandidate {
         target_hp: Option<u32>,
         /// For activation, use hisec (the default) or nullsec. For targeting, omit or use null for unset, or select a security zone.
         system_security: Option<SystemSecuritySelection>,
+        /// Qualified Rupture fitting only. Use EM, thermal, kinetic and explosive order.
+        incoming_damage_weights: Option<[f64; 4]>,
     },
     Revision {
         workspace: u64,
@@ -710,6 +712,8 @@ pub enum LocalCandidate {
         target_hp: Option<u32>,
         /// For activation, use hisec (the default) or nullsec. For targeting, omit to use the revision setting or use null for unset.
         system_security: Option<SystemSecuritySelection>,
+        /// Qualified Rupture fitting only. Use EM, thermal, kinetic and explosive order.
+        incoming_damage_weights: Option<[f64; 4]>,
     },
 }
 
@@ -735,6 +739,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             target_hp: Option<u32>,
             #[serde(default, deserialize_with = "present")]
             system_security: Option<SystemSecuritySelection>,
+            incoming_damage_weights: Option<[f64; 4]>,
         }
 
         let input = Input::deserialize(deserializer)?;
@@ -745,6 +750,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             pilot,
             target_hp,
             system_security,
+            incoming_damage_weights,
         } = input;
         match (fit, workspace, revision) {
             (Some(fit), None, None) => Ok(Self::Inline {
@@ -752,6 +758,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
                 pilot,
                 target_hp,
                 system_security,
+                incoming_damage_weights,
             }),
             (None, Some(workspace), Some(revision)) => Ok(Self::Revision {
                 workspace,
@@ -759,6 +766,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
                 pilot,
                 target_hp,
                 system_security,
+                incoming_damage_weights,
             }),
             _ => Err(serde::de::Error::custom(
                 "Provide either fit or both workspace and revision, along with a pilot.",
@@ -770,7 +778,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
     pub implementation: Implementation,
-    /// Comparison defaults. Activation and targeting results report each candidate's effective security.
+    /// Comparison defaults. Activation and targeting report effective security, and qualified Rupture fitting reports effective damage weights per candidate.
     pub settings: Settings,
     pub variants: Vec<LocalVariant>,
 }
@@ -789,6 +797,8 @@ pub enum LocalVariant {
         pilot: Pilot,
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        incoming_damage_weights: Option<[f64; 4]>,
         metrics: LocalMetrics,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fitting_diagnostics: Vec<Issue>,
