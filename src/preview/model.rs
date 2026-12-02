@@ -907,9 +907,6 @@ pub enum ProfileAccess {
 pub struct CaptureFit {
     pub profile: u64,
     pub fit_id: u64,
-    /// Inspect stored restriction settings and ordinary local Kestrel slots, without creating a revision.
-    #[serde(default)]
-    pub inspect_restrictions: bool,
     /// Capture the fit's selected damage pattern and target library IDs and values.
     /// Required for the qualified saved Kestrel Heat, Caracal and Vexor workflows.
     #[serde(default)]

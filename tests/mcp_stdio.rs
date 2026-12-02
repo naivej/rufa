@@ -18,6 +18,21 @@ fn fixture_root() -> PathBuf {
 }
 
 #[test]
+fn downstream_callers_can_construct_existing_saved_fit_capture() {
+    use rufa::preview::{CaptureFit, CaptureResult, Issue, Preview};
+
+    let request = CaptureFit {
+        profile: 1,
+        fit_id: 2,
+        combat_profiles: false,
+        crystal_implants: false,
+        workspace: None,
+    };
+    let _: fn(&Preview, CaptureFit) -> Result<CaptureResult, Issue> = Preview::capture_fit;
+    assert_eq!(request.fit_id, 2);
+}
+
+#[test]
 fn downstream_callers_can_construct_explicit_incoming_targeting() {
     use rufa::preview::ComparisonRequest;
 

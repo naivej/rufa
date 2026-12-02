@@ -1063,6 +1063,7 @@ pub(super) fn inspect_fit_restrictions(
     db: &Connection,
     profile: u64,
     fit_id: u64,
+    cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<SavedFitRestrictionInspection, Issue> {
     let sqlite_id = i64::try_from(fit_id).map_err(|_| {
         problem(
@@ -1071,10 +1072,12 @@ pub(super) fn inspect_fit_restrictions(
             "Fit ID is outside the SQLite integer range.",
         )
     })?;
+    db.progress_handler(1000, Some(move || cancellation.is_cancelled()))
+        .map_err(db_error)?;
     let (ship, title, oversize, flag) = db
         .query_row(
-            "SELECT shipID, CASE WHEN length(CAST(name AS BLOB)) <= ?2 THEN name END,
-                    length(CAST(name AS BLOB)) > ?2, ignoreRestrictions
+            "SELECT shipID, CASE WHEN octet_length(name) <= ?2 * 2 THEN name END,
+                    octet_length(name) > ?2 * 2, ignoreRestrictions
              FROM fits WHERE ID=?1",
             params![sqlite_id, MAX_NAME_BYTES],
             |row| {
@@ -1096,7 +1099,11 @@ pub(super) fn inspect_fit_restrictions(
             "Restriction inspection supports ordinary saved Kestrel fitting rows.",
         ));
     }
-    let title = bounded_name(title, oversize, "fit.name")?;
+    let too_long = oversize.unwrap_or(false)
+        || title
+            .as_ref()
+            .is_some_and(|title| title.len() > MAX_NAME_BYTES as usize);
+    let title = bounded_name(title, Some(too_long), "fit.name")?;
     let stored_ignore_restrictions = match flag {
         None => None,
         Some(0) => Some(false),
@@ -1109,6 +1116,25 @@ pub(super) fn inspect_fit_restrictions(
             ));
         }
     };
+    let racks = super::fleet::racks(KESTREL);
+    let max_rows: i64 = racks.iter().map(|(_, capacity)| *capacity as i64).sum();
+    // Bound the number of matching rows before the shared reader sorts them.
+    let row_count: i64 = db
+        .query_row(
+            "SELECT count(*) FROM (
+                 SELECT 1 FROM modules INDEXED BY ix_modules_fitID WHERE fitID=?1 LIMIT ?2
+             )",
+            params![sqlite_id, max_rows + 1],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if row_count > max_rows {
+        return Err(problem(
+            "unsupported_module_shape",
+            "fit.modules",
+            format!("The saved Kestrel has more than {max_rows} module rows."),
+        ));
+    }
     let (modules, positions) =
         read_modules(db, sqlite_id, KESTREL, SavedModuleAdmission::Ordinary)?;
     let modules_by_position: BTreeMap<_, _> = modules
@@ -1126,7 +1152,7 @@ pub(super) fn inspect_fit_restrictions(
         })
         .collect();
     let mut local_slots = Vec::new();
-    for &(slot, capacity) in super::fleet::racks(KESTREL) {
+    for &(slot, capacity) in racks {
         for slot_index in 0..capacity as u32 {
             let (position, _, _) = positions.export_order(slot, slot_index);
             if position == u8::MAX {

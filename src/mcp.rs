@@ -242,6 +242,24 @@ enum SavedFitsResponse {
     TitlePattern(SavedFitSearch),
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct CaptureFitRequest {
+    profile: u64,
+    fit_id: u64,
+    /// Inspect stored restriction settings and ordinary local Kestrel slots, without creating a revision.
+    #[serde(default)]
+    inspect_restrictions: bool,
+    /// Capture the fit's selected damage pattern and target library IDs and values.
+    /// Required for the qualified saved Kestrel Heat, Caracal and Vexor workflows.
+    #[serde(default)]
+    combat_profiles: bool,
+    /// Capture both implant lists on the supported saved Crystal Kestrel.
+    #[serde(default)]
+    crystal_implants: bool,
+    workspace: Option<u64>,
+}
+
 #[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 enum CaptureFitResponse {
@@ -979,13 +997,21 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
     )]
     async fn capture_fit(
         &self,
-        Parameters(request): Parameters<CaptureFit>,
+        Parameters(request): Parameters<CaptureFitRequest>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<CaptureFitResponse>, Json<Issue>> {
         if request.inspect_restrictions {
+            if request.workspace.is_some() || request.combat_profiles || request.crystal_implants {
+                return Err(Json(Issue::new(
+                    "unsupported_capture_scope",
+                    "inspect_restrictions",
+                    "Inspect with profile, fit_id and inspect_restrictions=true.",
+                    false,
+                )));
+            }
             let preview = Arc::clone(&self.preview);
             return tokio::task::spawn_blocking(move || {
-                preview.inspect_saved_fit_restrictions(request, &context.ct)
+                preview.inspect_saved_fit_restrictions(request.profile, request.fit_id, &context.ct)
             })
             .await
             .map_err(|_| {
@@ -1000,7 +1026,13 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
             .map_err(Json);
         }
         self.preview
-            .capture_fit(request)
+            .capture_fit(CaptureFit {
+                profile: request.profile,
+                fit_id: request.fit_id,
+                combat_profiles: request.combat_profiles,
+                crystal_implants: request.crystal_implants,
+                workspace: request.workspace,
+            })
             .map(|result| Json(CaptureFitResponse::Capture(Box::new(result))))
             .map_err(Json)
     }
