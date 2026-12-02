@@ -4,7 +4,7 @@ use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, TypeId, ed, modif
 use crate::{EvaluationError, Fit, ModuleState, Scenario};
 
 pub(crate) const RUPTURE: TypeId = 629;
-const REACTIVE_ARMOR_HARDENER: TypeId = 4403;
+pub(crate) const REACTIVE_ARMOR_HARDENER: TypeId = 4403;
 const MEDIUM_ARMOR_REPAIRER_II: TypeId = 3530;
 const RESISTANCE_PHASING: TypeId = 32797;
 const REPAIR_SYSTEMS: TypeId = 3393;

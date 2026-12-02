@@ -10,7 +10,7 @@ use tokio_util::sync::CancellationToken;
 use super::fleet::{FleetMetrics, RemoteRepairGraphValues, RemoteRepairTimeValues};
 use super::model::{
     ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, LocalFitMetrics, PilotPreset,
-    SETTINGS,
+    ReactiveArmorPattern, SETTINGS,
 };
 use super::projected_targeting;
 use crate::refine_incoming_targeting::{TargetingProjections, qualify_projections};
@@ -25,7 +25,7 @@ pub(super) const MAX_CACHED_RESULTS: usize = 64;
 enum ScenarioKey {
     Preset(PilotPreset),
     Saved([u8; 32]),
-    Local([u8; 32]),
+    Local([u8; 32], Option<ReactiveArmorPattern>),
 }
 
 #[derive(Clone)]
@@ -35,6 +35,7 @@ pub(super) enum ScheduledPilot {
         scenario: Arc<Scenario>,
         scenario_hash: [u8; 32],
         metrics: LocalFitMetrics,
+        reactive_armor_pattern: Option<ReactiveArmorPattern>,
     },
     Saved {
         scenario: Arc<Scenario>,
@@ -47,7 +48,11 @@ impl ScheduledPilot {
         match self {
             Self::Preset(pilot) => ScenarioKey::Preset(*pilot),
             Self::Saved { scenario_hash, .. } => ScenarioKey::Saved(*scenario_hash),
-            Self::Local { scenario_hash, .. } => ScenarioKey::Local(*scenario_hash),
+            Self::Local {
+                scenario_hash,
+                reactive_armor_pattern,
+                ..
+            } => ScenarioKey::Local(*scenario_hash, *reactive_armor_pattern),
         }
     }
 }
@@ -1088,9 +1093,21 @@ impl Scheduler {
                         engine.evaluate_captured(fit, &scenario)
                     }
                     ScheduledPilot::Local {
-                        scenario, metrics, ..
+                        scenario,
+                        metrics,
+                        reactive_armor_pattern,
+                        ..
                     } => match metrics {
-                        LocalFitMetrics::Fitting => local_evaluator()?.evaluate(fit, &scenario),
+                        LocalFitMetrics::Fitting => {
+                            let evaluator = local_evaluator()?;
+                            match reactive_armor_pattern
+                                .and_then(ReactiveArmorPattern::adaptation_weights)
+                            {
+                                Some(weights) => evaluator
+                                    .evaluate_with_rah_incoming_damage(fit, &scenario, weights),
+                                None => evaluator.evaluate(fit, &scenario),
+                            }
+                        }
                         LocalFitMetrics::ShieldRepair => local_evaluator()?
                             .evaluate_shield_repair(fit, &scenario, false)
                             .map(|(evaluation, _)| evaluation),

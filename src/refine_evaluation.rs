@@ -27,7 +27,7 @@ use crate::{
 
 #[derive(Clone, Copy)]
 enum CalculationRequest<'a> {
-    Fitting,
+    Fitting(Option<refine_core::DpsProfile>),
     WarpScramblers,
     TacticalMode,
     #[cfg(feature = "mcp-preview")]
@@ -387,12 +387,29 @@ impl RefineEvaluator {
 
 impl EvaluationEngine for RefineEvaluator {
     fn evaluate(&self, fit: &Fit, scenario: &Scenario) -> Result<Evaluation, EvaluationError> {
-        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Fitting)
+        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Fitting(None))
             .map(|result| result.fitting().0)
     }
 }
 
 impl RefineEvaluator {
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_with_rah_incoming_damage(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        weights: [f64; 4],
+    ) -> Result<Evaluation, EvaluationError> {
+        let profile = crate::refine_tank::damage_profile(weights)?;
+        self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::Fitting(Some(profile)),
+        )
+        .map(|result| result.fitting().0)
+    }
+
     pub fn evaluate_warp_scramblers(
         &self,
         fit: &Fit,
@@ -563,7 +580,7 @@ impl RefineEvaluator {
         scenario: &Scenario,
     ) -> Result<Evaluation, EvaluationError> {
         self.check_captured_fitting(fit, scenario)?;
-        self.evaluate_with_pilot(fit, scenario, true, CalculationRequest::Fitting)
+        self.evaluate_with_pilot(fit, scenario, true, CalculationRequest::Fitting(None))
             .map(|result| result.fitting().0)
     }
 
@@ -1146,7 +1163,8 @@ impl RefineEvaluator {
             && fit.modules.iter().any(|m| m.type_id == 1969);
         #[cfg(not(feature = "mcp-preview"))]
         let ecm_damps = false;
-        let captured_fitting = captured && matches!(request, CalculationRequest::Fitting);
+        let fitting = matches!(request, CalculationRequest::Fitting(_));
+        let captured_fitting = captured && fitting;
         if scenario.factor_reload && !self.local && !captured_fitting {
             return Err(EvaluationError::new(
                 "unsupported_reload",
@@ -1170,10 +1188,7 @@ impl RefineEvaluator {
         let scrambler_bounds = if warp_scramblers
             || scrambler_mutation && self.scrambler_bounds.is_some()
         {
-            if !matches!(
-                request,
-                CalculationRequest::Fitting | CalculationRequest::WarpScramblers
-            ) {
+            if !fitting && !warp_scramblers {
                 return Err(EvaluationError::new(
                     "unsupported_mutation",
                     "fit.modules",
@@ -1193,10 +1208,8 @@ impl RefineEvaluator {
         } else {
             None
         };
-        let breacher = self.local
-            && !self.catalog_profile
-            && matches!(request, CalculationRequest::Fitting)
-            && refine_breacher::has_launcher(fit);
+        let breacher =
+            self.local && !self.catalog_profile && fitting && refine_breacher::has_launcher(fit);
         if breacher {
             refine_breacher::check_fit(fit)?;
             refine_breacher::check_scenario(scenario)?;
@@ -1208,7 +1221,7 @@ impl RefineEvaluator {
             ));
         }
         let thanatos_fitting = self.local
-            && (matches!(request, CalculationRequest::Fitting) || fighter_range_graph)
+            && (fitting || fighter_range_graph)
             && fit.ship_type_id == refine_fighters::THANATOS;
         let (fighter_shape_issue, fighter_scenario_issue) =
             if thanatos_fitting || fighter_range_graph {
@@ -1264,8 +1277,7 @@ impl RefineEvaluator {
             } else {
                 None
             };
-        let helios_travel =
-            helios_slots.is_some() && matches!(request, CalculationRequest::Fitting);
+        let helios_travel = helios_slots.is_some() && fitting;
         let hull_modes = match fit.ship_type_id {
             refine_data::CONFESSOR => refine_data::CONFESSOR_MODES,
             34562 => &[34564, 34566, 34570],
@@ -1310,16 +1322,19 @@ impl RefineEvaluator {
         let booster_effects = matches!(request, CalculationRequest::BoosterEffects { .. });
         #[cfg(not(feature = "mcp-preview"))]
         let booster_effects = false;
-        let tempest_fitting = self.local
-            && matches!(request, CalculationRequest::Fitting)
-            && refine_data::supports_tempest_artillery_fit(fit);
-        let rupture_armor = self.local
-            && !self.catalog_profile
-            && matches!(request, CalculationRequest::Fitting)
-            && refine_data::rupture::applies(fit);
+        let tempest_fitting =
+            self.local && fitting && refine_data::supports_tempest_artillery_fit(fit);
+        let rupture_armor =
+            self.local && !self.catalog_profile && fitting && refine_data::rupture::applies(fit);
         if rupture_armor {
             refine_data::rupture::check_fit(fit)?;
             refine_data::rupture::check_scenario(scenario)?;
+        } else if matches!(request, CalculationRequest::Fitting(Some(_))) {
+            return Err(EvaluationError::new(
+                "unsupported_reactive_armor_pattern",
+                "reactive_armor_pattern",
+                "Use the Reactive Armor Hardener pattern with the qualified Rupture fitting comparison.",
+            ));
         }
         if self.local
             && !self.catalog_profile
@@ -1338,9 +1353,7 @@ impl RefineEvaluator {
         let golem = self.local
             && !self.catalog_profile
             && fit.ship_type_id == refine_data::golem::GOLEM
-            && (shield_repair
-                || matches!(request, CalculationRequest::Fitting)
-                    && refine_data::golem::applies(fit));
+            && (shield_repair || fitting && refine_data::golem::applies(fit));
         if golem {
             refine_data::golem::check_fit(fit)?;
         } else if cyclone_repair {
@@ -1433,17 +1446,15 @@ impl RefineEvaluator {
                 ),
             ));
         }
-        let rocket_family = self.local
-            && supports_local_rocket_fit(fit, matches!(request, CalculationRequest::Fitting));
+        let rocket_family = self.local && supports_local_rocket_fit(fit, fitting);
         #[cfg(feature = "mcp-preview")]
         let rocket_family = rocket_family
             || (self.local
                 && fit.ship_type_id == refine_data::CARACAL
                 && matches!(request, CalculationRequest::FittedAmmunition));
         let kestrel = fit.ship_type_id == refine_data::KESTREL;
-        let charged_tengu_shape = self.local
-            && matches!(request, CalculationRequest::Fitting)
-            && crate::refine_tengu::supports_charged_assembly(fit);
+        let charged_tengu_shape =
+            self.local && fitting && crate::refine_tengu::supports_charged_assembly(fit);
         let charged_tengu = charged_tengu_shape
             && scenario.pilot.default_skill_level == 5
             && scenario.pilot.skill_levels.is_empty();
@@ -1768,6 +1779,9 @@ impl RefineEvaluator {
             .transpose()?;
         let mut calculation = sol.add_fit();
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
+        if let CalculationRequest::Fitting(Some(profile)) = request {
+            calculation.set_rah_incoming_dps(Some(profile));
+        }
         #[cfg(feature = "mcp-preview")]
         if !self.local && matches!(request, CalculationRequest::Report(options) if options.efs) {
             calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));

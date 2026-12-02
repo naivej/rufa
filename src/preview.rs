@@ -129,7 +129,8 @@ pub use model::{
     ComparisonSettings, DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits,
     EvaluationResult, ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
     LocalEvaluationResult, LocalFitMetrics, LocalMetrics, MutationClamp, ProfileAccess,
-    ProjectedTargetingModule, ReleaseResult, ReleaseWorkspace, SavedFitRestrictionInspection,
+    ProjectedTargetingModule, ReactiveArmorPattern, ReleaseResult, ReleaseWorkspace,
+    SavedFitRestrictionInspection,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -471,7 +472,7 @@ impl Preview {
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
                     "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit. ",
-                    "Compare an All 5 Rupture (629) with a Reactive Armor Hardener (4403) in low slot 0, online or active, and an active Medium Armor Repairer II (3530) in low slot 1. Register the modules in that order, or supply the same inline fit. Use set_state on low slot 0 to create an edited revision. With default fitting metrics and reload off, set each candidate's incoming_damage_weights to [0,0,100,0] for kinetic or [25,25,25,25] for uniform (the default). The result includes the effective weights, fitted armor_resonance as damage fractions, and effective_armor_repair_hp_per_s in EHP/s. ",
+                    "Compare an All 5 Rupture (629) with a Reactive Armor Hardener (4403) in low slot 0, online or active, and an active Medium Armor Repairer II (3530) in low slot 1. Register the modules in that order, or supply the same inline fit. Use set_state or set_reactive_armor_pattern on low slot 0 to create a child. The pattern selection accepts fit_pattern, do_not_adapt, kinetic or uniform. With fitting metrics and reload off, set incoming_damage_weights to [0,0,100,0] for kinetic or [25,25,25,25] for uniform (the default). Those weights measure repair and drive adaptation when the hardener uses fit_pattern. The result reports the selected hardener pattern, the incoming weights, fitted armor_resonance as damage fractions, and effective_armor_repair_hp_per_s in EHP/s. ",
                     "Vexor EFT supports one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I bay stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Vexor ESI imports the same types with an unloaded railgun and stowed bay stacks. Compare a fitted Vexor with one positive bay stack at All 0 or All 5. ",
                     "Archived Tengu EFT (29984) supports Amplification Node, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay and Fuel Catalyst in their physical subsystem positions. Use All 0 or All 5. ",
                     "The charged Tengu supports All 5 with Electronic Efficiency Gate, Supplemental Screening or Covert Reconfiguration, Accelerated Ejection Bay, Fuel Catalyst and an active Heavy Missile Launcher II with Scourge Heavy Missile in high slot 0. Replace the fitted Defensive subsystem in place. The comparison returns subsystem_attributes with raw shield_hp, armor_hp and capacitor_gj, along with the fitted launcher and rack capacities."
@@ -1550,6 +1551,7 @@ impl Preview {
                 skill_levels: BTreeMap::new(),
             }),
             LocalFitMetrics::Fitting,
+            None,
             cancellation,
         )
         .await
@@ -1561,6 +1563,7 @@ impl Preview {
         fit_hash: [u8; 32],
         scenario: crate::Scenario,
         metrics: LocalFitMetrics,
+        reactive_armor_pattern: Option<ReactiveArmorPattern>,
         cancellation: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
@@ -1572,6 +1575,7 @@ impl Preview {
                     scenario: Arc::new(scenario),
                     scenario_hash,
                     metrics,
+                    reactive_armor_pattern,
                 },
                 ComparisonRequest::Fitting,
                 cancellation,
@@ -1649,6 +1653,7 @@ impl Preview {
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
         let mut system_security = original.system_security;
+        let mut reactive_armor_pattern = original.reactive_armor_pattern;
         let mut projected_modules = original.projected_modules.clone();
         let mut source = original.source.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
@@ -1668,6 +1673,40 @@ impl Preview {
             .all(|edit| matches!(edit, FitEdit::SetModuleMutation { .. }));
         for (index, mut edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if let FitEdit::SetReactiveArmorPattern {
+                slot,
+                slot_index,
+                pattern,
+            } = edit
+            {
+                if !rupture_armor
+                    || slot != Slot::Low
+                    || slot_index != 0
+                    || !matches!(source, RevisionSource::Typed)
+                {
+                    return Err(Issue::new(
+                        "unsupported_reactive_armor_edit",
+                        format!("edits[{index}]"),
+                        "Register the qualified Rupture and select its Reactive Armor Hardener in low slot 0.",
+                        false,
+                    ));
+                }
+                refine_data::rupture::check_fit(&fit).map_err(Issue::from)?;
+                let mut hardener = module_view(&fit.modules[0]);
+                hardener.reactive_armor_pattern = reactive_armor_pattern;
+                let before = hardener.clone();
+                reactive_armor_pattern =
+                    (pattern != ReactiveArmorPattern::FitPattern).then_some(pattern);
+                hardener.reactive_armor_pattern = reactive_armor_pattern;
+                changes.push(Change::Slot {
+                    slot,
+                    slot_index,
+                    before: Some(before),
+                    after: Some(hardener),
+                    adjusted_states: Vec::new(),
+                });
+                continue;
+            }
             if let FitEdit::SetSystemSecurity {
                 system_security: selection,
             } = edit
@@ -1720,7 +1759,7 @@ impl Preview {
                 return Err(Issue::new(
                     "unsupported_reactive_armor_edit",
                     format!("edits[{index}]"),
-                    "Use set_state to set the Reactive Armor Hardener in low slot 0 online or active.",
+                    "Use set_state to set the Reactive Armor Hardener in low slot 0 online or active, or select its pattern with set_reactive_armor_pattern.",
                     false,
                 ));
             }
@@ -1946,13 +1985,24 @@ impl Preview {
                 }
                 _ => None,
             };
-            let change = apply_edit(
+            let mut change = apply_edit(
                 Arc::make_mut(&mut fit),
                 index,
                 edit,
                 in_memory_kestrel,
                 &self.catalog,
             )?;
+            if reactive_armor_pattern.is_some()
+                && let Change::Slot {
+                    before: Some(before),
+                    after: Some(after),
+                    ..
+                } = &mut change
+            {
+                // On this revision, the only other qualified edit changes the same hardener's state.
+                before.reactive_armor_pattern = reactive_armor_pattern;
+                after.reactive_armor_pattern = reactive_armor_pattern;
+            }
             if crate::refine_scrambler::has_mutation(&fit) {
                 crate::refine_scrambler::check_fit(&fit)?;
             }
@@ -2149,6 +2199,7 @@ impl Preview {
             source,
             fit,
             system_security,
+            reactive_armor_pattern,
             projected_modules,
             content_hash: fit_hash,
             authored_rifter_small_extender,
@@ -2695,6 +2746,7 @@ impl Preview {
             hash,
             scenario,
             LocalFitMetrics::ShieldRepair,
+            None,
             cancellation,
         )
         .await
@@ -2744,7 +2796,7 @@ impl Preview {
                         system_security,
                         incoming_damage_weights,
                         None,
-                        Ok((Arc::<Fit>::from(fit), None, None)),
+                        Ok((Arc::<Fit>::from(fit), None, None, None)),
                     ),
                     LocalCandidate::Revision {
                         workspace,
@@ -2770,6 +2822,7 @@ impl Preview {
                                     revision.fit.clone(),
                                     Some(revision.content_hash),
                                     revision.system_security,
+                                    revision.reactive_armor_pattern,
                                 ))
                             }),
                     ),
@@ -2788,7 +2841,7 @@ impl Preview {
                     true,
                 ));
             }
-            let (fit, known_hash, stored_security) = match input {
+            let (fit, known_hash, stored_security, reactive_armor_pattern) = match input {
                 Ok(input) => input,
                 Err(issue) => {
                     variants.push(LocalVariant::Failed {
@@ -2803,6 +2856,15 @@ impl Preview {
             let explicit_security = system_security.and_then(|security| security.0);
             let rupture_fitting = matches!(request.metrics, LocalFitMetrics::Fitting)
                 && refine_data::rupture::applies(&fit);
+            if reactive_armor_pattern.is_some() && !rupture_fitting {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue: reactive_armor_pattern_scope(),
+                });
+                continue;
+            }
             if !targeting
                 && !matches!(request.metrics, LocalFitMetrics::Activation)
                 && (explicit_security.is_some()
@@ -2915,6 +2977,10 @@ impl Preview {
                 scenario.damage_pattern = weights;
             }
             let damage_pattern = scenario.damage_pattern;
+            let adaptation_override = reactive_armor_pattern.filter(|&pattern| {
+                fit.modules.first().and_then(|module| module.state) != Some(ModuleState::Online)
+                    && pattern.adaptation_weights() != Some(damage_pattern)
+            });
             let structure_security = StructureSecurity::new(
                 system_security.map_or(stored_security, |security| security.0),
             );
@@ -2929,6 +2995,7 @@ impl Preview {
                     fit_hash,
                     scenario,
                     request.metrics,
+                    adaptation_override,
                     cancellation,
                 )
                 .await;
@@ -3005,6 +3072,8 @@ impl Preview {
                             }
                             _ => None,
                         },
+                        reactive_armor_pattern: rupture_fitting
+                            .then(|| reactive_armor_pattern.unwrap_or_default()),
                         metrics,
                         fitting_diagnostics,
                     }
@@ -3156,6 +3225,7 @@ impl Workspaces {
             source: original.source.clone(),
             fit: original.fit.clone(),
             system_security: original.system_security,
+            reactive_armor_pattern: original.reactive_armor_pattern,
             projected_modules: original.projected_modules.clone(),
             content_hash: original.content_hash,
             authored_rifter_small_extender: original.authored_rifter_small_extender,
@@ -3224,6 +3294,7 @@ struct Revision {
     source: RevisionSource,
     fit: Arc<Fit>,
     system_security: Option<crate::SystemSecurity>,
+    reactive_armor_pattern: Option<ReactiveArmorPattern>,
     projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
     // Physical fit only. The targeting metric keys its ordered projection rows separately.
     content_hash: [u8; 32],
@@ -3430,6 +3501,9 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if self.reactive_armor_pattern.is_some() {
+            return Err(reactive_armor_pattern_scope());
+        }
         if matches!(metrics, ComparisonRequest::RevisionIncomingTargeting {}) {
             if !matches!(self.source, RevisionSource::Typed) && !self.is_live_projected_targeting()
             {
@@ -3741,6 +3815,7 @@ impl Revision {
             source,
             fit,
             system_security: None,
+            reactive_armor_pattern: None,
             projected_modules: Vec::new(),
             content_hash,
             authored_rifter_small_extender: false,
@@ -3777,8 +3852,11 @@ impl Revision {
         }
         for module in &self.fit.modules {
             let rack = racks.get_mut(&slot(module)).expect("supported rack");
-            rack[module.slot_index.expect("imported rack position") as usize] =
-                Some(module_view(module));
+            let mut fitted = module_view(module);
+            if module.type_id == refine_data::rupture::REACTIVE_ARMOR_HARDENER {
+                fitted.reactive_armor_pattern = self.reactive_armor_pattern;
+            }
+            rack[module.slot_index.expect("imported rack position") as usize] = Some(fitted);
         }
         let (notes, notes_issue) = match &self.source {
             RevisionSource::XmlFile { notes, .. } => (Some(notes.to_string()), None),
@@ -3965,6 +4043,7 @@ impl Revision {
                         scenario,
                         scenario_hash,
                         metrics: LocalFitMetrics::Fitting,
+                        reactive_armor_pattern: None,
                     },
                     None,
                 ));
@@ -3991,6 +4070,7 @@ impl Revision {
                     scenario: source.scenario.clone(),
                     scenario_hash: source.scenario_hash,
                     metrics: LocalFitMetrics::Fitting,
+                    reactive_armor_pattern: None,
                 },
                 Some(source.provenance.pilot_revision.clone()),
             ));
@@ -4254,7 +4334,9 @@ fn apply_edit(
         return tengu::edit(fit, edit, field);
     }
     let (slot, slot_index) = match edit {
-        FitEdit::SetTacticalMode { .. } | FitEdit::SetSystemSecurity { .. } => {
+        FitEdit::SetTacticalMode { .. }
+        | FitEdit::SetSystemSecurity { .. }
+        | FitEdit::SetReactiveArmorPattern { .. } => {
             unreachable!("applied fit settings edit")
         }
         FitEdit::SetCharge {
@@ -4497,6 +4579,7 @@ fn apply_edit(
         | FitEdit::ApplySavedImplantSet { .. }
         | FitEdit::SetTacticalMode { .. }
         | FitEdit::SetSystemSecurity { .. }
+        | FitEdit::SetReactiveArmorPattern { .. }
         | FitEdit::AddImplant { .. }
         | FitEdit::RemoveImplants { .. }
         | FitEdit::ToggleImplantStates { .. }
@@ -5076,7 +5159,17 @@ fn module_view(module: &Module) -> FittedModule {
         }),
         spool: module.spool,
         mutation: module.mutation.clone(),
+        reactive_armor_pattern: None,
     }
+}
+
+fn reactive_armor_pattern_scope() -> Issue {
+    Issue::new(
+        "unsupported_reactive_armor_pattern",
+        "revision",
+        "Use evaluate_local_fits with fitting metrics to compare the selected hardener pattern.",
+        false,
+    )
 }
 
 fn module_slot(module: &Module) -> Slot {

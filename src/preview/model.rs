@@ -357,6 +357,12 @@ pub enum FitEdit {
         slot_index: u32,
         state: ModuleState,
     },
+    /// Select the adaptation pattern for the Reactive Armor Hardener in low slot 0 on the qualified Rupture.
+    SetReactiveArmorPattern {
+        slot: Slot,
+        slot_index: u32,
+        pattern: ReactiveArmorPattern,
+    },
     /// Convert, set rolled values, reset, or revert a fitted scrambler in a physical medium slot.
     SetModuleMutation {
         slot: Slot,
@@ -827,6 +833,9 @@ pub enum LocalVariant {
         source: Option<LocalRevisionReference>,
         #[serde(skip_serializing_if = "Option::is_none")]
         incoming_damage_weights: Option<[f64; 4]>,
+        /// Hardener selection on the qualified Rupture, including Fit Pattern when no override is stored.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reactive_armor_pattern: Option<ReactiveArmorPattern>,
         metrics: LocalMetrics,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         fitting_diagnostics: Vec<Issue>,
@@ -1454,6 +1463,35 @@ pub struct FittedModule {
     pub spool: Option<Spool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutation: Option<crate::Mutation>,
+    /// Selected override on the qualified Reactive Armor Hardener. Omitted for Fit Pattern.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reactive_armor_pattern: Option<ReactiveArmorPattern>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReactiveArmorPattern {
+    /// Adapt to the fit's incoming damage.
+    #[default]
+    FitPattern,
+    /// Apply the active hardener's base resistances without shifting them.
+    DoNotAdapt,
+    /// Adapt to 100% kinetic damage.
+    Kinetic,
+    /// Adapt to 25% of each damage type.
+    Uniform,
+}
+
+impl ReactiveArmorPattern {
+    pub(super) fn adaptation_weights(self) -> Option<[f64; 4]> {
+        match self {
+            Self::FitPattern => None,
+            // Refine leaves the active effect at its base resistances when it receives no damage.
+            Self::DoNotAdapt => Some([0.0; 4]),
+            Self::Kinetic => Some([0.0, 0.0, 100.0, 0.0]),
+            Self::Uniform => Some([25.0; 4]),
+        }
+    }
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
