@@ -751,3 +751,9 @@ Change scripts, state or range, or remove a row by `module_index`. Evaluate the 
 ```json
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_targeting"}}
 ```
+
+## License
+
+Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Pinned Refine license](https://github.com/naivej/refine/blob/a188b74fb54064ec44b96066ed8b4c26429a2b03/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/7e6b50c096e73da9bd9ef3e2a2f6075412e643b3/LICENSE)
+
+Provide the matching Corresponding Source alongside each executable download at no extra charge. Include the build and installation materials for that executable and retain the applicable third-party license texts and notices. [AGPLv3 sections 1 and 6](https://www.gnu.org/licenses/agpl-3.0.html)
