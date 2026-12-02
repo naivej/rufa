@@ -28,6 +28,7 @@ pub mod live_client;
 mod live_mcp;
 #[cfg(windows)]
 mod market_recent;
+mod market_search;
 mod market_tree;
 mod model;
 mod multi_buy;
@@ -292,6 +293,25 @@ impl Preview {
 
     pub fn browse_catalog(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
         self.browse_index.browse(request)
+    }
+
+    pub async fn search_market_catalog(
+        self: &Arc<Self>,
+        request: BrowseCatalog,
+        cancellation: CancellationToken,
+    ) -> Result<CatalogPage, Issue> {
+        let preview = Arc::clone(self);
+        self.browse_index
+            .browse_market_async(
+                &request,
+                &cancellation,
+                move |text, language, cancellation| {
+                    preview
+                        .browse_index
+                        .scan_market(text, language, cancellation)
+                },
+            )
+            .await
     }
 
     pub fn browse_market_groups(

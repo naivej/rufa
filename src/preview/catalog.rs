@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use super::market_search::MarketSearch;
 use super::market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroupPage, MarketItemColumns, MarketItemPage,
     MarketMember, MarketTree, market_item_columns,
@@ -20,6 +21,7 @@ use crate::catalog::CatalogError;
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct CatalogItem {
@@ -127,11 +129,11 @@ impl GameDataLanguage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseCatalog {
-    /// Raw lookup uses English and needs at least three characters. Ship search accepts * wildcards.
+    /// Raw lookup uses an English substring of at least three characters. Market and ship queries use their Pyfa syntax.
     pub text: String,
     #[serde(default)]
     pub view: CatalogView,
-    /// With view=ships, selects the language for matching and returned names. Defaults to en.
+    /// With view=market or view=ships, selects the language for matching and returned names. Defaults to en.
     pub game_data_language: Option<GameDataLanguage>,
     pub category_id: Option<u32>,
     pub group_id: Option<u32>,
@@ -151,6 +153,7 @@ pub enum CatalogView {
     #[default]
     Raw,
     Ships,
+    Market,
 }
 fn default_limit() -> usize {
     50
@@ -224,6 +227,7 @@ pub(super) struct BrowseIndex {
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,
+    market_search: MarketSearch,
     market_icon_ids: Box<[u16]>,
     localized_names: Vec<[(u32, u32); 5]>,
     localized_text: String,
@@ -479,6 +483,7 @@ impl BrowseIndex {
                 .map(|item| (effective_group(item).0, item)),
         )?;
         Ok(Self {
+            market_search: MarketSearch::new(&items),
             items,
             folded_names,
             meta_levels: meta_levels.into_boxed_slice(),
@@ -514,41 +519,17 @@ impl BrowseIndex {
             .map(|item| (item.name.clone(), item.type_id))
     }
     pub(super) fn browse(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
-        if request.view == CatalogView::Raw && request.game_data_language.is_some() {
-            return Err(Issue::new(
-                "invalid_game_data_language",
-                "game_data_language",
-                "Select view=ships to search names in a game-data language.",
-                false,
-            ));
+        request.validate()?;
+        if request.view == CatalogView::Market {
+            let language = request.game_data_language.unwrap_or_default();
+            let matches = self
+                .market_search
+                .read(&request.text, language, |cancellation| {
+                    self.scan_market(&request.text, language, cancellation)
+                })?;
+            return Ok(self.market_page(&request, &matches, language));
         }
-        if request.text.len() > 256
-            || (request.view == CatalogView::Raw && request.text.chars().count() < 3)
-        {
-            return Err(Issue::new(
-                "invalid_text",
-                "text",
-                "Supply at most 256 UTF-8 bytes. Raw catalog search requires at least three characters.",
-                false,
-            ));
-        }
-        if !(1..=100).contains(&request.limit) {
-            return Err(Issue::new(
-                "invalid_page",
-                "limit",
-                "Limit must be 1 to 100.",
-                false,
-            ));
-        }
-        if request.offset > 10000 {
-            return Err(Issue::new(
-                "invalid_page",
-                "offset",
-                "Offset must be at most 10000.",
-                false,
-            ));
-        }
-        if request.view != CatalogView::Raw {
+        if request.view == CatalogView::Ships {
             // The pinned SQLite plan scans the Ship and Structure candidates in type ID order.
             // Pyfa limits this set before applying its effective publication overrides.
             let needle = request.text.to_ascii_lowercase();
@@ -578,15 +559,7 @@ impl BrowseIndex {
                 .take(100)
                 .map(|&index| &self.items[index])
                 .filter(|item| market_publication(item, false) && request.matches_filters(item));
-            let mut page = request.page(visible);
-            if language != GameDataLanguage::En {
-                for item in &mut page.items {
-                    if let Some(name) = self.translated_type_name(item.type_id, language) {
-                        item.name = Arc::from(name);
-                    }
-                }
-            }
-            return Ok(page);
+            return Ok(self.localized_page(&request, visible, language));
         }
         let needle = request.text.to_lowercase();
         let matches = self
@@ -597,6 +570,70 @@ impl BrowseIndex {
                 (request.matches_filters(item) && name.contains(&needle)).then_some(item)
             });
         Ok(request.page(matches))
+    }
+
+    pub(super) async fn browse_market_async(
+        &self,
+        request: &BrowseCatalog,
+        cancellation: &CancellationToken,
+        scan: impl FnOnce(&str, GameDataLanguage, &CancellationToken) -> Result<Arc<[usize]>, Issue>
+        + Send
+        + 'static,
+    ) -> Result<CatalogPage, Issue> {
+        request.validate()?;
+        let language = request.game_data_language.unwrap_or_default();
+        let indices = self
+            .market_search
+            .read_async(&request.text, language, cancellation, scan)
+            .await?;
+        Ok(self.market_page(request, &indices, language))
+    }
+
+    pub(super) fn scan_market(
+        &self,
+        text: &str,
+        language: GameDataLanguage,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<[usize]>, Issue> {
+        let translated = language.translation_index();
+        self.market_search.scan(
+            text,
+            |index| match translated {
+                Some(language) => self.translated_name(index, language),
+                None => Some(self.items[index].name.as_ref()),
+            },
+            cancellation,
+        )
+    }
+
+    fn market_page(
+        &self,
+        request: &BrowseCatalog,
+        matched: &[usize],
+        language: GameDataLanguage,
+    ) -> CatalogPage {
+        let visible = matched
+            .iter()
+            .map(|&index| &self.items[index])
+            .filter(|item| market_publication(item, false) && request.matches_filters(item));
+        self.localized_page(request, visible, language)
+    }
+
+    fn localized_page<'a>(
+        &self,
+        request: &BrowseCatalog,
+        visible: impl Iterator<Item = &'a CatalogItem>,
+        language: GameDataLanguage,
+    ) -> CatalogPage {
+        let mut page = request.page(visible);
+        if language != GameDataLanguage::En {
+            for item in &mut page.items {
+                if let Some(name) = self.translated_type_name(item.type_id, language) {
+                    item.name = Arc::from(name);
+                }
+            }
+        }
+        page
     }
 
     fn translated_name(&self, index: usize, language: usize) -> Option<&str> {
@@ -619,6 +656,43 @@ impl BrowseIndex {
 }
 
 impl BrowseCatalog {
+    pub(super) fn validate(&self) -> Result<(), Issue> {
+        if self.view == CatalogView::Raw && self.game_data_language.is_some() {
+            return Err(Issue::new(
+                "invalid_game_data_language",
+                "game_data_language",
+                "Select view=ships or view=market to search names in a game-data language.",
+                false,
+            ));
+        }
+        if self.text.len() > 256 || (self.view == CatalogView::Raw && self.text.chars().count() < 3)
+        {
+            return Err(Issue::new(
+                "invalid_text",
+                "text",
+                "Supply at most 256 UTF-8 bytes. Raw catalog search requires at least three characters.",
+                false,
+            ));
+        }
+        if !(1..=100).contains(&self.limit) {
+            return Err(Issue::new(
+                "invalid_page",
+                "limit",
+                "Limit must be 1 to 100.",
+                false,
+            ));
+        }
+        if self.offset > 10000 {
+            return Err(Issue::new(
+                "invalid_page",
+                "offset",
+                "Offset must be at most 10000.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
     fn matches_filters(&self, item: &CatalogItem) -> bool {
         self.category_id.is_none_or(|id| id == item.category_id)
             && self.group_id.is_none_or(|id| id == item.group_id)

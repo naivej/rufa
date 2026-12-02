@@ -11,15 +11,15 @@ use rmcp::{
 use rufa::preview::{
     AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseCombatProfiles,
     BrowseSavedFits, BrowseShipGroups, CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage,
-    CombatProfilePage, DeriveFit, DeriveResult, Environment, EstimateFitPrice, EvaluateFits,
-    EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph,
-    EvaluationResult, ExportFit, ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation,
-    ImportFitFiles, ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences,
-    Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, ProfileAccess,
-    PyfaPreferences, RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
-    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedFitPage, SavedFitPurchase,
-    SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle,
-    SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
+    CatalogView, CombatProfilePage, DeriveFit, DeriveResult, Environment, EstimateFitPrice,
+    EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
+    EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
+    FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
+    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult, PlanSavedFitPurchase,
+    Preview, PriceEstimate, ProfileAccess, PyfaPreferences, RecentSavedFitList, RecentSavedFits,
+    ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+    SavedFitPage, SavedFitPurchase, SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup,
+    SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
     BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, BrowseSavedImplantSets,
@@ -695,13 +695,22 @@ impl Server {
 #[tool_router(router = shared_tool_router)]
 impl Server {
     #[tool(
-        description = "Find types in the pinned catalog. The default raw view matches an English literal substring of at least three characters. Use view=ships for Pyfa's ship and structure search with an optional effective game_data_language (defaults to en). That language controls matching and returned names. Space-separated words match in any order and * is a wildcard inside a word. Pyfa checks publication after the first 100 name matches. Results use type ID order. Optional category_id, group_id and published filters select raw fields within the result. Pass type_id to inspect a localized hull."
+        description = r#"Find types in the pinned catalog. The default raw view matches an English literal substring of at least three characters. Use view=ships for Pyfa's ship and structure search, with space-separated terms and * as a wildcard. Use view=market for Pyfa's default Market item search, for example {"view":"market","text":"shield sml booster"}. Market terms match in any order. It expands default jargon before the minimum search length, and * matches zero or more word characters and ? matches zero or one. Prefix re: for a bounded regex subset with literals, simple classes, plain and noncapturing groups, alternation, repetition and i, m, s, u flags. Unsupported syntax returns invalid_market_regex. Market uses normal publication, all meta buttons selected and bundled jargon. Saved user jargon and live Market selections are outside this view.
+Ships and Market accept the effective game_data_language (defaults to en) for matching and returned names. Pyfa checks publication after the first 100 matching candidates. Results use type ID order. Optional category_id, group_id and published filters select raw fields within the resulting set. Retry market_search_busy after the current scan completes. Pass type_id to inspect_catalog_item to resolve an item."#
     )]
-    fn browse_catalog(
+    async fn browse_catalog(
         &self,
         Parameters(request): Parameters<BrowseCatalog>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<CatalogPage>, Json<Issue>> {
-        self.preview.browse_catalog(request).map(Json).map_err(Json)
+        let result = if request.view == CatalogView::Market {
+            self.preview
+                .search_market_catalog(request, context.ct)
+                .await
+        } else {
+            self.preview.browse_catalog(request)
+        };
+        result.map(Json).map_err(Json)
     }
 
     #[tool(

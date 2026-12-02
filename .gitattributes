@@ -2,3 +2,4 @@
 src/preview/pyfa_port_aliases.tsv text eol=lf whitespace=-blank-at-eol
 src/*.json text eol=lf
 src/preview/pyfa_market_item_attributes.json text eol=lf
+src/preview/pyfa_market_search.json text eol=lf
