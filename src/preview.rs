@@ -121,8 +121,8 @@ use model::{
     AdjustedState, CapacitorEnvironment, Change, CrystalImplantContext, EftRackObservations,
     ExportFormat, FitEdit, FitEdits, FittedModule, GraphEnvironment, Implementation, Imported,
     LOCAL_SETTINGS, Limits, LocalCandidate, LocalFittingEnvironment, LocalRevisionReference,
-    LocalVariant, PilotPreset, RevisionOrigin, RevisionView, SETTINGS, Settings, SupportedModule,
-    Variant,
+    LocalVariant, PilotPreset, RevisionOrigin, RevisionView, SETTINGS, Settings, StructureSecurity,
+    SupportedModule, Variant,
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
@@ -451,6 +451,7 @@ impl Preview {
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
+                    "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
@@ -1094,6 +1095,8 @@ impl Preview {
                 validate_fit_title(&title)?;
                 let fit = if fit.ship_type_id == refine_data::KESTREL && !fit.implants.is_empty() {
                     implant_library::normalize_crystal_kestrel(*fit)?
+                } else if fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS {
+                    crate::refine_structure_targeting::normalize(*fit).map_err(Issue::from)?
                 } else if crate::refine_activation::applies(&fit) {
                     crate::refine_activation::normalize(*fit).map_err(Issue::from)?
                 } else if fit.ship_type_id == refine_data::CONFESSOR {
@@ -1571,6 +1574,7 @@ impl Preview {
         };
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
+        let mut system_security = original.system_security;
         let mut projected_modules = original.projected_modules.clone();
         let mut source = original.source.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
@@ -1587,6 +1591,39 @@ impl Preview {
         let mut last_drone_addition = None;
         for (index, edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if let FitEdit::SetSystemSecurity {
+                system_security: selection,
+            } = edit
+            {
+                if fit.ship_type_id != crate::refine_structure_targeting::ASTRAHUS
+                    || !matches!(source, RevisionSource::Typed)
+                {
+                    return Err(Issue::new(
+                        "unsupported_system_security_edit",
+                        format!("edits[{index}].edit"),
+                        "Register an Astrahus with the qualified targeting rig before selecting system security.",
+                        false,
+                    ));
+                }
+                let before = StructureSecurity::new(system_security);
+                // Pyfa keeps raw unset when its already-selected effective nullsec is clicked.
+                if selection.0 != Some(before.effective) {
+                    system_security = selection.0;
+                }
+                changes.push(Change::SystemSecurity {
+                    before_system_security: before,
+                    after_system_security: StructureSecurity::new(system_security),
+                });
+                continue;
+            }
+            if fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS {
+                return Err(Issue::new(
+                    "unsupported_structure_targeting_edit",
+                    format!("edits[{index}].edit"),
+                    "Use set_system_security on the registered targeting Astrahus.",
+                    false,
+                ));
+            }
             if edit.is_projected_module() {
                 if !matches!(source, RevisionSource::Typed) {
                     return Err(Issue::new(
@@ -1898,6 +1935,10 @@ impl Preview {
                     source_before,
                     source_after,
                 } => implants_before == implants_after && source_before == source_after,
+                Change::SystemSecurity {
+                    before_system_security,
+                    after_system_security,
+                } => before_system_security.selected == after_system_security.selected,
                 _ => false,
             })
         {
@@ -1946,6 +1987,7 @@ impl Preview {
             title: original.title.clone(),
             source,
             fit,
+            system_security,
             projected_modules,
             content_hash: fit_hash,
             authored_rifter_small_extender,
@@ -2503,7 +2545,13 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<LocalEvaluationResult, Issue> {
         check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
+        let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
         let settings = Settings {
+            security: if targeting {
+                "nullsec"
+            } else {
+                LOCAL_SETTINGS.security
+            },
             factor_reload: request.factor_reload,
             ..LOCAL_SETTINGS
         };
@@ -2532,7 +2580,7 @@ impl Preview {
                         target_hp,
                         system_security,
                         None,
-                        Ok((Arc::<Fit>::from(fit), None)),
+                        Ok((Arc::<Fit>::from(fit), None, None)),
                     ),
                     LocalCandidate::Revision {
                         workspace,
@@ -2552,7 +2600,11 @@ impl Preview {
                             .revision(workspace, revision, "revision")
                             .and_then(|revision| {
                                 revision.check_local_source()?;
-                                Ok((revision.fit.clone(), Some(revision.content_hash)))
+                                Ok((
+                                    revision.fit.clone(),
+                                    Some(revision.content_hash),
+                                    revision.system_security,
+                                ))
                             }),
                     ),
                 })
@@ -2570,7 +2622,7 @@ impl Preview {
                     true,
                 ));
             }
-            let (fit, known_hash) = match input {
+            let (fit, known_hash, stored_security) = match input {
                 Ok(input) => input,
                 Err(issue) => {
                     variants.push(LocalVariant::Failed {
@@ -2582,7 +2634,10 @@ impl Preview {
                     continue;
                 }
             };
-            if system_security.is_some() && !matches!(request.metrics, LocalFitMetrics::Activation)
+            let explicit_security = system_security.and_then(|security| security.0);
+            if explicit_security.is_some()
+                && !targeting
+                && !matches!(request.metrics, LocalFitMetrics::Activation)
             {
                 variants.push(LocalVariant::Failed {
                     index,
@@ -2591,7 +2646,7 @@ impl Preview {
                     issue: Issue::new(
                         "unsupported_system_security",
                         "system_security",
-                        "Use system_security for the qualified activation comparison.",
+                        "Use system_security for a qualified activation or targeting comparison.",
                         false,
                     ),
                 });
@@ -2633,7 +2688,7 @@ impl Preview {
                 });
                 continue;
             }
-            if fit.modules.iter().any(|m| m.type_id == 2404) {
+            if !targeting && fit.modules.iter().any(|m| m.type_id == 2404) {
                 variants.push(LocalVariant::Failed {
                     index,
                     pilot,
@@ -2673,7 +2728,12 @@ impl Preview {
             };
             let mut scenario = settings.scenario(pilot.clone());
             scenario.target_hp = target_hp;
-            if let Some(security) = system_security {
+            let structure_security = StructureSecurity::new(
+                system_security.map_or(stored_security, |security| security.0),
+            );
+            if targeting {
+                scenario.system_security = structure_security.effective;
+            } else if let Some(security) = explicit_security {
                 scenario.system_security = security;
             }
             let outcome = self
@@ -2702,6 +2762,13 @@ impl Preview {
                         ComparisonMetrics::Activation(metrics) => {
                             (LocalMetrics::Activation(metrics.clone()), Vec::new())
                         }
+                        ComparisonMetrics::StructureTargeting(stats) => (
+                            LocalMetrics::Targeting {
+                                system_security: structure_security,
+                                stats: stats.clone(),
+                            },
+                            Vec::new(),
+                        ),
                         _ => {
                             let metrics = fitting_metrics(&result);
                             let diagnostics = drone_stacks::bandwidth_issue(&fit, metrics, || {
@@ -2870,6 +2937,7 @@ impl Workspaces {
             title: original.title.clone(),
             source: original.source.clone(),
             fit: original.fit.clone(),
+            system_security: original.system_security,
             projected_modules: original.projected_modules.clone(),
             content_hash: original.content_hash,
             authored_rifter_small_extender: original.authored_rifter_small_extender,
@@ -2937,6 +3005,7 @@ struct Revision {
     title: Arc<str>,
     source: RevisionSource,
     fit: Arc<Fit>,
+    system_security: Option<crate::SystemSecurity>,
     projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
     // Physical fit only. The targeting metric keys its ordered projection rows separately.
     content_hash: [u8; 32],
@@ -3453,6 +3522,7 @@ impl Revision {
             title,
             source,
             fit,
+            system_security: None,
             projected_modules: Vec::new(),
             content_hash,
             authored_rifter_small_extender: false,
@@ -3507,6 +3577,8 @@ impl Revision {
             ship_type_id: self.fit.ship_type_id,
             mode_type_id: refine_data::bare_confessor(&self.fit)
                 .then(|| refine_data::confessor_mode(&self.fit)),
+            system_security: (self.fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS)
+                .then(|| StructureSecurity::new(self.system_security)),
             racks,
             implants: self.fit.implants.clone(),
             implant_context: self.crystal_implants().cloned(),
@@ -3939,7 +4011,9 @@ fn apply_edit(
         return tengu::edit(fit, edit, field);
     }
     let (slot, slot_index) = match edit {
-        FitEdit::SetTacticalMode { .. } => unreachable!("applied tactical mode edit"),
+        FitEdit::SetTacticalMode { .. } | FitEdit::SetSystemSecurity { .. } => {
+            unreachable!("applied fit settings edit")
+        }
         FitEdit::SetCharge {
             slot, slot_index, ..
         }
@@ -4141,6 +4215,7 @@ fn apply_edit(
         | FitEdit::SetBoosterSideEffect { .. }
         | FitEdit::ApplySavedImplantSet { .. }
         | FitEdit::SetTacticalMode { .. }
+        | FitEdit::SetSystemSecurity { .. }
         | FitEdit::AddImplant { .. }
         | FitEdit::RemoveImplants { .. }
         | FitEdit::ToggleImplantStates { .. }
@@ -4649,7 +4724,9 @@ fn module_view(module: &Module) -> FittedModule {
 }
 
 fn module_slot(module: &Module) -> Slot {
-    if refine_data::is_local_rig(module.type_id) {
+    if refine_data::is_local_rig(module.type_id)
+        || module.type_id == crate::refine_structure_targeting::TARGETING_RIG
+    {
         Slot::Rig
     } else if crate::refine_tengu::subsystem_kind(module.type_id).is_some() {
         Slot::Subsystem

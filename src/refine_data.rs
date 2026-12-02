@@ -1239,6 +1239,13 @@ impl ed::EveDataHandlerCore for Handler {
             {
                 compact.include_activation();
             }
+            #[cfg(feature = "mcp-preview")]
+            if e.catalog_item_effects
+                .iter()
+                .any(|&(id, _)| id == crate::refine_structure_targeting::ASTRAHUS as i32)
+            {
+                compact.include_structure_targeting();
+            }
             compact.augment(&mut data, &e.catalog_item_effects);
         }
         if e.fleet {
@@ -2493,6 +2500,7 @@ fn prepare_slice_inner(
         {
             ids.insert(crate::refine_incoming_targeting::PAINTER);
             ids.extend(crate::refine_activation::CATALOG_TYPES);
+            ids.extend(crate::refine_structure_targeting::CATALOG_TYPES);
         }
     }
     #[cfg(feature = "mcp-preview")]
@@ -2642,7 +2650,8 @@ fn prepare_slice_inner(
         let catalog_effects = catalog_effects
             || local_mcp_effects
                 && (incoming_ecm_types.contains(&id)
-                    || crate::refine_activation::CATALOG_TYPES.contains(&id));
+                    || crate::refine_activation::CATALOG_TYPES.contains(&id)
+                    || crate::refine_structure_targeting::CATALOG_TYPES.contains(&id));
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
             if catalog_effects {

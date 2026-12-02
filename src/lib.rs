@@ -54,6 +54,8 @@ mod refine_resources;
 mod refine_scenario;
 #[cfg(feature = "mcp-preview")]
 mod refine_spool_graph;
+#[cfg(feature = "mcp-preview")]
+mod refine_structure_targeting;
 #[cfg(feature = "refine-engine")]
 mod refine_tank;
 #[cfg(feature = "mcp-preview")]

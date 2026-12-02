@@ -178,6 +178,15 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_structure_targeting(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<crate::refine_structure_targeting::TargetingStats, EvaluationError> {
+        crate::refine_structure_targeting::evaluate(&self.source, fit, scenario)
+    }
+
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_mining(
         &self,
         fit: &Fit,
