@@ -336,6 +336,11 @@ pub enum FitEdit {
     SetTacticalMode {
         mode_type_id: TypeId,
     },
+    /// Select system security on a registered targeting Astrahus. Null restores the unset setting.
+    SetSystemSecurity {
+        #[serde(deserialize_with = "SystemSecuritySelection::deserialize")]
+        system_security: SystemSecuritySelection,
+    },
     SetCharge {
         slot: Slot,
         /// Zero-based position within the rack.
@@ -657,7 +662,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation or warp scramblers for qualified hulls.
+    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers or targeting for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -676,7 +681,13 @@ pub enum LocalFitMetrics {
     Mining,
     Activation,
     WarpScramblers,
+    Targeting,
 }
+
+/// Select hisec, lowsec, nullsec or wspace. Null means unset.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct SystemSecuritySelection(pub Option<SystemSecurity>);
 
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged, deny_unknown_fields)]
@@ -687,8 +698,8 @@ pub enum LocalCandidate {
         /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
         #[schemars(range(max = 100_000))]
         target_hp: Option<u32>,
-        /// Activation comparison only. Use hisec (the default) or nullsec.
-        system_security: Option<SystemSecurity>,
+        /// For activation, use hisec (the default) or nullsec. For targeting, omit or use null for unset, or select a security zone.
+        system_security: Option<SystemSecuritySelection>,
     },
     Revision {
         workspace: u64,
@@ -697,8 +708,8 @@ pub enum LocalCandidate {
         /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
         #[schemars(range(max = 100_000))]
         target_hp: Option<u32>,
-        /// Activation comparison only. Use hisec (the default) or nullsec.
-        system_security: Option<SystemSecurity>,
+        /// For activation, use hisec (the default) or nullsec. For targeting, omit to use the revision setting or use null for unset.
+        system_security: Option<SystemSecuritySelection>,
     },
 }
 
@@ -722,7 +733,8 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             revision: Option<u64>,
             pilot: Pilot,
             target_hp: Option<u32>,
-            system_security: Option<SystemSecurity>,
+            #[serde(default, deserialize_with = "present")]
+            system_security: Option<SystemSecuritySelection>,
         }
 
         let input = Input::deserialize(deserializer)?;
@@ -758,7 +770,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
     pub implementation: Implementation,
-    /// Comparison defaults. Activation results include each candidate's effective system security.
+    /// Comparison defaults. Activation and targeting results report each candidate's effective security.
     pub settings: Settings,
     pub variants: Vec<LocalVariant>,
 }
@@ -796,6 +808,28 @@ pub enum LocalMetrics {
     Fitting(Box<Evaluation>),
     Mining(crate::refine_procurer::MiningMetrics),
     Activation(crate::refine_activation::ActivationMetrics),
+    Targeting {
+        system_security: StructureSecurity,
+        #[serde(flatten)]
+        stats: crate::refine_structure_targeting::TargetingStats,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub struct StructureSecurity {
+    /// The selected security zone or null when unset.
+    pub selected: Option<SystemSecurity>,
+    /// Effective zone used for the targeting calculation. Unset uses nullsec.
+    pub effective: SystemSecurity,
+}
+
+impl StructureSecurity {
+    pub(super) fn new(selected: Option<SystemSecurity>) -> Self {
+        Self {
+            selected,
+            effective: selected.unwrap_or(SystemSecurity::Nullsec),
+        }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1186,6 +1220,9 @@ pub struct RevisionView {
     /// Effective tactical mode for the bare Confessor. Defaults to Defense.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode_type_id: Option<TypeId>,
+    /// Selected and effective security for the registered targeting Astrahus.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub system_security: Option<StructureSecurity>,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1366,6 +1403,10 @@ pub enum Change {
         before_mode_type_id: TypeId,
         after_mode_type_id: TypeId,
     },
+    SystemSecurity {
+        before_system_security: StructureSecurity,
+        after_system_security: StructureSecurity,
+    },
     Slot {
         slot: Slot,
         slot_index: u32,
@@ -1464,6 +1505,8 @@ pub enum ComparisonMetrics {
     Mining(crate::refine_procurer::MiningMetrics),
     #[schemars(skip)]
     Activation(crate::refine_activation::ActivationMetrics),
+    #[schemars(skip)]
+    StructureTargeting(crate::refine_structure_targeting::TargetingStats),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),
     BoosterTurret(crate::BoosterTurretEvaluation),
     FittedBoosterEffects(Box<crate::FittedBoosterEvaluation<crate::BoosterEffectsEvaluation>>),

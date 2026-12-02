@@ -2339,6 +2339,12 @@ fn calculate_remote_time_graph(
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {
     match hull {
+        crate::refine_structure_targeting::ASTRAHUS => &[
+            (Slot::High, 4),
+            (Slot::Med, 4),
+            (Slot::Low, 3),
+            (Slot::Rig, 3),
+        ],
         crate::refine_activation::BIFROST => &[
             (Slot::High, 6),
             (Slot::Med, 5),

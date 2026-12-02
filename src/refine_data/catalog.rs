@@ -110,6 +110,26 @@ impl CatalogDogma {
         self.modules.extend(activation.modules);
     }
 
+    #[cfg(feature = "mcp-preview")]
+    pub(super) fn include_structure_targeting(&mut self) {
+        let mut structure: Self =
+            serde_json::from_str(include_str!("../catalog_structure_targeting_dogma.json"))
+                .expect("valid pinned Astrahus targeting metadata");
+        // Pyfa treats these shipID modifiers as structure effects. Refine
+        // distinguishes the domains, so use its structure location.
+        for effect_id in [6409, 6565, 7021] {
+            for modifier in &mut structure.effects.get_mut(&effect_id).unwrap().modifiers {
+                if let Some(domain) = modifier.args.get_mut("domain")
+                    && domain.as_str() == Some("shipID")
+                {
+                    *domain = serde_json::Value::String("structureID".into());
+                }
+            }
+        }
+        self.effects.extend(structure.effects);
+        self.defaults.extend(structure.defaults);
+    }
+
     pub(super) fn include_blue_pill(&mut self) {
         let booster: Self = serde_json::from_str(include_str!("../catalog_blue_pill_dogma.json"))
             .expect("valid pinned Standard Blue Pill catalog metadata");
