@@ -62,6 +62,7 @@ pub(super) enum CaptureSettings {
 }
 
 impl ProfileSettings {
+    #[cfg(any(windows, test))]
     pub(super) fn read(save_dir: &Path) -> Result<Self, Issue> {
         Self::read_for_capture(save_dir, None)
     }
