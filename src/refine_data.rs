@@ -2083,6 +2083,7 @@ pub(crate) struct PreparedLocal {
     pub ordinary_drone_hulls: HashSet<TypeId>,
     pub mixed_skills: Vec<TypeId>,
     pub catalog_modules: HashMap<TypeId, CatalogModule>,
+    pub scrambler_bounds: Option<crate::refine_scrambler::OptimalBounds>,
 }
 
 pub(crate) const CONFESSOR: TypeId = 34317;
@@ -2479,6 +2480,10 @@ fn prepare_slice_inner(
         ids.extend(CRYSTAL_PREREQUISITES);
     }
     if local_catalog_effects {
+        ids.extend([
+            crate::refine_scrambler::ABYSSAL,
+            crate::refine_scrambler::MUTAPLASMID,
+        ]);
         ids.extend(crate::refine_tengu::SUBSYSTEMS.iter().map(|&(id, _)| id));
         ids.extend(crate::refine_procurer::catalog_types());
         ids.extend(golem::MODULES.iter().map(|module| module.id));
@@ -2842,6 +2847,9 @@ fn prepare_slice_inner(
             .mutation_attrs
             .push((mutator, HULL_HP, 0.0, f64::from(MAX_TARGET_HP)));
     }
+    let scrambler_bounds = local_catalog_effects
+        .then(|| crate::refine_scrambler::add_dogma(db, &mut export))
+        .transpose()?;
     let source = make_source(Arc::new(export), MissileEffects::Pyfa)?;
     Ok(PreparedLocal {
         ordinary_drone_hulls,
@@ -2856,5 +2864,6 @@ fn prepare_slice_inner(
         fighter_skills: fighter_skills.into_iter().collect(),
         mixed_skills: mixed_skills.into_iter().collect(),
         catalog_modules,
+        scrambler_bounds,
     })
 }

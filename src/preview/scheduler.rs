@@ -82,6 +82,7 @@ enum MetricKey {
     LocalTacticalMode,
     LocalMining,
     LocalActivation,
+    LocalWarpScramblers,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
     ProfilesWithShipGeometry(CombatProfileKey),
@@ -1097,6 +1098,9 @@ impl Scheduler {
                         LocalFitMetrics::TacticalMode => {
                             local_evaluator()?.evaluate_tactical_mode(fit, &scenario)
                         }
+                        LocalFitMetrics::WarpScramblers => {
+                            local_evaluator()?.evaluate_warp_scramblers(fit, &scenario)
+                        }
                         LocalFitMetrics::Mining => {
                             crate::refine_procurer::check_fit(fit)?;
                             crate::refine_procurer::check_pilot(&scenario.pilot)?;
@@ -1240,6 +1244,10 @@ impl Scheduler {
                 metrics: LocalFitMetrics::Activation,
                 ..
             } => MetricKey::LocalActivation,
+            ScheduledPilot::Local {
+                metrics: LocalFitMetrics::WarpScramblers,
+                ..
+            } => MetricKey::LocalWarpScramblers,
             _ => match owned_targeting {
                 Some(projections) => MetricKey::OwnedIncomingTargeting(projections),
                 None => MetricKey::new(&metrics)?,
@@ -1740,6 +1748,7 @@ mod tests {
             fighter_squadrons: Vec::new(),
             tactical_mode: None,
             travel: None,
+            warp_scramblers: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,

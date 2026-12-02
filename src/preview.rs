@@ -121,15 +121,15 @@ use model::{
     AdjustedState, CapacitorEnvironment, Change, CrystalImplantContext, EftRackObservations,
     ExportFormat, FitEdit, FitEdits, FittedModule, GraphEnvironment, Implementation, Imported,
     LOCAL_SETTINGS, Limits, LocalCandidate, LocalFittingEnvironment, LocalRevisionReference,
-    LocalVariant, PilotPreset, RevisionOrigin, RevisionView, SETTINGS, Settings, SupportedModule,
-    Variant,
+    LocalVariant, ModuleMutation, PilotPreset, RevisionOrigin, RevisionView, SETTINGS, Settings,
+    SupportedModule, Variant,
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     ComparisonSettings, DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits,
     EvaluationResult, ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
-    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ProfileAccess, ProjectedTargetingModule,
-    ReleaseResult, ReleaseWorkspace,
+    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, MutationClamp, ProfileAccess,
+    ProjectedTargetingModule, ReleaseResult, ReleaseWorkspace,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -248,6 +248,7 @@ impl ImportFormat {
 
 /// One client's in-memory workspaces, verified game data, and bounded evaluator.
 pub struct Preview {
+    scrambler_bounds: crate::refine_scrambler::OptimalBounds,
     catalog: EftCatalog,
     browse_index: catalog_browse::BrowseIndex,
     skill_index: skill_text::SkillIndex,
@@ -270,6 +271,7 @@ impl Preview {
         let browse_index = catalog_browse::BrowseIndex::load(&db)?;
         let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
         Ok(Self {
+            scrambler_bounds: crate::refine_scrambler::OptimalBounds::load(&db)?,
             catalog: EftCatalog::from_verified(&db, browse_index.names())?,
             browse_index,
             skill_index,
@@ -460,6 +462,7 @@ impl Preview {
                     "Supply the Cyclone inline. For an All 5 Cyclone (16231), fit one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006), in active, online or offline state, with uniform damage and local defaults. The shield_repair result includes effective_shield_repair_hp_per_s (reinforced) and effective_sustained_shield_repair_hp_per_s (sustained), in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online or offline returns zero repair. ",
                     "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
                     "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
+                    "Request metrics=warp_scramblers for an All 5 Kestrel with one or two Warp Scrambler II (448) in the medium rack, up to one converted to Abyssal Warp Scrambler (47732) with Unstable Warp Scrambler Mutaplasmid (47730). Use active, online or offline. The result gives each physical slot, fitted state, optimal_m and scramble_strength. Supply only attribute 54 in the mutation map. An inline roll that clips reports the requested and applied meters under mutation_clamp in its fitting_diagnostics. Use set_module_mutation to convert or change a fitted scrambler, an empty attribute map to reset to default rolls, and mutation null to revert to the base type. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Compare All 5 Caracal (621) and Rifter (587) rocket fits with Rocket Launcher I (10629) in active, online or offline state. Load Mjolnir Rocket (2512) or leave launchers unloaded. For unloaded launchers, fit only these launchers and optional Mjolnir Rocket cargo. Specify a physical slot on every launcher for a sparse rack, up to five on Caracal or three on Rifter. Compact inline fits also report an overage for a Caracal with six launchers or a Rifter with three launchers. Derive charge and state edits from a constructed revision to compare its resource use and paper damage. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
@@ -477,6 +480,7 @@ impl Preview {
                     RefineEvaluator::SUSTAINED_SHIELD_REPAIR_METRIC,
                     RefineEvaluator::ARMOR_REPAIR_METRIC,
                     RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC,
+                    RefineEvaluator::WARP_SCRAMBLERS_METRIC,
                     "travel",
                 ],
                 resource_fields: &[
@@ -1092,7 +1096,34 @@ impl Preview {
                 fit,
             } => {
                 validate_fit_title(&title)?;
-                let fit = if fit.ship_type_id == refine_data::KESTREL && !fit.implants.is_empty() {
+                let mut warnings = Vec::new();
+                let fit = if crate::refine_scrambler::has_mutation(&fit)
+                    || (fit.ship_type_id == refine_data::KESTREL
+                        && !fit.modules.is_empty()
+                        && fit
+                            .modules
+                            .iter()
+                            .all(|module| module.type_id == crate::refine_scrambler::BASE))
+                {
+                    crate::refine_scrambler::check_fit(&fit)?;
+                    let mut fit = *fit;
+                    for (index, module) in fit.modules.iter_mut().enumerate() {
+                        module.slot_index.get_or_insert(index as u32);
+                        if let Some(mutation) = &mut module.mutation
+                            && let Some(clip) = crate::refine_scrambler::clamp_mutation(
+                                mutation,
+                                self.scrambler_bounds,
+                            )
+                        {
+                            warnings.push(mutation_clamp_issue(
+                                &format!("fit.modules[{index}].mutation"),
+                                clip,
+                            ));
+                        }
+                    }
+                    fit.modules.sort_by_key(ordinary_module_order);
+                    fit
+                } else if fit.ship_type_id == refine_data::KESTREL && !fit.implants.is_empty() {
                     implant_library::normalize_crystal_kestrel(*fit)?
                 } else if crate::refine_activation::applies(&fit) {
                     crate::refine_activation::normalize(*fit).map_err(Issue::from)?
@@ -1199,6 +1230,7 @@ impl Preview {
                 Ok(DeriveResult::Register {
                     workspace,
                     revision,
+                    warnings,
                 })
             }
             DeriveFit::Create {
@@ -1585,7 +1617,10 @@ impl Preview {
         let mut warnings = Vec::new();
         let mut checked_hash = Some(original.content_hash);
         let mut last_drone_addition = None;
-        for (index, edit) in edits.into_iter().enumerate() {
+        let only_mutations = edits
+            .iter()
+            .all(|edit| matches!(edit, FitEdit::SetModuleMutation { .. }));
+        for (index, mut edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
             if edit.is_projected_module() {
                 if !matches!(source, RevisionSource::Typed) {
@@ -1608,6 +1643,28 @@ impl Preview {
             }
             if !projected_modules.is_empty() {
                 return Err(owned_targeting_scope(format!("edits[{index}].edit")));
+            }
+            if let FitEdit::SetModuleMutation { mutation, .. } = &mut edit {
+                if !matches!(
+                    original.source,
+                    RevisionSource::Created | RevisionSource::Typed
+                ) {
+                    return Err(Issue::new(
+                        "unsupported_edit_origin",
+                        "base",
+                        "Create or register an in-memory Kestrel to edit a fitted scrambler mutation.",
+                        false,
+                    ));
+                }
+                if let ModuleMutation::Set(mutation) = mutation {
+                    let field = format!("edits[{index}].mutation");
+                    crate::refine_scrambler::check_mutation(mutation, &field)?;
+                    if let Some(clip) =
+                        crate::refine_scrambler::clamp_mutation(mutation, self.scrambler_bounds)
+                    {
+                        warnings.push(mutation_clamp_issue(&field, clip));
+                    }
+                }
             }
             if captured_vexor {
                 vexor::check_deployment_edit(&edit, index)?;
@@ -1789,6 +1846,9 @@ impl Preview {
                 can_edit_heat,
                 &self.catalog,
             )?;
+            if crate::refine_scrambler::has_mutation(&fit) {
+                crate::refine_scrambler::check_fit(&fit)?;
+            }
             if let Change::Move {
                 slot_index,
                 to_slot_index,
@@ -1898,6 +1958,7 @@ impl Preview {
                     source_before,
                     source_after,
                 } => implants_before == implants_after && source_before == source_after,
+                Change::Slot { before, after, .. } if only_mutations => before == after,
                 _ => false,
             })
         {
@@ -2704,6 +2765,24 @@ impl Preview {
                         }
                         _ => {
                             let metrics = fitting_metrics(&result);
+                            let mutation_clips =
+                                (source.is_none() && fit.ship_type_id == refine_data::KESTREL)
+                                    .then(|| {
+                                        fit.modules.iter().enumerate().filter_map(
+                                            |(index, module)| {
+                                                let clip = crate::refine_scrambler::observe_clip(
+                                                    module.mutation.as_ref()?,
+                                                    self.scrambler_bounds,
+                                                )?;
+                                                Some(mutation_clamp_issue(
+                                                    &format!("fit.modules[{index}].mutation"),
+                                                    clip,
+                                                ))
+                                            },
+                                        )
+                                    })
+                                    .into_iter()
+                                    .flatten();
                             let diagnostics = drone_stacks::bandwidth_issue(&fit, metrics, || {
                                 "fit.drones[0].active_quantity".into()
                             })
@@ -2712,6 +2791,7 @@ impl Preview {
                                 "fit.fighters".into()
                             }))
                             .chain(powergrid_limits::diagnostic(&fit, metrics))
+                            .chain(mutation_clips)
                             .collect();
                             (
                                 LocalMetrics::Fitting(Box::new(metrics.clone())),
@@ -3799,6 +3879,23 @@ fn fitting_metrics(result: &ComparisonMetrics) -> &crate::Evaluation {
     metrics
 }
 
+fn mutation_clamp_issue(field: &str, (requested_m, applied_m): (f64, f64)) -> Issue {
+    let mut issue = Issue::new(
+        "mutation_value_clamped",
+        format!(
+            "{field}.attribute_values.{}",
+            crate::refine_scrambler::OPTIMAL
+        ),
+        format!("Requested {requested_m} m. The mutaplasmid uses {applied_m} m."),
+        false,
+    );
+    issue.mutation_clamp = Some(Box::new(MutationClamp {
+        requested_m,
+        applied_m,
+    }));
+    issue
+}
+
 fn edit_booster(
     fit: &mut Fit,
     edit: FitEdit,
@@ -3946,6 +4043,9 @@ fn apply_edit(
         | FitEdit::SetState {
             slot, slot_index, ..
         }
+        | FitEdit::SetModuleMutation {
+            slot, slot_index, ..
+        }
         | FitEdit::InstallModule {
             slot, slot_index, ..
         }
@@ -4070,6 +4170,14 @@ fn apply_edit(
     if let FitEdit::InstallModule { type_id, .. } = edit {
         return install_ordinary_module(fit, slot, slot_index, position, type_id, field, catalog);
     }
+    if matches!(edit, FitEdit::SetModuleMutation { .. }) && slot != Slot::Med {
+        return Err(Issue::new(
+            "invalid_slot",
+            field("slot"),
+            "Choose a fitted medium-rack scrambler.",
+            false,
+        ));
+    }
     let position = position.ok_or_else(|| {
         Issue::new(
             "empty_slot",
@@ -4078,6 +4186,9 @@ fn apply_edit(
             false,
         )
     })?;
+    if matches!(edit, FitEdit::SetModuleMutation { .. }) {
+        crate::refine_scrambler::check_fit(fit)?;
+    }
     if let FitEdit::MoveModule { to_slot_index, .. } = edit {
         return move_module(fit, position, slot, slot_index, to_slot_index, field);
     }
@@ -4086,6 +4197,16 @@ fn apply_edit(
     let before = module_view(module);
     let mut propulsion_group = None;
     match edit {
+        FitEdit::SetModuleMutation { mutation, .. } => match mutation {
+            ModuleMutation::Set(mutation) => {
+                module.type_id = crate::refine_scrambler::ABYSSAL;
+                module.mutation = Some(mutation);
+            }
+            ModuleMutation::Revert(()) => {
+                module.type_id = crate::refine_scrambler::BASE;
+                module.mutation = None;
+            }
+        },
         FitEdit::SetCharge { charge_type_id, .. } => {
             if !supported.is_some_and(|supported| {
                 editing_charges(fit.ship_type_id, supported).contains(&charge_type_id)
@@ -4491,6 +4612,19 @@ fn install_ordinary_module(
             ));
         }
         &activation.module
+    } else if hull == refine_data::KESTREL && type_id == crate::refine_scrambler::BASE {
+        if fit.modules.len() >= 2 || fit.unsupported_equipment(false).is_some() {
+            return Err(Issue::new(
+                "unsupported_scrambler_fit",
+                field("type_id"),
+                "Use a Kestrel with at most two scramblers and no other equipment.",
+                false,
+            ));
+        }
+        if !fit.modules.is_empty() {
+            crate::refine_scrambler::check_fit(fit)?;
+        }
+        refine_data::find_module(type_id, true).expect("qualified base scrambler")
     } else {
         if !matches!(hull, refine_data::KESTREL | refine_data::MAGNATE)
             && refine_data::local_rocket_high_slots(hull).is_none()
@@ -4645,6 +4779,7 @@ fn module_view(module: &Module) -> FittedModule {
             }
         }),
         spool: module.spool,
+        mutation: module.mutation.clone(),
     }
 }
 
@@ -4671,6 +4806,9 @@ fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
                 .find_map(|hull| eft::archived_module_support(hull, module.type_id))
         })
         .or_else(|| match module.type_id {
+            crate::refine_scrambler::BASE | crate::refine_scrambler::ABYSSAL => {
+                refine_data::find_module(crate::refine_scrambler::BASE, true)
+            }
             refine_data::LARGE_SHIELD_EXTENDER_I => {
                 Some(&refine_data::LARGE_SHIELD_EXTENDER_SUPPORT)
             }
@@ -4883,6 +5021,7 @@ mod tests {
             let DeriveResult::Register {
                 workspace,
                 revision,
+                ..
             } = preview
                 .derive(
                     DeriveFit::Register {
@@ -4984,6 +5123,7 @@ mod tests {
             let DeriveResult::Register {
                 workspace,
                 revision,
+                ..
             } = preview
                 .derive(
                     DeriveFit::Register {
@@ -5050,6 +5190,7 @@ mod tests {
             let DeriveResult::Register {
                 workspace,
                 revision,
+                ..
             } = preview
                 .derive(
                     from_value(json!({
@@ -5203,7 +5344,7 @@ mod tests {
         let mut preview = Preview::open(Path::new(&database)).unwrap();
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
-            let DeriveResult::Register { workspace, revision } = preview.derive(
+            let DeriveResult::Register { workspace, revision, .. } = preview.derive(
                 serde_json::from_value(serde_json::json!({
                     "operation": "register", "title": "Stowed",
                     "fit": {"ship_type_id": 11172, "modules": [{"type_id": 10998, "state": "online"}],

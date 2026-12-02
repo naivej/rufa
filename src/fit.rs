@@ -173,14 +173,41 @@ pub struct Module {
     pub mutation: Option<Mutation>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct Mutation {
     pub base_type_id: TypeId,
     pub mutaplasmid_type_id: TypeId,
     /// Absolute values indexed by dogma attribute ID.
+    #[serde(deserialize_with = "deserialize_mutation_attributes")]
     pub attribute_values: BTreeMap<u32, f64>,
+}
+
+fn deserialize_mutation_attributes<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<BTreeMap<u32, f64>, D::Error> {
+    // Tagged fit requests can buffer JSON keys as strings before decoding a module.
+    #[derive(Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+    #[serde(untagged)]
+    enum AttributeId {
+        Numeric(u32),
+        Text(String),
+    }
+
+    let mut values = BTreeMap::new();
+    for (key, value) in BTreeMap::<AttributeId, f64>::deserialize(deserializer)? {
+        let id = match key {
+            AttributeId::Numeric(id) => id,
+            AttributeId::Text(key) => key.parse().map_err(serde::de::Error::custom)?,
+        };
+        if values.insert(id, value).is_some() {
+            return Err(serde::de::Error::custom(format!(
+                "duplicate attribute ID {id}"
+            )));
+        }
+    }
+    Ok(values)
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]

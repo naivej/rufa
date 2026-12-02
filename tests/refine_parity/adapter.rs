@@ -481,6 +481,7 @@ impl PreparedFit {
             subsystem_attributes: None,
             tactical_mode: None,
             travel: None,
+            warp_scramblers: Vec::new(),
         })
     }
 }

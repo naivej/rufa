@@ -19,9 +19,17 @@ pub struct Issue {
     pub retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fitting_limit: Option<Box<FittingLimit>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutation_clamp: Option<Box<MutationClamp>>,
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict: Option<Box<ReplacementConflict>>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct MutationClamp {
+    pub requested_m: f64,
+    pub applied_m: f64,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -78,6 +86,7 @@ impl Issue {
             detail: detail.into(),
             retryable,
             fitting_limit: None,
+            mutation_clamp: None,
             #[cfg(windows)]
             conflict: None,
         }
@@ -339,6 +348,13 @@ pub enum FitEdit {
         slot_index: u32,
         state: ModuleState,
     },
+    /// Convert, set rolled values, reset, or revert a fitted scrambler in a physical medium slot.
+    SetModuleMutation {
+        slot: Slot,
+        slot_index: u32,
+        /// Supply the compatible mutation; an empty attribute map restores defaults and null reverts to the base item.
+        mutation: ModuleMutation,
+    },
     /// Install ordinary equipment into a specific empty slot.
     InstallModule {
         slot: Slot,
@@ -484,6 +500,13 @@ pub enum FitEdit {
         #[schemars(range(max = u32::MAX))]
         quantity: u32,
     },
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum ModuleMutation {
+    Set(crate::Mutation),
+    Revert(()),
 }
 
 impl FitEdit {
@@ -634,7 +657,7 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting, shield repair, propulsion, tactical mode, mining or activation for qualified hulls.
+    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation or warp scramblers for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
@@ -652,6 +675,7 @@ pub enum LocalFitMetrics {
     TacticalMode,
     Mining,
     Activation,
+    WarpScramblers,
 }
 
 #[derive(Debug, JsonSchema)]
@@ -1085,6 +1109,8 @@ pub enum DeriveResult {
     Register {
         workspace: u64,
         revision: RevisionView,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        warnings: Vec<Issue>,
     },
     Create {
         workspace: u64,
@@ -1317,13 +1343,15 @@ pub struct SavedProvenance {
     pub combat_profiles: Option<CapturedCombatProfiles>,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct FittedModule {
     pub type_id: TypeId,
     pub charge_type_id: Option<TypeId>,
     pub state: ModuleState,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub spool: Option<Spool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mutation: Option<crate::Mutation>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

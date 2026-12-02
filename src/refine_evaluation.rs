@@ -22,12 +22,13 @@ use crate::{
     refine_breacher,
     refine_cargo::LocalTypeCatalog,
     refine_data::{self, item_id},
-    refine_drones, refine_fighters,
+    refine_drones, refine_fighters, refine_scrambler,
 };
 
 #[derive(Clone, Copy)]
 enum CalculationRequest<'a> {
     Fitting,
+    WarpScramblers,
     TacticalMode,
     #[cfg(feature = "mcp-preview")]
     Propulsion,
@@ -165,6 +166,7 @@ pub struct RefineEvaluator {
     mixed_skills: Vec<TypeId>,
     local_types: Option<LocalTypeCatalog>,
     catalog_modules: HashMap<TypeId, refine_data::CatalogModule>,
+    scrambler_bounds: Option<refine_scrambler::OptimalBounds>,
 }
 
 impl RefineEvaluator {
@@ -240,6 +242,7 @@ impl RefineEvaluator {
     pub const SHIELD_REPAIR_METRIC: &str = "effective_shield_repair_hp_per_s";
     pub const ARMOR_REPAIR_METRIC: &str = "effective_armor_repair_hp_per_s";
     pub const SUBSYSTEM_ATTRIBUTES_METRIC: &str = "subsystem_attributes";
+    pub const WARP_SCRAMBLERS_METRIC: &str = "warp_scramblers";
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
@@ -264,6 +267,7 @@ impl RefineEvaluator {
             mixed_skills: Vec::new(),
             local_types: None,
             catalog_modules: HashMap::new(),
+            scrambler_bounds: None,
         })
     }
 
@@ -311,6 +315,7 @@ impl RefineEvaluator {
             ordinary_drone_hulls,
             mixed_skills,
             catalog_modules,
+            scrambler_bounds,
         } = if catalog_profile {
             refine_data::prepare_catalog(&db, &local_types)?
         } else {
@@ -332,6 +337,7 @@ impl RefineEvaluator {
             mixed_skills,
             local_types: Some(local_types),
             catalog_modules,
+            scrambler_bounds,
         })
     }
 
@@ -369,6 +375,15 @@ impl EvaluationEngine for RefineEvaluator {
 }
 
 impl RefineEvaluator {
+    pub fn evaluate_warp_scramblers(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<Evaluation, EvaluationError> {
+        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::WarpScramblers)
+            .map(|result| result.fitting().0)
+    }
+
     /// Read the effective tactical mode of a bare Confessor.
     pub fn evaluate_tactical_mode(
         &self,
@@ -1119,6 +1134,34 @@ impl RefineEvaluator {
         let allow_hisec =
             self.local || (report_request && scenario.implant_source == ImplantSource::Fit);
         let default_level = check_scenario(scenario, captured, self.local, allow_hisec)?;
+        let warp_scramblers = matches!(request, CalculationRequest::WarpScramblers);
+        let scrambler_mutation = refine_scrambler::has_mutation(fit);
+        let scrambler_bounds = if warp_scramblers
+            || scrambler_mutation && self.scrambler_bounds.is_some()
+        {
+            if !matches!(
+                request,
+                CalculationRequest::Fitting | CalculationRequest::WarpScramblers
+            ) {
+                return Err(EvaluationError::new(
+                    "unsupported_mutation",
+                    "fit.modules",
+                    "Use the default fitting or warp_scramblers comparison for the qualified mutation.",
+                ));
+            }
+            let bounds = self.scrambler_bounds.ok_or_else(|| {
+                EvaluationError::new(
+                    "unsupported_scrambler_fit",
+                    "fit.modules",
+                    "Use the qualified local fitting evaluator.",
+                )
+            })?;
+            refine_scrambler::check_fit(fit)?;
+            refine_scrambler::check_scenario(scenario)?;
+            Some(bounds)
+        } else {
+            None
+        };
         let breacher = self.local
             && !self.catalog_profile
             && matches!(request, CalculationRequest::Fitting)
@@ -1449,10 +1492,11 @@ impl RefineEvaluator {
             && !ecm_damps
             && !propulsion
             && self.local
-            && fit.modules.iter().any(|module| {
-                refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
-                    && (!kestrel || refine_data::find_module(module.type_id, false).is_none())
-            });
+            && (scrambler_bounds.is_some()
+                || fit.modules.iter().any(|module| {
+                    refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
+                        && (!kestrel || refine_data::find_module(module.type_id, false).is_none())
+                }));
         let qualified_local_settings = scenario.system_security == SystemSecurity::Hisec
             && scenario.implant_source == ImplantSource::Fit;
         #[cfg(feature = "mcp-preview")]
@@ -1817,14 +1861,18 @@ impl RefineEvaluator {
             } else {
                 self.catalog_modules.get(&module.type_id).copied()
             };
-            let (resolved, id) = add_module(
+            let admission = match scrambler_bounds.filter(|_| module.mutation.is_some()) {
+                Some(bounds) => ModuleAdmission::ScramblerMutation(bounds),
+                None => ModuleAdmission::Ordinary(catalog),
+            };
+            let (resolved, id) = add_module_admitted(
                 &mut calculation,
                 index,
                 module,
                 &mut occupied,
                 self.local,
                 rocket_family,
-                catalog,
+                admission,
             )
             .map_err(|error| {
                 if error.code == "unsupported_module"
@@ -2365,6 +2413,11 @@ impl RefineEvaluator {
             .enumerate()
             .map(|(index, (id, stack))| refine_fighters::observe(&mut sol, id, index, stack))
             .collect::<Result<Vec<_>, _>>()?;
+        let warp_scramblers = if warp_scramblers {
+            refine_scrambler::measure(&mut sol, &modules, &module_ids)?
+        } else {
+            Vec::new()
+        };
         Ok(CalculatedResults::Fitting(
             Evaluation {
                 resources,
@@ -2382,6 +2435,7 @@ impl RefineEvaluator {
                 subsystem_attributes,
                 tactical_mode,
                 travel,
+                warp_scramblers,
             },
             tank,
         ))
@@ -2669,6 +2723,38 @@ pub(crate) fn add_module(
     rocket_family: bool,
     catalog: Option<refine_data::CatalogModule>,
 ) -> Result<(ResolvedModule, refine_core::ItemId), EvaluationError> {
+    add_module_admitted(
+        fit,
+        index,
+        module,
+        occupied,
+        local,
+        rocket_family,
+        ModuleAdmission::Ordinary(catalog),
+    )
+}
+
+enum ModuleAdmission {
+    Ordinary(Option<refine_data::CatalogModule>),
+    ScramblerMutation(refine_scrambler::OptimalBounds),
+}
+
+fn add_module_admitted(
+    fit: &mut RefineFit<'_>,
+    index: usize,
+    module: &Module,
+    occupied: &mut BTreeSet<(Slot, u32)>,
+    local: bool,
+    rocket_family: bool,
+    admission: ModuleAdmission,
+) -> Result<(ResolvedModule, refine_core::ItemId), EvaluationError> {
+    let (catalog, mutation) = match admission {
+        ModuleAdmission::Ordinary(catalog) => (catalog, None),
+        ModuleAdmission::ScramblerMutation(bounds) => {
+            (None, module.mutation.as_ref().map(|m| (m, bounds)))
+        }
+    };
+    let base_type = mutation.map_or(module.type_id, |(m, _)| m.base_type_id);
     let field = |name| format!("fit.modules[{index}].{name}");
     for (unsupported, code, name) in [
         (
@@ -2678,7 +2764,7 @@ pub(crate) fn add_module(
         ),
         (module.spool.is_some(), "unsupported_module_spool", "spool"),
         (
-            module.mutation.is_some(),
+            module.mutation.is_some() && mutation.is_none(),
             "unsupported_mutation",
             "mutation",
         ),
@@ -2809,7 +2895,7 @@ pub(crate) fn add_module(
             subsystem.get_item_id(),
         ));
     }
-    let support = refine_data::find_module(module.type_id, local);
+    let support = refine_data::find_module(base_type, local);
     let rack = support
         .map(|module| module.rack)
         .or_else(|| match catalog?.rack {
@@ -2928,8 +3014,11 @@ pub(crate) fn add_module(
         None => AddMode::Append,
     };
     let mut resolved = fit
-        .add_module(rack, mode, item_id(module.type_id), state)
+        .add_module(rack, mode, item_id(base_type), state)
         .map_err(|error| engine_error(field("slot_index"), error))?;
+    if let Some((mutation, bounds)) = mutation {
+        refine_scrambler::apply(&mut resolved, mutation, bounds, &field("mutation"))?;
+    }
     let slot_index = resolved.get_pos().into_usize() as u32;
     occupied.insert((slot, slot_index));
     let charge_type_id = if let Some(id) = module.charge_type_id {

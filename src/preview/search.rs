@@ -595,6 +595,7 @@ mod tests {
                     fighter_squadrons: Vec::new(),
                     tactical_mode: None,
                     travel: None,
+                    warp_scramblers: Vec::new(),
                     effective_shield_repair_hp_per_s: None,
                     effective_sustained_shield_repair_hp_per_s: None,
                     effective_armor_repair_hp_per_s: None,

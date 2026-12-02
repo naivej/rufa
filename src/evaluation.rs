@@ -220,6 +220,19 @@ pub struct Evaluation {
     /// Fitted travel attributes for the qualified Helios comparison.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub travel: Option<Box<TravelMetrics>>,
+    /// Fitted range and scramble strength for a qualified scrambler rack.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warp_scramblers: Vec<WarpScramblerMetrics>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct WarpScramblerMetrics {
+    pub slot_index: u32,
+    pub type_id: TypeId,
+    pub state: ModuleState,
+    pub optimal_m: f64,
+    pub scramble_strength: f64,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -410,6 +423,7 @@ impl EvaluationEngine for Evaluator<'_> {
             #[cfg(feature = "refine-engine")]
             tactical_mode: None,
             travel: None,
+            warp_scramblers: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
             effective_armor_repair_hp_per_s: None,

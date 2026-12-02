@@ -52,6 +52,8 @@ mod refine_report;
 mod refine_resources;
 #[cfg(feature = "refine-engine")]
 mod refine_scenario;
+#[cfg(feature = "refine-engine")]
+mod refine_scrambler;
 #[cfg(feature = "mcp-preview")]
 mod refine_spool_graph;
 #[cfg(feature = "refine-engine")]
@@ -71,7 +73,7 @@ pub use evaluation::TacticalModeMetrics;
 pub use evaluation::{
     BreacherMetrics, Damage, Evaluation, EvaluationEngine, EvaluationError, Evaluator,
     FighterSquadron, PropulsionMetrics, PropulsionModule, ResolvedModule, Resource,
-    SubsystemAttributes, TravelMetrics,
+    SubsystemAttributes, TravelMetrics, WarpScramblerMetrics,
 };
 pub use fit::{
     CapacitorTrace, CargoStack, DroneStack, FighterStack, Fit, FitBooster, FitImplant,
