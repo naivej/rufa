@@ -1351,7 +1351,8 @@ impl RefineEvaluator {
                 ),
             ));
         }
-        let rocket_family = self.local && supports_local_rocket_fit(fit);
+        let rocket_family = self.local
+            && supports_local_rocket_fit(fit, matches!(request, CalculationRequest::Fitting));
         #[cfg(feature = "mcp-preview")]
         let rocket_family = rocket_family
             || (self.local
@@ -2387,24 +2388,26 @@ impl RefineEvaluator {
     }
 }
 
-fn supports_local_rocket_fit(fit: &Fit) -> bool {
+fn supports_local_rocket_fit(fit: &Fit, allow_unloaded: bool) -> bool {
     let Some(high_slots) = refine_data::local_rocket_high_slots(fit.ship_type_id) else {
         return false;
     };
     let mut rockets = 0;
     let mut positioned = 0;
+    let mut unloaded = false;
     for module in fit
         .modules
         .iter()
         .filter(|m| m.type_id == refine_data::ROCKET_LAUNCHER_I)
     {
-        if !refine_data::supports_local_rocket_module(module, high_slots, false) {
+        if !refine_data::supports_local_rocket_module(module, high_slots, allow_unloaded) {
             return false;
         }
         rockets += 1;
         positioned += usize::from(module.slot_index.is_some());
+        unloaded |= module.charge_type_id.is_none();
     }
-    if fit.ship_type_id == refine_data::RIFTER
+    if (fit.ship_type_id == refine_data::RIFTER || unloaded)
         && (rockets != fit.modules.len()
             || !fit.drones.is_empty()
             || fit
@@ -2414,7 +2417,10 @@ fn supports_local_rocket_fit(fit: &Fit) -> bool {
     {
         return false;
     }
-    // The compact Caracal corpus includes an intentional six-launcher fit.
+    if unloaded && fit.mode_type_id.is_some() {
+        return false;
+    }
+    // Retain the compact six-launcher Caracal so its fitting overages remain visible after unloading.
     let compact_limit = high_slots as usize + usize::from(fit.ship_type_id == refine_data::CARACAL);
     (1..=compact_limit).contains(&rockets)
         && (positioned == 0

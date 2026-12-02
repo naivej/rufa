@@ -233,7 +233,10 @@ impl Attachment {
             saved_revisions(fit_id, &loaded, &before)?
         };
         let mut scenario = settings.scenario(loaded.pilot.clone());
-        if hull == crate::refine_data::VEXOR {
+        if matches!(
+            hull,
+            crate::refine_data::CARACAL | crate::refine_data::VEXOR
+        ) {
             // Every effective skill of Pyfa's built-in All 5 pilot uses the default.
             scenario.pilot.skill_levels.clear();
         }

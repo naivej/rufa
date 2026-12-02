@@ -951,7 +951,7 @@ pub(super) const SETTINGS: Settings = Settings {
     strict_skill_levels: true,
 };
 
-#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct Settings {
     pub security: &'static str,
     pub factor_reload: bool,
@@ -989,6 +989,60 @@ impl Settings {
             capacitor_trace: None,
             target_hp: None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+pub struct ComparisonSettings {
+    pub security: &'static str,
+    /// Null when successful fitting comparisons disagree about Factor Reload.
+    pub factor_reload: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool_scale: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool: Option<Spool>,
+    pub incoming_damage_weights: Option<[f64; 4]>,
+    pub implant_source: &'static str,
+    pub strict_skill_levels: Option<bool>,
+}
+
+impl From<Settings> for ComparisonSettings {
+    fn from(settings: Settings) -> Self {
+        Self {
+            security: settings.security,
+            factor_reload: Some(settings.factor_reload),
+            spool_scale: settings.spool_scale,
+            spool: settings.spool,
+            incoming_damage_weights: Some(settings.incoming_damage_weights),
+            implant_source: settings.implant_source,
+            strict_skill_levels: Some(settings.strict_skill_levels),
+        }
+    }
+}
+
+impl ComparisonSettings {
+    pub(super) fn retain_shared(&mut self, settings: Settings) -> bool {
+        let mixed = *self != settings.into();
+        if self.security != settings.security {
+            self.security = "per_revision";
+        }
+        if self.implant_source != settings.implant_source {
+            self.implant_source = "per_revision";
+        }
+        self.factor_reload = self
+            .factor_reload
+            .filter(|&value| value == settings.factor_reload);
+        self.spool_scale = self
+            .spool_scale
+            .filter(|&value| Some(value) == settings.spool_scale);
+        self.spool = self.spool.filter(|&value| Some(value) == settings.spool);
+        self.incoming_damage_weights = self
+            .incoming_damage_weights
+            .filter(|&value| value == settings.incoming_damage_weights);
+        self.strict_skill_levels = self
+            .strict_skill_levels
+            .filter(|&value| value == settings.strict_skill_levels);
+        mixed
     }
 }
 
@@ -1368,7 +1422,7 @@ pub struct AdjustedState {
 pub struct EvaluationResult {
     pub implementation: Implementation,
     pub workspace: u64,
-    pub settings: Settings,
+    pub settings: ComparisonSettings,
     #[serde(skip_serializing_if = "ComparisonRequest::is_fitting")]
     pub requested_metrics: ComparisonRequest,
     pub variants: Vec<Variant>,
@@ -1421,6 +1475,9 @@ pub enum Variant {
         revision: u64,
         pilot: PilotPreset,
         metrics: Arc<ComparisonMetrics>,
+        /// Effective settings when successful fitting comparisons use different settings.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        settings: Option<Settings>,
         #[serde(skip_serializing_if = "Option::is_none")]
         saved_pilot_revision: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]

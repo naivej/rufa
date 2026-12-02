@@ -126,8 +126,8 @@ use model::{
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
-    DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits, EvaluationResult,
-    ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
+    ComparisonSettings, DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits,
+    EvaluationResult, ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
     LocalEvaluationResult, LocalFitMetrics, LocalMetrics, ProfileAccess, ProjectedTargetingModule,
     ReleaseResult, ReleaseWorkspace,
 };
@@ -461,7 +461,7 @@ impl Preview {
                     "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
                     "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit registered squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
-                    "Caracal (621) and Rifter (587) support All 5 with Rocket Launcher I (10629) loaded with Mjolnir Rocket (2512) in active, online or offline state. For a Rifter with rockets, fit only those launchers and optional Mjolnir Rocket cargo. Sparse high slots require a position on every module. Inline fits can report a Rifter launcher hardpoint violation. ",
+                    "Compare All 5 Caracal (621) and Rifter (587) rocket fits with Rocket Launcher I (10629) in active, online or offline state. Load Mjolnir Rocket (2512) or leave launchers unloaded. For unloaded launchers, fit only these launchers and optional Mjolnir Rocket cargo. Specify a physical slot on every launcher for a sparse rack, up to five on Caracal or three on Rifter. Compact inline fits also report an overage for a Caracal with six launchers or a Rifter with three launchers. Derive charge and state edits from a constructed revision to compare its resource use and paper damage. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
                     "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit. ",
@@ -2087,6 +2087,8 @@ impl Preview {
             (revisions, fighter_target)
         };
         let mut variants = Vec::with_capacity(revisions.len() * request.pilots.len());
+        let mut fitting_settings: Option<ComparisonSettings> = None;
+        let mut mixed_fitting_settings = false;
         // Qualified saved Heat settings match the imported preset settings in mixed batches.
         let mut rack_heat_settings = LOCAL_SETTINGS;
         let mut stock_ammunition_settings = None;
@@ -2229,6 +2231,17 @@ impl Preview {
                 }
                 variants.push(match outcome {
                     Ok(metrics) => {
+                        let settings = input
+                            .as_ref()
+                            .filter(|_| matches!(request.metrics, ComparisonRequest::Fitting))
+                            .map(|input| input.fitting_settings(pilot));
+                        if let Some(settings) = settings {
+                            if let Some(shared) = &mut fitting_settings {
+                                mixed_fitting_settings |= shared.retain_shared(settings);
+                            } else {
+                                fitting_settings = Some(settings.into());
+                            }
+                        }
                         if matches!(request.metrics, ComparisonRequest::RackHeat {})
                             && let Some(input) = &input
                             && let RevisionSource::Saved(source) = &input.source
@@ -2249,6 +2262,7 @@ impl Preview {
                             revision,
                             pilot,
                             metrics,
+                            settings,
                             saved_pilot_revision,
                             profiles: profiles.map(Box::new),
                         }
@@ -2261,9 +2275,19 @@ impl Preview {
                 });
             }
         }
+        if fitting_settings.is_some() && !mixed_fitting_settings {
+            for variant in &mut variants {
+                if let Variant::Complete { settings, .. } = variant {
+                    *settings = None;
+                }
+            }
+        }
         Ok(EvaluationResult {
             implementation: match &request.metrics {
-                ComparisonRequest::Fitting => implementation(),
+                ComparisonRequest::Fitting => Implementation {
+                    coverage: "Kestrel fitting and qualified captured rocket Caracal and Vexor fitting",
+                    ..implementation()
+                },
                 ComparisonRequest::ShieldRepair => Implementation {
                     coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants",
                     ..implementation()
@@ -2364,67 +2388,70 @@ impl Preview {
                 },
             },
             workspace: request.workspace,
-            settings: match &request.metrics {
-                ComparisonRequest::Fitting | ComparisonRequest::Profiles { .. } => SETTINGS,
-                ComparisonRequest::ShieldRepair => Settings {
-                    implant_source: "per_revision",
-                    ..LOCAL_SETTINGS
-                },
-                ComparisonRequest::C5Pulsar => model::Settings {
-                    security: "wspace",
-                    ..LOCAL_SETTINGS
-                },
-                ComparisonRequest::Capacitor {
-                    factor_reload,
-                    spool,
-                    ..
-                } => model::Settings {
-                    factor_reload: *factor_reload,
-                    spool: *spool,
-                    spool_scale: if spool.is_none() {
-                        LOCAL_SETTINGS.spool_scale
-                    } else {
-                        None
+            settings: fitting_settings.unwrap_or_else(|| {
+                match &request.metrics {
+                    ComparisonRequest::Fitting | ComparisonRequest::Profiles { .. } => SETTINGS,
+                    ComparisonRequest::ShieldRepair => Settings {
+                        implant_source: "per_revision",
+                        ..LOCAL_SETTINGS
                     },
-                    ..LOCAL_SETTINGS
-                },
-                ComparisonRequest::FighterRangeGraph {
-                    fighter_range_graph,
-                    ..
-                } => model::Settings {
-                    factor_reload: fighter_range_graph.factor_reload,
-                    ..LOCAL_SETTINGS
-                },
-                ComparisonRequest::RackHeat {} => rack_heat_settings,
-                ComparisonRequest::FittedAmmunition {} => {
-                    match (stock_ammunition_settings, local_ammunition) {
-                        (Some(_), true) => Settings {
-                            security: "per_revision",
-                            implant_source: "per_revision",
-                            ..LOCAL_SETTINGS
+                    ComparisonRequest::C5Pulsar => model::Settings {
+                        security: "wspace",
+                        ..LOCAL_SETTINGS
+                    },
+                    ComparisonRequest::Capacitor {
+                        factor_reload,
+                        spool,
+                        ..
+                    } => model::Settings {
+                        factor_reload: *factor_reload,
+                        spool: *spool,
+                        spool_scale: if spool.is_none() {
+                            LOCAL_SETTINGS.spool_scale
+                        } else {
+                            None
                         },
-                        (Some(settings), false) => settings,
-                        (None, _) => LOCAL_SETTINGS,
+                        ..LOCAL_SETTINGS
+                    },
+                    ComparisonRequest::FighterRangeGraph {
+                        fighter_range_graph,
+                        ..
+                    } => model::Settings {
+                        factor_reload: fighter_range_graph.factor_reload,
+                        ..LOCAL_SETTINGS
+                    },
+                    ComparisonRequest::RackHeat {} => rack_heat_settings,
+                    ComparisonRequest::FittedAmmunition {} => {
+                        match (stock_ammunition_settings, local_ammunition) {
+                            (Some(_), true) => Settings {
+                                security: "per_revision",
+                                implant_source: "per_revision",
+                                ..LOCAL_SETTINGS
+                            },
+                            (Some(settings), false) => settings,
+                            (None, _) => LOCAL_SETTINGS,
+                        }
                     }
+                    ComparisonRequest::BoosterEffects
+                    | ComparisonRequest::FittedBoosterEffects
+                    | ComparisonRequest::IncomingEcm { .. }
+                    | ComparisonRequest::IncomingTargeting { .. }
+                    | ComparisonRequest::RevisionIncomingTargeting {}
+                    | ComparisonRequest::Graph { .. }
+                    | ComparisonRequest::EcmBurstGraph { .. }
+                    | ComparisonRequest::LockGraph { .. }
+                    | ComparisonRequest::MobilityGraph { .. }
+                    | ComparisonRequest::WarpGraph { .. }
+                    | ComparisonRequest::EwarGraph { .. }
+                    | ComparisonRequest::MissileGraph { .. }
+                    | ComparisonRequest::MissileTargetGraph { .. }
+                    | ComparisonRequest::SpoolTimeGraph { .. }
+                    | ComparisonRequest::TargetDamageGraph { .. }
+                    | ComparisonRequest::MissileTimeGraph { .. }
+                    | ComparisonRequest::ApplicationProfile { .. } => LOCAL_SETTINGS,
                 }
-                ComparisonRequest::BoosterEffects
-                | ComparisonRequest::FittedBoosterEffects
-                | ComparisonRequest::IncomingEcm { .. }
-                | ComparisonRequest::IncomingTargeting { .. }
-                | ComparisonRequest::RevisionIncomingTargeting {}
-                | ComparisonRequest::Graph { .. }
-                | ComparisonRequest::EcmBurstGraph { .. }
-                | ComparisonRequest::LockGraph { .. }
-                | ComparisonRequest::MobilityGraph { .. }
-                | ComparisonRequest::WarpGraph { .. }
-                | ComparisonRequest::EwarGraph { .. }
-                | ComparisonRequest::MissileGraph { .. }
-                | ComparisonRequest::MissileTargetGraph { .. }
-                | ComparisonRequest::SpoolTimeGraph { .. }
-                | ComparisonRequest::TargetDamageGraph { .. }
-                | ComparisonRequest::MissileTimeGraph { .. }
-                | ComparisonRequest::ApplicationProfile { .. } => LOCAL_SETTINGS,
-            },
+                .into()
+            }),
             requested_metrics: request.metrics,
             variants,
         })
@@ -2945,7 +2972,7 @@ fn captured_caracal_read_scope(field: &str) -> Issue {
     Issue::new(
         "unsupported_capture_scope",
         field,
-        "Use evaluate_fits with fitted_ammunition and the captured pilot for a captured Caracal.",
+        "Use evaluate_fits with the captured pilot. High-security Caracal captures with fit implants support fitting and fitted_ammunition. A default bare Caracal capture supports fitted_ammunition.",
         false,
     )
 }
@@ -3160,10 +3187,19 @@ impl Revision {
                 Err(captured_vexor_read_scope("metrics"))
             };
         }
+        if self.is_captured_caracal() {
+            return match metrics {
+                ComparisonRequest::FittedAmmunition {} => Ok((metrics, None)),
+                ComparisonRequest::Fitting
+                    if !matches!(self.source, RevisionSource::Saved(_))
+                        || self.has_saved_hisec_fit_implants() =>
+                {
+                    Ok((metrics, None))
+                }
+                _ => Err(captured_caracal_read_scope("metrics")),
+            };
+        }
         if matches!(&metrics, ComparisonRequest::FittedAmmunition {}) {
-            if self.is_captured_caracal() {
-                return Ok((metrics, None));
-            }
             let eligible = if self.fit.ship_type_id == refine_data::CARACAL {
                 matches!(&self.source, RevisionSource::Created)
             } else {
@@ -3177,9 +3213,6 @@ impl Revision {
                     false,
                 ));
             }
-        }
-        if self.is_captured_caracal() {
-            return Err(captured_caracal_read_scope("metrics"));
         }
         if let RevisionSource::Saved(source) = &self.source {
             if matches!(&metrics, ComparisonRequest::RackHeat {}) {
@@ -3521,6 +3554,15 @@ impl Revision {
         }
     }
 
+    fn fitting_settings(&self, pilot: PilotPreset) -> Settings {
+        match (&self.source, pilot) {
+            (RevisionSource::Saved(source), PilotPreset::Captured) => source.provenance.settings,
+            #[cfg(windows)]
+            (RevisionSource::Live(source), PilotPreset::Captured) => source.provenance.settings,
+            _ => SETTINGS,
+        }
+    }
+
     fn pilot(
         &self,
         pilot: PilotPreset,
@@ -3568,8 +3610,14 @@ impl Revision {
                 ));
             }
         }
+        let fitting = matches!(comparison, Some(ComparisonRequest::Fitting));
+        let captured_caracal = self.is_captured_caracal();
+        if captured_caracal && fitting && pilot != PilotPreset::Captured {
+            return Err(captured_caracal_read_scope("pilots"));
+        }
+        let local_captured_fitting = fitting && (captured_caracal || self.is_captured_vexor());
         let ammunition = matches!(comparison, Some(ComparisonRequest::FittedAmmunition {}));
-        let captured_ammunition = ammunition && self.is_captured_caracal();
+        let captured_ammunition = ammunition && captured_caracal;
         let ammunition_pilot = if captured_ammunition {
             PilotPreset::Captured
         } else {
@@ -3592,8 +3640,7 @@ impl Revision {
         {
             self.check_calculation_origin()?;
         }
-        if pilot != PilotPreset::Captured || !matches!(comparison, Some(ComparisonRequest::Fitting))
-        {
+        if pilot != PilotPreset::Captured || !fitting || captured_caracal {
             self.require_saved_reload_off()?;
         }
         if matches!(comparison, Some(ComparisonRequest::RackHeat {}))
@@ -3614,7 +3661,7 @@ impl Revision {
         if let RevisionSource::Live(source) = &self.source {
             let scenario = source.scenario.clone();
             let scenario_hash = source.scenario_hash;
-            if self.is_captured_vexor() {
+            if local_captured_fitting {
                 return Ok((
                     ScheduledPilot::Local {
                         scenario,
@@ -3640,7 +3687,7 @@ impl Revision {
                 false,
             ));
         };
-        if self.is_captured_vexor() && matches!(comparison, Some(ComparisonRequest::Fitting)) {
+        if local_captured_fitting {
             return Ok((
                 ScheduledPilot::Local {
                     scenario: source.scenario.clone(),
@@ -3665,13 +3712,12 @@ impl Revision {
             ));
         }
         let rack_heat = matches!(comparison, Some(ComparisonRequest::RackHeat {}));
-        let scenario = if rack_heat || captured_ammunition {
-            if rack_heat
-                && (!source.all_five
-                    || !matches!(
-                        CharacterPreset::for_name(&source.provenance.pilot_name),
-                        Some(CharacterPreset::All5)
-                    ))
+        let scenario = if rack_heat {
+            if !source.all_five
+                || !matches!(
+                    CharacterPreset::for_name(&source.provenance.pilot_name),
+                    Some(CharacterPreset::All5)
+                )
             {
                 return Err(Issue::new(
                     "unsupported_rack_heat_pilot",
