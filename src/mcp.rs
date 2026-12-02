@@ -18,8 +18,8 @@ use rufa::preview::{
     Issue, LocalEvaluationResult, PlanSavedFitPurchase, Preview, PriceEstimate, ProfileAccess,
     PyfaPreferences, RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
     RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedFitPage, SavedFitPurchase,
-    SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits,
-    SearchStatus, ShipGroupPage,
+    SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle,
+    SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
     BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, BrowseSavedImplantSets,
@@ -240,6 +240,13 @@ enum SavedFitsResponse {
     Paged(SavedFitPage),
     Recent(RecentSavedFitList),
     TitlePattern(SavedFitSearch),
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum CaptureFitResponse {
+    Capture(Box<CaptureResult>),
+    Restrictions(SavedFitRestrictionInspection),
 }
 
 #[derive(JsonSchema)]
@@ -967,13 +974,35 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
     }
 
     #[tool(
-        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected source together. This also reopens the saved Crystal Kestrel copy and its qualified fit-source Omega Add result. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. This option reads saved Heat for the Kestrel with three Scourge Light Missile launchers in slots 0–2, fitting and magazines for a saved Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and saved Vexor fitting. For the high-security Caracal, omit metrics in evaluate_fits for fitted resources and paper damage or set metrics.kind to fitted_ammunition for magazines. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. For a new bare Caracal with stock defaults, combat_profiles=true also admits built-in All 5 with empty character implants, effective nullsec, Uniform damage and no target. Use fitted_ammunition with the captured pilot to verify its empty high rack. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included."
+        output_schema = object_schema::<CaptureFitResponse>(),
+        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected source together. This also reopens the saved Crystal Kestrel copy and its qualified fit-source Omega Add result. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. This option reads saved Heat for the Kestrel with three Scourge Light Missile launchers in slots 0–2, fitting and magazines for a saved Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and saved Vexor fitting. For the high-security Caracal, omit metrics in evaluate_fits for fitted resources and paper damage or set metrics.kind to fitted_ammunition for magazines. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. For a new bare Caracal with stock defaults, combat_profiles=true also admits built-in All 5 with empty character implants, effective nullsec, Uniform damage and no target. Use fitted_ammunition with the captured pilot to verify its empty high rack. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included. Set inspect_restrictions=true with only profile and fit_id for a read-only view of an ordinary saved Kestrel, including when normal capture rejects its Pyfa restriction setting. The result identifies the committed fit, stored and effective ignore_restrictions flags, and local modules or explicit empty rows in saved position order. Each row gives the zero-based rack slot. This view creates no workspace or revision and does not provide a calculation. When the flag is true, restriction_issue explains the capture boundary. In Pyfa, re-enable fitting restrictions to remove illegal modules, then inspect or capture the resulting fit. Pyfa Undo can restore those rows and the flag. The separate enforce_rufa_limits option on derive_fit applies to audited Rufa limits for one request."
     )]
-    fn capture_fit(
+    async fn capture_fit(
         &self,
         Parameters(request): Parameters<CaptureFit>,
-    ) -> Result<Json<CaptureResult>, Json<Issue>> {
-        self.preview.capture_fit(request).map(Json).map_err(Json)
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<CaptureFitResponse>, Json<Issue>> {
+        if request.inspect_restrictions {
+            let preview = Arc::clone(&self.preview);
+            return tokio::task::spawn_blocking(move || {
+                preview.inspect_saved_fit_restrictions(request, &context.ct)
+            })
+            .await
+            .map_err(|_| {
+                Json(Issue::new(
+                    "read_failed",
+                    "profile",
+                    "The fit reader stopped.",
+                    true,
+                ))
+            })?
+            .map(|result| Json(CaptureFitResponse::Restrictions(result)))
+            .map_err(Json);
+        }
+        self.preview
+            .capture_fit(request)
+            .map(|result| Json(CaptureFitResponse::Capture(Box::new(result))))
+            .map_err(Json)
     }
 
     #[tool(

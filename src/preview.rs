@@ -129,7 +129,7 @@ pub use model::{
     ComparisonSettings, DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits,
     EvaluationResult, ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
     LocalEvaluationResult, LocalFitMetrics, LocalMetrics, MutationClamp, ProfileAccess,
-    ProjectedTargetingModule, ReleaseResult, ReleaseWorkspace,
+    ProjectedTargetingModule, ReleaseResult, ReleaseWorkspace, SavedFitRestrictionInspection,
 };
 #[cfg(windows)]
 pub use offline_mcp::{
@@ -729,6 +729,40 @@ impl Preview {
             workspace,
             revision,
         })
+    }
+
+    pub fn inspect_saved_fit_restrictions(
+        &self,
+        request: CaptureFit,
+        cancellation: &CancellationToken,
+    ) -> Result<SavedFitRestrictionInspection, Issue> {
+        if request.workspace.is_some() || request.combat_profiles || request.crystal_implants {
+            return Err(Issue::new(
+                "unsupported_capture_scope",
+                "inspect_restrictions",
+                "Inspect with profile, fit_id and inspect_restrictions=true.",
+                false,
+            ));
+        }
+        let check_cancelled = || {
+            if cancellation.is_cancelled() {
+                Err(Issue::new(
+                    "cancelled",
+                    "profile",
+                    "Reading committed fitting restrictions was cancelled.",
+                    false,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        check_cancelled()?;
+        let attachment = self.profiles()?.get(request.profile)?;
+        let result = attachment.read_snapshot(|db| {
+            profile_storage::inspect_fit_restrictions(db, request.profile, request.fit_id)
+        })?;
+        check_cancelled()?;
+        Ok(result)
     }
 
     fn profiles(&self) -> Result<std::sync::MutexGuard<'_, Profiles>, Issue> {

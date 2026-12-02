@@ -15,7 +15,7 @@ use super::{
         CapturedCombatProfiles, CombatProfileRef, SavedCombatProfiles, builtin_incoming,
         builtin_target,
     },
-    model::Issue,
+    model::{Issue, SavedFitRestrictionInspection, SavedFitRestrictionSlot},
 };
 #[cfg(windows)]
 pub(super) mod managed_backup;
@@ -1057,6 +1057,112 @@ fn read_modules(
         },
     )?;
     Ok((saved.modules, positions))
+}
+
+pub(super) fn inspect_fit_restrictions(
+    db: &Connection,
+    profile: u64,
+    fit_id: u64,
+) -> Result<SavedFitRestrictionInspection, Issue> {
+    let sqlite_id = i64::try_from(fit_id).map_err(|_| {
+        problem(
+            "fit_not_found",
+            "fit_id",
+            "Fit ID is outside the SQLite integer range.",
+        )
+    })?;
+    let (ship, title, oversize, flag) = db
+        .query_row(
+            "SELECT shipID, CASE WHEN length(CAST(name AS BLOB)) <= ?2 THEN name END,
+                    length(CAST(name AS BLOB)) > ?2, ignoreRestrictions
+             FROM fits WHERE ID=?1",
+            params![sqlite_id, MAX_NAME_BYTES],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<bool>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or_else(|| problem("fit_not_found", "fit_id", "The saved fit does not exist."))?;
+    if ship != i64::from(KESTREL) {
+        return Err(problem(
+            "unsupported_ship",
+            "fit.ship",
+            "Restriction inspection supports ordinary saved Kestrel fitting rows.",
+        ));
+    }
+    let title = bounded_name(title, oversize, "fit.name")?;
+    let stored_ignore_restrictions = match flag {
+        None => None,
+        Some(0) => Some(false),
+        Some(1) => Some(true),
+        Some(_) => {
+            return Err(problem(
+                "invalid_fitting_restriction_setting",
+                "fit.ignore_restrictions",
+                "The stored Pyfa restriction flag must be zero, one or null.",
+            ));
+        }
+    };
+    let (modules, positions) =
+        read_modules(db, sqlite_id, KESTREL, SavedModuleAdmission::Ordinary)?;
+    let modules_by_position: BTreeMap<_, _> = modules
+        .iter()
+        .map(|module| {
+            let slot = MODULES
+                .iter()
+                .find(|support| support.id == module.type_id)
+                .expect("read_modules decoded an ordinary module")
+                .slot();
+            let slot_index = module
+                .slot_index
+                .expect("read_modules decoded a physical index");
+            (positions.export_order(slot, slot_index).0, module)
+        })
+        .collect();
+    let mut local_slots = Vec::new();
+    for &(slot, capacity) in super::fleet::racks(KESTREL) {
+        for slot_index in 0..capacity as u32 {
+            let (position, _, _) = positions.export_order(slot, slot_index);
+            if position == u8::MAX {
+                continue;
+            }
+            let module = modules_by_position.get(&position).copied();
+            local_slots.push(SavedFitRestrictionSlot {
+                position,
+                slot,
+                slot_index,
+                type_id: module.map(|row| row.type_id),
+                charge_type_id: module.and_then(|row| row.charge_type_id),
+                state: module.and_then(|row| row.state),
+            });
+        }
+    }
+    local_slots.sort_by_key(|row| row.position);
+    let effective_ignore_restrictions = stored_ignore_restrictions.unwrap_or(false);
+    let restriction_issue = effective_ignore_restrictions.then(|| {
+        problem(
+            "unsupported_fit_settings",
+            "fit.ignore_restrictions",
+            "Pyfa saved this fit with fitting restrictions disabled. Inspect the stored slots here. Enable fitting restrictions in Pyfa and recapture to work with its resulting fit.",
+        )
+    });
+    Ok(SavedFitRestrictionInspection {
+        source_state: "persisted",
+        profile,
+        fit_id,
+        ship_type_id: KESTREL,
+        title,
+        stored_ignore_restrictions,
+        effective_ignore_restrictions,
+        local_slots,
+        restriction_issue,
+    })
 }
 
 pub(super) fn read_cargo_rows(db: &Connection, fit_id: i64) -> Result<Vec<CargoStack>, Issue> {

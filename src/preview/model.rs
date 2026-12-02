@@ -905,6 +905,9 @@ pub enum ProfileAccess {
 pub struct CaptureFit {
     pub profile: u64,
     pub fit_id: u64,
+    /// Inspect stored restriction settings and ordinary local Kestrel slots, without creating a revision.
+    #[serde(default)]
+    pub inspect_restrictions: bool,
     /// Capture the fit's selected damage pattern and target library IDs and values.
     /// Required for the qualified saved Kestrel Heat, Caracal and Vexor workflows.
     #[serde(default)]
@@ -928,6 +931,32 @@ pub struct CaptureLiveFit {
 pub struct CaptureResult {
     pub workspace: u64,
     pub revision: RevisionView,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SavedFitRestrictionInspection {
+    pub source_state: &'static str,
+    pub profile: u64,
+    pub fit_id: u64,
+    pub ship_type_id: TypeId,
+    pub title: String,
+    /// SQL null represents the unset flag. Pyfa treats it as false.
+    pub stored_ignore_restrictions: Option<bool>,
+    pub effective_ignore_restrictions: bool,
+    /// Stored rows in global position order, including explicit empty rows.
+    pub local_slots: Vec<SavedFitRestrictionSlot>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub restriction_issue: Option<Issue>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct SavedFitRestrictionSlot {
+    pub position: u8,
+    pub slot: Slot,
+    pub slot_index: u32,
+    pub type_id: Option<TypeId>,
+    pub charge_type_id: Option<TypeId>,
+    pub state: Option<ModuleState>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
