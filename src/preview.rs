@@ -454,6 +454,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
+                    "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
@@ -1100,7 +1101,9 @@ impl Preview {
             } => {
                 validate_fit_title(&title)?;
                 let mut warnings = Vec::new();
-                let fit = if crate::refine_scrambler::has_mutation(&fit)
+                let fit = if crate::refine_structure_service::applies(&fit) {
+                    crate::refine_structure_service::normalize(*fit)?
+                } else if crate::refine_scrambler::has_mutation(&fit)
                     || (fit.ship_type_id == refine_data::KESTREL
                         && !fit.modules.is_empty()
                         && fit
@@ -1642,6 +1645,7 @@ impl Preview {
             } = edit
             {
                 if fit.ship_type_id != crate::refine_structure_targeting::ASTRAHUS
+                    || crate::refine_structure_service::applies(&fit)
                     || !matches!(source, RevisionSource::Typed)
                 {
                     return Err(Issue::new(
@@ -1663,12 +1667,17 @@ impl Preview {
                 continue;
             }
             if fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS {
-                return Err(Issue::new(
-                    "unsupported_structure_targeting_edit",
-                    format!("edits[{index}].edit"),
-                    "Use set_system_security on the registered targeting Astrahus.",
-                    false,
-                ));
+                if !crate::refine_structure_service::applies(&fit)
+                    || !matches!(source, RevisionSource::Typed)
+                {
+                    return Err(Issue::new(
+                        "unsupported_structure_targeting_edit",
+                        format!("edits[{index}].edit"),
+                        "Use set_system_security on the registered targeting Astrahus.",
+                        false,
+                    ));
+                }
+                check_structure_service_edit(&edit, index)?;
             }
             if rupture_armor
                 && !matches!(
@@ -2635,6 +2644,7 @@ impl Preview {
     ) -> Result<LocalEvaluationResult, Issue> {
         check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
         let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
+        let structure_service = matches!(request.metrics, LocalFitMetrics::StructureService);
         let settings = Settings {
             security: if targeting {
                 "nullsec"
@@ -2732,7 +2742,8 @@ impl Preview {
                 && refine_data::rupture::applies(&fit);
             if !targeting
                 && !matches!(request.metrics, LocalFitMetrics::Activation)
-                && (explicit_security.is_some() || rupture_fitting && system_security.is_some())
+                && (explicit_security.is_some()
+                    || (rupture_fitting || structure_service) && system_security.is_some())
             {
                 variants.push(LocalVariant::Failed {
                     index,
@@ -2797,7 +2808,7 @@ impl Preview {
                 });
                 continue;
             }
-            if !targeting && fit.modules.iter().any(|m| m.type_id == 2404) {
+            if !targeting && !structure_service && fit.modules.iter().any(|m| m.type_id == 2404) {
                 variants.push(LocalVariant::Failed {
                     index,
                     pilot,
@@ -2882,6 +2893,9 @@ impl Preview {
                             },
                             Vec::new(),
                         ),
+                        ComparisonMetrics::StructureService(metrics) => {
+                            (LocalMetrics::StructureService(metrics.clone()), Vec::new())
+                        }
                         _ => {
                             let metrics = fitting_metrics(&result);
                             let mutation_clips =
@@ -3691,6 +3705,13 @@ impl Revision {
         } else {
             module_slot
         };
+        let structure_service = crate::refine_structure_service::applies(&self.fit);
+        if structure_service {
+            racks.insert(
+                Slot::Service,
+                vec![None; crate::refine_structure_service::SERVICE_SLOTS],
+            );
+        }
         for module in &self.fit.modules {
             let rack = racks.get_mut(&slot(module)).expect("supported rack");
             rack[module.slot_index.expect("imported rack position") as usize] =
@@ -3718,7 +3739,8 @@ impl Revision {
             ship_type_id: self.fit.ship_type_id,
             mode_type_id: refine_data::bare_confessor(&self.fit)
                 .then(|| refine_data::confessor_mode(&self.fit)),
-            system_security: (self.fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS)
+            system_security: (self.fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS
+                && !structure_service)
                 .then(|| StructureSecurity::new(self.system_security)),
             racks,
             implants: self.fit.implants.clone(),
@@ -4328,7 +4350,7 @@ fn apply_edit(
         return move_module(fit, position, slot, slot_index, to_slot_index, field);
     }
     let module = &mut fit.modules[position];
-    let supported = (slot != Slot::Rig).then(|| supported_module(module));
+    let supported = (!matches!(slot, Slot::Rig | Slot::Service)).then(|| supported_module(module));
     let before = module_view(module);
     let mut propulsion_group = None;
     match edit {
@@ -4424,6 +4446,55 @@ fn apply_edit(
         after: Some(after),
         adjusted_states,
     })
+}
+
+fn check_structure_service_edit(edit: &FitEdit, index: usize) -> Result<(), Issue> {
+    let (slot, slot_index) = match *edit {
+        FitEdit::InstallModule {
+            slot,
+            slot_index,
+            type_id,
+        } => {
+            if type_id != crate::refine_structure_service::MANUFACTURING_PLANT {
+                return Err(Issue::new(
+                    "unsupported_structure_service_edit",
+                    format!("edits[{index}].type_id"),
+                    "Install a Standup Manufacturing Plant I (35878).",
+                    false,
+                ));
+            }
+            (slot, slot_index)
+        }
+        FitEdit::SetState {
+            slot, slot_index, ..
+        }
+        | FitEdit::RemoveModule { slot, slot_index } => (slot, slot_index),
+        _ => {
+            return Err(Issue::new(
+                "unsupported_structure_service_edit",
+                format!("edits[{index}].edit"),
+                "Use install_module, set_state or remove_module for this Astrahus service fit.",
+                false,
+            ));
+        }
+    };
+    if slot != Slot::Service {
+        return Err(Issue::new(
+            "invalid_slot",
+            format!("edits[{index}].slot"),
+            "Use the service rack.",
+            false,
+        ));
+    }
+    if slot_index != 0 {
+        return Err(Issue::new(
+            "invalid_slot",
+            format!("edits[{index}].slot_index"),
+            "Use service slot zero for the qualified Astrahus service.",
+            false,
+        ));
+    }
+    Ok(())
 }
 
 fn fighter_light_slots_issue(
@@ -4582,6 +4653,7 @@ fn ordinary_rack_order(slot: Slot) -> u8 {
         Slot::High => 2,
         Slot::Rig => 3,
         Slot::Subsystem => 4,
+        Slot::Service => 5,
     }
 }
 
@@ -4722,7 +4794,11 @@ fn install_ordinary_module(
 ) -> Result<Change, Issue> {
     let hull = fit.ship_type_id;
     let activation = crate::refine_activation::equipment(type_id);
-    let spec = if let Some(activation) = activation {
+    let structure_service = hull == crate::refine_structure_targeting::ASTRAHUS
+        && type_id == crate::refine_structure_service::MANUFACTURING_PLANT;
+    let (fitting_slot, installation_state) = if structure_service {
+        (Slot::Service, ModuleState::Online)
+    } else if let Some(activation) = activation {
         if hull == refine_data::KESTREL {
             return Err(Issue::new(
                 "fitting_restriction",
@@ -4747,7 +4823,7 @@ fn install_ordinary_module(
                 false,
             ));
         }
-        &activation.module
+        (activation.module.slot(), activation.installation_state)
     } else if hull == refine_data::KESTREL && type_id == crate::refine_scrambler::BASE {
         if fit.modules.len() >= 2 || fit.unsupported_equipment(false).is_some() {
             return Err(Issue::new(
@@ -4760,7 +4836,8 @@ fn install_ordinary_module(
         if !fit.modules.is_empty() {
             crate::refine_scrambler::check_fit(fit)?;
         }
-        refine_data::find_module(type_id, true).expect("qualified base scrambler")
+        let spec = refine_data::find_module(type_id, true).expect("qualified base scrambler");
+        (spec.slot(), eft::fitted_default_state(hull, spec))
     } else {
         if !matches!(hull, refine_data::KESTREL | refine_data::MAGNATE)
             && refine_data::local_rocket_high_slots(hull).is_none()
@@ -4772,7 +4849,7 @@ fn install_ordinary_module(
                 false,
             ));
         }
-        ordinary_modules(hull)
+        let spec = ordinary_modules(hull)
             .find(|spec| spec.id == type_id)
             .ok_or_else(|| {
                 Issue::new(
@@ -4781,9 +4858,10 @@ fn install_ordinary_module(
                     "Select equipment from the hull's qualified fitting scope.",
                     false,
                 )
-            })?
+            })?;
+        (spec.slot(), eft::fitted_default_state(hull, spec))
     };
-    if spec.slot() != slot {
+    if fitting_slot != slot {
         return Err(Issue::new(
             "invalid_slot",
             field("slot"),
@@ -4791,9 +4869,10 @@ fn install_ordinary_module(
             false,
         ));
     }
-    if !fleet::racks(hull)
-        .iter()
-        .any(|&(rack, capacity)| rack == slot && (slot_index as usize) < capacity)
+    if !structure_service
+        && !fleet::racks(hull)
+            .iter()
+            .any(|&(rack, capacity)| rack == slot && (slot_index as usize) < capacity)
     {
         return Err(Issue::new(
             "invalid_slot",
@@ -4842,10 +4921,7 @@ fn install_ordinary_module(
     let module = Module {
         type_id,
         slot_index: Some(slot_index),
-        state: Some(activation.map_or_else(
-            || eft::fitted_default_state(hull, spec),
-            |activation| activation.installation_state,
-        )),
+        state: Some(installation_state),
         charge_type_id: None,
         range_m: None,
         spool: None,
@@ -4926,6 +5002,8 @@ fn module_slot(module: &Module) -> Slot {
         Slot::Rig
     } else if crate::refine_tengu::subsystem_kind(module.type_id).is_some() {
         Slot::Subsystem
+    } else if module.type_id == crate::refine_structure_service::MANUFACTURING_PLANT {
+        Slot::Service
     } else {
         supported_module(module).slot()
     }

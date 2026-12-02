@@ -229,6 +229,7 @@ pub enum Slot {
     Low,
     Rig,
     Subsystem,
+    Service,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

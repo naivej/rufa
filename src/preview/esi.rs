@@ -39,7 +39,7 @@ pub(super) fn export(
             Slot::Low => 0,
             Slot::Med => 1,
             Slot::High => 2,
-            Slot::Rig | Slot::Subsystem => {
+            Slot::Rig | Slot::Subsystem | Slot::Service => {
                 unreachable!("ESI export admits low, medium and high racks")
             }
         };

@@ -588,6 +588,7 @@ impl EftCatalog {
                 crate::Slot::High => "High",
                 crate::Slot::Rig => "Rig",
                 crate::Slot::Subsystem => "Subsystem",
+                crate::Slot::Service => "Service",
             };
             let mut rows = Vec::with_capacity(capacity);
             for index in 0..capacity {
