@@ -1794,6 +1794,13 @@ impl Preview {
         }
         let rupture_armor = refine_data::rupture::applies(&original.fit);
         let typed_thanatos = original.is_typed_thanatos();
+        let thanatos_import = original.fit.ship_type_id == refine_fighters::THANATOS
+            && matches!(original.source, RevisionSource::Esi(_));
+        if thanatos_import
+            && let Some((field, detail)) = refine_fighters::fit_shape_issue(&original.fit)
+        {
+            return Err(Issue::new("unsupported_fighter_edit", field, detail, false));
+        }
         let bay_paste = matches!(edits.first(), Some(FitEdit::StowBayStack { .. }));
         if bay_paste && !matches!(original.source, RevisionSource::Typed) {
             return Err(Issue::new(
@@ -1834,6 +1841,14 @@ impl Preview {
             .all(|edit| matches!(edit, FitEdit::SetModuleVariation { .. }));
         for (index, mut edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if thanatos_import && !matches!(edit, FitEdit::SetFighterActive { .. }) {
+                return Err(Issue::new(
+                    "unsupported_fighter_edit",
+                    format!("edits[{index}].edit"),
+                    "Use set_fighter_active to change deployment on an imported Thanatos. Register a typed Thanatos to edit its equipment, squadron size or abilities.",
+                    false,
+                ));
+            }
             if matches!(edit, FitEdit::SetModuleVariation { .. })
                 && (!matches!(source, RevisionSource::Eft(_)) || !projected_modules.is_empty())
             {

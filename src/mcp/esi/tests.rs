@@ -25,6 +25,8 @@ mod security_status;
 type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
 const SELECTED_FITTING: &str = include_str!("selected_fitting.json");
 const SELECTED_VEXOR_FITTING: &str = include_str!("selected_vexor_fitting.json");
+const SELECTED_THANATOS_FITTING: &str = include_str!("selected_thanatos_fitting.json");
+const SELECTED_THANATOS_CARGO_FITTING: &str = include_str!("selected_thanatos_cargo_fitting.json");
 
 #[derive(Default)]
 struct FakeEve {
@@ -42,7 +44,7 @@ struct FakeEve {
     refresh_started: Notify,
     expected_challenge: Mutex<Option<String>>,
     stale_read: Option<StaleRead>,
-    additional_fitting: Option<&'static str>,
+    additional_fittings: &'static [&'static str],
 }
 
 #[derive(Default)]
@@ -161,7 +163,7 @@ impl EsiProvider for FakeEve {
                 })).unwrap()),
                 ReadResource::Fittings => {
                     ReadResult::Fittings(std::iter::once(SELECTED_FITTING)
-                        .chain(self.additional_fitting)
+                        .chain(self.additional_fittings.iter().copied())
                         .map(|raw| serde_json::from_str(raw).unwrap())
                         .collect())
                 }
@@ -617,7 +619,11 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let provider = Arc::new(FakeEve {
-            additional_fitting: Some(SELECTED_VEXOR_FITTING),
+            additional_fittings: &[
+                SELECTED_VEXOR_FITTING,
+                SELECTED_THANATOS_FITTING,
+                SELECTED_THANATOS_CARGO_FITTING,
+            ],
             ..Default::default()
         });
         let esi = setup(port, provider.clone());
@@ -722,13 +728,13 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
             json!({"connection":connection,"resource":"fittings"}),
         )
         .await;
-        let expected: Value = serde_json::from_str(SELECTED_FITTING).unwrap();
-        let expected_vexor: Value = serde_json::from_str(SELECTED_VEXOR_FITTING).unwrap();
-        let fitting_data = &fits["structuredContent"]["data"];
-        assert_eq!(fitting_data, &json!([expected, expected_vexor]));
+        let expected: Vec<Value> = std::iter::once(SELECTED_FITTING)
+            .chain(provider.additional_fittings.iter().copied())
+            .map(|raw| serde_json::from_str(raw).unwrap())
+            .collect();
+        let fitting_data = fits["structuredContent"]["data"].as_array().unwrap();
+        assert_eq!(fitting_data, &expected);
         let fitting = fitting_data
-            .as_array()
-            .unwrap()
             .iter()
             .find(|fitting| fitting["fitting_id"] == 17)
             .unwrap();
@@ -772,8 +778,6 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
             ])
         );
         let vexor = fitting_data
-            .as_array()
-            .unwrap()
             .iter()
             .find(|fitting| fitting["fitting_id"] == 62601)
             .unwrap();
@@ -842,6 +846,8 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
             "esi_named_cargo_preserved",
             "DroneBay",
             "esi_named_drone_bay_preserved",
+            "FighterBay",
+            "esi_named_fighter_bay_preserved",
         ] {
             assert!(
                 read_instruction.contains(text),
@@ -866,6 +872,7 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
                 .any(|row| row["flag"] == "Cargo")
         );
         assert!(import_instruction.contains("esi_named_cargo_preserved"));
+        assert!(import_instruction.contains("esi_fighter_quantity_preserved"));
         let forgotten = call_tool(
             &mut read,
             &mut write,
@@ -888,10 +895,11 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         )
         .await;
         assert_eq!(forgotten["structuredContent"]["released_revisions"], 1);
+        verify_selected_thanatos_fittings(&mut read, &mut write, fitting_data).await;
         let released = call_tool(
             &mut read,
             &mut write,
-            11,
+            15,
             "release_esi_connection",
             json!({"connection":connection}),
         )
@@ -900,7 +908,7 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         let after = call_tool(
             &mut read,
             &mut write,
-            12,
+            16,
             "read_esi_character",
             json!({"connection":connection,"resource":"skills"}),
         )
@@ -912,6 +920,142 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
             .unwrap()
             .unwrap();
     });
+}
+
+async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    read: &mut BufReader<R>,
+    write: &mut W,
+    fitting_data: &[Value],
+) {
+    let select = |id| {
+        fitting_data
+            .iter()
+            .find(|fitting| fitting["fitting_id"] == id)
+            .unwrap()
+    };
+    let bay_only = select(2391101_u64);
+    let mixed = select(2391102_u64);
+    let mut full = bay_only.clone();
+    full["items"][0]["flag"] = json!(158);
+    full["items"][0]["quantity"] = json!(6);
+    let mut unsupported = mixed.clone();
+    unsupported["items"][1]["flag"] = json!("DroneBay");
+    let raw = [bay_only, mixed, &full, &unsupported].map(Value::to_string);
+    let result = call_tool(
+        read,
+        write,
+        11,
+        "derive_fit",
+        json!({"operation":"import","format":"esi","inputs":raw}),
+    )
+    .await;
+    let result = &result["structuredContent"];
+    let workspace = &result["workspace"];
+    let entries = result["inputs"].as_array().unwrap();
+    for (index, (entry, quantity)) in entries.iter().zip([3, 3, 6]).enumerate() {
+        assert_eq!(entry["outcome"], "accepted", "{entry}");
+        let revision = &entry["revision"];
+        assert_eq!(revision["ship_type_id"], 23911);
+        assert_eq!(
+            revision["source"],
+            json!({"kind":"esi","bytes":raw[index].len()})
+        );
+        assert_eq!(
+            revision["fighters"],
+            json!([{"type_id":23059,"quantity":quantity,"active":true,"active_effect_ids":[6431,6465]}])
+        );
+    }
+    assert_eq!(
+        entries[0]["warnings"][0]["code"],
+        "esi_named_fighter_bay_preserved"
+    );
+    assert_eq!(
+        entries[0]["warnings"][0]["field"],
+        "inputs[0].items[0].flag"
+    );
+    assert!(entries[0]["revision"].get("cargo").is_none());
+    assert_eq!(entries[1]["revision"]["title"], mixed["name"]);
+    assert_eq!(
+        entries[1]["revision"]["cargo"],
+        json!([{"type_id":23059,"quantity":2}])
+    );
+    assert_eq!(
+        entries[1]["warnings"][0]["code"],
+        "esi_named_cargo_preserved"
+    );
+    assert_eq!(
+        entries[1]["warnings"][0]["field"],
+        "inputs[1].items[1].flag"
+    );
+    assert_eq!(
+        entries[1]["warnings"][1]["code"],
+        "esi_named_fighter_bay_preserved"
+    );
+    assert_eq!(entries[3]["outcome"], "rejected");
+    assert_eq!(entries[3]["issue"]["code"], "unsupported_esi_flag");
+    assert_eq!(entries[3]["issue"]["field"], "inputs[3].items[1].flag");
+
+    let base = &entries[0]["revision"]["id"];
+    let stowed = call_tool(
+        read,
+        write,
+        12,
+        "derive_fit",
+        json!({"operation":"edit","workspace":workspace,"base":base,
+               "edits":[{"edit":"set_fighter_active","stack_index":0,"active":false}]}),
+    )
+    .await;
+    let stowed = &stowed["structuredContent"]["revision"];
+    assert_eq!(stowed["parent"], *base);
+    assert_eq!(stowed["fighters"][0]["active"], false);
+    assert_eq!(stowed["fighters"][0]["quantity"], 3);
+    let candidates = [
+        base,
+        &entries[1]["revision"]["id"],
+        &entries[2]["revision"]["id"],
+        &stowed["id"],
+    ]
+    .map(|revision| {
+        json!({"workspace":workspace,"revision":revision,
+               "pilot":{"default_skill_level":5,"skill_levels":{}}})
+    });
+    let evaluated = call_tool(
+        read,
+        write,
+        13,
+        "evaluate_local_fits",
+        json!({"candidates":candidates}),
+    )
+    .await;
+    let variants = &evaluated["structuredContent"]["variants"];
+    assert_eq!(variants[1]["outcome"], "failed");
+    assert_eq!(variants[1]["issue"]["code"], "unsupported_fighter");
+    assert_eq!(variants[1]["issue"]["field"], "fit.cargo");
+    for (index, (volume, tubes)) in [(0, (3000.0, 1.0)), (2, (6000.0, 1.0)), (3, (3000.0, 0.0))] {
+        let variant = &variants[index];
+        assert_eq!(variant["outcome"], "complete", "{variant}");
+        assert_eq!(variant["source"]["revision"], candidates[index]["revision"]);
+        let resources = &variant["metrics"]["resources"];
+        assert_eq!(resources["fighter_bay_m3"], json!([volume, 93750.0]));
+        assert_eq!(resources["fighter_tubes"], json!([tubes, 4.0]));
+    }
+    let damage = |index: usize| {
+        variants[index]["metrics"]["paper_dps"]["total"]
+            .as_f64()
+            .unwrap()
+    };
+    assert!(damage(0) > 0.0 && damage(2) > damage(0));
+    assert_eq!(damage(3), 0.0);
+
+    let released = call_tool(
+        read,
+        write,
+        14,
+        "release_workspace",
+        json!({"workspace":workspace}),
+    )
+    .await;
+    assert_eq!(released["structuredContent"]["released_revisions"], 4);
 }
 
 #[cfg(feature = "esi-development-vault")]

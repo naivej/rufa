@@ -1,0 +1,9 @@
+{
+  "fitting_id": 2391101,
+  "name": "Selected Thanatos Fighters",
+  "description": "",
+  "ship_type_id": 23911,
+  "items": [
+    {"flag": "FighterBay", "quantity": 3, "type_id": 23059}
+  ]
+}

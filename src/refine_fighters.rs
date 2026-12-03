@@ -22,7 +22,7 @@ pub(crate) const PRIMARY_ATTACK: i32 = 6465;
 pub(crate) const MISSILE_ABILITY_ID: i32 = 34;
 const MISSILE_SALVOS: i32 = 12;
 const MISSILE_REARM_SECONDS_PER_SALVO: f64 = 4.0;
-const DEFAULT_ACTIVE_EFFECT_IDS: [u32; 2] = [MISSILES as u32, PRIMARY_ATTACK as u32];
+pub(crate) const DEFAULT_ACTIVE_EFFECT_IDS: [u32; 2] = [MISSILES as u32, PRIMARY_ATTACK as u32];
 const SUPPORTED_EFFECT_IDS: [i32; 3] = [MISSILES, MICROWARPDRIVE, PRIMARY_ATTACK];
 
 pub(crate) fn active_effect_ids(stack: &FighterStack) -> &[u32] {

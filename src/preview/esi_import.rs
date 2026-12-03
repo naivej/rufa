@@ -9,15 +9,17 @@ use serde::{
 
 use super::{EftCatalog, Issue, ParsedImport, Revision, RevisionSource, append_imported_module};
 use crate::{
-    CargoStack, DroneStack, Fit, Module, Slot, TypeId,
+    CargoStack, DroneStack, FighterStack, Fit, Module, Slot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{self, ANTIMATTER_CHARGE_M, KESTREL, VEXOR},
     refine_drones::HOBGOBLIN_I,
+    refine_fighters::{self, FIRBOLG_I, FIRBOLG_MAX_QUANTITY, THANATOS},
 };
 
 pub(super) const MAX_BYTES: usize = 8192;
 const CARGO_FLAG: u64 = super::esi::CARGO_FLAG as u64;
 const DRONE_BAY_FLAG: u64 = super::esi::DRONE_BAY_FLAG as u64;
+const FIGHTER_BAY_FLAG: u64 = 158;
 
 #[derive(Deserialize)]
 struct Payload {
@@ -53,7 +55,7 @@ fn placement(flag: &Flag, vexor: bool, field: &str) -> Result<Placement, Issue> 
         Flag::Named(name) if name == "Cargo" => return Ok(Placement::Cargo),
         Flag::Numeric(DRONE_BAY_FLAG) if vexor => return Ok(Placement::DroneBay),
         Flag::Named(name) if vexor && name == "DroneBay" => return Ok(Placement::DroneBay),
-        Flag::Numeric(DRONE_BAY_FLAG | 158) if !vexor => {
+        Flag::Numeric(DRONE_BAY_FLAG | FIGHTER_BAY_FLAG) if !vexor => {
             return Err(Issue::new(
                 "unsupported_esi",
                 field,
@@ -129,18 +131,14 @@ pub(super) fn import(
     }
     let Object(payload): Object<Payload> = serde_json::from_str(&raw)
         .map_err(|error| Issue::new("invalid_esi", &input, error.to_string(), false))?;
-    let (hull, capacities): (&str, &[(Slot, usize)]) = match payload.ship_type_id {
-        KESTREL => ("Kestrel", &super::KESTREL_RACKS),
-        VEXOR => ("Vexor", &refine_data::VEXOR_RACKS),
-        _ => {
-            return Err(Issue::new(
-                "unsupported_ship",
-                format!("{input}.ship_type_id"),
-                "ESI import supports scoped Kestrel (602) and Vexor (626) fits.",
-                false,
-            ));
-        }
-    };
+    if !matches!(payload.ship_type_id, KESTREL | VEXOR | THANATOS) {
+        return Err(Issue::new(
+            "unsupported_ship",
+            format!("{input}.ship_type_id"),
+            "ESI import supports scoped Kestrel (602), Vexor (626), and Thanatos (23911) fits.",
+            false,
+        ));
+    }
     let vexor = payload.ship_type_id == VEXOR;
     if !payload.description.is_empty() {
         return Err(Issue::new(
@@ -158,7 +156,7 @@ pub(super) fn import(
             .iter()
             .find(|(_, Object(item))| discriminant(&item.flag) != discriminant(&first.flag))
     {
-        let field = if vexor {
+        let field = if payload.ship_type_id != KESTREL {
             format!("{input}.items[{row}].flag")
         } else {
             format!("{input}.items")
@@ -171,6 +169,14 @@ pub(super) fn import(
         ));
     }
     items.sort_by(|(_, Object(left)), (_, Object(right))| left.flag.cmp(&right.flag));
+    if payload.ship_type_id == THANATOS {
+        return import_thanatos(&input, payload.name, raw, items);
+    }
+    let (hull, capacities): (&str, &[(Slot, usize)]) = if vexor {
+        ("Vexor", &refine_data::VEXOR_RACKS)
+    } else {
+        ("Kestrel", &super::KESTREL_RACKS)
+    };
     let mut racks: [Vec<Module>; 3] = Default::default();
     let mut cargo = Vec::new();
     let mut drones = Vec::new();
@@ -316,5 +322,123 @@ pub(super) fn import(
             false,
         ));
     }
+    Ok(parsed)
+}
+
+fn import_thanatos(
+    input: &str,
+    name: String,
+    raw: Arc<str>,
+    items: Vec<(usize, Object<Item>)>,
+) -> Result<ParsedImport, Issue> {
+    let mut fit = Fit::from_modules(THANATOS, Vec::new());
+    let mut warnings = Vec::new();
+    for (row, Object(item)) in items {
+        let field = format!("{input}.items[{row}]");
+        let named = matches!(item.flag, Flag::Named(_));
+        let fighter_bay = match item.flag {
+            Flag::Numeric(FIGHTER_BAY_FLAG) => true,
+            Flag::Named(ref flag) if flag == "FighterBay" => true,
+            Flag::Numeric(CARGO_FLAG) => false,
+            Flag::Named(ref flag) if flag == "Cargo" => false,
+            _ => {
+                return Err(Issue::new(
+                    "unsupported_esi_flag",
+                    format!("{field}.flag"),
+                    "Use FighterBay or Cargo for a scoped Thanatos ESI fitting.",
+                    false,
+                ));
+            }
+        };
+        if item.type_id != FIRBOLG_I {
+            return Err(Issue::new(
+                "unsupported_item",
+                format!("{field}.type_id"),
+                "Use Firbolg I (23059) in Thanatos FighterBay or Cargo.",
+                false,
+            ));
+        }
+        let quantity = u32::try_from(item.quantity).map_err(|_| {
+            Issue::new(
+                "invalid_quantity",
+                format!("{field}.quantity"),
+                format!("Firbolg I quantity must be at most {}.", u32::MAX),
+                false,
+            )
+        })?;
+        if fighter_bay {
+            if named {
+                warnings.push(Issue::new(
+                    "esi_named_fighter_bay_preserved",
+                    format!("{field}.flag"),
+                    "Kept this named FighterBay row with its supplied quantity and Pyfa's default fighter deployment and attacks. Pyfa v2.70.1 drops the named row.",
+                    false,
+                ));
+            } else if quantity != FIRBOLG_MAX_QUANTITY {
+                warnings.push(Issue::new(
+                    "esi_fighter_quantity_preserved",
+                    format!("{field}.quantity"),
+                    format!("Kept the supplied quantity {quantity}. Pyfa v2.70.1 imports this numeric fighter flag as a full squadron of {FIRBOLG_MAX_QUANTITY}."),
+                    false,
+                ));
+            }
+            if !(1..=FIRBOLG_MAX_QUANTITY).contains(&quantity) {
+                warnings.push(Issue::new(
+                    "esi_fighter_quantity_out_of_scope",
+                    format!("{field}.quantity"),
+                    "Kept the supplied squadron size. Fitting comparisons require one to six fighters per squadron.",
+                    false,
+                ));
+            }
+            if fit.fighters.len() == refine_fighters::MAX_SQUADRONS {
+                warnings.push(Issue::new(
+                    "esi_fighter_count_out_of_scope",
+                    format!("{field}.flag"),
+                    "Kept the supplied squadron rows. Fitting comparisons support up to four squadrons.",
+                    false,
+                ));
+            }
+            fit.fighters.push(FighterStack {
+                type_id: item.type_id,
+                quantity,
+                active: true,
+                active_effect_ids: Some(refine_fighters::DEFAULT_ACTIVE_EFFECT_IDS.to_vec()),
+            });
+        } else {
+            if fit.cargo.len() == MAX_CARGO_STACKS {
+                return Err(Issue::new(
+                    "resource_limit",
+                    &field,
+                    format!("Use at most {MAX_CARGO_STACKS} cargo stacks."),
+                    false,
+                ));
+            }
+            fit.cargo.push(CargoStack {
+                type_id: item.type_id,
+                quantity,
+            });
+            if named {
+                warnings.push(Issue::new(
+                    "esi_named_cargo_preserved",
+                    format!("{field}.flag"),
+                    "Kept this named Cargo row as carried Firbolg I. Pyfa v2.70.1 drops the named row.",
+                    false,
+                ));
+            }
+        }
+    }
+    if fit.fighters.is_empty() {
+        return Err(Issue::new(
+            "unsupported_esi",
+            format!("{input}.items"),
+            "Use a Thanatos with at least one Firbolg I FighterBay row.",
+            false,
+        ));
+    }
+    let mut parsed = ParsedImport::new(
+        Revision::new(None, name.into(), RevisionSource::Esi(raw), Arc::new(fit))?,
+        Vec::new(),
+    );
+    parsed.warnings = warnings;
     Ok(parsed)
 }
