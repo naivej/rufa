@@ -1442,6 +1442,16 @@ impl Preview {
                     )
                     .await
                 }
+                FitEdits::FittedModule(input) => {
+                    self.edit_fitted_module_paste(
+                        workspace,
+                        base,
+                        enforce_rufa_limits,
+                        &input.fitted_module_text,
+                        cancellation,
+                    )
+                    .await
+                }
             },
             DeriveFit::Fork { workspace, base } => {
                 let (workspace, revision) = self.lock()?.fork(workspace, base)?;
@@ -1479,6 +1489,61 @@ impl Preview {
         if let DeriveResult::Edit { warnings, .. } = &mut result {
             for warning in warnings.iter_mut() {
                 addition_paste::locate(warning, &paste.source_lines, pane);
+            }
+            warnings.extend(paste.omissions);
+        }
+        Ok(result)
+    }
+
+    async fn edit_fitted_module_paste(
+        &self,
+        workspace: u64,
+        base: u64,
+        enforce_rufa_limits: bool,
+        text: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<DeriveResult, Issue> {
+        check_derive_cancellation(cancellation, mutated_module::PASTE_FIELD)?;
+        let paste = self.scrambler_clipboard.parse(&self.catalog, text)?;
+        let original = self.lock()?.revision(workspace, base, "base")?;
+        let slot = Slot::Med;
+        let slot_index = mutated_module::paste_slot(&original)?;
+        let edits = vec![
+            FitEdit::InstallModule {
+                slot,
+                slot_index,
+                type_id: paste.mutation.base_type_id,
+            },
+            FitEdit::SetModuleMutation {
+                slot,
+                slot_index,
+                mutation: ModuleMutation::Set(paste.mutation),
+            },
+        ];
+        let mut result = self
+            .edit(workspace, base, enforce_rufa_limits, edits, cancellation)
+            .await
+            .map_err(|mut issue| {
+                mutated_module::locate_paste_issue(&mut issue);
+                issue
+            })?;
+        if let DeriveResult::Edit {
+            changes, warnings, ..
+        } = &mut result
+        {
+            // Publish the installed mutant as one slot change, just as the paste adds one module.
+            if let [
+                Change::Slot {
+                    after: installed, ..
+                },
+                Change::Slot { after: mutated, .. },
+            ] = changes.as_mut_slice()
+            {
+                *installed = mutated.take();
+                changes.truncate(1);
+            }
+            for warning in warnings.iter_mut() {
+                mutated_module::locate_paste_issue(warning);
             }
             warnings.extend(paste.omissions);
         }

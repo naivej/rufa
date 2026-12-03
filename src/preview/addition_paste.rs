@@ -30,7 +30,7 @@ fn decimal_digits(text: &str) -> bool {
 }
 
 // Port tries a dynamic item link before it considers a list of cargo additions.
-fn has_dynamic_item_link(raw: &str) -> bool {
+pub(super) fn has_dynamic_item_link(raw: &str) -> bool {
     raw.match_indices("<url=showinfo:").any(|(start, prefix)| {
         let rest = &raw[start + prefix.len()..];
         let Some((type_id, tail)) = rest.split_once("//") else {

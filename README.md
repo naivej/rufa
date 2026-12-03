@@ -112,6 +112,12 @@ Use `export_fit` to copy the fitted Abyssal scrambler from a created or register
 {"workspace":1,"revision":2,"format":{"mutated_module":{"slot":"med","slot_index":0}}}
 ```
 
+To paste Pyfa's copy text into Rufa, create or register a bare Kestrel or one equipped only with a single Warp Scrambler II. Use the returned workspace and revision in `derive_fit`. The child gains one active Abyssal Warp Scrambler in the first free physical medium slot. Check `warnings` for skipped attributes and lines or a clipped range. CPU and capacitor use their base values, and omitted rolls use defaults. Use at most 4,096 UTF-8 bytes, 32 lines and 16 attribute pairs.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":{"fitted_module_text":"Warp Scrambler II\n  Unstable Warp Scrambler Mutaplasmid\n  capacitorNeed 6.0, cpu 36.0, maxRange 10600.0"}}
+```
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

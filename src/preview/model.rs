@@ -165,7 +165,7 @@ pub enum DeriveFit {
         /// Set false to observe an audited Rufa limit as a warning. Pyfa restrictions still apply.
         #[serde(default = "default_enforce_rufa_limits")]
         enforce_rufa_limits: bool,
-        /// Apply typed edits, paste qualified cargo, or paste stowed drone or fighter stacks.
+        /// Apply typed edits or paste qualified cargo, bay stacks, or a fitted scrambler mutation.
         edits: FitEdits,
     },
     /// Copy an immutable revision into a new, independent workspace.
@@ -274,6 +274,7 @@ pub enum FitEdits {
     Typed(Vec<FitEdit>),
     Cargo(CargoText),
     Bay(BayText),
+    FittedModule(FittedModuleText),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -290,18 +291,27 @@ pub struct BayText {
     pub bay_text: String,
 }
 
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FittedModuleText {
+    /// Pyfa clipboard text for a Warp Scrambler II with an Unstable Warp Scrambler Mutaplasmid.
+    pub fitted_module_text: String,
+}
+
 impl<'de> Deserialize<'de> for FitEdits {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::{Error, MapAccess, SeqAccess, Visitor, value::SeqAccessDeserializer};
 
         // Dispatch by JSON shape so a malformed typed edit retains its specific diagnostic.
+        const TEXT_FIELDS: &[&str] = &["cargo_text", "bay_text", "fitted_module_text"];
         struct EditsVisitor;
         impl<'de> Visitor<'de> for EditsVisitor {
             type Value = FitEdits;
 
             fn expecting(&self, context: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                context
-                    .write_str("an array of typed edits or an object with cargo_text or bay_text")
+                context.write_str(
+                    "an array of typed edits or an object with cargo_text, bay_text or fitted_module_text",
+                )
             }
 
             fn visit_seq<A: SeqAccess<'de>>(self, seq: A) -> Result<Self::Value, A::Error> {
@@ -309,9 +319,9 @@ impl<'de> Deserialize<'de> for FitEdits {
             }
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
-                let key = map
-                    .next_key::<String>()?
-                    .ok_or_else(|| A::Error::custom("missing field cargo_text or bay_text"))?;
+                let key = map.next_key::<String>()?.ok_or_else(|| {
+                    A::Error::custom("missing field cargo_text, bay_text or fitted_module_text")
+                })?;
                 let (expected, edit): (&'static [&'static str], _) = match key.as_str() {
                     "cargo_text" => (
                         &["cargo_text"],
@@ -325,14 +335,22 @@ impl<'de> Deserialize<'de> for FitEdits {
                             bay_text: map.next_value()?,
                         }),
                     ),
-                    _ => return Err(A::Error::unknown_field(&key, &["cargo_text", "bay_text"])),
+                    "fitted_module_text" => (
+                        &["fitted_module_text"],
+                        FitEdits::FittedModule(FittedModuleText {
+                            fitted_module_text: map.next_value()?,
+                        }),
+                    ),
+                    _ => return Err(A::Error::unknown_field(&key, TEXT_FIELDS)),
                 };
                 if let Some(extra) = map.next_key::<String>()? {
                     if extra == expected[0] {
                         return Err(A::Error::duplicate_field(expected[0]));
                     }
-                    return Err(if matches!(extra.as_str(), "cargo_text" | "bay_text") {
-                        A::Error::custom("supply exactly one of cargo_text and bay_text")
+                    return Err(if TEXT_FIELDS.contains(&extra.as_str()) {
+                        A::Error::custom(
+                            "supply exactly one of cargo_text, bay_text or fitted_module_text",
+                        )
                     } else {
                         A::Error::unknown_field(&extra, expected)
                     });
