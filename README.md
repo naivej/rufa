@@ -917,6 +917,24 @@ The result includes the saved ID and name, the effective `pilot` for the proposa
 
 Use `inspect_pyfa_character` to verify the saved clone and its training. The switch keeps the character ID, saved name, training rows, implants and fit assignments. To switch back, preview `"clone":"omega"`, then commit with that preview's revision and a new operation ID. Omega uses the saved null clone ID, so explicitly setting Omega on a legacy zero clone ID normalizes it to null. Selecting an already saved raw ID returns `unchanged`.
 
+### Edit a saved pilot's implants
+
+Close Pyfa and attach the registered offline profile. Use `browse_saved_characters` to choose a custom local pilot by ID. Inspect its physical rows with `inspect_pyfa_character` and `include_implants: true`. Preview an add with `edit_saved_character_roster`.
+
+```json
+{"operation":"preview","profile":1,"edit":{"kind":"add_implant","character_id":3,"type_id":13237}}
+```
+
+The supported types are Rogue Navigation NN-603 (`13237`) and High-grade Crystal Alpha (`20121`). An add saves an enabled implant. An occupied supported slot is replaced with a new physical row, including when the same type is already installed. `implant_change` gives the slot and the `before` and `after` rows. `after.implant_id` is null in the add preview and carries the saved ID after commit.
+
+```json
+{"operation":"commit","profile":1,"edit":{"kind":"add_implant","character_id":3,"type_id":13237},"profile_generation":"<generation>","expected_roster_revision":"<roster_revision>","operation_id":"pilot-3-navigation-add"}
+```
+
+For removal, use `{"kind":"remove_implant","character_id":3,"implant_id":6}` in the preview and commit, substituting the physical ID from inspection. The preview identifies the row to remove as `implant_change.before`. Commit uses the fresh preview's `roster_revision` and a new operation ID. Retry the exact commit after a lost reply for the protected backup receipt and original row IDs. `saved_character_state` reports whether that saved change still holds.
+
+For the qualified [saved Kestrel propulsion comparison](#alpha-and-omega-propulsion), capture the fit with `propulsion: true` before and after the edit. Pass the first capture's `workspace` when recapturing. Evaluate both revisions with `pilots: ["captured"]` and `metrics: {"kind":"propulsion"}`. `revision.propulsion_context` identifies the saved pilot and fit implant rows, and the source selected for that fit.
+
 ### Select the pilot assigned to a saved fit
 
 Close Pyfa and attach the registered offline profile. Use the independent capacitor example Kestrel with four loaded Scourge launchers, all ordered fitting slots, nullsec settings, character implants, Uniform incoming damage and no target. Turn off Use global character, Use global damage pattern and Factor Reload. Both the current and chosen pilots must be local custom Omega characters without implants or account associations. Their default skill level is zero, with nonzero levels limited to Missile Launcher Operation, Light Missiles and Drones.

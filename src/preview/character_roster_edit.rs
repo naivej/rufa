@@ -17,8 +17,9 @@ use super::{
     profile_storage::{
         db_error, level,
         managed_save::{
-            character_roster_raw_revision, check_character_roster_schema,
-            inspect_profile_generation, read_deletion_implant_ids, validate_operation_id,
+            character_roster_raw_revision, check_character_implant_edit_schema,
+            check_character_roster_schema, inspect_profile_generation, next_character_implant_id,
+            plan_character_implant_change, read_deletion_implant_ids, validate_operation_id,
         },
         visit_pilot_skills,
     },
@@ -71,6 +72,16 @@ pub enum CharacterRosterEdit {
         character_id: i64,
         clone: CharacterClone,
     },
+    AddImplant {
+        character_id: i64,
+        /// Rogue Navigation NN-603 (13237) or High-grade Crystal Alpha (20121).
+        type_id: TypeId,
+    },
+    RemoveImplant {
+        character_id: i64,
+        /// The saved physical row ID from inspect_pyfa_character with include_implants enabled.
+        implant_id: i64,
+    },
     Delete {
         character_id: i64,
     },
@@ -103,6 +114,9 @@ pub struct EditedCharacterRoster {
     /// Raw saved and proposed clone IDs for a clone switch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clone_change: Option<CharacterCloneChange>,
+    /// The saved and proposed physical rows for a character implant edit.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub implant_change: Option<CharacterImplantChange>,
     /// The selected pilot and its saved dependencies before deletion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deletion: Option<CharacterDeletion>,
@@ -119,6 +133,24 @@ pub struct CharacterCloneChange {
     pub before_alpha_clone_id: Option<i64>,
     /// The proposed clone ID. Null selects Omega.
     pub after_alpha_clone_id: Option<i64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct CharacterImplantChange {
+    /// The Pyfa implant slot number.
+    pub slot: i64,
+    /// The replaced or removed physical implant, if the slot was occupied.
+    pub before: Option<CharacterRosterImplant>,
+    /// The added implant, if the slot becomes occupied.
+    pub after: Option<CharacterRosterImplant>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct CharacterRosterImplant {
+    /// Null for a prospective row in a preview. A commit gives the saved ID.
+    pub implant_id: Option<i64>,
+    pub type_id: TypeId,
+    pub active: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -155,6 +187,7 @@ pub(super) struct RosterPlan {
     pub stored: BTreeMap<TypeId, Option<u8>>,
     pub source: Option<(i64, String)>,
     pub preset: Option<CharacterPreset>,
+    pub implant_insert_id: Option<i64>,
     dirty_source: Option<(i64, String)>,
     /// The Character Editor makes a clean copy before renaming it.
     pub copied_then_renamed: bool,
@@ -162,7 +195,10 @@ pub(super) struct RosterPlan {
 
 impl RosterPlan {
     pub(super) fn target_name_taken(&self, db: &Connection) -> Result<bool, Issue> {
-        if self.result.deletion.is_some() || self.result.clone_change.is_some() {
+        if self.result.deletion.is_some()
+            || self.result.clone_change.is_some()
+            || self.result.implant_change.is_some()
+        {
             return Ok(false);
         }
         let name = &self.result.name;
@@ -279,7 +315,7 @@ impl Preview {
                         &generation,
                         None,
                         strict,
-                        &preview.skill_index,
+                        &preview,
                         &cancellation,
                     )?;
                     check_strict_levels(directory, strict, roster_conflict)?;
@@ -300,7 +336,7 @@ impl Preview {
                             operation_id: &operation_id,
                             expected_revision: &expected_roster_revision,
                         },
-                        &preview.skill_index,
+                        &preview,
                         &cancellation,
                     ),
             }
@@ -316,7 +352,7 @@ pub(super) fn plan_roster(
     generation: &str,
     expected_revision: Option<&str>,
     strict: bool,
-    index: &SkillIndex,
+    preview: &Preview,
     cancellation: &CancellationToken,
 ) -> Result<RosterPlan, Issue> {
     let plan = || {
@@ -326,13 +362,16 @@ pub(super) fn plan_roster(
             generation,
             expected_revision,
             strict,
-            index,
+            preview,
             cancellation,
         )
     };
     if matches!(
         edit,
-        CharacterRosterEdit::Delete { .. } | CharacterRosterEdit::SetClone { .. }
+        CharacterRosterEdit::Delete { .. }
+            | CharacterRosterEdit::SetClone { .. }
+            | CharacterRosterEdit::AddImplant { .. }
+            | CharacterRosterEdit::RemoveImplant { .. }
     ) {
         with_roster_cancellation(db, cancellation, plan)
     } else {
@@ -346,10 +385,11 @@ fn plan_roster_edit(
     generation: &str,
     expected_revision: Option<&str>,
     strict: bool,
-    index: &SkillIndex,
+    preview: &Preview,
     cancellation: &CancellationToken,
 ) -> Result<RosterPlan, Issue> {
     check_inspection_cancelled(Some(cancellation))?;
+    let index = &preview.skill_index;
     let (source_id, preset) = match edit {
         CharacterRosterEdit::Copy {
             source: CharacterRosterSource::Saved { character_id },
@@ -357,12 +397,26 @@ fn plan_roster_edit(
         }
         | CharacterRosterEdit::Rename { character_id, .. }
         | CharacterRosterEdit::SetClone { character_id, .. }
+        | CharacterRosterEdit::AddImplant { character_id, .. }
+        | CharacterRosterEdit::RemoveImplant { character_id, .. }
         | CharacterRosterEdit::Delete { character_id } => (Some(*character_id), None),
         CharacterRosterEdit::Copy {
             source: CharacterRosterSource::Preset { preset },
             ..
         } => (preset_source_id(db, *preset)?, Some(*preset)),
         _ => (None, None),
+    };
+    let implant_edit = matches!(
+        edit,
+        CharacterRosterEdit::AddImplant { .. } | CharacterRosterEdit::RemoveImplant { .. }
+    );
+    if implant_edit {
+        check_character_implant_edit_schema(db)?;
+    }
+    let implant_insert_id = if matches!(edit, CharacterRosterEdit::AddImplant { .. }) {
+        Some(next_character_implant_id(db)?)
+    } else {
+        None
     };
     let delete_dependencies = match edit {
         CharacterRosterEdit::Delete { character_id } => Some((
@@ -404,6 +458,7 @@ fn plan_roster_edit(
         None if matches!(edit, CharacterRosterEdit::SetClone { .. }) => {
             content_hash(&(preimage, proposed_clone_id), "roster_revision")?
         }
+        None if implant_edit => content_hash(&(preimage, implant_insert_id), "roster_revision")?,
         None => content_hash(&preimage, "roster_revision")?,
     };
     let roster_revision = format!("{revision:x}");
@@ -424,6 +479,8 @@ fn plan_roster_edit(
     let mut dirty_source = None;
     let mut deletion = None;
     let mut clone_change = None;
+    let mut implant_change = None;
+    let mut implant_clone = None;
     let (name, default, stored) = match edit {
         CharacterRosterEdit::Create { name } => (
             explicit_name(name.as_deref().unwrap_or("New Character"))?,
@@ -511,6 +568,32 @@ fn plan_roster_edit(
             });
             (saved.name, saved.default, read_levels(db, *id)?)
         }
+        CharacterRosterEdit::AddImplant {
+            character_id: id, ..
+        }
+        | CharacterRosterEdit::RemoveImplant {
+            character_id: id, ..
+        } => {
+            let saved = read_local(db, *id, true)?;
+            implant_clone = saved.alpha_clone_id.filter(|&id| id != 0);
+            if implant_clone.is_some_and(|id| index.alpha_clone(id).is_none()) {
+                return Err(Issue::new(
+                    UNSUPPORTED,
+                    "edit.character_id",
+                    "The saved pilot has an unrecognized Alpha clone ID.",
+                    false,
+                ));
+            }
+            character_id = Some(*id);
+            implant_change = Some(plan_character_implant_change(
+                db,
+                edit,
+                *id,
+                implant_insert_id,
+                &preview.browse_index,
+            )?);
+            (saved.name, saved.default, read_levels(db, *id)?)
+        }
         CharacterRosterEdit::Delete { character_id: id } => {
             let saved = read_local(db, *id, true)?;
             character_id = Some(*id);
@@ -531,6 +614,7 @@ fn plan_roster_edit(
         .as_ref()
         .and_then(|change| change.after_alpha_clone_id)
         .or_else(|| deletion.as_ref().and_then(|value| value.alpha_clone_id))
+        .or(implant_clone)
         .filter(|&id| id != 0)
         .and_then(|id| index.alpha_clone(id));
     let pilot = effective_saved_pilot(index, &stored, default, caps);
@@ -544,6 +628,7 @@ fn plan_roster_edit(
             strict_skill_levels: strict,
             pilot,
             clone_change,
+            implant_change,
             deletion,
             saved_character_state: None,
             receipt: None,
@@ -551,6 +636,7 @@ fn plan_roster_edit(
         stored,
         source,
         preset,
+        implant_insert_id,
         dirty_source,
         copied_then_renamed,
     };

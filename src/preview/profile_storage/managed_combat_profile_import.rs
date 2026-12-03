@@ -280,7 +280,8 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
                         | "created" | "modified" | "characterskills" | "characterid"
                         | "itemid" | "_skill__level" | "characters" | "defaultlevel"
                         | "alphacloneid" | "secstatus" | "charimplants" | "charid"
-                        | "implantid"),
+                        | "implantid" | "implants" | "active" | "fitimplants" | "fitid"
+                        | "fits" | "implantsetmap" | "implantsets" | "setid"),
                     ) => name.to_owned(),
                     _ => lower,
                 }

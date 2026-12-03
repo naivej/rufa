@@ -5,6 +5,9 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
     begin_error,
+    character_implant_edit::{
+        implant_preimage_matches, implant_result_matches, write_implant_change,
+    },
     character_skill_edit::{CHARACTER_SKILL_ROWS, check_character_skill_tables},
     check_cancel, check_commit, check_library_operation_id, check_schema,
     combat_profile_import::{RECEIPT_SCHEMA, check_table, read_receipt},
@@ -13,6 +16,7 @@ use super::{
     storage_error, unknown_outcome, unknown_outcome_issue, write_connection,
 };
 use crate::preview::{
+    Preview,
     character_roster_edit::{
         CharacterDeletion, CharacterRosterEdit, EditedCharacterRoster, RosterEditCommit,
         RosterPlan, SavedCharacterState, UNSUPPORTED, plan_roster, preset_source_id,
@@ -22,7 +26,6 @@ use crate::preview::{
         CharacterSkillEditOutcome, CharacterSkillEditReceipt, check_strict_levels, read_levels,
         strict_levels,
     },
-    skill_text::SkillIndex,
 };
 
 const CHARACTERS_SCHEMA: &str = "
@@ -153,7 +156,7 @@ pub(in crate::preview) fn read_deletion_implant_ids(
     Ok(implants)
 }
 
-fn check_character_implant_schema(db: &Connection) -> Result<(), Issue> {
+pub(super) fn check_character_implant_schema(db: &Connection) -> Result<(), Issue> {
     check_table(db, "charImplants", CHAR_IMPLANTS_SCHEMA, UNSUPPORTED)?;
     check_table(db, "implants", IMPLANTS_SCHEMA, UNSUPPORTED)?;
     let unsupported = db.query_row(
@@ -181,7 +184,7 @@ impl CoordinatedOfflineProfile {
     pub(in crate::preview) fn edit_character_roster(
         &self,
         command: RosterEditCommit<'_>,
-        index: &SkillIndex,
+        preview: &Preview,
         cancellation: &CancellationToken,
     ) -> Result<EditedCharacterRoster, Issue> {
         check_cancel(cancellation)?;
@@ -242,7 +245,14 @@ impl CoordinatedOfflineProfile {
                             )
                         })?;
                         with_roster_cancellation(&tx, cancellation, || {
-                            character_state(&tx, id, revision)
+                            let state = character_state(&tx, id, revision)?;
+                            if matches!(state, SavedCharacterState::Verified)
+                                && let Some(change) = &recorded.result.implant_change
+                                && !implant_result_matches(&tx, id, change)?
+                            {
+                                return Ok(SavedCharacterState::Changed);
+                            }
+                            Ok(state)
                         })?
                     });
                 self.check_identity()?;
@@ -263,7 +273,7 @@ impl CoordinatedOfflineProfile {
             generation,
             Some(expected_revision),
             strict,
-            index,
+            preview,
             cancellation,
         )?;
         if plan.result.outcome == CharacterSkillEditOutcome::Unchanged {
@@ -311,6 +321,15 @@ impl CoordinatedOfflineProfile {
                 id,
                 1 + plan.stored.len() as u64 + 2 * deletion.implant_ids.len() as u64,
             )
+        } else if let Some(change) = &mut plan.result.implant_change {
+            let id = plan
+                .result
+                .character_id
+                .expect("implant edit has a saved pilot");
+            let rows = with_roster_cancellation(&tx, cancellation, || {
+                write_implant_change(&tx, id, change, plan.implant_insert_id)
+            })?;
+            (id, rows)
         } else if let Some(id) = plan.result.character_id {
             check_cancel(cancellation)?;
             let timestamp = pyfa_modified_now(&tx)?;
@@ -404,11 +423,16 @@ impl CoordinatedOfflineProfile {
                 ));
             }
         } else {
-            let observed = with_roster_cancellation(&snapshot, cancellation, || {
-                character_roster_raw_revision(&snapshot, id)
+            let verified = with_roster_cancellation(&snapshot, cancellation, || {
+                let observed = character_roster_raw_revision(&snapshot, id)?;
+                Ok(recorded.written_revision.as_ref() == Some(&observed)
+                    && match &recorded.result.implant_change {
+                        Some(change) => implant_result_matches(&snapshot, id, change)?,
+                        None => true,
+                    })
             })
             .map_err(unknown_outcome_issue)?;
-            if Some(observed) != recorded.written_revision {
+            if !verified {
                 return Err(unknown_outcome(
                     "A fresh database reader did not confirm the saved character and receipt.",
                 ));
@@ -430,6 +454,9 @@ fn preimage_matches(
             Ok(read_deletion_implant_ids(db, id)? == deletion.implant_ids
                 && saved_fit_dependencies(db, id)?.is_empty()
                 && source_matches(db, plan)?)
+        } else if let Some(change) = &plan.result.implant_change {
+            Ok(source_matches(db, plan)?
+                && implant_preimage_matches(db, change, plan.implant_insert_id)?)
         } else {
             Ok(!plan.target_name_taken(db)? && source_matches(db, plan)?)
         }
@@ -597,7 +624,7 @@ fn source_matches(db: &Connection, plan: &RosterPlan) -> Result<bool, Issue> {
     }
 }
 
-fn unexpected_rows() -> Issue {
+pub(super) fn unexpected_rows() -> Issue {
     problem(
         "unexpected_character_roster_changes",
         "profile",

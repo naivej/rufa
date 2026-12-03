@@ -35,6 +35,11 @@ use crate::{
 
 #[path = "managed_caracal_copy.rs"]
 mod caracal_copy;
+#[path = "managed_character_implant_edit.rs"]
+mod character_implant_edit;
+pub(in crate::preview) use character_implant_edit::{
+    check_character_implant_edit_schema, next_character_implant_id, plan_character_implant_change,
+};
 #[path = "managed_character_roster_edit.rs"]
 mod character_roster_edit;
 pub(in crate::preview) use character_roster_edit::{
