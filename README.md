@@ -637,6 +637,20 @@ Set `metrics` to `shield_repair` to add `effective_shield_repair_hp_per_s` for a
 
 For an inline or registered All 5 Golem (28710), fit Bastion Module I (33400), Cruise Missile Launcher II (19739) with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). You can add one Damage Control I (2046). Use unheated modules and keep the rest of the fit empty. Register or supply variants with Bastion online and active. Use `metrics: "shield_repair"` for effective burst shield repair against uniform incoming damage. Set `factor_reload: true` to include the missile reload in paper DPS. Volley stays the same when reload factoring changes.
 
+For an inline All 5 Cyclone (16231), use `metrics: "shield_repair"` with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. The three shield recovery readouts each have a raw rate in HP/s and an effective rate in EHP/s.
+
+| Shield recovery | Raw HP/s | Effective EHP/s |
+| --- | --- | --- |
+| Reinforced booster repair | `shield_repair_hp_per_s` | `effective_shield_repair_hp_per_s` |
+| Sustained booster repair | `sustained_shield_repair_hp_per_s` | `effective_sustained_shield_repair_hp_per_s` |
+| Peak passive recharge | `shield_recharge_hp_per_s` | `shield_recharge_ehp_per_s` |
+
+Omit per-candidate `incoming_damage_weights` for uniform damage. Supply finite nonnegative weights in EM, thermal, kinetic and explosive order with at least one positive value. The response echoes explicit weights. Use `factor_reload: true` to include time spent reloading in sustained repair. A booster set to `online` or `offline` contributes zero active repair. The fit still has passive recharge. This request compares the pure EM rates with reload included.
+
+```json
+{"metrics":"shield_repair","factor_reload":true,"candidates":[{"fit":{"ship_type_id":16231,"modules":[{"type_id":32780,"charge_type_id":32006,"slot_index":0,"state":"active"}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"incoming_damage_weights":[100,0,0,0]}]}
+```
+
 Set `metrics` to `mining` for an inline or registered All 5 Procurer (17480) with reload off. Fit an active Strip Miner I (17482), an online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) across one or two stacks. You can also use one active Modulated Strip Miner II (17912), with no drones or other modules. Leave it unloaded or load a Simple Asteroid Mining Crystal Type A, B or C I (60276, 60279 or 60280). Use rack position zero.
 
 The result reports module and drone ore yield and asteroid drain in m³/s, plus the miner's cycle in milliseconds, residue chance and residue volume multiplier. Pyfa includes the entire quantity of an individual drone stack once any of its drones are active. Registration and evaluation preserve the authored active quantity.

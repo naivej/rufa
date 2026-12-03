@@ -510,7 +510,7 @@ impl RefineEvaluator {
         Ok(())
     }
 
-    /// Evaluate fitting and effective local shield repair for the Crystal Kestrel scope.
+    /// Evaluate fitting and local shield recovery for qualified fits.
     /// Set `include_tank` to also return legacy HP, resonance and EHP metrics.
     pub fn evaluate_shield_repair(
         &self,
@@ -525,6 +525,7 @@ impl RefineEvaluator {
                 "Use the local or catalog evaluator for this shield repair metric.",
             ));
         }
+        let cyclone = fit.ship_type_id == crate::refine_tank::CYCLONE;
         if scenario.pilot.default_skill_level != 5
             || !scenario.pilot.skill_levels.is_empty()
             || (scenario.factor_reload
@@ -534,12 +535,19 @@ impl RefineEvaluator {
                 ))
             || scenario.system_security != SystemSecurity::Hisec
             || scenario.implant_source != ImplantSource::Fit
-            || scenario.damage_pattern != [25.0; 4]
+            || (!cyclone && scenario.damage_pattern != [25.0; 4])
         {
             return Err(EvaluationError::new(
                 "unsupported_shield_repair_scenario",
                 "scenario",
-                "Use All 5, high security, fit implants and uniform incoming damage. Reload factoring supports the qualified Golem and Cyclone.",
+                "Use All 5, high security and fit implants. Uniform incoming damage is required for the Kestrel and Golem. Reload factoring supports the qualified Golem and Cyclone.",
+            ));
+        }
+        if cyclone && scenario.damage_pattern == [0.0; 4] {
+            return Err(EvaluationError::new(
+                "invalid_damage_pattern",
+                "scenario.damage_pattern",
+                "Use a positive weight for at least one damage type.",
             ));
         }
         self.evaluate_with_pilot(
@@ -1653,7 +1661,10 @@ impl RefineEvaluator {
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
                 || (scenario.factor_reload && !fighter_reload && !golem && !cyclone_repair)
                 || !qualified_local_settings
-                || (scenario.damage_pattern != [25.0; 4] && !rupture_armor && !bay_survival))
+                || (scenario.damage_pattern != [25.0; 4]
+                    && !rupture_armor
+                    && !bay_survival
+                    && !cyclone_repair))
         {
             return Err(EvaluationError::new(
                 "unsupported_scenario",
@@ -2367,26 +2378,23 @@ impl RefineEvaluator {
             None
         };
         let mut stats = calculation.stats();
-        let effective_shield_repair_hp_per_s = shield_repair
-            .then(|| {
-                crate::refine_tank::effective_repair(
-                    &mut stats,
-                    scenario.damage_pattern,
-                    crate::refine_tank::RepairLayer::Shield,
-                )
-            })
-            .transpose()?;
-        let effective_sustained_shield_repair_hp_per_s = if cyclone_repair && scenario.factor_reload
-        {
-            Some(crate::refine_tank::effective_sustained_shield_repair(
+        let (
+            effective_shield_repair_hp_per_s,
+            effective_sustained_shield_repair_hp_per_s,
+            shield_recharge,
+        ) = if cyclone_repair {
+            let (recharge, reinforced, sustained) =
+                crate::refine_tank::cyclone_shield_recharge(&mut stats, scenario)?;
+            (Some(reinforced), Some(sustained), Some(Box::new(recharge)))
+        } else if shield_repair {
+            let effective = crate::refine_tank::effective_repair(
                 &mut stats,
                 scenario.damage_pattern,
-            )?)
-        } else if cyclone_repair {
-            // Its one charged booster runs cap-free, so reload off sustains the burst rate.
-            effective_shield_repair_hp_per_s
+                crate::refine_tank::RepairLayer::Shield,
+            )?;
+            (Some(effective), None, None)
         } else {
-            None
+            (None, None, None)
         };
         let effective_armor_repair_hp_per_s = (tempest_fitting || rupture_armor)
             .then(|| {
@@ -2632,6 +2640,7 @@ impl RefineEvaluator {
                 fighter_squadrons,
                 effective_shield_repair_hp_per_s,
                 effective_sustained_shield_repair_hp_per_s,
+                shield_recharge,
                 effective_armor_repair_hp_per_s,
                 armor_resonance,
                 propulsion,

@@ -1,7 +1,7 @@
-//! Shared tank statistics and the bounded Kestrel shield repair comparison.
-use crate::{EvaluationError, ModuleState, TypeId};
+//! Shared tank statistics and bounded local shield comparisons.
+use crate::{EvaluationError, ModuleState, ShieldRechargeMetrics, TypeId};
 use refine_core::{
-    DpsProfile, Fit, OptionalReload, PValue,
+    DpsProfile, Fit, OptionalReload, PValue, UnitInterval,
     stats::{FitStats, StatResistsLayer, StatTimeOptions, StatTimeOptionsSim},
 };
 use serde::{Deserialize, Serialize};
@@ -29,6 +29,7 @@ pub(crate) const CYCLONE: TypeId = 16231;
 pub(crate) const ANCILLARY_SHIELD_BOOSTER: TypeId = 32780;
 pub(crate) const NAVY_CAP_BOOSTER_400: TypeId = 32006;
 pub(crate) const SHIELD_OPERATION: TypeId = 3416;
+const PEAK_SHIELD: UnitInterval = UnitInterval::from_f64_clamped(0.25);
 
 pub(crate) fn check_cyclone_repair(fit: &crate::Fit) -> Result<(), EvaluationError> {
     let issue =
@@ -56,25 +57,47 @@ pub(crate) fn check_cyclone_repair(fit: &crate::Fit) -> Result<(), EvaluationErr
     }
 }
 
-pub(crate) fn effective_sustained_shield_repair(
+pub(crate) fn cyclone_shield_recharge(
     stats: &mut FitStats<'_>,
-    weights: [f64; 4],
-) -> Result<f64, EvaluationError> {
-    let field = "effective_sustained_shield_repair_hp_per_s";
-    let result = stats
-        .get_stat_erps(
-            Some(damage_profile(weights)?),
-            StatTimeOptions::Sim(StatTimeOptionsSim {
-                optional_reloads: Some(OptionalReload::OnEmpty),
-                ..Default::default()
-            }),
-            refine_core::UnitInterval::from_f64_clamped(0.25),
-        )
-        .map_err(|e| error(field, e))?;
-    result
+    scenario: &crate::Scenario,
+) -> Result<(ShieldRechargeMetrics, f64, f64), EvaluationError> {
+    let field = "shield_repair_hp_per_s";
+    let damage = damage_profile(scenario.damage_pattern)?;
+    let burst = stats
+        .get_stat_rps(Default::default(), PEAK_SHIELD)
+        .map_err(|e| error(field, e))?
+        .shield;
+    let effective = stats
+        .get_stat_erps(Some(damage), Default::default(), PEAK_SHIELD)
+        .map_err(|e| error(field, e))?
         .shield
-        .map(|repair| repair.local.into_f64())
-        .ok_or_else(|| error(field, "Missing local repair result"))
+        .ok_or_else(|| error(field, "Missing effective shield recovery"))?;
+    // The charged booster is cap-free. Optional reload is the only sustained loss.
+    let sustained = if scenario.factor_reload {
+        stats
+            .get_stat_rps(
+                StatTimeOptions::Sim(StatTimeOptionsSim {
+                    optional_reloads: Some(OptionalReload::OnEmpty),
+                    ..Default::default()
+                }),
+                PEAK_SHIELD,
+            )
+            .map_err(|e| error("sustained_shield_repair_hp_per_s", e))?
+            .shield
+            .local
+    } else {
+        burst.local
+    };
+    Ok((
+        ShieldRechargeMetrics {
+            shield_repair_hp_per_s: burst.local.into_f64(),
+            sustained_shield_repair_hp_per_s: sustained.into_f64(),
+            shield_recharge_hp_per_s: burst.regen.into_f64(),
+            shield_recharge_ehp_per_s: effective.regen.into_f64(),
+        },
+        effective.local.into_f64(),
+        (sustained * effective.mult).into_f64(),
+    ))
 }
 
 pub(crate) fn check_crystal_repair(fit: &crate::Fit) -> Result<(), EvaluationError> {
@@ -163,7 +186,7 @@ pub struct TankEvaluation {
     pub ehp: LayerValues<Option<f64>>,
 }
 
-pub(crate) fn damage_profile(weights: [f64; 4]) -> Result<DpsProfile, EvaluationError> {
+pub(crate) fn normalized_damage_weights(weights: [f64; 4]) -> Result<[f64; 4], EvaluationError> {
     // Scale by the largest weight to avoid overflow when Refine sums the values.
     if !weights
         .iter()
@@ -176,10 +199,12 @@ pub(crate) fn damage_profile(weights: [f64; 4]) -> Result<DpsProfile, Evaluation
         ));
     }
     let scale = weights.into_iter().fold(0.0_f64, f64::max);
-    let [em, thermal, kinetic, explosive] = weights.map(|weight| {
-        PValue::from_f64_checked(if scale == 0.0 { 0.0 } else { weight / scale })
-            .expect("validated weight")
-    });
+    Ok(weights.map(|weight| if weight == 0.0 { 0.0 } else { weight / scale }))
+}
+
+pub(crate) fn damage_profile(weights: [f64; 4]) -> Result<DpsProfile, EvaluationError> {
+    let [em, thermal, kinetic, explosive] = normalized_damage_weights(weights)?
+        .map(|weight| PValue::from_f64_checked(weight).expect("validated weight"));
     Ok(DpsProfile {
         em,
         thermal,
@@ -210,7 +235,7 @@ pub(crate) fn effective_repair(
             Some(profile),
             Default::default(),
             // The recharge threshold only affects the passive component.
-            refine_core::UnitInterval::from_f64_clamped(0.25),
+            PEAK_SHIELD,
         )
         .map_err(|e| error(field, e))?;
     match layer {

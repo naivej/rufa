@@ -12,7 +12,7 @@ use super::model::{
     ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, LocalFitMetrics, PilotPreset,
     ReactiveArmorPattern, SETTINGS,
 };
-use super::projected_targeting;
+use super::{content_hash, projected_targeting};
 use crate::refine_incoming_targeting::{TargetingProjections, qualify_projections};
 use crate::{EvaluationEngine, EvaluationError, Fit, RefineEvaluator, Scenario};
 
@@ -44,6 +44,29 @@ pub(super) enum ScheduledPilot {
 }
 
 impl ScheduledPilot {
+    pub(super) fn local(
+        fit: &Fit,
+        mut scenario: Scenario,
+        metrics: LocalFitMetrics,
+        reactive_armor_pattern: Option<ReactiveArmorPattern>,
+    ) -> Result<Self, Issue> {
+        // Retain invalid inputs for the evaluator's normal validation order and errors.
+        if matches!(metrics, LocalFitMetrics::ShieldRepair)
+            && fit.ship_type_id == crate::refine_tank::CYCLONE
+            && let Ok(weights) =
+                crate::refine_tank::normalized_damage_weights(scenario.damage_pattern)
+        {
+            scenario.damage_pattern = weights;
+        }
+        let scenario_hash = content_hash(&scenario, "scenario")?.into();
+        Ok(Self::Local {
+            scenario: Arc::new(scenario),
+            scenario_hash,
+            metrics,
+            reactive_armor_pattern,
+        })
+    }
+
     fn key(&self) -> ScenarioKey {
         match self {
             Self::Preset(pilot) => ScenarioKey::Preset(*pilot),
@@ -1801,6 +1824,7 @@ mod tests {
             warp_scramblers: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
+            shield_recharge: None,
             effective_armor_repair_hp_per_s: None,
             armor_resonance: None,
             propulsion: None,
@@ -2423,6 +2447,68 @@ mod tests {
                 task.await.unwrap().unwrap();
             }
             extra.await.unwrap().unwrap();
+        });
+    }
+
+    #[test]
+    fn cyclone_damage_proportions_share_cached_work_and_distinct_ratios_do_not() {
+        use crate::refine_tank::{ANCILLARY_SHIELD_BOOSTER, CYCLONE, NAVY_CAP_BOOSTER_400};
+
+        runtime().block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let worker_calls = calls.clone();
+            let scheduler = Scheduler::with_work(move |_, _, _, _| {
+                worker_calls.fetch_add(1, Ordering::Relaxed);
+                Ok(result())
+            });
+            let fit = Arc::new(Fit::from_modules(
+                CYCLONE,
+                vec![crate::Module {
+                    type_id: ANCILLARY_SHIELD_BOOSTER,
+                    charge_type_id: Some(NAVY_CAP_BOOSTER_400),
+                    slot_index: Some(0),
+                    state: Some(crate::ModuleState::Active),
+                    range_m: None,
+                    spool: None,
+                    mutation: None,
+                }],
+            ));
+            let token = CancellationToken::new();
+            let run = |weights| {
+                let mut scenario = PilotPreset::All5.known_scenario(LOCAL_SETTINGS).unwrap();
+                if let Some(weights) = weights {
+                    scenario.damage_pattern = weights;
+                }
+                let pilot =
+                    ScheduledPilot::local(&fit, scenario, LocalFitMetrics::ShieldRepair, None)
+                        .unwrap();
+                scheduler.evaluate(
+                    fit.clone(),
+                    [1; 32],
+                    pilot,
+                    ComparisonRequest::Fitting,
+                    &token,
+                )
+            };
+
+            let uniform = run(None).await.unwrap();
+            let explicit_uniform = run(Some([25.0; 4])).await.unwrap();
+            let unit_uniform = run(Some([1.0; 4])).await.unwrap();
+            assert!(Arc::ptr_eq(&uniform, &explicit_uniform));
+            assert!(Arc::ptr_eq(&uniform, &unit_uniform));
+
+            let em = run(Some([100.0, 0.0, 0.0, 0.0])).await.unwrap();
+            let em_unit = run(Some([1.0, -0.0, 0.0, 0.0])).await.unwrap();
+            assert!(Arc::ptr_eq(&em, &em_unit));
+            assert!(!Arc::ptr_eq(&uniform, &em));
+
+            let mixed = run(Some([2.0, 1.0, 0.0, 0.0])).await.unwrap();
+            let proportional = run(Some([4.0, 2.0, 0.0, 0.0])).await.unwrap();
+            let next_thermal = f64::from_bits(1.0_f64.to_bits() + 1);
+            let distinct = run(Some([2.0, next_thermal, 0.0, 0.0])).await.unwrap();
+            assert!(Arc::ptr_eq(&mixed, &proportional));
+            assert!(!Arc::ptr_eq(&mixed, &distinct));
+            assert_eq!(calls.load(Ordering::Relaxed), 4);
         });
     }
 

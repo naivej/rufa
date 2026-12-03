@@ -200,11 +200,19 @@ pub struct Evaluation {
     pub paper_volley_hp: Damage,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub breacher: Option<BreacherMetrics>,
-    /// Effective local shield repair for the qualified Crystal implant comparison.
+    /// Reinforced local shield repair in EHP/s for qualified fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_shield_repair_hp_per_s: Option<f64>,
+    /// Sustained local shield repair in EHP/s for the qualified Cyclone.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_sustained_shield_repair_hp_per_s: Option<f64>,
+    #[serde(
+        default,
+        flatten,
+        deserialize_with = "ShieldRechargeMetrics::deserialize_optional",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub shield_recharge: Option<Box<ShieldRechargeMetrics>>,
     /// Effective local armor repair in EHP/s for qualified fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub effective_armor_repair_hp_per_s: Option<f64>,
@@ -230,6 +238,70 @@ pub struct Evaluation {
     /// Fitted range and scramble strength for a qualified scrambler rack.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warp_scramblers: Vec<WarpScramblerMetrics>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
+pub struct ShieldRechargeMetrics {
+    /// Reinforced local shield repair in raw HP/s for the qualified Cyclone.
+    pub shield_repair_hp_per_s: f64,
+    /// Sustained local shield repair in raw HP/s for the qualified Cyclone.
+    pub sustained_shield_repair_hp_per_s: f64,
+    /// Peak passive ship shield recharge in raw HP/s for the qualified Cyclone.
+    pub shield_recharge_hp_per_s: f64,
+    /// Peak passive ship shield recharge in EHP/s for the qualified Cyclone.
+    pub shield_recharge_ehp_per_s: f64,
+}
+
+impl ShieldRechargeMetrics {
+    fn deserialize_optional<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Option<Box<Self>>, D::Error> {
+        fn present_rate<'de, D: serde::Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<f64>, D::Error> {
+            f64::deserialize(deserializer).map(Some)
+        }
+
+        // An omitted group is valid for other fits and older results.
+        // A recognized field must contain a number, and all four rates travel together.
+        #[derive(Default, Deserialize)]
+        #[serde(default)]
+        struct Rates {
+            #[serde(deserialize_with = "present_rate")]
+            shield_repair_hp_per_s: Option<f64>,
+            #[serde(deserialize_with = "present_rate")]
+            sustained_shield_repair_hp_per_s: Option<f64>,
+            #[serde(deserialize_with = "present_rate")]
+            shield_recharge_hp_per_s: Option<f64>,
+            #[serde(deserialize_with = "present_rate")]
+            shield_recharge_ehp_per_s: Option<f64>,
+        }
+
+        let rates = Rates::deserialize(deserializer)?;
+        match (
+            rates.shield_repair_hp_per_s,
+            rates.sustained_shield_repair_hp_per_s,
+            rates.shield_recharge_hp_per_s,
+            rates.shield_recharge_ehp_per_s,
+        ) {
+            (None, None, None, None) => Ok(None),
+            (
+                Some(shield_repair_hp_per_s),
+                Some(sustained_shield_repair_hp_per_s),
+                Some(shield_recharge_hp_per_s),
+                Some(shield_recharge_ehp_per_s),
+            ) => Ok(Some(Box::new(Self {
+                shield_repair_hp_per_s,
+                sustained_shield_repair_hp_per_s,
+                shield_recharge_hp_per_s,
+                shield_recharge_ehp_per_s,
+            }))),
+            _ => Err(serde::de::Error::custom(
+                "shield recovery metrics must include all four rates",
+            )),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -433,6 +505,7 @@ impl EvaluationEngine for Evaluator<'_> {
             warp_scramblers: Vec::new(),
             effective_shield_repair_hp_per_s: None,
             effective_sustained_shield_repair_hp_per_s: None,
+            shield_recharge: None,
             effective_armor_repair_hp_per_s: None,
             #[cfg(feature = "refine-engine")]
             armor_resonance: None,
@@ -883,4 +956,55 @@ fn restrictions(
         }
     }
     issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn shield_recharge_rates_round_trip_and_reject_incomplete_or_malformed_groups() {
+        let old = json!({
+            "resources": {},
+            "modules": [],
+            "missing_skills": {},
+            "fitting_issues": [],
+            "paper_dps": Damage::default(),
+            "paper_volley_hp": Damage::default(),
+            "effective_shield_repair_hp_per_s": 100.0,
+            "effective_sustained_shield_repair_hp_per_s": 50.0
+        });
+        let old_metrics: Evaluation = serde_json::from_value(old.clone()).unwrap();
+        assert!(old_metrics.shield_recharge.is_none());
+        assert_eq!(serde_json::to_value(old_metrics).unwrap(), old);
+
+        let mut complete = old;
+        complete["shield_repair_hp_per_s"] = json!(80.0);
+        complete["sustained_shield_repair_hp_per_s"] = json!(40.0);
+        complete["shield_recharge_hp_per_s"] = json!(10.0);
+        complete["shield_recharge_ehp_per_s"] = json!(12.5);
+        let complete_metrics: Evaluation = serde_json::from_value(complete.clone()).unwrap();
+        assert_eq!(
+            complete_metrics
+                .shield_recharge
+                .as_ref()
+                .unwrap()
+                .shield_recharge_ehp_per_s,
+            12.5
+        );
+        assert_eq!(serde_json::to_value(complete_metrics).unwrap(), complete);
+
+        let mut partial = complete.clone();
+        partial
+            .as_object_mut()
+            .unwrap()
+            .remove("shield_recharge_hp_per_s");
+        assert!(serde_json::from_value::<Evaluation>(partial).is_err());
+        for value in [Value::Null, json!("10.0")] {
+            let mut malformed = complete.clone();
+            malformed["shield_recharge_hp_per_s"] = value;
+            assert!(serde_json::from_value::<Evaluation>(malformed).is_err());
+        }
+    }
 }

@@ -568,7 +568,7 @@ impl Preview {
                     "For an All 5 Helios (11172), fit at most one Covert Ops Cloaking Device II (11578), Interdiction Nullifier I (58919) and Warp Core Stabilizer I (10998), with each state explicitly offline, online or active. Supply up to one Hobgoblin I (2454), stowed or active. Use inline fits or register and edit physical module positions with set_state. The default fitting result includes travel and drone bandwidth; overages appear in fitting_diagnostics. ",
                     "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. A disabled Low-grade Crystal Omega (33928) can occupy slot six instead. Use derive_fit on a registered Crystal Kestrel to apply a committed saved set, add or remove fit implants, or toggle their active states. Keep reload off. ",
                     "Use inline or registered Golem (28710) fits with All 5, Bastion Module I (33400), Cruise Missile Launcher II (19739) loaded with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). Optionally add one Damage Control I (2046). Use unheated modules and set Bastion active or online to compare its effect. Select metrics=shield_repair to report reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. ",
-                    "Supply the Cyclone inline. For an All 5 Cyclone (16231), fit one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006), in active, online or offline state, with uniform damage and local defaults. The shield_repair result includes effective_shield_repair_hp_per_s (reinforced) and effective_sustained_shield_repair_hp_per_s (sustained), in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online or offline returns zero repair. ",
+                    "Use metrics=shield_repair for an inline All 5 Cyclone (16231) with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. Use active, online or offline. Omit incoming_damage_weights for uniform damage or supply finite nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. For pure EM use [100,0,0,0]. Explicit weights are returned with the candidate. Read reinforced shield_repair_hp_per_s and sustained_shield_repair_hp_per_s in HP/s, and effective_shield_repair_hp_per_s and effective_sustained_shield_repair_hp_per_s in EHP/s. Peak passive recharge is shield_recharge_hp_per_s in HP/s and shield_recharge_ehp_per_s in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online and offline return zero active repair and include passive recharge. ",
                     "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
                     "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "Request metrics=warp_scramblers for an All 5 Kestrel with one or two Warp Scrambler II (448) in the medium rack, up to one converted to Abyssal Warp Scrambler (47732) with Unstable Warp Scrambler Mutaplasmid (47730). Use active, online or offline. The result gives each physical slot, fitted state, optimal_m and scramble_strength. Supply only attribute 54 in the mutation map. An inline roll that clips reports the requested and applied meters under mutation_clamp in its fitting_diagnostics. Use set_module_mutation to convert or change a fitted scrambler, an empty attribute map to reset to default rolls, and mutation null to revert to the base type. ",
@@ -588,6 +588,10 @@ impl Preview {
                     RefineEvaluator::FIGHTER_SQUADRONS_METRIC,
                     RefineEvaluator::SHIELD_REPAIR_METRIC,
                     RefineEvaluator::SUSTAINED_SHIELD_REPAIR_METRIC,
+                    "shield_repair_hp_per_s",
+                    "sustained_shield_repair_hp_per_s",
+                    "shield_recharge_hp_per_s",
+                    "shield_recharge_ehp_per_s",
                     RefineEvaluator::ARMOR_REPAIR_METRIC,
                     "armor_resonance",
                     RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC,
@@ -1766,17 +1770,12 @@ impl Preview {
         reactive_armor_pattern: Option<ReactiveArmorPattern>,
         cancellation: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        let scenario_hash = content_hash(&scenario, "scenario")?.into();
+        let pilot = ScheduledPilot::local(&fit, scenario, metrics, reactive_armor_pattern)?;
         self.scheduler
             .evaluate(
                 fit,
                 fit_hash,
-                ScheduledPilot::Local {
-                    scenario: Arc::new(scenario),
-                    scenario_hash,
-                    metrics,
-                    reactive_armor_pattern,
-                },
+                pilot,
                 ComparisonRequest::Fitting,
                 cancellation,
             )
@@ -3205,6 +3204,8 @@ impl Preview {
             let explicit_security = system_security.and_then(|security| security.0);
             let rupture_fitting = matches!(request.metrics, LocalFitMetrics::Fitting)
                 && refine_data::rupture::applies(&fit);
+            let cyclone_repair = matches!(request.metrics, LocalFitMetrics::ShieldRepair)
+                && fit.ship_type_id == crate::refine_tank::CYCLONE;
             if bay_survival
                 && let Err(issue) = check_bay_survival(
                     &fit,
@@ -3263,7 +3264,11 @@ impl Preview {
                 });
                 continue;
             }
-            if incoming_damage_weights.is_some() && !rupture_fitting && !bay_survival {
+            if incoming_damage_weights.is_some()
+                && !rupture_fitting
+                && !bay_survival
+                && !cyclone_repair
+            {
                 variants.push(LocalVariant::Failed {
                     index,
                     pilot,
@@ -3271,7 +3276,7 @@ impl Preview {
                     issue: Issue::new(
                         "unsupported_damage_pattern",
                         "incoming_damage_weights",
-                        "Use incoming damage weights for qualified Rupture fitting or bay_survival.",
+                        "Use incoming damage weights for qualified Rupture fitting, Cyclone shield repair or bay_survival.",
                         false,
                     ),
                 });
@@ -3283,8 +3288,7 @@ impl Preview {
                     request.metrics,
                     LocalFitMetrics::ShieldRepair | LocalFitMetrics::Fitting
                 ) && refine_data::golem::applies(&fit))
-                && !(matches!(request.metrics, LocalFitMetrics::ShieldRepair)
-                    && fit.ship_type_id == crate::refine_tank::CYCLONE)
+                && !cyclone_repair
             {
                 variants.push(LocalVariant::Failed {
                     index,
@@ -3440,6 +3444,7 @@ impl Preview {
                                 Some(damage_pattern)
                             }
                             LocalMetrics::BaySurvival(_) => Some(damage_pattern),
+                            _ if cyclone_repair => incoming_damage_weights,
                             _ => None,
                         },
                         reactive_armor_pattern: rupture_fitting

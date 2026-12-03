@@ -785,7 +785,7 @@ pub enum LocalCandidate {
         target_hp: Option<u32>,
         /// For activation, use hisec (the default) or nullsec. For targeting, omit or use null for unset, or select a security zone.
         system_security: Option<SystemSecuritySelection>,
-        /// For qualified Rupture fitting or bay_survival. Use EM, thermal, kinetic and explosive order.
+        /// For qualified Cyclone shield repair, Rupture fitting or bay_survival. Use EM, thermal, kinetic and explosive order.
         incoming_damage_weights: Option<[f64; 4]>,
     },
     Revision {
@@ -863,7 +863,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
     pub implementation: Implementation,
-    /// Comparison defaults. Activation and targeting report effective security. Rupture fitting and bay_survival report the incoming damage weights per candidate.
+    /// Comparison defaults. Activation and targeting report effective security. Rupture fitting and bay_survival report incoming damage weights per candidate. Cyclone shield repair echoes explicit incoming damage weights.
     pub settings: Settings,
     pub variants: Vec<LocalVariant>,
 }
