@@ -1,5 +1,8 @@
 //! Read-only enumeration and snapshots for committed Pyfa characters.
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use rusqlite::{OptionalExtension, Row, params};
 use schemars::JsonSchema;
@@ -508,30 +511,7 @@ impl Attachment {
             .alpha_clone_id
             .filter(|&id| id != 0)
             .and_then(|id| index.alpha_clone(id));
-        let mut pilot = Pilot {
-            default_skill_level: if caps.is_some() { 0 } else { default },
-            skill_levels: BTreeMap::new(),
-        };
-        if let Some(caps) = caps {
-            for (&id, &cap) in caps {
-                let effective = saved_levels
-                    .get(&id)
-                    .copied()
-                    .unwrap_or(saved_default)
-                    .unwrap_or(0)
-                    .min(cap);
-                if effective != 0 {
-                    pilot.skill_levels.insert(id, effective);
-                }
-            }
-        } else {
-            for (&id, &level) in &saved_levels {
-                let level = level.unwrap_or(0);
-                if level != default {
-                    pilot.skill_levels.insert(id, level);
-                }
-            }
-        }
+        let pilot = effective_saved_pilot(index, &saved_levels, saved_default, caps);
         let skills = requested
             .into_iter()
             .map(|(type_id, name)| {
@@ -571,6 +551,43 @@ impl Attachment {
             skills,
         };
         Ok((result, stored_security))
+    }
+}
+
+pub(super) fn effective_saved_pilot(
+    index: &SkillIndex,
+    saved_levels: &BTreeMap<TypeId, Option<u8>>,
+    saved_default: Option<u8>,
+    caps: Option<&HashMap<TypeId, u8>>,
+) -> Pilot {
+    if let Some(caps) = caps {
+        Pilot {
+            default_skill_level: 0,
+            skill_levels: caps
+                .iter()
+                .filter_map(|(&id, &cap)| {
+                    let effective = saved_levels
+                        .get(&id)
+                        .copied()
+                        .unwrap_or(saved_default)
+                        .unwrap_or(0)
+                        .min(cap);
+                    (effective != 0).then_some((id, effective))
+                })
+                .collect(),
+        }
+    } else {
+        let default = saved_default.unwrap_or(0);
+        Pilot {
+            default_skill_level: default,
+            skill_levels: saved_levels
+                .iter()
+                .filter_map(|(&id, &level)| {
+                    let effective = level.unwrap_or(0);
+                    (effective != default && index.contains(id)).then_some((id, effective))
+                })
+                .collect(),
+        }
     }
 }
 

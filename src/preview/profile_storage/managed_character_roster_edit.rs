@@ -14,8 +14,9 @@ use super::{
 };
 use crate::preview::{
     character_roster_edit::{
-        EditedCharacterRoster, RosterEditCommit, RosterPlan, SavedCharacterState, UNSUPPORTED,
-        plan_roster, preset_source_id, roster_conflict,
+        CharacterDeletion, CharacterRosterEdit, EditedCharacterRoster, RosterEditCommit,
+        RosterPlan, SavedCharacterState, UNSUPPORTED, plan_roster, preset_source_id,
+        roster_conflict, saved_fit_dependencies, with_deletion_cancellation,
     },
     character_skill_edit::{
         CharacterSkillEditOutcome, CharacterSkillEditReceipt, check_strict_levels, read_levels,
@@ -28,11 +29,19 @@ const CHARACTERS_SCHEMA: &str = "
     CREATE TABLE characters (ID INTEGER NOT NULL, name VARCHAR NOT NULL, defaultLevel INTEGER,
         alphaCloneID INTEGER, ownerID INTEGER, secStatus FLOAT, created DATETIME, modified DATETIME,
         PRIMARY KEY (ID), FOREIGN KEY (ownerID) REFERENCES users (ID))";
+const CHAR_IMPLANTS_SCHEMA: &str = "
+    CREATE TABLE charImplants (charID INTEGER, implantID INTEGER NOT NULL, PRIMARY KEY (implantID),
+        FOREIGN KEY (charID) REFERENCES characters (ID), FOREIGN KEY (implantID) REFERENCES implants (ID))";
+const IMPLANTS_SCHEMA: &str = "
+    CREATE TABLE implants (ID INTEGER NOT NULL, itemID INTEGER, active BOOLEAN, created DATETIME,
+        modified DATETIME, PRIMARY KEY (ID))";
+const MAX_DELETE_IMPLANTS: usize = 64;
 
 #[derive(Deserialize, Serialize)]
 struct RecordedRosterEdit {
     request_hash: String,
-    written_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    written_revision: Option<String>,
     result: EditedCharacterRoster,
 }
 
@@ -58,7 +67,10 @@ pub(in crate::preview) fn character_roster_raw_revision(
     )
 }
 
-pub(in crate::preview) fn check_character_roster_schema(db: &Connection) -> Result<(), Issue> {
+pub(in crate::preview) fn check_character_roster_schema(
+    db: &Connection,
+    deleting: bool,
+) -> Result<(), Issue> {
     check_character_skill_tables(db, UNSUPPORTED)?;
     check_table(db, "characters", CHARACTERS_SCHEMA, UNSUPPORTED)?;
     let trigger = db.query_row(
@@ -73,10 +85,10 @@ pub(in crate::preview) fn check_character_roster_schema(db: &Connection) -> Resu
             "A trigger on characters, characterSkills or miscdata can change other profile data during a roster edit.",
         ));
     }
-    check_character_references(db)
+    check_character_references(db, deleting)
 }
 
-fn check_character_references(db: &Connection) -> Result<(), Issue> {
+fn check_character_references(db: &Connection, deleting: bool) -> Result<(), Issue> {
     // The allocator accounts for all incoming references from the pinned schema.
     // An added dependency could otherwise make an orphan row belong to a new pilot.
     let (too_many_tables, unknown_reference) = db.query_row(
@@ -87,14 +99,79 @@ fn check_character_references(db: &Connection) -> Result<(), Issue> {
                     COALESCE(fk.\"to\", '') COLLATE NOCASE='ID'
                     AND ((t.name COLLATE NOCASE IN ('fits', 'characterSkills', 'ssoCharacterMap')
                           AND fk.\"from\" COLLATE NOCASE='characterID')
-                         OR (t.name COLLATE NOCASE='charImplants' AND fk.\"from\" COLLATE NOCASE='charID'))))",
-        [], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+                         OR (t.name COLLATE NOCASE='charImplants' AND fk.\"from\" COLLATE NOCASE='charID')))
+                    OR (?1 AND fk.\"table\" COLLATE NOCASE='characterSkills'))",
+        [deleting], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
     ).map_err(storage_error)?;
     if too_many_tables || unknown_reference {
         return Err(problem(
             UNSUPPORTED,
             "profile.schema",
             "The profile has an unsupported table count or character foreign key.",
+        ));
+    }
+    Ok(())
+}
+
+pub(in crate::preview) fn read_deletion_implant_ids(
+    db: &Connection,
+    id: i64,
+) -> Result<Vec<i64>, Issue> {
+    let mut query = db
+        .prepare_cached(
+            "SELECT ci.implantID, i.ID IS NULL OR
+                EXISTS(SELECT 1 FROM fitImplants fi WHERE fi.implantID=ci.implantID) OR
+                EXISTS(SELECT 1 FROM implantSetMap si WHERE si.implantID=ci.implantID)
+         FROM charImplants ci LEFT JOIN implants i ON i.ID=ci.implantID
+         WHERE ci.charID=?1 ORDER BY ci.implantID LIMIT ?2",
+        )
+        .map_err(storage_error)?;
+    let mut rows = query
+        .query(params![id, MAX_DELETE_IMPLANTS as i64 + 1])
+        .map_err(storage_error)?;
+    let mut implants = Vec::new();
+    while let Some(row) = rows.next().map_err(storage_error)? {
+        if implants.len() == MAX_DELETE_IMPLANTS {
+            return Err(problem(
+                "resource_limit",
+                "edit.character_id",
+                "Deletion supports up to 64 character implant rows.",
+            ));
+        }
+        if row.get::<_, bool>(1).map_err(storage_error)? {
+            return Err(problem(
+                UNSUPPORTED,
+                "edit",
+                "The character has a missing implant row or shares a physical implant with a fit or implant set.",
+            ));
+        }
+        implants.push(row.get(0).map_err(storage_error)?);
+    }
+    if !implants.is_empty() {
+        check_character_implant_schema(db)?;
+    }
+    Ok(implants)
+}
+
+fn check_character_implant_schema(db: &Connection) -> Result<(), Issue> {
+    check_table(db, "charImplants", CHAR_IMPLANTS_SCHEMA, UNSUPPORTED)?;
+    check_table(db, "implants", IMPLANTS_SCHEMA, UNSUPPORTED)?;
+    let unsupported = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND
+                   tbl_name COLLATE NOCASE IN ('charImplants', 'implants')) OR
+                EXISTS(SELECT 1 FROM main.sqlite_schema t JOIN pragma_foreign_key_list(t.name, 'main') fk
+                WHERE t.type='table' AND NOT (
+                    fk.\"table\" COLLATE NOCASE='implants' AND COALESCE(fk.\"to\", '') COLLATE NOCASE='ID'
+                    AND t.name COLLATE NOCASE IN ('charImplants', 'fitImplants', 'implantSetMap')
+                    AND fk.\"from\" COLLATE NOCASE='implantID')
+                  AND fk.\"table\" COLLATE NOCASE IN ('implants', 'charImplants'))",
+        [], |row| row.get::<_, bool>(0),
+    ).map_err(storage_error)?;
+    if unsupported {
+        return Err(problem(
+            UNSUPPORTED,
+            "profile.schema",
+            "The profile has an unsupported character implant trigger or foreign key.",
         ));
     }
     Ok(())
@@ -149,7 +226,23 @@ impl CoordinatedOfflineProfile {
                     storage_error("The recorded character roster edit has no character ID.")
                 })?;
                 recorded.result.saved_character_state =
-                    Some(character_state(&tx, id, &recorded.written_revision)?);
+                    Some(if recorded.result.deletion.is_some() {
+                        let absent = with_deletion_cancellation(&tx, cancellation, || {
+                            deletion_is_absent(&tx, id)
+                        })?;
+                        if absent {
+                            SavedCharacterState::Deleted
+                        } else {
+                            SavedCharacterState::Changed
+                        }
+                    } else {
+                        let revision = recorded.written_revision.as_deref().ok_or_else(|| {
+                            storage_error(
+                                "The recorded character roster edit has no saved revision.",
+                            )
+                        })?;
+                        character_state(&tx, id, revision)?
+                    });
                 self.check_identity()?;
                 return Ok(recorded.result);
             }
@@ -160,7 +253,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         check_library_operation_id(&tx, operation_id, &key)?;
-        check_character_roster_schema(&tx)?;
+        check_character_roster_schema(&tx, matches!(edit, CharacterRosterEdit::Delete { .. }))?;
         let strict = strict_levels(profile)?;
         let mut plan = plan_roster(
             &tx,
@@ -177,14 +270,29 @@ impl CoordinatedOfflineProfile {
             check_cancel(cancellation)?;
             return Ok(plan.result);
         }
+        if plan
+            .result
+            .deletion
+            .as_ref()
+            .is_some_and(|deletion| !deletion.fit_ids.is_empty())
+        {
+            return Err(problem(
+                "character_in_use",
+                "edit.character_id",
+                "Saved fits still reference this pilot. Use the fit IDs from preview to review and reassign them, then preview again.",
+            ));
+        }
 
         let (backup_id, backup_sha256, backup) =
             self.attest_library_backup(&tx, cancellation, |db| {
-                if plan
-                    .target_name_taken(db)
-                    .map_err(|issue| backup_error(issue.detail))?
-                    || !source_matches(db, &plan).map_err(|issue| backup_error(issue.detail))?
-                {
+                let matches = preimage_matches(db, &plan, cancellation).map_err(|issue| {
+                    if issue.code == "cancelled" {
+                        issue
+                    } else {
+                        backup_error(issue.detail)
+                    }
+                })?;
+                if !matches {
                     return Err(backup_error(
                         "The backup did not confirm the character roster preimage.",
                     ));
@@ -192,13 +300,21 @@ impl CoordinatedOfflineProfile {
                 Ok(())
             })?;
         let before = tx.total_changes();
-        let timestamp = pyfa_modified_now(&tx)?;
-        let (id, changed_rows) = if let Some(id) = plan.result.character_id {
+        let (id, changed_rows) = if let Some(deletion) = &plan.result.deletion {
+            let id = plan.result.character_id.expect("deletion has a saved ID");
+            with_deletion_cancellation(&tx, cancellation, || {
+                delete_character(&tx, id, deletion, plan.stored.len(), cancellation)
+            })?;
+            (
+                id,
+                1 + plan.stored.len() as u64 + 2 * deletion.implant_ids.len() as u64,
+            )
+        } else if let Some(id) = plan.result.character_id {
             check_cancel(cancellation)?;
             let changed = tx
                 .execute(
                     "UPDATE OR ABORT characters SET name=?2, modified=?3 WHERE ID=?1",
-                    params![id, plan.result.name, timestamp],
+                    params![id, plan.result.name, pyfa_modified_now(&tx)?],
                 )
                 .map_err(storage_error)?;
             if changed != 1 {
@@ -207,14 +323,22 @@ impl CoordinatedOfflineProfile {
             (id, 1)
         } else {
             (
-                insert_character(&tx, &plan, &timestamp, cancellation)?,
+                insert_character(&tx, &plan, &pyfa_modified_now(&tx)?, cancellation)?,
                 1 + plan.stored.len() as u64,
             )
         };
-        let written_revision = character_roster_raw_revision(&tx, id)?;
+        let written_revision = if plan.result.deletion.is_some() {
+            None
+        } else {
+            Some(character_roster_raw_revision(&tx, id)?)
+        };
         plan.result.character_id = Some(id);
         plan.result.outcome = CharacterSkillEditOutcome::Committed;
-        plan.result.saved_character_state = Some(SavedCharacterState::Verified);
+        plan.result.saved_character_state = Some(if plan.result.deletion.is_some() {
+            SavedCharacterState::Deleted
+        } else {
+            SavedCharacterState::Verified
+        });
         plan.result.receipt = Some(CharacterSkillEditReceipt {
             operation_id: operation_id.to_owned(),
             profile_generation: self.generation.clone(),
@@ -246,8 +370,24 @@ impl CoordinatedOfflineProfile {
             .map_err(unknown_outcome_issue)?
             .as_deref()
             != Some(value.as_str())
-            || character_roster_raw_revision(&snapshot, id).map_err(unknown_outcome_issue)?
-                != recorded.written_revision
+        {
+            return Err(unknown_outcome(
+                "A fresh database reader did not confirm the saved character and receipt.",
+            ));
+        }
+        if let Some(deletion) = &recorded.result.deletion {
+            let absent = with_deletion_cancellation(&snapshot, cancellation, || {
+                Ok(deletion_is_absent(&snapshot, id)?
+                    && implant_rows_are_absent(&snapshot, deletion)?)
+            })
+            .map_err(unknown_outcome_issue)?;
+            if !absent {
+                return Err(unknown_outcome(
+                    "A fresh database reader did not confirm the removed character and dependencies.",
+                ));
+            }
+        } else if Some(character_roster_raw_revision(&snapshot, id).map_err(unknown_outcome_issue)?)
+            != recorded.written_revision
         {
             return Err(unknown_outcome(
                 "A fresh database reader did not confirm the saved character and receipt.",
@@ -256,6 +396,94 @@ impl CoordinatedOfflineProfile {
         self.check_identity().map_err(unknown_outcome_issue)?;
         Ok(recorded.result)
     }
+}
+
+fn preimage_matches(
+    db: &Connection,
+    plan: &RosterPlan,
+    cancellation: &CancellationToken,
+) -> Result<bool, Issue> {
+    let Some(deletion) = &plan.result.deletion else {
+        return Ok(!plan.target_name_taken(db)? && source_matches(db, plan)?);
+    };
+    let id = plan.result.character_id.expect("deletion has a saved ID");
+    with_deletion_cancellation(db, cancellation, || {
+        Ok(read_deletion_implant_ids(db, id)? == deletion.implant_ids
+            && saved_fit_dependencies(db, id)?.is_empty()
+            && source_matches(db, plan)?)
+    })
+}
+
+fn delete_character(
+    db: &Connection,
+    id: i64,
+    deletion: &CharacterDeletion,
+    skills: usize,
+    cancellation: &CancellationToken,
+) -> Result<(), Issue> {
+    check_cancel(cancellation)?;
+    if !deletion.implant_ids.is_empty() {
+        if db
+            .execute("DELETE FROM charImplants WHERE charID=?1", [id])
+            .map_err(storage_error)?
+            != deletion.implant_ids.len()
+        {
+            return Err(unexpected_rows());
+        }
+        let mut remove = db
+            .prepare_cached("DELETE FROM implants WHERE ID=?1")
+            .map_err(storage_error)?;
+        for implant in &deletion.implant_ids {
+            check_cancel(cancellation)?;
+            if remove.execute([implant]).map_err(storage_error)? != 1 {
+                return Err(unexpected_rows());
+            }
+        }
+    }
+    if db
+        .execute("DELETE FROM characterSkills WHERE characterID=?1", [id])
+        .map_err(storage_error)?
+        != skills
+        || db
+            .execute("DELETE FROM characters WHERE ID=?1", [id])
+            .map_err(storage_error)?
+            != 1
+    {
+        return Err(unexpected_rows());
+    }
+    Ok(())
+}
+
+fn implant_rows_are_absent(db: &Connection, deletion: &CharacterDeletion) -> Result<bool, Issue> {
+    if deletion.implant_ids.is_empty() {
+        return Ok(true);
+    }
+    let mut exists = db
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM implants WHERE ID=?1)")
+        .map_err(storage_error)?;
+    for implant in &deletion.implant_ids {
+        if exists
+            .query_row([implant], |row| row.get::<_, bool>(0))
+            .map_err(storage_error)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn deletion_is_absent(db: &Connection, id: i64) -> Result<bool, Issue> {
+    db.query_row(
+        "SELECT NOT (
+            EXISTS(SELECT 1 FROM characters WHERE ID=?1)
+            OR EXISTS(SELECT 1 FROM characterSkills WHERE characterID=?1)
+            OR EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=?1)
+            OR EXISTS(SELECT 1 FROM charImplants WHERE charID=?1)
+            OR EXISTS(SELECT 1 FROM fits WHERE characterID=?1))",
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(storage_error)
 }
 
 fn character_state(

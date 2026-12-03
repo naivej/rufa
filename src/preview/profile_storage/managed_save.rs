@@ -38,7 +38,7 @@ mod caracal_copy;
 #[path = "managed_character_roster_edit.rs"]
 mod character_roster_edit;
 pub(in crate::preview) use character_roster_edit::{
-    character_roster_raw_revision, check_character_roster_schema,
+    character_roster_raw_revision, check_character_roster_schema, read_deletion_implant_ids,
 };
 #[path = "managed_character_skill_edit.rs"]
 mod character_skill_edit;

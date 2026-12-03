@@ -907,6 +907,20 @@ For `select_saved_fit_pilot`, take `profile_generation` from `attach_profile`. C
 
 A changed assignment updates the fit's pilot reference and modification time and returns a protected backup and a durable receipt with `selected_pilot`. Retry identical inputs with the same operation ID, or use `recover_save_receipt` after a lost reply. Check `saved_revision_status` before relying on the receipt's saved state. Reselecting the current ID returns `unchanged`. Recapture the fit to verify `revision.source.capture.pilot_id`. Pass the new revision and, optionally, the original revision from the same workspace to `evaluate_fits` with `pilots: ["captured"]` to compare paper damage. To switch back, repeat the selection with fresh revisions, the original pilot ID and a new operation ID.
 
+### Retire a saved pilot
+
+Select the old pilot by ID using `browse_saved_characters`. In a managed offline profile, preview its deletion with `edit_saved_character_roster`.
+
+```json
+{"operation":"preview","profile":1,"edit":{"kind":"delete","character_id":3}}
+```
+
+Review `character_id`, the saved `name`, `pilot` training and the `deletion` details. `deletion.fit_ids` returns the first 64 referencing saved fit IDs in ascending order, and `more_fit_ids` indicates additional references. For supported fits, [select a replacement pilot](#select-the-pilot-assigned-to-a-saved-fit) with `select_saved_fit_pilot` and recapture each fit to verify the assignment. Preview again after those changes. Commit once the dependency list is empty, using the new preview's `roster_revision` as `expected_roster_revision`, the attachment's `profile_generation` and a unique `operation_id`.
+
+Deletion removes the local pilot, its skill rows and up to 64 independently owned character implants. It supports local Omega and Alpha pilots and protects built-in presets and pilots with an account owner or link. A missing physical implant row or a physical implant shared with a fit or saved set blocks deletion. A successful commit returns `saved_character_state: "deleted"` and the protected pre-write backup receipt. After a lost reply, retry the exact commit to retrieve the receipt and check the current state. If the ID was reused, the original receipt returns `changed`.
+
+To inspect the pre-delete roster, verify `backup_sha256` against the `backup_id` file in the registered backup directory and open a copy as `saveddata.db` in a separate compatible profile. For whole-profile recovery, close Pyfa and hold the managed profile lease, preserve the displaced database and journal files, then attach again after restoring the backup.
+
 ### Delete and restore a saved fit
 
 Use `delete_saved_fit` with the same selection and revision fields as `copy_saved_fit` and a unique operation ID. The qualified fit and its 13 module rows are removed after Rufa verifies a protected backup. The receipt records the deleted fit ID, name and saved revision. Recover the receipt after a lost reply. Its current verification reports whether the deleted graph is still absent.

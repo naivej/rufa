@@ -1,4 +1,4 @@
-//! Plan creation, branching or renaming of a saved Pyfa character by ID.
+//! Plan changes to the saved Pyfa character roster by ID.
 use std::{collections::BTreeMap, sync::Arc};
 
 use rusqlite::{Connection, OptionalExtension};
@@ -12,13 +12,13 @@ use super::{
         CharacterSkillEdit, CharacterSkillEditOutcome, CharacterSkillEditReceipt, apply_choice,
         check_changes, check_strict_levels, read_levels, strict_levels,
     },
-    characters::{CharacterPreset, check_inspection_cancelled},
+    characters::{CharacterPreset, check_inspection_cancelled, effective_saved_pilot},
     content_hash,
     profile_storage::{
         db_error, level,
         managed_save::{
             character_roster_raw_revision, check_character_roster_schema,
-            inspect_profile_generation, validate_operation_id,
+            inspect_profile_generation, read_deletion_implant_ids, validate_operation_id,
         },
         visit_pilot_skills,
     },
@@ -27,6 +27,7 @@ use super::{
 use crate::{Pilot, TypeId};
 
 const MAX_NAME_BYTES: usize = 128;
+const MAX_FIT_DEPENDENCIES: usize = 64;
 pub(super) const UNSUPPORTED: &str = "unsupported_character_roster_edit";
 
 #[derive(Deserialize, JsonSchema)]
@@ -65,6 +66,9 @@ pub enum CharacterRosterEdit {
         character_id: i64,
         name: String,
     },
+    Delete {
+        character_id: i64,
+    },
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -84,6 +88,9 @@ pub struct EditedCharacterRoster {
     pub strict_skill_levels: bool,
     /// Effective skill levels. The local evaluator restricts supported skill overrides.
     pub pilot: Pilot,
+    /// The selected pilot and its saved dependencies before deletion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deletion: Option<CharacterDeletion>,
     /// Verification of the original committed ID, including on historical retries.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_character_state: Option<SavedCharacterState>,
@@ -92,11 +99,25 @@ pub struct EditedCharacterRoster {
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
+pub struct CharacterDeletion {
+    /// Up to 64 saved fit IDs referencing this pilot, in ascending order.
+    pub fit_ids: Vec<i64>,
+    /// More fits reference this pilot. Preview again after reassigning the returned fits.
+    pub more_fit_ids: bool,
+    /// The raw saved clone ID. Null and zero represent Omega.
+    pub alpha_clone_id: Option<i64>,
+    /// Saved physical implant IDs removed with the pilot.
+    pub implant_ids: Vec<i64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum SavedCharacterState {
     Verified,
     Changed,
     Missing,
+    /// The deleted character and its saved references are still absent.
+    Deleted,
 }
 
 pub(super) struct RosterEditCommit<'a> {
@@ -118,6 +139,9 @@ pub(super) struct RosterPlan {
 
 impl RosterPlan {
     pub(super) fn target_name_taken(&self, db: &Connection) -> Result<bool, Issue> {
+        if self.result.deletion.is_some() {
+            return Ok(false);
+        }
         let name = &self.result.name;
         if self
             .dirty_source
@@ -142,7 +166,7 @@ impl RosterPlan {
 struct LocalCharacter {
     name: String,
     default: Option<u8>,
-    alpha: Option<i64>,
+    alpha_clone_id: Option<i64>,
 }
 
 // Each choice uses the source's default until Save As. The created pilot has
@@ -222,7 +246,10 @@ impl Preview {
                     let directory = attachment.directory_checked()?;
                     let generation = inspect_profile_generation(directory)?;
                     let strict = strict_levels(directory)?;
-                    check_character_roster_schema(db)?;
+                    check_character_roster_schema(
+                        db,
+                        matches!(edit, CharacterRosterEdit::Delete { .. }),
+                    )?;
                     let plan = plan_roster(
                         db,
                         &edit,
@@ -269,42 +296,85 @@ pub(super) fn plan_roster(
     index: &SkillIndex,
     cancellation: &CancellationToken,
 ) -> Result<RosterPlan, Issue> {
+    let plan = || {
+        plan_roster_edit(
+            db,
+            edit,
+            generation,
+            expected_revision,
+            strict,
+            index,
+            cancellation,
+        )
+    };
+    if matches!(edit, CharacterRosterEdit::Delete { .. }) {
+        with_deletion_cancellation(db, cancellation, plan)
+    } else {
+        plan()
+    }
+}
+
+fn plan_roster_edit(
+    db: &Connection,
+    edit: &CharacterRosterEdit,
+    generation: &str,
+    expected_revision: Option<&str>,
+    strict: bool,
+    index: &SkillIndex,
+    cancellation: &CancellationToken,
+) -> Result<RosterPlan, Issue> {
     check_inspection_cancelled(Some(cancellation))?;
     let (source_id, preset) = match edit {
         CharacterRosterEdit::Copy {
             source: CharacterRosterSource::Saved { character_id },
             ..
         }
-        | CharacterRosterEdit::Rename { character_id, .. } => (Some(*character_id), None),
+        | CharacterRosterEdit::Rename { character_id, .. }
+        | CharacterRosterEdit::Delete { character_id } => (Some(*character_id), None),
         CharacterRosterEdit::Copy {
             source: CharacterRosterSource::Preset { preset },
             ..
         } => (preset_source_id(db, *preset)?, Some(*preset)),
         _ => (None, None),
     };
+    let delete_dependencies = match edit {
+        CharacterRosterEdit::Delete { character_id } => Some((
+            read_deletion_implant_ids(db, *character_id)?,
+            saved_fit_dependencies(db, *character_id)?,
+        )),
+        _ => None,
+    };
     let source = source_id
         .map(|id| character_roster_raw_revision(db, id).map(|revision| (id, revision)))
         .transpose()?;
-    let roster_revision = format!(
-        "{:x}",
-        content_hash(
-            &(
-                "rufa.character_roster.v1",
-                generation,
-                edit,
-                strict,
-                &source
-            ),
-            "roster_revision",
-        )?
+    let preimage = (
+        "rufa.character_roster.v1",
+        generation,
+        edit,
+        strict,
+        &source,
     );
+    let revision = match &delete_dependencies {
+        Some((_, fit_ids)) => content_hash(&(preimage, fit_ids), "roster_revision")?,
+        None => content_hash(&preimage, "roster_revision")?,
+    };
+    let roster_revision = format!("{revision:x}");
     if expected_revision.is_some_and(|expected| roster_revision != expected) {
+        if delete_dependencies.is_some() {
+            return Err(Issue::new(
+                "character_conflict",
+                "expected_roster_revision",
+                "The profile generation, selected pilot, saved fit references or strict preference changed. Preview the deletion again.",
+                false,
+            ));
+        }
         return Err(roster_conflict());
     }
     let mut outcome = CharacterSkillEditOutcome::Preview;
     let mut character_id = None;
     let mut copied_then_renamed = false;
     let mut dirty_source = None;
+    let mut deletion = None;
     let (name, default, stored) = match edit {
         CharacterRosterEdit::Create { name } => (
             explicit_name(name.as_deref().unwrap_or("New Character"))?,
@@ -369,15 +439,28 @@ pub(super) fn plan_roster(
             }
             (name, saved.default, read_levels(db, *id)?)
         }
+        CharacterRosterEdit::Delete { character_id: id } => {
+            let saved = read_local(db, *id, true)?;
+            character_id = Some(*id);
+            let (implant_ids, mut fit_ids) =
+                delete_dependencies.expect("deletion planned saved dependencies");
+            let more_fit_ids = fit_ids.len() > MAX_FIT_DEPENDENCIES;
+            fit_ids.truncate(MAX_FIT_DEPENDENCIES);
+            deletion = Some(CharacterDeletion {
+                fit_ids,
+                more_fit_ids,
+                alpha_clone_id: saved.alpha_clone_id,
+                implant_ids,
+            });
+            (saved.name, saved.default, read_levels(db, *id)?)
+        }
     };
-    let default_skill_level = default.unwrap_or(0);
-    let skill_levels = stored
-        .iter()
-        .filter_map(|(&id, &level)| {
-            let effective = level.unwrap_or(0);
-            (effective != default_skill_level && index.contains(id)).then_some((id, effective))
-        })
-        .collect();
+    let caps = deletion
+        .as_ref()
+        .and_then(|value| value.alpha_clone_id)
+        .filter(|&id| id != 0)
+        .and_then(|id| index.alpha_clone(id));
+    let pilot = effective_saved_pilot(index, &stored, default, caps);
     check_inspection_cancelled(Some(cancellation))?;
     let plan = RosterPlan {
         result: EditedCharacterRoster {
@@ -386,10 +469,8 @@ pub(super) fn plan_roster(
             name,
             roster_revision,
             strict_skill_levels: strict,
-            pilot: Pilot {
-                default_skill_level,
-                skill_levels,
-            },
+            pilot,
+            deletion,
             saved_character_state: None,
             receipt: None,
         },
@@ -408,6 +489,36 @@ pub(super) fn plan_roster(
         ));
     }
     Ok(plan)
+}
+
+pub(super) fn with_deletion_cancellation<T>(
+    db: &Connection,
+    cancellation: &CancellationToken,
+    run: impl FnOnce() -> Result<T, Issue>,
+) -> Result<T, Issue> {
+    check_inspection_cancelled(Some(cancellation))?;
+    let token = cancellation.clone();
+    db.progress_handler(1000, Some(move || token.is_cancelled()))
+        .map_err(db_error)?;
+    let result = run();
+    db.progress_handler(0, None::<fn() -> bool>)
+        .map_err(db_error)?;
+    check_inspection_cancelled(Some(cancellation))?;
+    result
+}
+
+pub(super) fn saved_fit_dependencies(db: &Connection, id: i64) -> Result<Vec<i64>, Issue> {
+    let mut query = db
+        .prepare_cached("SELECT ID FROM fits WHERE characterID=?1 ORDER BY ID LIMIT ?2")
+        .map_err(db_error)?;
+    query
+        .query_map(
+            rusqlite::params![id, MAX_FIT_DEPENDENCIES as i64 + 1],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(db_error)
 }
 
 pub(super) fn preset_source_id(
@@ -492,7 +603,7 @@ fn copy_saved(
             ));
         }
     }
-    let display = if let Some(alpha) = saved.alpha {
+    let display = if let Some(alpha) = saved.alpha_clone_id.filter(|&id| id != 0) {
         let caps = index.alpha_clone(alpha).ok_or_else(unsupported_source)?;
         for (id, level) in &mut levels.stored {
             *level = level.map(|value| value.min(caps.get(id).copied().unwrap_or(0)));
@@ -505,7 +616,7 @@ fn copy_saved(
 }
 
 fn read_local(db: &Connection, id: i64, allow_alpha: bool) -> Result<LocalCharacter, Issue> {
-    let (name, default, alpha, owned, linked): (Option<String>, Option<i64>, Option<i64>, bool, bool) = db.query_row(
+    let (name, default, alpha_clone_id, owned, linked): (Option<String>, Option<i64>, Option<i64>, bool, bool) = db.query_row(
         "SELECT CASE WHEN octet_length(name)<=2048 THEN name END, defaultLevel, alphaCloneID,
                 ownerID IS NOT NULL, EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=characters.ID)
          FROM characters WHERE ID=?1",
@@ -522,8 +633,7 @@ fn read_local(db: &Connection, id: i64, allow_alpha: bool) -> Result<LocalCharac
                 && CharacterPreset::for_name(name).is_none()
         })
         .ok_or_else(unsupported_source)?;
-    let alpha = alpha.filter(|alpha| *alpha != 0);
-    if id <= 0 || owned || linked || (!allow_alpha && alpha.is_some()) {
+    if id <= 0 || owned || linked || (!allow_alpha && alpha_clone_id.is_some_and(|id| id != 0)) {
         return Err(unsupported_source());
     }
     let default = default
@@ -532,7 +642,7 @@ fn read_local(db: &Connection, id: i64, allow_alpha: bool) -> Result<LocalCharac
     Ok(LocalCharacter {
         name,
         default,
-        alpha,
+        alpha_clone_id,
     })
 }
 
