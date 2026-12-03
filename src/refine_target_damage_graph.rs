@@ -1,7 +1,7 @@
 //! Scoped Damage Stats distance markers for the registered Ishtar, Stormbringer and Vedmak.
 use refine_core::{
-    AddMode, Direction, ItemCommon, MinionState, ModRack, ModuleState as NativeState, Movement,
-    PValue, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Spool, UnitInterval, Value,
+    AddMode, Count, Direction, ItemCommon, MinionState, ModRack, ModuleState as NativeState,
+    Movement, PValue, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Spool, UnitInterval, Value,
     pyfa_graph::{PyfaDamageGraphMotion, PyfaDisintegrator, PyfaDisintegratorGraph},
     stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
 };
@@ -15,7 +15,7 @@ use crate::{
     refine_data::{self, PreparedLocal, item_id},
     refine_evaluation::paper_damage,
     refine_missile_graph::MissileTarget,
-    refine_scenario::{CapacitorSchedule, DISINTEGRATOR, PLASMA, VEDMAK},
+    refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
 };
 
 pub(crate) const ISHTAR: TypeId = 12005;
@@ -119,7 +119,7 @@ pub struct TargetDamageGraphEvaluation {
 #[derive(Clone, Copy)]
 pub(crate) enum GraphFit {
     Projected(ProjectedFit),
-    Vedmak,
+    Vedmak(Option<u32>),
 }
 
 #[derive(Clone, Copy)]
@@ -147,13 +147,10 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<GraphFit, EvaluationError> {
             .map_err(|error| {
                 EvaluationError::new("unsupported_graph_fit", error.field, error.detail)
             })?;
-        if fit.modules[0].spool.is_some() {
-            return Err(unsupported(
-                "fit.modules[0].spool",
-                "Omit the module spool override for the full-spool Vedmak distance graph.",
-            ));
-        }
-        return Ok(GraphFit::Vedmak);
+        // The schedule validates that overrides are unforced whole cycles from 0 through 31.
+        return Ok(GraphFit::Vedmak(
+            fit.modules[0].spool.map(|spool| spool.amount as u32),
+        ));
     }
     if !matches!(fit.ship_type_id, ISHTAR | STORMBRINGER) {
         return Err(unsupported(
@@ -417,13 +414,14 @@ pub(crate) fn calculate(
 pub(crate) fn prepare_vedmak(
     path: &std::path::Path,
     cancelled: &dyn Fn() -> bool,
-) -> Result<PreparedDamage, EvaluationError> {
+) -> Result<PreparedVedmak, EvaluationError> {
     check_cancelled(cancelled)?;
     let db = catalog::open_verified(path).map_err(|error| engine_error(&error))?;
     let source =
         refine_data::prepare_vedmak_damage_graph(&db).map_err(|error| engine_error(&error))?;
     let mut sol = SolOwned::new_with_pyfa_compatibility(&source.source);
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
+    sol.set_default_spool(Spool::SpoolScale(UnitInterval::from_f64_clamped(1.0)));
     let mut fit = add_source(&mut sol, VEDMAK, &source.skills, cancelled)?;
     let radius_m = fit
         .get_ship()
@@ -432,28 +430,30 @@ pub(crate) fn prepare_vedmak(
         .map_err(|e| engine_error(&e))?
         .modified
         .into_f64();
-    let gun = {
-        let mut module = fit
-            .add_module(
-                ModRack::High,
-                AddMode::Append,
-                item_id(DISINTEGRATOR),
-                NativeState::Active,
-            )
-            .map_err(|e| engine_error(&e))?;
-        module.set_charge_type_id(item_id(PLASMA));
+    let (default_cycles, gun) = {
+        let mut module = CapacitorSchedule::Disintegrator
+            .add_module(&mut fit, None)?
+            .expect("disintegrator schedule has a fitted module");
+        let default_cycles = module
+            .get_spool_cycle_count()
+            .map(|spool| spool.current.into_u32())
+            .filter(|&cycles| cycles <= DISINTEGRATOR_MAX_CYCLES)
+            .ok_or_else(|| engine_error(&"Full spool is outside the fitted Vedmak cycle range"))?;
         let mut attribute = |id| {
             module
                 .get_attr(&refine_data::aid(id))
                 .map(|attr| attr.modified.into_f64())
                 .map_err(|e| engine_error(&e))
         };
-        PyfaDisintegrator {
-            optimal_m: attribute(54)?,
-            falloff_m: attribute(158)?,
-            tracking: attribute(160)?,
-            signature_resolution_m: attribute(620)?,
-        }
+        (
+            default_cycles,
+            PyfaDisintegrator {
+                optimal_m: attribute(54)?,
+                falloff_m: attribute(158)?,
+                tracking: attribute(160)?,
+                signature_resolution_m: attribute(620)?,
+            },
+        )
     };
     let mut stats = fit.stats();
     let lock_range_m = stats
@@ -464,33 +464,68 @@ pub(crate) fn prepare_vedmak(
         .get_stat_drone_control_range()
         .map_err(|e| engine_error(&e))?
         .into_f64();
-    let paper_dps = paper_damage(
-        stats
-            .get_stat_dmg(
-                Default::default(),
-                StatTimeOptions::Burst(StatTimeOptionsBurst {
-                    spool: Some(Spool::SpoolScale(UnitInterval::from_f64_clamped(1.0))),
-                }),
-                StatCritOptions::Exclude,
-            )
-            .dps,
-        FIELD,
-    )?;
+    let mut paper_dps_by_cycles = [Damage::default(); DISINTEGRATOR_MAX_CYCLES as usize + 1];
+    // The fit has one damage source. Each burst request models its local cycle choice,
+    // and the inherited choice uses the full-spool cycle count resolved by Refine above.
+    for (cycles, paper_dps) in (0..=DISINTEGRATOR_MAX_CYCLES).zip(&mut paper_dps_by_cycles) {
+        check_cancelled(cancelled)?;
+        *paper_dps = paper_damage(
+            stats
+                .get_stat_dmg(
+                    Default::default(),
+                    StatTimeOptions::Burst(StatTimeOptionsBurst {
+                        spool: Some(Spool::Cycles(Count::from_u32(cycles))),
+                    }),
+                    StatCritOptions::Exclude,
+                )
+                .dps,
+            FIELD,
+        )?;
+    }
     check_cancelled(cancelled)?;
-    Ok(PreparedDamage {
-        active_drones: 0,
+    Ok(PreparedVedmak {
         lock_range_m,
         drone_control_range_m,
-        paper_dps,
-        application: Application::Turret {
-            gun,
-            source: PyfaDamageGraphMotion {
-                radius_m,
-                speed_m_per_s: 120.0,
-                angle_deg: 25.0,
-            },
+        default_cycles,
+        paper_dps_by_cycles,
+        gun,
+        source: PyfaDamageGraphMotion {
+            radius_m,
+            speed_m_per_s: 120.0,
+            angle_deg: 25.0,
         },
     })
+}
+
+pub(crate) struct PreparedVedmak {
+    lock_range_m: f64,
+    drone_control_range_m: f64,
+    default_cycles: u32,
+    paper_dps_by_cycles: [Damage; DISINTEGRATOR_MAX_CYCLES as usize + 1],
+    gun: PyfaDisintegrator,
+    source: PyfaDamageGraphMotion,
+}
+
+impl PreparedVedmak {
+    pub(crate) fn sample(
+        &self,
+        cycles: Option<u32>,
+        request: &TargetDamageGraphRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<TargetDamageGraphEvaluation, EvaluationError> {
+        let cycles = cycles.unwrap_or(self.default_cycles);
+        PreparedDamage {
+            active_drones: 0,
+            lock_range_m: self.lock_range_m,
+            drone_control_range_m: self.drone_control_range_m,
+            paper_dps: self.paper_dps_by_cycles[cycles as usize],
+            application: Application::Turret {
+                gun: self.gun,
+                source: self.source,
+            },
+        }
+        .sample(request, cancelled)
+    }
 }
 
 fn round_application(factor: f64) -> f64 {

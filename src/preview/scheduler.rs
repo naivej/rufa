@@ -828,28 +828,33 @@ impl Scheduler {
                             "Target damage graph initialization lock unavailable.".to_owned(),
                         )
                     };
-                    let prepared = match graph_fit {
-                        GraphFit::Vedmak => vedmak_distance.get_or_try_init_with(
-                            || graph::prepare_vedmak(&db_path, &cancelled),
-                            lock_error,
-                        )?,
-                        GraphFit::Projected(projected_fit) => prepared_target_damage
-                            [target_kind as usize][projected_fit.cache_index()]
-                        .get_or_try_init_with(
-                            || {
-                                graph::calculate(
-                                    source()?,
-                                    projected_fit,
-                                    target_kind,
-                                    target_damage_graph,
-                                    &cancelled,
-                                )
-                            },
-                            lock_error,
-                        )?,
+                    let values = match graph_fit {
+                        GraphFit::Vedmak(cycles) => vedmak_distance
+                            .get_or_try_init_with(
+                                || graph::prepare_vedmak(&db_path, &cancelled),
+                                lock_error,
+                            )?
+                            .sample(cycles, target_damage_graph, &cancelled),
+                        GraphFit::Projected(projected_fit) => {
+                            let prepared = &prepared_target_damage[target_kind as usize]
+                                [projected_fit.cache_index()];
+                            prepared
+                                .get_or_try_init_with(
+                                    || {
+                                        graph::calculate(
+                                            source()?,
+                                            projected_fit,
+                                            target_kind,
+                                            target_damage_graph,
+                                            &cancelled,
+                                        )
+                                    },
+                                    lock_error,
+                                )?
+                                .sample(target_damage_graph, &cancelled)
+                        }
                     };
-                    return prepared
-                        .sample(target_damage_graph, &cancelled)
+                    return values
                         .map(|value| Arc::new(ComparisonMetrics::TargetDamageGraph(value)));
                 }
                 if let ComparisonRequest::SpoolTimeGraph { spool_time_graph } = &metrics {

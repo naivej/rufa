@@ -521,6 +521,12 @@ For an Ishtar drone application graph, register an All 5 Ishtar (12005) with one
 
 The same graph accepts a registered All 5 Stormbringer (54732) with one active Medium Vorton Projector I (54745) in high slot 0 loaded with GalvaSurge Condenser Pack M (54773). Compare both recorded targets. `weapon_range_m` is 44,550 m, the inclusive cutoff for this fit. The Vorton readout covers damage applied to the selected target.
 
+For an All 5 Vedmak, the distance markers match Pyfa Damage Stats with the Time input blank and a full-spool fitting default. The turret uses the revision's stored [Spoolup Cycles](#vedmak-spoolup-cycles) for paper and applied DPS. Reset the selection with `cycles: null` to return to full spool. Supply the parent, two-cycle child and Reset revision IDs together to compare their markers.
+
+```json
+{"workspace":1,"revisions":[1,2,3],"pilots":["all_5"],"metrics":{"kind":"target_damage_graph","target_damage_graph":{"target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"distances_m":[10000,18648.4375,18649.6875]}}}
+```
+
 For Vedmak spool time markers, register the Vedmak fit from `describe_environment.capacitor.schedule_fits`. Use All 5, an active Heavy Entropic Disintegrator I with Tetryon Exotic Plasma M, and no spool override. The qualified stationary target has a 100 m radius and 400 m signature at 10,000 m. Use zero resistance and ignore lock range. The graph starts at zero spool, includes the initial volley and returns markers through 600 seconds.
 
 ```json
