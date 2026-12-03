@@ -107,6 +107,7 @@ enum MetricKey {
     OwnedIncomingTargeting(TargetingProjections),
     LocalShieldRepair,
     LocalPropulsion,
+    SavedPropulsion,
     LocalTacticalMode,
     LocalMining,
     LocalActivation,
@@ -139,6 +140,7 @@ impl MetricKey {
             ComparisonRequest::RackHeat {} => Self::RackHeat,
             ComparisonRequest::FittedAmmunition {} => Self::FittedAmmunition,
             ComparisonRequest::ShieldRepair => Self::LocalShieldRepair,
+            ComparisonRequest::Propulsion => Self::SavedPropulsion,
             ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects => {
                 Self::BoosterEffects {
                     include_fitted_boosters: matches!(
@@ -1118,7 +1120,11 @@ impl Scheduler {
                         engine.evaluate(fit, &scenario)
                     }
                     ScheduledPilot::Saved { scenario, .. } => {
-                        engine.evaluate_captured(fit, &scenario)
+                        if matches!(metrics, ComparisonRequest::Propulsion) {
+                            local_evaluator()?.evaluate_propulsion(fit, &scenario, true)
+                        } else {
+                            engine.evaluate_captured(fit, &scenario)
+                        }
                     }
                     ScheduledPilot::Local {
                         scenario,
@@ -1140,7 +1146,7 @@ impl Scheduler {
                             .evaluate_shield_repair(fit, &scenario, false)
                             .map(|(evaluation, _)| evaluation),
                         LocalFitMetrics::Propulsion => {
-                            local_evaluator()?.evaluate_propulsion(fit, &scenario)
+                            local_evaluator()?.evaluate_propulsion(fit, &scenario, false)
                         }
                         LocalFitMetrics::TacticalMode => {
                             local_evaluator()?.evaluate_tactical_mode(fit, &scenario)

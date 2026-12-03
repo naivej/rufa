@@ -324,6 +324,22 @@ impl SkillIndex {
         }
     }
 
+    // Pyfa recurses into prerequisites of each skill the pilot lacks. This
+    // identifies when an item's direct requirements alone would miss a skill.
+    pub(super) fn unmet_nested_prerequisite(
+        &self,
+        pilot: &Pilot,
+        type_id: TypeId,
+    ) -> Option<TypeId> {
+        self.requirements
+            .get(&type_id)?
+            .iter()
+            .filter(|&&(skill, level)| current(pilot, skill) < level)
+            .filter_map(|&(skill, _)| self.requirements.get(&skill))
+            .flatten()
+            .find_map(|&(skill, level)| (current(pilot, skill) < level).then_some(skill))
+    }
+
     pub(super) fn editor_text(
         &self,
         catalog: &BrowseIndex,

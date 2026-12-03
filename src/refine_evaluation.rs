@@ -32,7 +32,9 @@ enum CalculationRequest<'a> {
     WarpScramblers,
     TacticalMode,
     #[cfg(feature = "mcp-preview")]
-    Propulsion,
+    Propulsion {
+        saved_implants: bool,
+    },
     #[cfg(feature = "mcp-preview")]
     BaySurvival(&'a dyn Fn() -> bool),
     Tank,
@@ -564,16 +566,23 @@ impl RefineEvaluator {
         &self,
         fit: &Fit,
         scenario: &Scenario,
+        saved_implants: bool,
     ) -> Result<Evaluation, EvaluationError> {
-        if !self.local || !crate::refine_propulsion::supports(fit) {
+        if !self.local {
             return Err(EvaluationError::new(
                 "unsupported_propulsion_fit",
                 "fit",
-                "Use a Kestrel with an active 1MN Afterburner I and online Improved Cloaking Device II in the first slots of their racks, with no other equipment.",
+                "Use the local propulsion evaluator.",
             ));
         }
-        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Propulsion)
-            .map(|result| result.fitting().0)
+        crate::refine_propulsion::check_loadout(fit, saved_implants)?;
+        self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::Propulsion { saved_implants },
+        )
+        .map(|result| result.fitting().0)
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -1416,9 +1425,18 @@ impl RefineEvaluator {
         let shield_repair = matches!(request, CalculationRequest::ShieldRepair { .. });
         let cyclone_repair = shield_repair && fit.ship_type_id == crate::refine_tank::CYCLONE;
         #[cfg(feature = "mcp-preview")]
-        let propulsion = matches!(request, CalculationRequest::Propulsion);
+        let propulsion = matches!(request, CalculationRequest::Propulsion { .. });
         #[cfg(not(feature = "mcp-preview"))]
         let propulsion = false;
+        #[cfg(feature = "mcp-preview")]
+        let propulsion_implants = matches!(
+            request,
+            CalculationRequest::Propulsion {
+                saved_implants: true
+            }
+        );
+        #[cfg(not(feature = "mcp-preview"))]
+        let propulsion_implants = false;
         #[cfg(feature = "mcp-preview")]
         let booster_effects = matches!(request, CalculationRequest::BoosterEffects { .. });
         #[cfg(not(feature = "mcp-preview"))]
@@ -1489,11 +1507,13 @@ impl RefineEvaluator {
             LocalTypeCatalog::check_stack_count(fit.fighters.len())?;
         }
         if !booster_effects
-            && let Some(field) = if self.catalog_profile || qualified_fighter || shield_repair {
-                fit.unsupported_catalog_equipment(self.local)
-            } else {
-                fit.unsupported_equipment(self.local)
-            }
+            && let Some(field) =
+                if self.catalog_profile || qualified_fighter || shield_repair || propulsion_implants
+                {
+                    fit.unsupported_catalog_equipment(self.local)
+                } else {
+                    fit.unsupported_equipment(self.local)
+                }
         {
             return Err(EvaluationError::new(
                 "unsupported_equipment",
@@ -1701,7 +1721,7 @@ impl RefineEvaluator {
         if rack_heat {
             extra_skills.insert(refine_data::THERMODYNAMICS);
         }
-        if shield_repair && !fit.implants.is_empty() {
+        if (shield_repair || propulsion_implants) && !fit.implants.is_empty() {
             extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
         }
         if rocket_family {

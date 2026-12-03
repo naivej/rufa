@@ -341,6 +341,8 @@ impl ed::EveDataHandlerCore for Handler {
                         });
                         vec![set_bonus]
                     }
+                    // Pyfa implantVelocityBonus modifies the fitted ship's maxVelocity.
+                    2422 => vec![modifier("ItemModifier", "shipID", 1076, 37, 6, None)],
                     214 => vec![modifier("ItemModifier", "charID", 311, 192, 2, None)],
                     448 => vec![modifier("ItemModifier", "itemID", 280, 459, 0, None)],
                     504 => vec![modifier("ItemModifier", "charID", 459, 458, 2, None)],
@@ -1520,6 +1522,7 @@ const CRYSTAL_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(1395, PASSIVE),
     EffectTiming::new(1397, PASSIVE),
 ];
+const ROGUE_NAVIGATION_EFFECT: EffectTiming = EffectTiming::new(2422, PASSIVE);
 const LOCAL_EFFECTS: &[EffectTiming] = &[
     ENERGY_NEUTRALIZER_EFFECT,
     EffectTiming::new(10, TARGET)
@@ -2524,6 +2527,10 @@ fn prepare_slice_inner(
         ids.insert(LOW_GRADE_CRYSTAL_OMEGA);
         ids.extend(CRYSTAL_PREREQUISITES);
     }
+    #[cfg(feature = "mcp-preview")]
+    if local_mcp_effects {
+        ids.insert(crate::refine_propulsion::ROGUE_NAVIGATION);
+    }
     if local_catalog_effects {
         ids.extend([
             crate::refine_scrambler::ABYSSAL,
@@ -2631,6 +2638,7 @@ fn prepare_slice_inner(
                     projected_damage_graph && matches!(effect.id, 10 | 146 | 1730)
                 }))
                 .chain(CRYSTAL_EFFECTS.iter().filter(|_| crystal_repair))
+                .chain(local_mcp_effects.then_some(&ROGUE_NAVIGATION_EFFECT))
                 .chain(
                     LOCAL_EFFECTS
                         .iter()

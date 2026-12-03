@@ -281,6 +281,9 @@ struct CaptureFitRequest {
     /// Capture both implant lists on the supported saved Crystal Kestrel.
     #[serde(default)]
     crystal_implants: bool,
+    /// Capture the saved propulsion Kestrel with its selected named pilot and implants.
+    #[serde(default)]
+    propulsion: bool,
     workspace: Option<u64>,
 }
 
@@ -1147,7 +1150,7 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
 
     #[tool(
         output_schema = object_schema::<CaptureFitResponse>(),
-        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected source together. This also reopens the saved Crystal Kestrel copy and its qualified fit-source Omega Add result. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. Use this option to read fitted ammunition on a saved Kestrel with an empty hold and one to three active Light Missile Launcher I in high slots 0–2, loaded with Scourge Light Missile, Inferno Light Missile or no charge. The dense three-Scourge Kestrel also supports Heat and ammunition with active or overheated states. This option also reads fitting and magazines for a saved Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and saved Vexor fitting. For the high-security Caracal, omit metrics in evaluate_fits for fitted resources and paper damage or set metrics.kind to fitted_ammunition for magazines. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. For a new bare Caracal with stock defaults, combat_profiles=true also admits built-in All 5 with empty character implants, effective nullsec, Uniform damage and no target. Use fitted_ammunition with the captured pilot to verify its empty high rack. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included. Set inspect_restrictions=true with only profile and fit_id for a read-only view of an ordinary saved Kestrel, including when normal capture rejects its Pyfa restriction setting. The result identifies the committed fit, stored and effective ignore_restrictions flags, and local modules or explicit empty rows in saved position order. Each row gives the zero-based rack slot. This view creates no workspace or revision and does not provide a calculation. When the flag is true, restriction_issue explains the capture boundary. In Pyfa, re-enable fitting restrictions to remove illegal modules, then inspect or capture the resulting fit. Pyfa Undo can restore those rows and the flag. The separate enforce_rufa_limits option on derive_fit applies to audited Rufa limits for one request."
+        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. Set propulsion=true for the saved Kestrel with an active 1MN Afterburner I in medium slot 0 and online Improved Cloaking Device II in high slot 0. Save the selected named Alpha or Omega pilot in Pyfa, with high security, default combat profiles, Strict Skill Levels on, Factor Reload and global overrides off. The fit and character lists each admit one High-grade Crystal Alpha and one Rogue Navigation NN-603. revision.propulsion_context gives their saved row IDs, active states, the selected collection, and raw pilot details. Compare the revision with evaluate_fits and metrics.kind propulsion. The calculation covers direct unmet fitting skills. Capture rejects an unmet skill with additional unmet prerequisites. Capture again after committing a change in Pyfa. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected source together. This also reopens the saved Crystal Kestrel copy and its qualified fit-source Omega Add result. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. Use this option to read fitted ammunition on a saved Kestrel with an empty hold and one to three active Light Missile Launcher I in high slots 0–2, loaded with Scourge Light Missile, Inferno Light Missile or no charge. The dense three-Scourge Kestrel also supports Heat and ammunition with active or overheated states. This option also reads fitting and magazines for a saved Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and saved Vexor fitting. For the high-security Caracal, omit metrics in evaluate_fits for fitted resources and paper damage or set metrics.kind to fitted_ammunition for magazines. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. For a new bare Caracal with stock defaults, combat_profiles=true also admits built-in All 5 with empty character implants, effective nullsec, Uniform damage and no target. Use fitted_ammunition with the captured pilot to verify its empty high rack. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included. Set inspect_restrictions=true with only profile and fit_id for a read-only view of an ordinary saved Kestrel, including when normal capture rejects its Pyfa restriction setting. The result identifies the committed fit, stored and effective ignore_restrictions flags, and local modules or explicit empty rows in saved position order. Each row gives the zero-based rack slot. This view creates no workspace or revision and does not provide a calculation. When the flag is true, restriction_issue explains the capture boundary. In Pyfa, re-enable fitting restrictions to remove illegal modules, then inspect or capture the resulting fit. Pyfa Undo can restore those rows and the flag. The separate enforce_rufa_limits option on derive_fit applies to audited Rufa limits for one request."
     )]
     async fn capture_fit(
         &self,
@@ -1155,7 +1158,11 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
         context: RequestContext<RoleServer>,
     ) -> Result<Json<CaptureFitResponse>, Json<Issue>> {
         if request.inspect_restrictions {
-            if request.workspace.is_some() || request.combat_profiles || request.crystal_implants {
+            if request.workspace.is_some()
+                || request.combat_profiles
+                || request.crystal_implants
+                || request.propulsion
+            {
                 return Err(Json(Issue::new(
                     "unsupported_capture_scope",
                     "inspect_restrictions",
@@ -1179,14 +1186,33 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
             .map(|result| Json(CaptureFitResponse::Restrictions(result)))
             .map_err(Json);
         }
-        self.preview
-            .capture_fit(CaptureFit {
+        let captured = if request.propulsion {
+            if request.crystal_implants || request.combat_profiles {
+                return Err(Json(Issue::new(
+                    "unsupported_capture_scope",
+                    "propulsion",
+                    "Capture the propulsion Kestrel with propulsion=true and the default combat profiles.",
+                    false,
+                )));
+            }
+            self.preview
+                .capture_propulsion_fit(
+                    request.profile,
+                    request.fit_id,
+                    request.workspace,
+                    &context.ct,
+                )
+                .await
+        } else {
+            self.preview.capture_fit(CaptureFit {
                 profile: request.profile,
                 fit_id: request.fit_id,
                 combat_profiles: request.combat_profiles,
                 crystal_implants: request.crystal_implants,
                 workspace: request.workspace,
             })
+        };
+        captured
             .map(|result| Json(CaptureFitResponse::Capture(Box::new(result))))
             .map_err(Json)
     }
@@ -1413,6 +1439,8 @@ For Kestrel fitted launcher Variations, compare the imported parent and its vari
 For a saved Caracal with Rocket Launcher I and ordinary Mjolnir Rocket cargo, call capture_fit with combat_profiles=true. A managed desktop with access.live_caracal_ammunition_capture supports capture_live_fit for the same Caracal. Use pilots ["captured"] and omit metrics to compare fitting resources and paper damage, or set metrics.kind to fitted_ammunition to compare magazines. These fitting comparisons use the built-in All 5 pilot, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. Read the effective settings in the revision's source.capture.settings. Recapture after a stock save, or derive charge, state or within-rack move children in the workspace from either capture.
 
 For a committed Vexor, use capture_fit with {"profile":1,"fit_id":3,"combat_profiles":true}. Save a change in Pyfa and capture again with the first capture's workspace. Compare both revisions with {"workspace":1,"revisions":[1,2],"pilots":["captured"]}. The default fitting metrics report resources, fitted modules, missing skills, paper DPS and volley. Each result uses its revision's committed equipment, drone deployment and pilot. Use capture_fit's Vexor equipment and settings scope.
+
+For a committed propulsion Kestrel, use capture_fit with propulsion=true. Compare the returned revision with pilots ["captured"] and metrics {"kind":"propulsion"}. Compare max_speed_m_per_s, the active afterburner cycle_ms and missing_skills using the selected named Alpha or Omega pilot and the implant source stored in the capture. Capture later committed changes into the same workspace to compare the two immutable revisions.
 
 For the archived Vexor selected in managed Pyfa, use capture_live_fit when attach_profile reports access.live_vexor_drone_capture. Compare effective drone deployment states from the same workspace with the same evaluate_fits request and the captured pilot. Each captured Vexor calculation uses the high-security, fit-implant settings in that revision's source.capture.settings.
 For incoming Hornet EC-300 drones, import describe_environment.capacitor.example_eft or register the same charged Kestrel. Use {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"incoming_ecm","active_drones":5,"range_m":5000}}. Compare sensor strength and jam chance in percent for zero to five active incoming drones at a shared range in meters.

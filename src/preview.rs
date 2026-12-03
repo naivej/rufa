@@ -155,11 +155,12 @@ pub use market_tree::{
 #[cfg(windows)]
 pub use model::CaptureLiveFit;
 use model::{
-    AdjustedState, CapacitorEnvironment, Change, CrystalImplantContext, EftRackObservations,
-    ExportFormat, FitEdit, FitEdits, FittedModule, GraphEnvironment, Implementation, Imported,
-    LOCAL_SETTINGS, Limits, LocalCandidate, LocalFittingEnvironment, LocalRevisionReference,
-    LocalVariant, ModuleMutation, PilotPreset, RevisionOrigin, RevisionView, SETTINGS, Settings,
-    StructureSecurity, SupportedModule, SystemSecuritySelection, Variant,
+    AdjustedState, CapacitorEnvironment, CapturedPropulsionContext, Change, CrystalImplantContext,
+    EftRackObservations, ExportFormat, FitEdit, FitEdits, FittedModule, GraphEnvironment,
+    Implementation, Imported, LOCAL_SETTINGS, Limits, LocalCandidate, LocalFittingEnvironment,
+    LocalRevisionReference, LocalVariant, ModuleMutation, PilotPreset, RevisionOrigin,
+    RevisionView, SETTINGS, Settings, StructureSecurity, SupportedModule, SystemSecuritySelection,
+    Variant,
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
@@ -307,6 +308,7 @@ pub struct Preview {
     offline_registration: Option<offline_mcp::OfflineRegistration>,
     #[cfg(windows)]
     library_imports: Arc<Semaphore>,
+    propulsion_captures: Arc<Semaphore>,
 }
 
 impl Preview {
@@ -332,6 +334,7 @@ impl Preview {
             offline_registration: None,
             #[cfg(windows)]
             library_imports: Arc::new(Semaphore::new(2)),
+            propulsion_captures: Arc::new(Semaphore::new(2)),
         })
     }
 
@@ -913,6 +916,56 @@ impl Preview {
         } else {
             attachment.capture(request.profile, request.fit_id)?
         };
+        self.publish_saved_capture(loaded, request.workspace, None)
+    }
+
+    pub async fn capture_propulsion_fit(
+        self: &Arc<Self>,
+        profile: u64,
+        fit_id: u64,
+        workspace: Option<u64>,
+        cancellation: &CancellationToken,
+    ) -> Result<CaptureResult, Issue> {
+        check_capture_cancelled(Some(cancellation))?;
+        let permit = self
+            .propulsion_captures
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                Issue::new(
+                    "resource_limit",
+                    "profile",
+                    "Two saved fit captures are running. Retry capture.",
+                    true,
+                )
+            })?;
+        let preview = self.clone();
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            check_capture_cancelled(Some(&cancellation))?;
+            let attachment = preview.profiles()?.get(profile)?;
+            let snapshot = attachment.capture_scoped(
+                profile,
+                fit_id,
+                profile_storage::SnapshotScope::Propulsion {
+                    skills: &preview.skill_index,
+                    cancellation: &cancellation,
+                },
+            );
+            check_capture_cancelled(Some(&cancellation))?;
+            preview.publish_saved_capture(snapshot?, workspace, Some(&cancellation))
+        })
+        .await
+        .map_err(|_| Issue::new("read_failed", "profile", "The fit reader stopped.", true))?
+    }
+
+    fn publish_saved_capture(
+        &self,
+        loaded: profiles::Captured,
+        workspace: Option<u64>,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<CaptureResult, Issue> {
         let revision = Revision::new(
             None,
             loaded.title.into(),
@@ -920,7 +973,8 @@ impl Preview {
             Arc::new(loaded.fit),
         )?;
         let mut workspaces = self.lock()?;
-        let workspace = workspaces.select(request.workspace)?;
+        check_capture_cancelled(cancellation)?;
+        let workspace = workspaces.select(workspace)?;
         let revision = workspaces.insert(workspace, revision)?;
         Ok(CaptureResult {
             workspace,
@@ -1005,6 +1059,9 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.propulsion_context().is_some() {
+            return Err(captured_propulsion_scope("revision"));
+        }
         revision.check_no_owned_targeting("revision")?;
         if revision.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("revision"));
@@ -1850,6 +1907,9 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
+        if original.propulsion_context().is_some() {
+            return Err(captured_propulsion_scope("base"));
+        }
         if original.is_live_projected_targeting() {
             return Err(live_projected_targeting_scope("base"));
         }
@@ -2810,6 +2870,14 @@ impl Preview {
                                             )
                                             .await
                                         }
+                                        (_, ComparisonRequest::Propulsion) => {
+                                            self.evaluate_saved_propulsion(
+                                                input,
+                                                scheduled,
+                                                cancellation,
+                                            )
+                                            .await
+                                        }
                                         (
                                             Some(target),
                                             ComparisonRequest::FighterRangeGraph {
@@ -2872,9 +2940,16 @@ impl Preview {
                     Ok(metrics) => {
                         let settings = input
                             .as_ref()
-                            .filter(|_| matches!(request.metrics, ComparisonRequest::Fitting))
+                            .filter(|_| {
+                                matches!(
+                                    request.metrics,
+                                    ComparisonRequest::Fitting | ComparisonRequest::Propulsion
+                                )
+                            })
                             .map(|input| input.fitting_settings(pilot));
-                        if let Some(settings) = settings {
+                        if let Some(settings) = settings
+                            && matches!(request.metrics, ComparisonRequest::Fitting)
+                        {
                             if let Some(shared) = &mut fitting_settings {
                                 mixed_fitting_settings |= shared.retain_shared(settings);
                             } else {
@@ -2929,6 +3004,10 @@ impl Preview {
                 },
                 ComparisonRequest::ShieldRepair => Implementation {
                     coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants",
+                    ..implementation()
+                },
+                ComparisonRequest::Propulsion => Implementation {
+                    coverage: "Saved high-security Kestrel propulsion with an active 1MN Afterburner I, online Improved Cloaking Device II and the selected Alpha or Omega pilot and implants",
                     ..implementation()
                 },
                 ComparisonRequest::RackHeat {} => Implementation {
@@ -3030,7 +3109,7 @@ impl Preview {
             settings: fitting_settings.unwrap_or_else(|| {
                 match &request.metrics {
                     ComparisonRequest::Fitting | ComparisonRequest::Profiles { .. } => SETTINGS,
-                    ComparisonRequest::ShieldRepair => Settings {
+                    ComparisonRequest::ShieldRepair | ComparisonRequest::Propulsion => Settings {
                         implant_source: "per_revision",
                         ..LOCAL_SETTINGS
                     },
@@ -3094,6 +3173,41 @@ impl Preview {
             requested_metrics: request.metrics,
             variants,
         })
+    }
+
+    async fn evaluate_saved_propulsion(
+        &self,
+        revision: &Revision,
+        pilot: ScheduledPilot,
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        let context = revision
+            .propulsion_context()
+            .ok_or_else(|| captured_propulsion_scope("metrics"))?;
+        let (fit, hash) = if context.applicable_implants.is_empty() {
+            (revision.fit.clone(), revision.content_hash)
+        } else {
+            let mut fit = (*revision.fit).clone();
+            fit.implants = context
+                .applicable_implants
+                .iter()
+                .map(|row| crate::FitImplant {
+                    type_id: row.type_id,
+                    active: Some(row.active),
+                })
+                .collect();
+            let hash = content_hash(&fit, "fit")?.into();
+            (Arc::new(fit), hash)
+        };
+        self.scheduler
+            .evaluate(
+                fit,
+                hash,
+                pilot,
+                ComparisonRequest::Propulsion,
+                cancellation,
+            )
+            .await
     }
 
     async fn evaluate_crystal_repair(
@@ -3780,6 +3894,27 @@ fn captured_vexor_read_scope(field: &str) -> Issue {
     )
 }
 
+fn captured_propulsion_scope(field: &str) -> Issue {
+    Issue::new(
+        "unsupported_capture_scope",
+        field,
+        "Use capture_fit with propulsion=true and evaluate_fits with metrics.kind propulsion and the captured pilot. Change the saved loadout in Pyfa and capture again.",
+        false,
+    )
+}
+
+fn check_capture_cancelled(cancellation: Option<&CancellationToken>) -> Result<(), Issue> {
+    if cancellation.is_some_and(CancellationToken::is_cancelled) {
+        return Err(Issue::new(
+            "cancelled",
+            "profile",
+            "Saved fit capture was cancelled.",
+            true,
+        ));
+    }
+    Ok(())
+}
+
 fn live_kestrel_heat_scope(field: &str) -> Issue {
     Issue::new(
         "unsupported_capture_scope",
@@ -3842,6 +3977,9 @@ impl Revision {
 
     fn check_calculation_origin(&self) -> Result<(), Issue> {
         self.check_no_owned_targeting("revision")?;
+        if self.propulsion_context().is_some() {
+            return Err(captured_propulsion_scope("revision"));
+        }
         if self.is_nonstrict_saved_capture() {
             return Err(Self::nonstrict_capture_scope("revision"));
         }
@@ -3923,7 +4061,9 @@ impl Revision {
     }
 
     fn check_local_source(&self) -> Result<(), Issue> {
-        self.check_calculation_origin()?;
+        if self.propulsion_context().is_none() {
+            self.check_calculation_origin()?;
+        }
         if !self.has_captured_context() {
             return Ok(());
         }
@@ -3944,6 +4084,13 @@ impl Revision {
         }
     }
 
+    fn propulsion_context(&self) -> Option<&CapturedPropulsionContext> {
+        match &self.source {
+            RevisionSource::Saved(saved) => saved.propulsion.as_ref(),
+            _ => None,
+        }
+    }
+
     fn has_saved_hisec_fit_implants(&self) -> bool {
         matches!(&self.source, RevisionSource::Saved(source)
             if source.provenance.settings.security == "hisec" && source.provenance.settings.implant_source == "fit")
@@ -3953,6 +4100,9 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(metrics, ComparisonRequest::Propulsion) {
+            return Ok((metrics, None));
+        }
         if self.reactive_armor_pattern.is_some() {
             return Err(reactive_armor_pattern_scope());
         }
@@ -4363,6 +4513,7 @@ impl Revision {
             racks,
             implants: self.fit.implants.clone(),
             implant_context: self.crystal_implants().cloned(),
+            propulsion_context: self.propulsion_context().cloned(),
             boosters: self.fit.boosters.clone(),
             cargo: self.fit.cargo.clone(),
             drones: self.fit.drones.clone(),
@@ -4421,6 +4572,32 @@ impl Revision {
         pilot: PilotPreset,
         comparison: Option<&ComparisonRequest>,
     ) -> Result<(ScheduledPilot, Option<String>), Issue> {
+        if matches!(comparison, Some(ComparisonRequest::Propulsion)) {
+            let RevisionSource::Saved(source) = &self.source else {
+                return Err(captured_propulsion_scope("metrics"));
+            };
+            if source.propulsion.is_none() {
+                return Err(captured_propulsion_scope("metrics"));
+            }
+            if pilot != PilotPreset::Captured {
+                return Err(Issue::new(
+                    "unsupported_propulsion_pilot",
+                    "pilots",
+                    "Use captured to compare the saved propulsion Kestrel with its Pyfa pilot and implant source.",
+                    false,
+                ));
+            }
+            return Ok((
+                ScheduledPilot::Saved {
+                    scenario: source.scenario.clone(),
+                    scenario_hash: source.scenario_hash,
+                },
+                Some(source.provenance.pilot_revision.clone()),
+            ));
+        }
+        if self.propulsion_context().is_some() {
+            return Err(captured_propulsion_scope("metrics"));
+        }
         if self.is_live_projected_targeting() {
             if !matches!(
                 comparison,

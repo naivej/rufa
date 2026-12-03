@@ -6,7 +6,7 @@ use same_file::Handle;
 use super::{
     combat_profiles::SavedCombatProfiles,
     content_hash,
-    model::{Issue, SETTINGS, SavedProvenance},
+    model::{CapturedPropulsionContext, Issue, SETTINGS, SavedProvenance},
     profile_settings::{CaptureSettings, ProfileSettings},
     profile_storage::{
         PersistedFit, ProfileStorage, SavedModulePositions, SnapshotScope, check_schema, connect,
@@ -80,6 +80,7 @@ pub(super) const CARACAL_HIGH_ORDER: [u8; 5] = [0, 1, 2, 3, 4];
 #[derive(Clone)]
 pub(super) struct SavedSource {
     pub crystal_implants: Option<super::model::CrystalImplantContext>,
+    pub propulsion: Option<CapturedPropulsionContext>,
     pub module_positions: SavedModulePositions,
     pub caracal_high_order: Option<[u8; 5]>,
     pub all_five: bool,
@@ -140,12 +141,13 @@ impl Attachment {
         &self,
         profile: u64,
         fit_id: u64,
-        scope: SnapshotScope,
+        scope: SnapshotScope<'_>,
     ) -> Result<Captured, Issue> {
         let capture = match scope {
             SnapshotScope::Fit => Some(CaptureSettings::Fit),
             SnapshotScope::CrystalImplants => Some(CaptureSettings::CrystalImplants),
             SnapshotScope::CombatProfiles => Some(CaptureSettings::CombatProfiles),
+            SnapshotScope::Propulsion { .. } => None,
             #[cfg(windows)]
             SnapshotScope::Replacement { .. } => None,
         };
@@ -215,7 +217,16 @@ impl Attachment {
             factor_reload: before.factor_reload,
             spool_scale: Some(f64::from(before.default_spool_percent) / 100.0),
             strict_skill_levels: before.strict_skill_levels,
-            ..if loaded.hisec_fit_implants {
+            ..if let Some(propulsion) = &loaded.propulsion {
+                super::model::Settings {
+                    security: "hisec",
+                    implant_source: match propulsion.source {
+                        crate::ImplantSource::Character => "character",
+                        crate::ImplantSource::Fit => "fit",
+                    },
+                    ..SETTINGS
+                }
+            } else if loaded.hisec_fit_implants {
                 super::model::LOCAL_SETTINGS
             } else if let Some(crystal) = &loaded.crystal_implants {
                 super::model::Settings {
@@ -255,6 +266,7 @@ impl Attachment {
             fit: loaded.fit,
             origin: Arc::new(SavedSource {
                 crystal_implants: loaded.crystal_implants,
+                propulsion: loaded.propulsion,
                 module_positions: loaded.module_positions,
                 caracal_high_order,
                 all_five: loaded.pilot.default_skill_level == 5

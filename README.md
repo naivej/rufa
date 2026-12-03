@@ -716,6 +716,12 @@ Register the propulsion Kestrel with `derive_fit`. It has an active 1MN Afterbur
 
 Call `evaluate_local_fits` with `metrics: "propulsion"` and two candidates for the same workspace and revision. Pass the complete current `pilot` from `inspect_pyfa_character` and the proposed `pilot` from the clone switch preview, one per candidate. You can also supply the fit inline. Compare `metrics.propulsion.max_speed_m_per_s`, the fitted afterburner's `cycle_ms` and `metrics.missing_skills`.
 
+To compare the actual committed fits, attach the Pyfa profile and call `capture_fit` with `{"profile":1,"fit_id":1,"propulsion":true}`. Save each fit in Pyfa with its selected named Alpha or Omega pilot. Put the afterburner in medium slot 0 and the online cloak in high slot 0, with high security, default combat profiles, Strict Skill Levels enabled, Factor Reload off and global character and damage pattern overrides off. The fit and the character can each have a High-grade Crystal Alpha (20121), a Rogue Navigation NN-603 (13237), or both. The capture shows their saved row IDs and active states, and lists the implants used by the selected source in `revision.propulsion_context.applicable_implants`. An empty selected list supplies no implants. `revision.racks` shows the installed modules and their states. Read the pilot ID, saved name and effective pilot in `revision.source.capture`. The propulsion context includes Pyfa's display name, raw clone ID and the saved training values before caps.
+
+Pass the first capture's `workspace` to subsequent captures. Compare those revisions with `evaluate_fits` using `{"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"propulsion"}}`. Read the same speed, afterburner cycle and missing skills for each captured revision. To compare a committed clone or implant change, capture the saved fit again into the same workspace. Earlier revisions keep their original pilot and implant selection. You can fork a capture to retain it in a separate workspace.
+
+The propulsion comparison covers direct unmet skill requirements for the ship, modules and selected implants. Capture rejects a pilot whose unmet requirements also have untrained prerequisites.
+
 ### Vedmak Spoolup Cycles
 
 Register the Vedmak (47270) from `describe_environment.capacitor.schedule_fits`. It has one active Heavy Entropic Disintegrator I (47273) loaded with Tetryon Exotic Plasma M (47886) in high slot 0. Select a fixed cycle count on a child with `derive_fit`.

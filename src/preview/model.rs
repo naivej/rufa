@@ -639,6 +639,8 @@ pub enum ComparisonRequest {
     Fitting,
     /// Shield repair for the captured saved Crystal Kestrel and its selected implant source.
     ShieldRepair,
+    /// Speed and afterburner cycle for a saved propulsion Kestrel with the captured pilot.
+    Propulsion,
     /// Compare Heat cells on the All 5 Kestrel three-launcher rack.
     RackHeat {},
     /// Compare fitted launcher magazines on a scoped All 5 Kestrel or Caracal. Use the captured pilot for a saved fit.
@@ -1355,6 +1357,8 @@ pub struct RevisionView {
     pub implants: Vec<FitImplant>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implant_context: Option<CrystalImplantContext>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub propulsion_context: Option<CapturedPropulsionContext>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub boosters: Vec<crate::FitBooster>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1386,6 +1390,33 @@ pub struct CrystalImplantContext {
     pub source: crate::ImplantSource,
     /// Committed clone implants, including disabled rows.
     pub character_implants: Vec<FitImplant>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct CapturedPropulsionContext {
+    /// Committed implant source selected on the fit.
+    pub source: ImplantSource,
+    pub character_implants: Vec<CapturedPropulsionImplant>,
+    pub fit_implants: Vec<CapturedPropulsionImplant>,
+    /// The selected list including disabled rows. An empty list supplies no implants.
+    pub applicable_implants: Vec<CapturedPropulsionImplant>,
+    /// Pyfa's committed display name, including the Alpha suffix when applicable.
+    pub pilot_display_name: String,
+    /// Raw saved clone ID. Both null and zero designate Omega.
+    pub alpha_clone_id: Option<i64>,
+    /// Training default before clone caps. Null is an unlearned default.
+    pub default_skill_level: Option<u8>,
+    /// Explicit stored training levels. Null and zero remain distinct.
+    pub saved_skill_levels: BTreeMap<TypeId, Option<u8>>,
+    /// Raw modification time from the saved fit row.
+    pub modified: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+pub struct CapturedPropulsionImplant {
+    pub implant_id: i64,
+    pub type_id: TypeId,
+    pub active: bool,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]

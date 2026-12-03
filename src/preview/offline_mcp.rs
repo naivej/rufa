@@ -709,6 +709,9 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
+        if revision.propulsion_context().is_some() {
+            return Err(super::captured_propulsion_scope("revision"));
+        }
         revision.check_no_owned_targeting("revision")?;
         if revision.is_live_kestrel_heat() {
             return Err(Issue::new(

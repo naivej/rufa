@@ -8,6 +8,7 @@ use std::{
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params, types::ValueRef};
 use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
 
 use super::{
     characters::CharacterPreset,
@@ -15,7 +16,10 @@ use super::{
         CapturedCombatProfiles, CombatProfileRef, SavedCombatProfiles, builtin_incoming,
         builtin_target,
     },
-    model::{Issue, SavedFitRestrictionInspection, SavedFitRestrictionSlot},
+    model::{
+        CapturedPropulsionContext, Issue, SavedFitRestrictionInspection, SavedFitRestrictionSlot,
+    },
+    skill_text::SkillIndex,
 };
 #[cfg(windows)]
 pub(super) mod managed_backup;
@@ -25,6 +29,7 @@ pub(super) mod managed_save;
 mod managed_save_tests;
 #[cfg(test)]
 mod offline_save_probe;
+mod propulsion;
 use crate::{
     CargoStack, DroneStack, Fit, FitImplant, ImplantSource, Module, ModuleState, Pilot, Slot,
     TypeId,
@@ -39,10 +44,14 @@ pub(super) struct ProfileStorage {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum SnapshotScope {
+pub(super) enum SnapshotScope<'a> {
     Fit,
     CombatProfiles,
     CrystalImplants,
+    Propulsion {
+        skills: &'a SkillIndex,
+        cancellation: &'a CancellationToken,
+    },
     #[cfg(windows)]
     Replacement {
         undo_history: bool,
@@ -50,10 +59,11 @@ pub(super) enum SnapshotScope {
 }
 
 #[derive(Clone, Copy)]
-enum FitRead {
+enum FitRead<'a> {
     Fit,
     CombatProfiles,
     CrystalImplants,
+    Propulsion(&'a SkillIndex),
     #[cfg(windows)]
     CaracalCopy,
 }
@@ -64,6 +74,7 @@ pub(super) struct PersistedFit {
     pub(super) kestrel_local_profiles: bool,
     pub(super) kestrel_ammunition_pilot: bool,
     pub(super) crystal_implants: Option<super::model::CrystalImplantContext>,
+    pub(super) propulsion: Option<CapturedPropulsionContext>,
     pub(super) title: String,
     pub(super) notes: Result<Option<String>, Issue>,
     pub(super) fit: Fit,
@@ -152,7 +163,7 @@ impl ProfileStorage {
     pub(super) fn capture_scoped(
         &self,
         fit_id: u64,
-        scope: SnapshotScope,
+        scope: SnapshotScope<'_>,
     ) -> Result<PersistedFit, Issue> {
         let fit_id = i64::try_from(fit_id).map_err(|_| {
             problem(
@@ -162,11 +173,19 @@ impl ProfileStorage {
             )
         })?;
         let mut db = connect(&self.directory)?;
+        if let SnapshotScope::Propulsion { cancellation, .. } = scope {
+            let token = cancellation.clone();
+            db.progress_handler(1000, Some(move || token.is_cancelled()))
+                .map_err(db_error)?;
+        }
         let tx = db.transaction().map_err(db_error)?;
         check_schema(&tx)?;
         let fit = match scope {
             SnapshotScope::CrystalImplants => {
                 read_versioned_fit(&tx, fit_id, FitRead::CrystalImplants, false)?
+            }
+            SnapshotScope::Propulsion { skills, .. } => {
+                read_versioned_fit(&tx, fit_id, FitRead::Propulsion(skills), false)?
             }
             SnapshotScope::Fit => read_fit_with_revisions(&tx, fit_id)?,
             SnapshotScope::CombatProfiles => {
@@ -208,12 +227,18 @@ pub(super) fn character_selection_revision(db: &Connection, id: i64) -> Result<S
 fn read_versioned_fit(
     db: &Connection,
     fit_id: i64,
-    scope: FitRead,
+    scope: FitRead<'_>,
     omit_modified: bool,
 ) -> Result<PersistedFit, Issue> {
     let mut fit = read_fit(db, fit_id, scope)?;
     let crystal_implants = matches!(scope, FitRead::CrystalImplants);
-    let fit_queries = if crystal_implants {
+    let fit_queries = if matches!(scope, FitRead::Propulsion(_)) {
+        &[
+            "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
+            "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
+            propulsion::FIT_IMPLANT_REVISION_ROWS,
+        ][..]
+    } else if crystal_implants {
         &[
             "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
             "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
@@ -239,7 +264,13 @@ fn read_versioned_fit(
         ][..]
     };
     let (raw_fit, history_fit) = revision_rows(db, fit_id, fit_queries, omit_modified)?;
-    let pilot_queries = if crystal_implants {
+    let pilot_queries = if matches!(scope, FitRead::Propulsion(_)) {
+        &[
+            PILOT_REVISION_ROWS[0],
+            PILOT_REVISION_ROWS[1],
+            propulsion::CHARACTER_IMPLANT_REVISION_ROWS,
+        ][..]
+    } else if crystal_implants {
         &[
             PILOT_REVISION_ROWS[0],
             PILOT_REVISION_ROWS[1],
@@ -347,7 +378,7 @@ fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), I
     Ok(())
 }
 
-fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Issue> {
+fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit, Issue> {
     let include_profiles = match scope {
         FitRead::CombatProfiles => true,
         #[cfg(windows)]
@@ -355,6 +386,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         _ => false,
     };
     let crystal_implants = matches!(scope, FitRead::CrystalImplants);
+    let propulsion = matches!(scope, FitRead::Propulsion(_));
     // UTF-16 can use two storage bytes for one UTF-8 byte. Bound the SQLite value
     // before fetching it, then check the size of the UTF-8 text returned by SQLite.
     let root = db
@@ -459,7 +491,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
             || builtin_target.is_some()))
         || mode.is_some()
         || booster != 0
-        || if crystal_implants {
+        || if crystal_implants || propulsion {
             security != Some(0) || !matches!(implants, 0 | 1)
         } else {
             !(hisec_fit_implants || (implants == 1 && matches!(security, None | Some(2))))
@@ -532,7 +564,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
     ] {
         reject_rows(db, sql, id, label)?;
     }
-    if !crystal_implants {
+    if !crystal_implants && !propulsion {
         reject_rows(
             db,
             "SELECT EXISTS(SELECT 1 FROM fitImplants WHERE fitID=?1)",
@@ -540,7 +572,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
             "fit implants",
         )?;
     }
-    if !hisec_fit_implants && !crystal_implants {
+    if !hisec_fit_implants && !crystal_implants && !propulsion {
         reject_rows(
             db,
             "SELECT EXISTS(SELECT 1 FROM charImplants WHERE charID=?1)",
@@ -549,7 +581,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         )?;
     }
     let (pilot_name, default, alpha) = read_character_header(db, pilot_id)?;
-    if alpha.is_some() {
+    if alpha.is_some() && !propulsion {
         return Err(problem(
             "unsupported_pilot",
             "fit.pilot",
@@ -594,9 +626,27 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
             "Use Pyfa's built-in All 5 pilot for the saved Vexor fitting comparison.",
         ));
     }
-    let pilot = read_pilot_levels(db, pilot_id, default, builtin_level)?;
+    let (pilot, propulsion_context) = if let FitRead::Propulsion(skills) = scope {
+        let (pilot, context) = propulsion::read_context(
+            db,
+            id,
+            implants,
+            (pilot_id, &pilot_name, default, alpha),
+            skills,
+        )?;
+        (pilot, Some(context))
+    } else {
+        (
+            read_pilot_levels(db, pilot_id, default, builtin_level)?,
+            None,
+        )
+    };
     let kestrel_local_profiles = ship == i64::from(KESTREL) && local_default_profiles;
-    let admission = if vexor {
+    let admission = if propulsion {
+        SavedModuleAdmission::WithPassiveItems(|id| {
+            (id == crate::refine_propulsion::IMPROVED_CLOAK).then_some(Slot::High)
+        })
+    } else if vexor {
         SavedModuleAdmission::Archived(VEXOR)
     } else if kestrel_local_profiles && builtin_level == Some(5) {
         SavedModuleAdmission::RackHeat
@@ -623,6 +673,12 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         None
     };
     let mut fit = Fit::from_modules(hull, modules);
+    if propulsion {
+        crate::refine_propulsion::check_loadout(&fit, false).map_err(Issue::from)?;
+    }
+    if let (FitRead::Propulsion(index), Some(context)) = (scope, propulsion_context.as_ref()) {
+        propulsion::check_prerequisites(index, &pilot, &fit, &context.applicable_implants)?;
+    }
     if caracal || vexor {
         fit.cargo = if vexor {
             read_bounded_cargo_rows(db, id).map_err(vexor_cargo_error)?
@@ -741,6 +797,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         kestrel_local_profiles,
         kestrel_ammunition_pilot,
         crystal_implants,
+        propulsion: propulsion_context,
         title,
         notes,
         fit,
