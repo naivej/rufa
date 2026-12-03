@@ -254,6 +254,18 @@ For kind `targets`, submit `TargetProfile` or `TargetResists` lines. Review the 
 
 A `partial` result identifies which lines Pyfa accepts and which lines were malformed, stopped the import, or followed that stop. When the commit writes rows, the receipt includes the backup identity and the operation ID. Retry the same request and operation ID to recover it. Imports accept up to 64 KiB, 128 lines and 4,096 UTF-8 bytes per name. The selected saved library can contain up to 4,096 rows, including up to 1,024 rows matching the imported names.
 
+On Windows, use `edit_combat_profiles` to preview an edit to one saved damage pattern or target profile. Commit requires an operator-managed offline attachment.
+
+```json
+{"operation":"preview","profile":1,"kind":"targets","edit":{"action":"create","name":"Test Target"}}
+```
+
+`create` uses Pyfa's editor defaults. For `copy`, `rename`, `update` or `delete`, pass the saved `id` from `browse_combat_profiles` in `edit`. Supply a new name for a copy or rename. Pyfa's target copy gives the destination unlimited HP. Damage amounts round to whole numbers when Pyfa selects the copied or renamed row, with half values rounded to even. An `update` replaces the numerical fields. Supply `values.incoming_damage_weights` or `values.target`, with damage amounts and resistance fractions in EM, thermal, kinetic and explosive order. Blank target speed and radius have effective value zero, and blank signature and HP are unlimited. Pass `null` or omit a target field for its blank value. Choose an unused name in the selected library. Pyfa protects the saved Uniform damage pattern from rename, update and delete, and reserves Selected Ammo for its generated pattern.
+
+To read a saved row without making a change, send `{"operation":"inspect","profile":1,"kind":"targets","id":1}` with its saved ID. `row.values` gives the effective fitting values. Targets include `row.stored_geometry`, which distinguishes stored null from zero and shows legacy markers. Supply its four fields with `resistances` in `edit.values.target` to keep the original stored geometry. The same raw fields appear in the preview, commit result and recovered receipt.
+
+Review `before` and `after`, then submit the same edit with `operation: "commit"`, the attached `profile_generation`, a unique `operation_id` and `expected_library_revision` from the preview's `library_revision`. A committed create or copy reports the assigned ID. Retry the same commit to recover its receipt. Preview again if the selected row, destination name or deletion eligibility changes. A saved fit's selection blocks deletion and the error identifies a referencing fit. Compare a qualified fit with the `after.values` that the evaluator accepts, or capture the fit again to read the updated selection and values from the profile.
+
 Use `browse_builtin_implant_sets` without a profile to get all built-in choices from Pyfa's Apply Implant Set menu. Call it with `{}` for all choices or filter by exact name.
 
 ```json

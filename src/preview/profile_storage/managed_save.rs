@@ -35,6 +35,9 @@ use crate::{
 
 #[path = "managed_caracal_copy.rs"]
 mod caracal_copy;
+#[path = "managed_combat_profile_edit.rs"]
+mod combat_profile_edit;
+pub(in crate::preview) use combat_profile_edit::{check_edit_schema, check_edit_table};
 #[path = "managed_combat_profile_import.rs"]
 mod combat_profile_import;
 #[path = "managed_crystal_copy.rs"]
@@ -2384,6 +2387,13 @@ fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issu
             "operation_id_conflict",
             "operation_id",
             "This operation ID belongs to a combat profile import. To recover its result, retry the original import commit with the same inputs.",
+        ));
+    }
+    if has_receipt_key(db, &combat_profile_edit::receipt_key(operation_id))? {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to a combat profile edit. To recover its result, retry the original edit commit with the same inputs.",
         ));
     }
     Ok(())

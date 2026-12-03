@@ -583,6 +583,16 @@ fn scan_library(
     let Some(lookup) = lookup else {
         return Ok(LibraryCounts::default());
     };
+    with_lookup_budget(db, cancellation, || {
+        read_matching_rows(db, kind, lookup, fingerprint, cancellation, record)
+    })
+}
+
+pub(super) fn with_lookup_budget<T>(
+    db: &Connection,
+    cancellation: &CancellationToken,
+    read: impl FnOnce() -> Result<T, Issue>,
+) -> Result<T, Issue> {
     let token = cancellation.clone();
     let exhausted = Arc::new(AtomicBool::new(false));
     let scan_budget = exhausted.clone();
@@ -598,10 +608,17 @@ fn scan_library(
         }),
     )
     .map_err(db_error)?;
-    let result = read_matching_rows(db, kind, lookup, fingerprint, cancellation, record);
+    let result = read();
     db.progress_handler(0, None::<fn() -> bool>)
         .map_err(db_error)?;
-    check_cancelled(cancellation)?;
+    if cancellation.is_cancelled() {
+        return Err(Issue::new(
+            "cancelled",
+            "profile",
+            "The combat library lookup was cancelled before commit.",
+            true,
+        ));
+    }
     if exhausted.load(Ordering::Relaxed) {
         return Err(Issue::new(
             "resource_limit",

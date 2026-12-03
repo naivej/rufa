@@ -234,6 +234,13 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     }
     #[cfg(windows)]
     {
+        let combat_edit = tools
+            .iter()
+            .find(|tool| tool["name"] == "edit_combat_profiles")
+            .unwrap();
+        assert_eq!(combat_edit["inputSchema"]["type"], "object");
+        assert_eq!(combat_edit["outputSchema"]["type"], "object");
+
         let attach = tools
             .iter()
             .find(|tool| tool["name"] == "attach_profile")
@@ -526,6 +533,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "delete_saved_fit",
                     "edit_saved_fit_notes",
                     "import_combat_profiles",
+                    "edit_combat_profiles",
                     "import_saved_implant_sets",
                     "inspect_live_tabs",
                     "select_live_fit",

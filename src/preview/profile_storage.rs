@@ -892,17 +892,29 @@ pub(super) fn combat_target(
     row: &rusqlite::Row<'_>,
     start: usize,
 ) -> rusqlite::Result<crate::TargetProfile> {
-    Ok(crate::TargetProfile {
-        resistances: combat_weights(row, start)?,
-        speed_m_per_s: row.get::<_, Option<f64>>(start + 4)?.unwrap_or_default(),
-        signature_radius_m: row
-            .get::<_, Option<f64>>(start + 5)?
-            .filter(|&value| value != -1.0 && value != f64::INFINITY),
-        radius_m: row.get::<_, Option<f64>>(start + 6)?.unwrap_or_default(),
-        hp: row
-            .get::<_, Option<f64>>(start + 7)?
-            .filter(|&value| value != -1.0 && value != f64::INFINITY),
-    })
+    Ok(combat_target_values(
+        combat_weights(row, start)?,
+        [
+            row.get(start + 4)?,
+            row.get(start + 5)?,
+            row.get(start + 6)?,
+            row.get(start + 7)?,
+        ],
+    ))
+}
+
+pub(super) fn combat_target_values(
+    resistances: [f64; 4],
+    [speed, signature, radius, hp]: [Option<f64>; 4],
+) -> crate::TargetProfile {
+    let unlimited = |&value: &f64| value != -1.0 && value != f64::INFINITY;
+    crate::TargetProfile {
+        resistances,
+        speed_m_per_s: speed.unwrap_or_default(),
+        signature_radius_m: signature.filter(unlimited),
+        radius_m: radius.unwrap_or_default(),
+        hp: hp.filter(unlimited),
+    }
 }
 
 fn read_combat_profiles(

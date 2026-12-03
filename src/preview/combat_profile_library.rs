@@ -98,14 +98,14 @@ impl Preview {
     }
 }
 
-fn damage(weights: [f64; 4]) -> CombatProfileRequest {
+pub(super) fn damage(weights: [f64; 4]) -> CombatProfileRequest {
     CombatProfileRequest {
         incoming_damage_weights: Some(weights),
         target: None,
     }
 }
 
-fn target(target: TargetProfile) -> CombatProfileRequest {
+pub(super) fn target(target: TargetProfile) -> CombatProfileRequest {
     CombatProfileRequest {
         incoming_damage_weights: None,
         target: Some(target),

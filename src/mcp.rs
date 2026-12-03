@@ -31,11 +31,11 @@ use rufa::preview::{
 };
 #[cfg(windows)]
 use rufa::preview::{
-    CaptureLiveFit, CopySavedFit, DeleteSavedFit, ImportCombatProfiles, ImportSavedImplantSets,
-    ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
-    LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt,
-    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
-    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    CaptureLiveFit, CombatProfileEditResult, CopySavedFit, DeleteSavedFit, EditCombatProfiles,
+    ImportCombatProfiles, ImportSavedImplantSets, ImportedCombatProfiles, ImportedSavedImplantSets,
+    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults,
+    RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest, SaveResult,
+    SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -780,6 +780,22 @@ Ships and Market accept the effective game_data_language (defaults to en) for ma
     ) -> Result<Json<ImportedCombatProfiles>, Json<Issue>> {
         self.preview
             .import_combat_profiles(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = r#"Inspect or edit one saved combat profile. Try {"operation":"preview","profile":1,"kind":"targets","edit":{"action":"create","name":"Test Target"}}. To inspect, send operation inspect with profile, kind and a saved id from browse_combat_profiles. Copy, rename, update and delete take a saved ID in edit. Update replaces numerical values. Reuse a target's stored_geometry with resistances to preserve exact stored fields. Commit the same previewed edit on an operator-managed offline profile with profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Retry the same commit to recover its receipt. Target copy gives the destination unlimited HP. Delete requires that saved fits no longer select the row."#
+    )]
+    async fn edit_combat_profiles(
+        &self,
+        Parameters(request): Parameters<EditCombatProfiles>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<CombatProfileEditResult>, Json<Issue>> {
+        self.preview
+            .edit_combat_profiles(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

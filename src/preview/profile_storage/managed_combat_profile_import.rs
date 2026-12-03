@@ -7,8 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, check_cancel, check_commit, check_schema, connect, content_hash, has_receipt_key,
-    implant_set_import, params, problem, pyfa_modified_now,
+    begin_error, check_cancel, check_commit, check_schema, combat_profile_edit, connect,
+    content_hash, has_receipt_key, implant_set_import, params, problem, pyfa_modified_now,
     recovery_graph::{finish_backup, publish_backup},
     storage_error, unknown_outcome, unknown_outcome_issue, validate_operation_id, write_connection,
 };
@@ -70,7 +70,12 @@ impl CoordinatedOfflineProfile {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
         check_schema(&tx)?;
-        check_table(&tx, "miscdata", RECEIPT_SCHEMA)?;
+        check_table(
+            &tx,
+            "miscdata",
+            RECEIPT_SCHEMA,
+            "unsupported_combat_profile_import",
+        )?;
         check_cancel(cancellation)?;
         if let Some(value) = read_receipt(&tx, &key)? {
             let recorded: RecordedImport = serde_json::from_str(&value).map_err(storage_error)?;
@@ -87,15 +92,12 @@ impl CoordinatedOfflineProfile {
         }
         if has_receipt_key(&tx, &format!("rufa.operation.v1/{}", command.operation_id))?
             || has_receipt_key(&tx, &implant_set_import::receipt_key(command.operation_id))?
+            || has_receipt_key(&tx, &combat_profile_edit::receipt_key(command.operation_id))?
         {
             return Err(operation_id_conflict());
         }
 
-        let (table, schema) = match command.kind {
-            CombatProfileKind::DamagePatterns => ("damagePatterns", DAMAGE_SCHEMA),
-            CombatProfileKind::Targets => ("targetResists", TARGET_SCHEMA),
-        };
-        check_table(&tx, table, schema)?;
+        let table = check_combat_table(&tx, command.kind, "unsupported_combat_profile_import")?;
         let mut plan = plan_import(&tx, command.kind, command.text, cancellation)?;
         if plan.result.library_revision != command.expected_revision {
             return Err(problem(
@@ -110,7 +112,7 @@ impl CoordinatedOfflineProfile {
             self.check_identity()?;
             return Ok(plan.result);
         }
-        reject_side_effects(&tx, table)?;
+        reject_side_effects(&tx, table, "unsupported_combat_profile_import")?;
 
         let (backup_id, backup_sha256, backup) =
             self.attest_library_backup(&tx, cancellation, |backup_db| {
@@ -181,7 +183,7 @@ impl CoordinatedOfflineProfile {
     }
 }
 
-fn read_receipt(db: &Connection, key: &str) -> Result<Option<String>, Issue> {
+pub(super) fn read_receipt(db: &Connection, key: &str) -> Result<Option<String>, Issue> {
     // The SQLite length guard also allows the maximum UTF-16 encoding of a valid receipt.
     let value = db
         .query_row(
@@ -197,7 +199,7 @@ fn read_receipt(db: &Connection, key: &str) -> Result<Option<String>, Issue> {
         .is_some_and(|record| record.len() > MAX_RECEIPT_BYTES)
     {
         return Err(storage_error(
-            "The recorded combat profile import receipt exceeds 512 KiB.",
+            "The recorded combat profile receipt exceeds 512 KiB.",
         ));
     }
     Ok(value)
@@ -205,7 +207,7 @@ fn read_receipt(db: &Connection, key: &str) -> Result<Option<String>, Issue> {
 
 // Migrations 22, 32 and 49 append columns to targetResists in a different order
 // from a fresh Pyfa install. The declarations and constraints must still match.
-const RECEIPT_SCHEMA: &str = "
+pub(super) const RECEIPT_SCHEMA: &str = "
     CREATE TABLE miscdata (fieldName VARCHAR NOT NULL, fieldValue VARCHAR,
        PRIMARY KEY (fieldName))";
 const DAMAGE_SCHEMA: &str = "
@@ -218,7 +220,25 @@ const TARGET_SCHEMA: &str = "
        signatureRadius FLOAT, radius FLOAT, hp FLOAT, ownerID INTEGER, created DATETIME,
        modified DATETIME, PRIMARY KEY (ID), FOREIGN KEY(ownerID) REFERENCES users (ID))";
 
-fn check_table(db: &Connection, table: &str, expected: &str) -> Result<(), Issue> {
+pub(super) fn check_combat_table(
+    db: &Connection,
+    kind: CombatProfileKind,
+    issue: &'static str,
+) -> Result<&'static str, Issue> {
+    let (table, schema) = match kind {
+        CombatProfileKind::DamagePatterns => ("damagePatterns", DAMAGE_SCHEMA),
+        CombatProfileKind::Targets => ("targetResists", TARGET_SCHEMA),
+    };
+    check_table(db, table, schema, issue)?;
+    Ok(table)
+}
+
+pub(super) fn check_table(
+    db: &Connection,
+    table: &str,
+    expected: &str,
+    issue: &'static str,
+) -> Result<(), Issue> {
     let sql = db
         .query_row(
             "SELECT CASE WHEN octet_length(sql) <= 4096 THEN sql END
@@ -234,7 +254,7 @@ fn check_table(db: &Connection, table: &str, expected: &str) -> Result<(), Issue
         schema.is_none() || schema != table_definition(expected)
     }) {
         return Err(problem(
-            "unsupported_combat_profile_import",
+            issue,
             "profile.schema",
             format!("The {table} table differs from the pinned Pyfa schema."),
         ));
@@ -276,7 +296,11 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
     Some((tokens(header), declarations))
 }
 
-fn reject_side_effects(db: &Connection, table: &str) -> Result<(), Issue> {
+pub(super) fn reject_side_effects(
+    db: &Connection,
+    table: &str,
+    issue: &'static str,
+) -> Result<(), Issue> {
     let altered = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
@@ -288,7 +312,7 @@ fn reject_side_effects(db: &Connection, table: &str) -> Result<(), Issue> {
         .map_err(storage_error)?;
     if altered {
         return Err(problem(
-            "unsupported_combat_profile_import",
+            issue,
             "profile.schema",
             "A trigger or an added index on the combat profile or receipt table can change the planned write.",
         ));
@@ -442,7 +466,13 @@ mod tests {
                  ALTER TABLE targetResists ADD COLUMN hp FLOAT;"
             ))
             .unwrap();
-            check_table(&db, "targetResists", TARGET_SCHEMA).unwrap();
+            check_table(
+                &db,
+                "targetResists",
+                TARGET_SCHEMA,
+                "unsupported_combat_profile_import",
+            )
+            .unwrap();
         }
     }
 
@@ -463,9 +493,14 @@ mod tests {
         ] {
             db.execute_batch(sql).unwrap();
             assert_eq!(
-                check_table(&db, "miscdata", RECEIPT_SCHEMA)
-                    .unwrap_err()
-                    .code,
+                check_table(
+                    &db,
+                    "miscdata",
+                    RECEIPT_SCHEMA,
+                    "unsupported_combat_profile_import"
+                )
+                .unwrap_err()
+                .code,
                 "unsupported_combat_profile_import",
                 "{sql}",
             );

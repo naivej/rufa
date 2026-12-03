@@ -6,6 +6,8 @@ mod builtin_implant_sets;
 mod catalog_browse;
 mod catalog_prices;
 mod characters;
+#[cfg(windows)]
+mod combat_profile_edit;
 mod combat_profile_export;
 #[cfg(windows)]
 mod combat_profile_import;
@@ -89,6 +91,12 @@ pub use characters::{
     BrowseSavedCharacters, CharacterPreset, CharacterSecurityStatus, CharacterSecurityStatusSource,
     CharacterSkill, CharacterSkillSource, InspectPyfaCharacter, PyfaCharacter, SavedCharacter,
     SavedCharacterPage,
+};
+#[cfg(windows)]
+pub use combat_profile_edit::{
+    CombatGeometryInfinity, CombatGeometryValue, CombatProfileEdit, CombatProfileEditOutcome,
+    CombatProfileEditResult, CombatProfileEditRow, CombatProfileEditValues, EditCombatProfiles,
+    EditedCombatProfiles, EditedTargetValues, StoredCombatGeometry,
 };
 pub use combat_profile_export::{ExportCombatProfiles, ExportedCombatProfiles};
 #[cfg(windows)]
