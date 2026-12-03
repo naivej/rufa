@@ -65,6 +65,14 @@ pub(crate) fn launched_squadrons(fit: &Fit) -> usize {
 }
 
 pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(String, &'static str)> {
+    shape_issue(fit, false)
+}
+
+pub(crate) fn local_fitting_shape_issue(fit: &Fit) -> Option<(String, &'static str)> {
+    shape_issue(fit, true)
+}
+
+fn shape_issue(fit: &Fit, allow_carried_firbolgs: bool) -> Option<(String, &'static str)> {
     if fit.ship_type_id != THANATOS {
         return Some(("fit.ship_type_id".into(), "Use a Thanatos (23911)."));
     }
@@ -97,7 +105,10 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(String, &'static str)> {
     }
     for (field, present) in [
         ("fit.mode_type_id", fit.mode_type_id.is_some()),
-        ("fit.cargo", !fit.cargo.is_empty()),
+        (
+            "fit.cargo",
+            !fit.cargo.is_empty() && (!allow_carried_firbolgs || fit.fighters.is_empty()),
+        ),
         ("fit.drones", !fit.drones.is_empty()),
         ("fit.implants", !fit.implants.is_empty()),
         ("fit.boosters", !fit.boosters.is_empty()),
@@ -106,6 +117,24 @@ pub(crate) fn fit_shape_issue(fit: &Fit) -> Option<(String, &'static str)> {
             return Some((
                 field.into(),
                 "Leave this field empty for the Thanatos comparison.",
+            ));
+        }
+    }
+    if allow_carried_firbolgs {
+        if fit.cargo.len() > crate::refine_cargo::MAX_CARGO_STACKS {
+            return Some((
+                "fit.cargo".into(),
+                "Cargo stack count exceeds the local fitting limit.",
+            ));
+        }
+        if let Some(index) = fit
+            .cargo
+            .iter()
+            .position(|stack| stack.type_id != FIRBOLG_I)
+        {
+            return Some((
+                format!("fit.cargo[{index}].type_id"),
+                "Use Firbolg I (23059) in cargo.",
             ));
         }
     }

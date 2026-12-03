@@ -1285,10 +1285,18 @@ impl RefineEvaluator {
         let thanatos_fitting = self.local
             && (fitting || fighter_range_graph || bay_survival)
             && fit.ship_type_id == refine_fighters::THANATOS;
+        let local_fighter_fitting = thanatos_fitting
+            && !captured
+            && !self.catalog_profile
+            && matches!(request, CalculationRequest::Fitting(None));
         let (fighter_shape_issue, fighter_scenario_issue) =
             if thanatos_fitting || fighter_range_graph {
                 (
-                    refine_fighters::fit_shape_issue(fit),
+                    if local_fighter_fitting {
+                        refine_fighters::local_fitting_shape_issue(fit)
+                    } else {
+                        refine_fighters::fit_shape_issue(fit)
+                    },
                     refine_fighters::fitting_scenario_issue(scenario, bay_survival),
                 )
             } else {
@@ -1314,6 +1322,16 @@ impl RefineEvaluator {
             thanatos_fitting && fighter_shape_issue.is_none() && fighter_scenario_issue.is_none();
         let qualified_fighter = qualified_thanatos && !fit.fighters.is_empty();
         let fighter_reload = qualified_thanatos && scenario.factor_reload;
+        if local_fighter_fitting
+            && !fit.fighters.is_empty()
+            && !fit.cargo.is_empty()
+            && let Some((field, detail)) = fighter_shape_issue
+                .as_ref()
+                .map(|(field, detail)| (field.as_str(), *detail))
+                .or(fighter_scenario_issue)
+        {
+            return Err(EvaluationError::new("unsupported_fighter", field, detail));
+        }
         if thanatos_fitting && scenario.factor_reload {
             if let Some((field, detail)) = &fighter_shape_issue {
                 return Err(EvaluationError::new("unsupported_fighter", field, *detail));

@@ -995,7 +995,8 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
     assert_eq!(entries[3]["issue"]["code"], "unsupported_esi_flag");
     assert_eq!(entries[3]["issue"]["field"], "inputs[3].items[1].flag");
 
-    let base = &entries[0]["revision"]["id"];
+    let mixed_revision = &entries[1]["revision"];
+    let base = &mixed_revision["id"];
     let stowed = call_tool(
         read,
         write,
@@ -1007,17 +1008,20 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
     .await;
     let stowed = &stowed["structuredContent"]["revision"];
     assert_eq!(stowed["parent"], *base);
+    assert_eq!(stowed["source"], mixed_revision["source"]);
+    assert_eq!(stowed["cargo"], mixed_revision["cargo"]);
     assert_eq!(stowed["fighters"][0]["active"], false);
     assert_eq!(stowed["fighters"][0]["quantity"], 3);
     let candidates = [
-        base,
-        &entries[1]["revision"]["id"],
-        &entries[2]["revision"]["id"],
-        &stowed["id"],
+        (&entries[0]["revision"]["id"], 5),
+        (base, 5),
+        (&entries[2]["revision"]["id"], 5),
+        (&stowed["id"], 5),
+        (base, 0),
     ]
-    .map(|revision| {
+    .map(|(revision, level)| {
         json!({"workspace":workspace,"revision":revision,
-               "pilot":{"default_skill_level":5,"skill_levels":{}}})
+               "pilot":{"default_skill_level":level,"skill_levels":{}}})
     });
     let evaluated = call_tool(
         read,
@@ -1028,24 +1032,51 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
     )
     .await;
     let variants = &evaluated["structuredContent"]["variants"];
-    assert_eq!(variants[1]["outcome"], "failed");
-    assert_eq!(variants[1]["issue"]["code"], "unsupported_fighter");
-    assert_eq!(variants[1]["issue"]["field"], "fit.cargo");
-    for (index, (volume, tubes)) in [(0, (3000.0, 1.0)), (2, (6000.0, 1.0)), (3, (3000.0, 0.0))] {
+    assert_eq!(variants[4]["outcome"], "failed");
+    assert_eq!(variants[4]["issue"]["code"], "unsupported_fighter");
+    assert_eq!(
+        variants[4]["issue"]["field"],
+        "scenario.pilot.default_skill_level"
+    );
+    for (index, (bay, cargo, launched)) in [
+        (3000.0, 0.0, 1.0),
+        (3000.0, 2000.0, 1.0),
+        (6000.0, 0.0, 1.0),
+        (3000.0, 2000.0, 0.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let variant = &variants[index];
         assert_eq!(variant["outcome"], "complete", "{variant}");
         assert_eq!(variant["source"]["revision"], candidates[index]["revision"]);
         let resources = &variant["metrics"]["resources"];
-        assert_eq!(resources["fighter_bay_m3"], json!([volume, 93750.0]));
-        assert_eq!(resources["fighter_tubes"], json!([tubes, 4.0]));
+        assert_eq!(resources["cargo_m3"], json!([cargo, 2800.0]));
+        assert_eq!(resources["fighter_bay_m3"], json!([bay, 93750.0]));
+        assert_eq!(resources["fighter_tubes"], json!([launched, 4.0]));
+        assert_eq!(resources["f_light_slots"], json!([launched, 3.0]));
     }
-    let damage = |index: usize| {
-        variants[index]["metrics"]["paper_dps"]["total"]
-            .as_f64()
-            .unwrap()
-    };
-    assert!(damage(0) > 0.0 && damage(2) > damage(0));
-    assert_eq!(damage(3), 0.0);
+    for metric in ["paper_dps", "paper_volley_hp"] {
+        let total = |index: usize| {
+            variants[index]["metrics"][metric]["total"]
+                .as_f64()
+                .unwrap()
+        };
+        assert!(total(0) > 0.0 && total(2) > total(0));
+        assert_eq!(
+            variants[0]["metrics"][metric],
+            variants[1]["metrics"][metric]
+        );
+        assert_eq!(total(3), 0.0);
+    }
+    assert_eq!(
+        variants[1]["metrics"]["fighter_squadrons"][0]["effective_active_effect_ids"],
+        json!([6431, 6465])
+    );
+    assert_eq!(
+        variants[3]["metrics"]["fighter_squadrons"][0]["effective_active_effect_ids"],
+        json!([])
+    );
 
     let released = call_tool(
         read,
