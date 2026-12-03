@@ -4,11 +4,11 @@ use super::{
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
         CapturedSaveBase, CoordinatedOfflineProfile, MetadataWrite, NewFitCommand,
-        OPEN_SAVED_CRYSTAL, OfflineEditNotes, OfflineRename, OfflineSaveCommand,
-        OfflineSaveReceipt, OfflineSavedFit, ReceiptScope, SavedFitWrite, ScopedSaveReceipt,
-        SelectiveRestoreCommand, crystal_copy_offline_only, read_scoped_offline_receipt,
-        validate_effective_revision, validate_operation_id, verify_offline_save,
-        verify_offline_save_scoped, verify_receipt_and_scope,
+        OPEN_SAVED_CRYSTAL, OfflineCombatSelections, OfflineEditNotes, OfflineRename,
+        OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, ReceiptScope, SavedFitWrite,
+        ScopedSaveReceipt, SelectiveRestoreCommand, crystal_copy_offline_only,
+        read_scoped_offline_receipt, validate_effective_revision, validate_operation_id,
+        verify_offline_save, verify_offline_save_scoped, verify_receipt_and_scope,
     },
 };
 use crate::{
@@ -40,6 +40,14 @@ pub struct EditSavedFitNotes {
     pub profile: u64,
     #[serde(flatten)]
     pub command: OfflineEditNotes,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectSavedFitCombatProfiles {
+    pub profile: u64,
+    #[serde(flatten)]
+    pub command: OfflineCombatSelections,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -76,9 +84,22 @@ pub enum EditSavedFitNotesResult {
     },
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[schemars(extend("type" = "object"))]
+pub enum SelectSavedFitCombatProfilesResult {
+    Unchanged {
+        saved_fit_id: u64,
+        saved_revision: String,
+    },
+    Selected {
+        save: Box<SaveResult<ScopedSaveReceipt>>,
+    },
+}
+
 enum VerifiedMetadataWrite {
     Unchanged { saved_revision: String },
-    Committed(Box<SaveResult>),
+    Committed(Box<SaveResult<ScopedSaveReceipt>>),
 }
 
 #[derive(Debug, JsonSchema)]
@@ -406,7 +427,9 @@ impl Preview {
                     saved_revision,
                 })
             }
-            VerifiedMetadataWrite::Committed(save) => Ok(RenameSavedFitResult::Renamed { save }),
+            VerifiedMetadataWrite::Committed(save) => Ok(RenameSavedFitResult::Renamed {
+                save: Box::new(save.map_receipt(|scoped| scoped.receipt)),
+            }),
         }
     }
 
@@ -432,7 +455,37 @@ impl Preview {
                     saved_revision,
                 })
             }
-            VerifiedMetadataWrite::Committed(save) => Ok(EditSavedFitNotesResult::Edited { save }),
+            VerifiedMetadataWrite::Committed(save) => Ok(EditSavedFitNotesResult::Edited {
+                save: Box::new(save.map_receipt(|scoped| scoped.receipt)),
+            }),
+        }
+    }
+
+    pub async fn select_saved_fit_combat_profiles(
+        &self,
+        request: SelectSavedFitCombatProfiles,
+        cancellation: &CancellationToken,
+    ) -> Result<SelectSavedFitCombatProfilesResult, Issue> {
+        let saved_fit_id = request.command.fit_id;
+        match self
+            .write_fit_metadata(
+                request.profile,
+                cancellation,
+                move |coordinator, cancellation| {
+                    coordinator.select_combat_profiles(&request.command, cancellation)
+                },
+            )
+            .await?
+        {
+            VerifiedMetadataWrite::Unchanged { saved_revision } => {
+                Ok(SelectSavedFitCombatProfilesResult::Unchanged {
+                    saved_fit_id,
+                    saved_revision,
+                })
+            }
+            VerifiedMetadataWrite::Committed(save) => {
+                Ok(SelectSavedFitCombatProfilesResult::Selected { save })
+            }
         }
     }
 
@@ -461,7 +514,7 @@ impl Preview {
                     Ok(VerifiedMetadataWrite::Unchanged { saved_revision })
                 }
                 MetadataWrite::Committed(receipt) => {
-                    let verification = verify_offline_save(directory, &receipt.operation_id)
+                    let verification = verify_offline_save_scoped(directory, &receipt.operation_id)
                         .and_then(|observed| {
                             if observed != *receipt {
                                 return Err(Issue::new(
@@ -474,7 +527,7 @@ impl Preview {
                             attachment.directory_checked().map(|_| ())
                         });
                     Ok(VerifiedMetadataWrite::Committed(Box::new(
-                        SaveResult::from_disk(*receipt, verification, None),
+                        SaveResult::from_scoped_disk(*receipt, verification, None),
                     )))
                 }
             }
@@ -788,6 +841,7 @@ impl Preview {
             let receipt = ScopedSaveReceipt {
                 receipt,
                 crystal_implant_source: capture.crystal_implant_source,
+                combat_profiles_selected: false,
             };
             let verification = verify_offline_save_scoped(directory, &receipt.operation_id)
                 .and_then(|observed| compare_receipt(&attachment, &receipt, observed));
@@ -891,6 +945,12 @@ impl Preview {
                 (
                     "desktop_presentation_unsupported",
                     "Use capture_fit to inspect the current saved notes.",
+                    false,
+                )
+            } else if result.receipt.combat_profiles_selected {
+                (
+                    "desktop_presentation_unsupported",
+                    "Use capture_fit with combat_profiles=true to inspect the saved selections.",
                     false,
                 )
             } else if result.receipt.deleted.is_some() {

@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::TargetProfile;
+use crate::{Fit, ModuleState, TargetProfile};
 
 use super::Issue;
 
@@ -108,7 +108,7 @@ pub struct SavedCombatProfiles {
     pub global_incoming_damage: bool,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(tag = "source", content = "id", rename_all = "snake_case")]
 pub enum CombatProfileRef {
     BuiltIn(i64),
@@ -134,7 +134,7 @@ pub struct CombatProfileEnvironment {
 
 pub(super) fn environment() -> CombatProfileEnvironment {
     CombatProfileEnvironment {
-        coverage: "Kestrel HP, resonance, effective HP, and paper damage before and after target resistances. Use All 0, All 5, or the qualified saved pilot.",
+        coverage: "Kestrel HP, resonance, effective HP, and paper damage before and after target resistances. Use All 0, All 5, or a qualified saved pilot. The captured All 5 comparison uses a saved custom local character and the four-Scourge-launcher Kestrel with combat_profiles=true, nullsec and character implants.",
         defaults: CombatProfileRequest::default()
             .resolve(
                 SavedCombatProfiles::default(),
@@ -142,6 +142,26 @@ pub(super) fn environment() -> CombatProfileEnvironment {
             )
             .expect("valid Pyfa defaults"),
     }
+}
+
+pub(super) fn check_selection_fit(fit: &Fit) -> Result<(), Issue> {
+    if fit.modules.len() != 10
+        || super::report::has_mwd(fit)
+        || fit.modules.iter().any(|module| match module.type_id {
+            499 => module.charge_type_id != Some(210),
+            439 | 399 => module.state != Some(ModuleState::Active),
+            _ => false,
+        })
+        || super::report::validate_fit(fit).is_err()
+    {
+        return Err(Issue::new(
+            "unsupported_captured_fit",
+            "fit.modules",
+            "Use the capacitor example Kestrel with four active Scourge launchers, active afterburner and active shield booster.",
+            false,
+        ));
+    }
+    Ok(())
 }
 
 impl CombatProfileRequest {

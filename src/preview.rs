@@ -163,6 +163,7 @@ pub use offline_mcp::{
 #[cfg(windows)]
 pub use offline_mcp::{
     EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
+    SelectSavedFitCombatProfiles, SelectSavedFitCombatProfilesResult,
 };
 pub use preferences::{
     AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, NetworkAccessPreferences,
@@ -4482,6 +4483,17 @@ impl Revision {
                     metrics: LocalFitMetrics::Fitting,
                     reactive_armor_pattern: None,
                 },
+                Some(source.provenance.pilot_revision.clone()),
+            ));
+        }
+        if matches!(comparison, Some(ComparisonRequest::Profiles { .. }))
+            && source.provenance.combat_profiles.is_some()
+            && source.all_five
+            && source.provenance.settings == SETTINGS
+        {
+            combat_profiles::check_selection_fit(&self.fit)?;
+            return Ok((
+                ScheduledPilot::Preset(PilotPreset::All5),
                 Some(source.provenance.pilot_revision.clone()),
             ));
         }

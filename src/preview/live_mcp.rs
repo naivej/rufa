@@ -1179,6 +1179,7 @@ impl LiveDesktop {
             && (stored.receipt.deleted.is_some()
                 || stored.receipt.history_step.is_some()
                 || stored.receipt.notes_edited
+                || stored.receipt.combat_profiles_selected
                 || matches!(
                     scope,
                     ReceiptScope::RestoredVexor
@@ -1191,6 +1192,8 @@ impl LiveDesktop {
                 "The history receipt records the committed step. Inspect the current fit and its history in Pyfa."
             } else if stored.receipt.notes_edited {
                 "The receipt records the committed notes edit. Use capture_fit to inspect the current saved notes."
+            } else if stored.receipt.combat_profiles_selected {
+                "Use capture_fit with combat_profiles=true to inspect the saved selections."
             } else if scope == ReceiptScope::RestoredVexor {
                 OPEN_RESTORED_VEXOR
             } else if scope == ReceiptScope::NewCaracal {

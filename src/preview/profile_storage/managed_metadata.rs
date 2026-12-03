@@ -1,15 +1,19 @@
 //! Guarded metadata edits on the qualified, independent saved Kestrel.
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Issue, MAX_MANAGED_TITLE_BYTES,
-    MAX_NEW_TITLE_BYTES, OfflineSaveReceipt, ProfileSettings, RenamedFit, TransactionBehavior,
-    acquire_lease, begin_error, check_cancel, check_captured_fit, check_commit, check_schema,
-    content_hash, lookup_receipt, params, problem, pyfa_modified_now, read_fit_with_revisions,
-    reject_replacement_links, saved_revisions, storage_error, supported_captured_pilot,
-    validate_operation_id, write_connection,
+    MAX_NEW_TITLE_BYTES, OfflineSaveReceipt, ProfileSettings, RenamedFit, ScopedSaveReceipt,
+    TransactionBehavior, acquire_lease, begin_error, check_cancel, check_captured_fit,
+    check_commit, check_schema,
+    combat_selections::{self, OfflineCombatSelections, SelectionUpdate},
+    content_hash, lookup_scoped_receipt, params, problem, pyfa_modified_now,
+    read_fit_with_revisions, reject_replacement_links, saved_revisions, storage_error,
+    supported_captured_pilot, validate_operation_id, write_connection,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+
+use crate::preview::combat_profiles::check_selection_fit;
 
 use super::super::MAX_NOTE_BYTES;
 
@@ -42,13 +46,14 @@ fn note_text_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
 
 pub(in crate::preview) enum MetadataWrite {
     Unchanged { saved_revision: String },
-    Committed(Box<OfflineSaveReceipt>),
+    Committed(Box<ScopedSaveReceipt>),
 }
 
 pub(super) fn write_error(error: rusqlite::Error, field: &str, edit: &str) -> Issue {
     if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation) {
         let code = match edit {
             "rename" => "rename_constraint_conflict",
+            "combat profile selection" => "combat_profile_selection_constraint_conflict",
             _ => "notes_constraint_conflict",
         };
         return problem(
@@ -73,6 +78,40 @@ struct MetadataTarget<'a> {
 enum MetadataChange<'a> {
     Rename(&'a str),
     Notes(Option<&'a str>),
+    CombatSelections(&'a OfflineCombatSelections),
+}
+
+enum MetadataUpdate<'a> {
+    Text {
+        sql: &'static str,
+        previous: Option<&'a str>,
+        value: Option<&'a str>,
+    },
+    CombatSelections(SelectionUpdate),
+}
+
+impl MetadataUpdate<'_> {
+    fn unchanged(&self) -> bool {
+        match self {
+            Self::Text {
+                previous, value, ..
+            } => previous == value,
+            Self::CombatSelections(selection) => selection.unchanged(),
+        }
+    }
+
+    fn write(&self, db: &Connection, id: i64, field: &str, action: &str) -> Result<usize, Issue> {
+        match self {
+            Self::Text {
+                sql,
+                previous,
+                value,
+            } => db
+                .execute(sql, params![value, pyfa_modified_now(db)?, id, previous])
+                .map_err(|error| write_error(error, field, action)),
+            Self::CombatSelections(selection) => selection.write(db, id),
+        }
+    }
 }
 
 pub(super) fn check_independent_local_fit(db: &Connection, id: i64) -> Result<(), Issue> {
@@ -169,6 +208,40 @@ impl CoordinatedOfflineProfile {
         )
     }
 
+    pub(in crate::preview) fn select_combat_profiles(
+        &self,
+        command: &OfflineCombatSelections,
+        cancellation: &CancellationToken,
+    ) -> Result<MetadataWrite, Issue> {
+        validate_operation_id(&command.operation_id)?;
+        if command.incoming_damage_pattern.is_none() && command.target.is_none() {
+            return Err(problem(
+                "invalid_profile_selection",
+                "fit.combat_profiles",
+                "Supply an incoming damage pattern or a target selection.",
+            ));
+        }
+        let request_hash = format!(
+            "{:x}",
+            content_hash(
+                &("select_saved_fit_combat_profiles", command),
+                "fit.combat_profiles"
+            )?
+        );
+        self.change_metadata(
+            MetadataTarget {
+                profile_generation: &command.profile_generation,
+                fit_id: command.fit_id,
+                expected_source_revision: &command.expected_source_revision,
+                expected_pilot_revision: &command.expected_pilot_revision,
+                operation_id: &command.operation_id,
+                request_hash,
+            },
+            MetadataChange::CombatSelections(command),
+            cancellation,
+        )
+    }
+
     fn change_metadata(
         &self,
         target: MetadataTarget<'_>,
@@ -195,6 +268,12 @@ impl CoordinatedOfflineProfile {
                 "unsupported_notes_edit",
                 "unexpected_notes_edit_changes",
             ),
+            MetadataChange::CombatSelections(_) => (
+                "combat profile selection",
+                "fit.combat_profiles",
+                "unsupported_combat_profile_selection",
+                "unexpected_combat_profile_selection_changes",
+            ),
         };
         let key = format!("rufa.operation.v1/{}", target.operation_id);
         check_cancel(cancellation)?;
@@ -214,10 +293,11 @@ impl CoordinatedOfflineProfile {
             .map_err(begin_error)?;
         check_schema(&tx)?;
         check_cancel(cancellation)?;
-        if let Some(receipt) = lookup_receipt(&tx, &key)? {
+        if let Some(receipt) = lookup_scoped_receipt(&tx, &key)? {
             let same_action = match edit {
                 MetadataChange::Rename(_) => receipt.renamed.is_some(),
                 MetadataChange::Notes(_) => receipt.notes_edited,
+                MetadataChange::CombatSelections(_) => receipt.combat_profiles_selected,
             };
             if receipt.operation_id != target.operation_id
                 || receipt.profile_generation != self.generation
@@ -234,13 +314,26 @@ impl CoordinatedOfflineProfile {
         }
         check_independent_local_fit(&tx, id)?;
         let settings = ProfileSettings::read(profile)?;
-        let loaded = read_fit_with_revisions(&tx, id)?;
-        check_captured_fit(&loaded.fit).map_err(Issue::from)?;
-        if !supported_captured_pilot(
+        let selecting = matches!(edit, MetadataChange::CombatSelections(_));
+        let read_fit = if selecting {
+            combat_selections::read_fit
+        } else {
+            read_fit_with_revisions
+        };
+        let loaded = read_fit(&tx, id)?;
+        let ordinary_pilot = supported_captured_pilot(
             &loaded.pilot,
             loaded.pilot.skill_levels.keys().copied(),
             &[4],
-        ) {
+        );
+        let all_five_pilot = loaded.pilot.default_skill_level == 5
+            && loaded.pilot.skill_levels.values().all(|&level| level == 5);
+        if selecting {
+            check_selection_fit(&loaded.fit)?;
+        } else {
+            check_captured_fit(&loaded.fit).map_err(Issue::from)?;
+        }
+        if (selecting && !all_five_pilot) || (!selecting && !ordinary_pilot) {
             return Err(problem(
                 "unsupported_pilot",
                 "fit.pilot",
@@ -250,6 +343,9 @@ impl CoordinatedOfflineProfile {
                     }
                     MetadataChange::Notes(_) => {
                         "Editing notes requires the qualified saved Kestrel pilot."
+                    }
+                    MetadataChange::CombatSelections(_) => {
+                        "Selecting combat profiles requires the qualified saved All 5 Kestrel pilot."
                     }
                 },
             ));
@@ -279,23 +375,26 @@ impl CoordinatedOfflineProfile {
                 "The saved fit or settings changed since capture.",
             ));
         }
-        let (update_sql, previous, value) = match edit {
-            MetadataChange::Rename(name) => (
-                "UPDATE OR ABORT fits SET name=?1, modified=?2 WHERE ID=?3 AND name=?4",
-                Some(loaded.title.as_str()),
-                Some(name),
-            ),
-            MetadataChange::Notes(notes) => (
-                "UPDATE OR ABORT fits SET notes=?1, modified=?2 WHERE ID=?3 AND notes IS ?4",
-                loaded.notes.as_ref().map_err(|issue| problem(
+        let update = match edit {
+            MetadataChange::Rename(name) => MetadataUpdate::Text {
+                sql: "UPDATE OR ABORT fits SET name=?1, modified=?2 WHERE ID=?3 AND name=?4",
+                previous: Some(loaded.title.as_str()),
+                value: Some(name),
+            },
+            MetadataChange::Notes(notes) => MetadataUpdate::Text {
+                sql: "UPDATE OR ABORT fits SET notes=?1, modified=?2 WHERE ID=?3 AND notes IS ?4",
+                previous: loaded.notes.as_ref().map_err(|issue| problem(
                     issue.code,
                     "fit.notes",
                     "The existing note cannot be read within the supported text limit. No update was applied.",
                 ))?.as_deref(),
-                notes,
+                value: notes,
+            },
+            MetadataChange::CombatSelections(command) => MetadataUpdate::CombatSelections(
+                SelectionUpdate::plan(&tx, id, &loaded, command)?,
             ),
         };
-        if previous == value {
+        if update.unchanged() {
             self.check_identity()?;
             if ProfileSettings::read(profile)? != settings {
                 return Err(problem(
@@ -326,24 +425,26 @@ impl CoordinatedOfflineProfile {
                 format!("A trigger on fits or miscdata can change other data during {action}."),
             ));
         }
-        let (backup_id, backup_attestation) = self.backup(
-            &tx,
+        if selecting {
+            combat_selections::check_write_columns(&tx)?;
+        }
+        let guard = if selecting {
+            BackupGuard::CombatSelections {
+                source: id,
+                fit_revision: &fit_revision,
+                pilot_revision: &pilot_revision,
+            }
+        } else {
             BackupGuard::Existing {
                 source: id,
                 fit_revision: &fit_revision,
                 pilot_revision: &pilot_revision,
-            },
-            &settings,
-            cancellation,
-        )?;
+            }
+        };
+        let (backup_id, backup_attestation) = self.backup(&tx, guard, &settings, cancellation)?;
         check_cancel(cancellation)?;
         let before_update = tx.total_changes();
-        let changed = tx
-            .execute(
-                update_sql,
-                params![value, pyfa_modified_now(&tx)?, id, previous],
-            )
-            .map_err(|error| write_error(error, field, action))?;
+        let changed = update.write(&tx, id, field, action)?;
         // execute() reports the direct UPDATE only. SQLite's connection total
         // also includes changes made by foreign-key actions.
         let after_update = tx.total_changes();
@@ -358,21 +459,28 @@ impl CoordinatedOfflineProfile {
                     MetadataChange::Notes(_) => {
                         "The note update did not change exactly one row. The notes edit was rolled back."
                     }
+                    MetadataChange::CombatSelections(_) => {
+                        "The profile selection did not change exactly one fit row and was rolled back."
+                    }
                 },
             ));
         }
-        let written = read_fit_with_revisions(&tx, id)?;
+        let written = read_fit(&tx, id)?;
         let (saved_revision, written_pilot_revision) =
             saved_revisions(target.fit_id, &written, &settings)?;
-        let expected_value_written = match edit {
-            MetadataChange::Rename(name) => written.title == name,
-            MetadataChange::Notes(notes) => {
+        let expected_value_written = match (&update, edit) {
+            (MetadataUpdate::CombatSelections(selection), _) => {
+                written.title == loaded.title && selection.matches(&tx, id, &written)?
+            }
+            (_, MetadataChange::Rename(name)) => written.title == name,
+            (_, MetadataChange::Notes(notes)) => {
                 written.title == loaded.title
                     && written
                         .notes
                         .as_ref()
                         .is_ok_and(|stored| stored.as_deref() == notes)
             }
+            (_, MetadataChange::CombatSelections(_)) => unreachable!("prepared combat selection"),
         };
         if changed != 1
             || !expected_value_written
@@ -401,7 +509,7 @@ impl CoordinatedOfflineProfile {
                     previous_name: loaded.title,
                     name: name.to_owned(),
                 }),
-                MetadataChange::Notes(_) => None,
+                MetadataChange::Notes(_) | MetadataChange::CombatSelections(_) => None,
             },
             notes_edited: matches!(edit, MetadataChange::Notes(_)),
             copied_from: None,
@@ -411,7 +519,17 @@ impl CoordinatedOfflineProfile {
             recovered_from: None,
             new_fit: None,
         };
-        self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
+        self.stage_scoped_fit_receipt(
+            &tx,
+            &key,
+            ScopedSaveReceipt {
+                receipt: &receipt,
+                crystal_implant_source: None,
+                combat_profiles_selected: selecting,
+            },
+            &settings,
+            cancellation,
+        )?;
         if tx.total_changes().checked_sub(after_update) != Some(1) {
             return Err(problem(
                 unexpected,
@@ -422,6 +540,10 @@ impl CoordinatedOfflineProfile {
             ));
         }
         check_commit(tx.commit(), &db)?;
-        Ok(MetadataWrite::Committed(Box::new(receipt)))
+        Ok(MetadataWrite::Committed(Box::new(ScopedSaveReceipt {
+            receipt,
+            crystal_implant_source: None,
+            combat_profiles_selected: selecting,
+        })))
     }
 }

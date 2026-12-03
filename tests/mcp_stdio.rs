@@ -241,6 +241,18 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         assert_eq!(combat_edit["inputSchema"]["type"], "object");
         assert_eq!(combat_edit["outputSchema"]["type"], "object");
 
+        let combat_selection = tools
+            .iter()
+            .find(|tool| tool["name"] == "select_saved_fit_combat_profiles")
+            .unwrap();
+        assert_eq!(combat_selection["inputSchema"]["type"], "object");
+        assert_eq!(combat_selection["outputSchema"]["type"], "object");
+        let required = combat_selection["inputSchema"]["required"]
+            .as_array()
+            .unwrap();
+        assert!(!required.contains(&json!("incoming_damage_pattern")));
+        assert!(!required.contains(&json!("target")));
+
         let attach = tools
             .iter()
             .find(|tool| tool["name"] == "attach_profile")
@@ -537,6 +549,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "import_saved_implant_sets",
                     "inspect_live_tabs",
                     "select_live_fit",
+                    "select_saved_fit_combat_profiles",
                     "inspect_live_history",
                     "step_live_history",
                     "recover_deleted_fit",

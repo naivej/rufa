@@ -928,20 +928,14 @@ fn read_combat_profiles(
         builtin_incoming(id).map(|weights| (CombatProfileRef::BuiltIn(id), weights))
     });
     if let Some(id) = damage
-        && let Some(custom) = db.query_row(
-            "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount FROM damagePatterns WHERE ID=?1",
-            [id], |row| combat_weights(row, 0),
-        ).optional().map_err(db_error)?
+        && let Some(custom) = persisted_damage_weights(db, id)?
     {
         damage_pattern = Some((CombatProfileRef::Persisted(id), custom));
     }
     let mut target_profile = builtin_target_id
         .and_then(|id| builtin_target(id).map(|target| (CombatProfileRef::BuiltIn(id), target)));
     if let Some(id) = target
-        && let Some(custom) = db.query_row(
-            "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount, maxVelocity, signatureRadius, radius, hp FROM targetResists WHERE ID=?1",
-            [id], |row| combat_target(row, 0),
-        ).optional().map_err(db_error)?
+        && let Some(custom) = persisted_target_values(db, id)?
     {
         target_profile = Some((CombatProfileRef::Persisted(id), custom));
     }
@@ -963,6 +957,29 @@ fn read_combat_profiles(
         fit_damage_pattern: fit_damage_pattern.unwrap_or(CombatProfileRef::BuiltIn(-1)),
         fit_target,
     })
+}
+
+fn persisted_damage_weights(db: &Connection, id: i64) -> Result<Option<[f64; 4]>, Issue> {
+    db.query_row(
+        "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount FROM damagePatterns WHERE ID=?1",
+        [id],
+        |row| combat_weights(row, 0),
+    )
+    .optional()
+    .map_err(db_error)
+}
+
+fn persisted_target_values(
+    db: &Connection,
+    id: i64,
+) -> Result<Option<crate::TargetProfile>, Issue> {
+    db.query_row(
+        "SELECT emAmount, thermalAmount, kineticAmount, explosiveAmount, maxVelocity, signatureRadius, radius, hp FROM targetResists WHERE ID=?1",
+        [id],
+        |row| combat_target(row, 0),
+    )
+    .optional()
+    .map_err(db_error)
 }
 
 fn bounded_name(

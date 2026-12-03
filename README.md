@@ -861,6 +861,18 @@ Close the managed desktop and use `edit_saved_fit_notes` on the registered offli
 
 Use text up to 64 KiB in UTF-8, `""` for empty text, or `null` for a SQL NULL note. A changed note advances the saved revision and returns the protected backup and durable receipt. An identical value returns `unchanged`. Retry identical requests with the same operation ID or call `recover_save_receipt` after a lost reply. Read the current notes with `capture_fit`.
 
+### Select combat profiles for a saved fit
+
+Close the managed desktop and attach the registered offline profile. Capture the qualified independent Kestrel with `combat_profiles: true`. Use `browse_combat_profiles` with the attachment ID for saved rows or omit it for built-ins. Pick each row by its library and ID. To compare before saving, merge the chosen rows' `values` objects into `metrics.profiles` and call `evaluate_fits` with `metrics.kind: "profiles"` and `pilots: ["captured"]` for the captured revision. An omitted side uses the captured selection. For a preview of clearing the target, use `"target": {}`.
+
+Send the profile generation, saved fit revision and pilot revision to `select_saved_fit_combat_profiles`. Include each choice you want to change. Copy `expected_values` from the compared saved entry. Rufa checks these values within the save transaction.
+
+```json
+{"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"combat-selection-1","incoming_damage_pattern":{"source":"persisted","id":7,"expected_values":{"incoming_damage_weights":[0,0,100,0]}},"target":{"source":"clear"}}
+```
+
+Use `{"source":"built_in","id":-1}` in `incoming_damage_pattern` to select Uniform. Omit either field to keep that side. A changed selection returns the protected backup and durable receipt. Retry identical requests with the same operation ID or recover the receipt with `recover_save_receipt`. An exact match returns `unchanged` without a write, backup or receipt. Recapture with `combat_profiles: true` to check both saved selections. This write covers the capacitor example Kestrel with four active launchers loaded with Scourge Light Missiles, an active afterburner and an active shield booster. Use a saved custom local character whose effective skills are all level 5, with nullsec, character implants and no installed implants. Turn off Use global damage pattern and Factor Reload before comparing and saving.
+
 ### Delete and restore a saved fit
 
 Use `delete_saved_fit` with the same selection and revision fields as `copy_saved_fit` and a unique operation ID. The qualified fit and its 13 module rows are removed after Rufa verifies a protected backup. The receipt records the deleted fit ID, name and saved revision. Recover the receipt after a lost reply. Its current verification reports whether the deleted graph is still absent.

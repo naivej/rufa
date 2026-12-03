@@ -40,6 +40,9 @@ mod combat_profile_edit;
 pub(in crate::preview) use combat_profile_edit::{check_edit_schema, check_edit_table};
 #[path = "managed_combat_profile_import.rs"]
 mod combat_profile_import;
+#[path = "managed_combat_selections.rs"]
+mod combat_selections;
+pub(in crate::preview) use combat_selections::OfflineCombatSelections;
 #[path = "managed_crystal_copy.rs"]
 mod crystal_copy;
 #[path = "managed_implant_set_import.rs"]
@@ -464,6 +467,9 @@ pub struct ScopedSaveReceipt<R = OfflineSaveReceipt> {
     /// Verified selector for an offline Crystal Kestrel copy.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) crystal_implant_source: Option<ImplantSource>,
+    /// Read back the saved fit together with its selected combat profiles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) combat_profiles_selected: bool,
 }
 
 impl From<OfflineSaveReceipt> for ScopedSaveReceipt {
@@ -471,6 +477,7 @@ impl From<OfflineSaveReceipt> for ScopedSaveReceipt {
         Self {
             receipt,
             crystal_implant_source: None,
+            combat_profiles_selected: false,
         }
     }
 }
@@ -610,7 +617,11 @@ impl CoordinatedOfflineProfile {
                 detail,
             ));
         }
-        if original.renamed.is_some() || original.notes_edited || original.history_step.is_some() {
+        if original.renamed.is_some()
+            || original.notes_edited
+            || original.combat_profiles_selected
+            || original.history_step.is_some()
+        {
             return Err(problem(
                 "unsupported_recovery",
                 "original_operation_id",
@@ -1225,6 +1236,7 @@ impl CoordinatedOfflineProfile {
             ScopedSaveReceipt {
                 receipt,
                 crystal_implant_source: None,
+                combat_profiles_selected: false,
             },
             settings,
             cancellation,
@@ -1252,6 +1264,8 @@ impl CoordinatedOfflineProfile {
                 metadata::write_error(error, "operation_id", "rename")
             } else if receipt.notes_edited {
                 metadata::write_error(error, "operation_id", "notes edit")
+            } else if scoped.combat_profiles_selected {
+                metadata::write_error(error, "operation_id", "combat profile selection")
             } else {
                 storage_error(error)
             }
@@ -1439,11 +1453,19 @@ impl CoordinatedOfflineProfile {
                 source,
                 fit_revision,
                 pilot_revision,
+            }
+            | BackupGuard::CombatSelections {
+                source,
+                fit_revision,
+                pilot_revision,
             } => {
                 let loaded = match guard {
                     BackupGuard::Caracal { .. } => caracal_copy::read(&backup_db, source)?,
                     BackupGuard::Vexor { .. } => vexor_copy::read(&backup_db, source)?,
                     BackupGuard::Crystal { .. } => crystal_copy::read(&backup_db, source)?,
+                    BackupGuard::CombatSelections { .. } => {
+                        combat_selections::read_fit(&backup_db, source)?
+                    }
                     _ => read_fit_with_revisions(&backup_db, source)?,
                 };
                 let (revision, pilot) = saved_revisions(source as u64, &loaded, settings)?;
@@ -1522,6 +1544,11 @@ enum BackupGuard<'a> {
         pilot_revision: &'a str,
     },
     Crystal {
+        source: i64,
+        fit_revision: &'a str,
+        pilot_revision: &'a str,
+    },
+    CombatSelections {
         source: i64,
         fit_revision: &'a str,
         pilot_revision: &'a str,
@@ -1959,6 +1986,10 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         _ if crystal.is_some() => Some(crystal_copy::read(&snapshot, id)),
         Some(CARACAL) => Some(caracal_copy::read(&snapshot, id)),
         Some(VEXOR) => Some(vexor_copy::read(&snapshot, id)),
+        _ if receipt.combat_profiles_selected => Some(
+            metadata::check_independent_local_fit(&snapshot, id)
+                .and_then(|()| combat_selections::read_fit(&snapshot, id)),
+        ),
         _ if restored_vexor => Some(vexor_copy::read(&snapshot, id)),
         _ if receipt.new_fit.is_some() => Some(new_fit::read_written(&snapshot, id)),
         _ => None,

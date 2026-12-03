@@ -213,6 +213,7 @@ impl CoordinatedOfflineProfile {
             ScopedSaveReceipt {
                 receipt: &receipt,
                 crystal_implant_source: Some(desired_source),
+                combat_profiles_selected: false,
             },
             &settings,
             cancellation,
