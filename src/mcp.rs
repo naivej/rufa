@@ -11,8 +11,8 @@ use rmcp::{
 use rufa::preview::{
     AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseCombatProfiles,
     BrowseSavedFits, BrowseShipGroups, CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage,
-    CatalogView, CombatProfilePage, DeriveFit, DeriveResult, Environment, EstimateFitPrice,
-    EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
+    CatalogView, CombatProfilePage, DamageStatsOptions, DeriveFit, DeriveResult, Environment,
+    EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
     FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
     InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult,
@@ -114,6 +114,9 @@ struct InspectPyfaPreferencesRequest {
     /// Include the saved Network page choices and effective EVE and pricing permissions.
     #[serde(default)]
     include_network_access: bool,
+    /// Include the saved Damage Stats choices for projected items and target resistances.
+    #[serde(default)]
+    include_damage_stats_options: bool,
     /// Include the guarded defaults of a new bare Caracal in a registered offline profile.
     #[cfg(windows)]
     #[serde(default)]
@@ -126,6 +129,8 @@ struct PyfaPreferencesResponse {
     preferences: PyfaPreferences,
     #[serde(skip_serializing_if = "Option::is_none")]
     network_access: Option<NetworkAccessPreferences>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    damage_stats_options: Option<DamageStatsOptions>,
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     new_fit_defaults: Option<NewFitDefaults>,
@@ -979,32 +984,34 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
     }
 
     #[tool(
-        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. The group reads the profile's integer access setting offline. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's bare Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. The group reads the profile's integer access setting offline. Send {\"profile\":1,\"include_damage_stats_options\":true} for the saved Damage Stats choices. For the registered All 5 Kestrel missile_time_graph, pass damage_stats_options.apply_projected_items.value as apply_projected. When ignore_target_resists.value is true, pass [0,0,0,0] as target_resistances. When false, pass the chosen target's resistance fractions in EM, thermal, kinetic and explosive order. files.graphSettings identifies the saved file or its absence. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's bare Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,
         Parameters(request): Parameters<InspectPyfaPreferencesRequest>,
     ) -> Result<Json<PyfaPreferencesResponse>, Json<Issue>> {
-        let (preferences, network_access) = self
+        let snapshot = self
             .preview
-            .inspect_pyfa_preferences_for_mcp(
+            .inspect_pyfa_preferences_with_options(
                 InspectPyfaPreferences {
                     profile: request.profile,
                     include_general_controls: request.include_general_controls,
                     include_reopen_fits: request.include_reopen_fits,
                 },
                 request.include_network_access,
+                request.include_damage_stats_options,
             )
             .map_err(Json)?;
         #[cfg(windows)]
         let new_fit_defaults = request
             .include_new_fit_defaults
-            .then(|| self.preview.new_fit_defaults_for_mcp(&preferences))
+            .then(|| self.preview.new_fit_defaults_for_mcp(&snapshot.preferences))
             .transpose()
             .map_err(Json)?;
         Ok(Json(PyfaPreferencesResponse {
-            preferences,
-            network_access,
+            preferences: snapshot.preferences,
+            network_access: snapshot.network_access,
+            damage_stats_options: snapshot.damage_stats_options,
             #[cfg(windows)]
             new_fit_defaults,
         }))
@@ -1287,6 +1294,7 @@ Use metrics.kind target_damage_graph for All 5 component DPS by distance. Regist
 Use metrics.kind profiles for HP, EHP and damage before and after resistances. Damage arrays are in EM, thermal, kinetic and explosive order. Set metrics.include_ship_geometry to true for fitted maximum speed, radius and signature radius on All 0 or All 5 revisions of the capacitor example, a bare Kestrel, or a Kestrel with one Light Missile Launcher I or one Small Shield Extender I. Load launchers with Scourge Light Missile or leave them empty. Omit the flag for captured revisions. Read saved target geometry from browse_combat_profiles. Use metrics {"kind":"capacitor","trace":{"starting_cap_gj":200,"through_s":60}} for ordered post-activation [seconds, GJ] points through the inclusive end. Omit trace for the summary. Register a fit from describe_environment.capacitor.schedule_fits for additional schedules. For metrics.projected_modules use types 533 then 529 with range_m 0 on the shield booster Kestrel, or type 27914 with charge_type_id 27924 and range_m 30000 on the bare Raven. Vedmak trace supports 0 through 120 seconds. Use metrics.spool with kind spool_scale and amount 0, 0.5 or 1, or kind cycles and amount 2. A stored Vedmak module cycle selection takes precedence over metrics.spool. Use evaluate_local_fits to compare paper damage at those settings.
 For missile target sweeps, import describe_environment.graphs.example_eft as a noncaptured Kestrel with All 5 and no projections. Use metrics {"kind":"missile_target_graph","missile_target_graph":{"target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"axis":"speed_m_per_s","series":"dps","samples":[0,350,700],"plot_range":[0,1000]}}. The only other target is radius 250, signature 400, speed 60 and angle 90. Axes are speed_m_per_s, speed_percent, signature_m and signature_percent. Series are dps, volley and damage. Samples are markers and plot_range is optional. Omit distance_m to bypass distance cutoffs. Omit time_s for target-applied DPS or volley. DPS without a time excludes magazine reload time. Damage requires time_s. Signature sweeps hold speed at 100% unless target_speed_percent is set.
 See describe_environment.graphs for qualified fits and settings for ECM Burst, Lock Time, Mobility, Warp Time, EWAR, missile range and time, Application Profile and Damage Stats spool time. Use the metrics.kind variants in the schema. Lock Time returns seconds. Warp markers echo requested metres. Missile time includes magazine reloads and takes samples_s, plot_range_s or both. For Application Profile, omit series or use dps for HP/s; use volley for HP per four-launcher volley. Markers and plot segments report the selected series. The T2 crossover reports winning ammunition per marker and its transition volley per launcher; the T1 slice reports its single winner in ammo. Capture saved missile targets with capture_fit and combat_profiles=true.
+For a Damage Stats time comparison, replace medium slot 2 with active Stasis Webifier II (527) on the registered All 5 Kestrel described in describe_environment.graphs.missile_time_graph_coverage. Read the attached profile with inspect_pyfa_preferences and include_damage_stats_options=true. Use damage_stats_options.apply_projected_items.value as apply_projected. Use the resistance fractions of the explicit target for target_resistances when damage_stats_options.ignore_target_resists.value is false, or [0,0,0,0] when true. For the small target with resistances and the web applied, use {"kind":"missile_time_graph","missile_time_graph":{"series":"dps","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0.6,0.1,0.5,0.9],"distance_m":10000,"ignore_lock_range":true,"apply_projected":true,"samples_s":[80],"plot_range_s":[0,480]}}.
 For Electronic Warfare Stats by distance, register a Kestrel with one or two Radar ECM II modules (2575) and use metrics {"kind":"ewar_graph","ewar_graph":{"series":"ecm_strength","ranges_m":[0,50000,100000],"target_resistance":0.25,"ignore_lock_range":false}} with All 0 or All 5. See describe_environment.graphs.ewar_coverage for the corresponding modules, scripts and limits for each series. The result includes ordered [distance, value] markers and the source lock range in meters. ECM uses strength, neutralizer uses GJ/s and the other series use percent.
 For the All 5 Kestrel Nosferatu schedule, fit one active Small Energy Nosferatu II (13001) for its local capacitor need and transfer. For recipient drain and events, use a bare All 5 Kestrel with one projected type 13001 at range_m 5000 or 7500. Set projected state to active to apply the drain or online to disable the projection. Read the fitted amounts and drain under metrics.nosferatu.
 For a fleet, supply workspace and fleet with ships, links and optional swaps. Give each ship a unique id and supply its revision and pilot. Link kinds include stasis_web, shield_repair, armor_repair, hull_repair, capacitor_transfer, energy_neutralizer, command_boost, generic_command_boost and fighter_attack. Use armor_repair for the qualified All 5 Zarmazd projection and hull_repair for the qualified All 5 Kestrel projection. remote_incoming_per_s gives Pyfa's displayed repair rate before recipient capacity and repair impedance in these comparisons. Incoming capacitor transfer to the Moros applies its exact fitted capacitor impedance. See describe_environment.fleet.incoming_repair_coverage for scope. The base result comes first.

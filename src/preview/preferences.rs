@@ -8,8 +8,8 @@ use super::{
     model::Issue,
     profile_settings::{
         DEFAULT_SPOOL_SCALE, EOS, FACTOR_RELOAD, FITTING, GLOBAL_CHARACTER, GLOBAL_DAMAGE_PATTERN,
-        NETWORK, NetworkAccess, STRICT_SKILL_LEVELS, Value, read_id_list_settings,
-        read_network_settings, read_primitive_settings,
+        GRAPH, NETWORK, NetworkAccess, STRICT_SKILL_LEVELS, Value, read_graph_settings,
+        read_id_list_settings, read_network_settings, read_primitive_settings,
     },
     profiles::Attachment,
 };
@@ -117,6 +117,32 @@ pub struct PyfaPreferences {
     pub effective_eos_locale: String,
     /// Language Pyfa selects for game-data names, including its English fallback.
     pub pyfa_item_name_locale: &'static str,
+}
+
+#[derive(PartialEq)]
+pub struct PyfaPreferencesInspection {
+    pub preferences: PyfaPreferences,
+    pub network_access: Option<NetworkAccessPreferences>,
+    pub damage_stats_options: Option<DamageStatsOptions>,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct DamageStatsOptions {
+    /// Checked choice for Apply Projected Items in Damage Stats.
+    pub apply_projected_items: Preference<bool>,
+    /// Checked choice for Ignore Target Resists in Damage Stats.
+    pub ignore_target_resists: Preference<bool>,
+}
+
+impl DamageStatsOptions {
+    fn read(directory: &Path, files: &mut BTreeMap<String, Option<String>>) -> Result<Self, Issue> {
+        let (hash, settings) = read_graph_settings(directory)?;
+        files.insert(GRAPH.to_owned(), hash);
+        Ok(Self {
+            apply_projected_items: value(&settings, GRAPH, "applyProjected", true, boolean)?,
+            ignore_target_resists: value(&settings, GRAPH, "ignoreResists", true, boolean)?,
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
@@ -443,7 +469,8 @@ fn read(
     request: &InspectPyfaPreferences,
     directory: &Path,
     include_network_access: bool,
-) -> Result<(PyfaPreferences, Option<NetworkAccessPreferences>), Issue> {
+    include_damage_stats_options: bool,
+) -> Result<PyfaPreferencesInspection, Issue> {
     let mut files = BTreeMap::new();
     let mut settings = BTreeMap::new();
     for name in [
@@ -532,6 +559,9 @@ fn read(
     let network_access = include_network_access
         .then(|| NetworkAccessPreferences::read(directory, &mut files))
         .transpose()?;
+    let damage_stats_options = include_damage_stats_options
+        .then(|| DamageStatsOptions::read(directory, &mut files))
+        .transpose()?;
     let preferences = PyfaPreferences {
         profile: request.profile,
         source_state: "persisted",
@@ -581,7 +611,11 @@ fn read(
         effective_eos_locale,
         pyfa_item_name_locale,
     };
-    Ok((preferences, network_access))
+    Ok(PyfaPreferencesInspection {
+        preferences,
+        network_access,
+        damage_stats_options,
+    })
 }
 
 impl Attachment {
@@ -589,10 +623,19 @@ impl Attachment {
         &self,
         request: &InspectPyfaPreferences,
         include_network_access: bool,
-    ) -> Result<(PyfaPreferences, Option<NetworkAccessPreferences>), Issue> {
+        include_damage_stats_options: bool,
+    ) -> Result<PyfaPreferencesInspection, Issue> {
         let directory = self.directory_checked()?;
-        let first = read(request, directory, include_network_access)?;
-        let second = read(request, directory, include_network_access)?;
+        let read = || {
+            read(
+                request,
+                directory,
+                include_network_access,
+                include_damage_stats_options,
+            )
+        };
+        let first = read()?;
+        let second = read()?;
         self.directory_checked()?;
         if first != second {
             return Err(Issue::new(

@@ -23,6 +23,7 @@ const MAX_SHORT_MEMO_ENTRIES: usize = u8::MAX as usize + 1;
 #[cfg(windows)]
 const RECENT_MARKET: &str = "pyfaMarketRecentlyUsedModules";
 pub(super) const NETWORK: &str = "pyfaServiceNetworkSettings";
+pub(super) const GRAPH: &str = "graphSettings";
 pub(super) const FITTING: &str = "pyfaServiceFittingOptions";
 pub(super) const EOS: &str = "pyfaEOSSettings";
 pub(super) const GLOBAL_CHARACTER: &str = "useGlobalCharacter";
@@ -206,8 +207,20 @@ pub(super) fn read_network_settings(
 ) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
     let bytes = read_settings_bytes(save_dir, NETWORK, true, MAX_FILE_BYTES)?;
     let map = match &bytes {
+        Some(bytes) => decode_settings(bytes, true, Encoding::Network)
+            .map_err(|why| unsupported(NETWORK, why))?,
+        None => BTreeMap::new(),
+    };
+    Ok((settings_hash(bytes.as_deref()), map))
+}
+
+pub(super) fn read_graph_settings(
+    save_dir: &Path,
+) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
+    let bytes = read_settings_bytes(save_dir, GRAPH, true, MAX_FILE_BYTES)?;
+    let map = match &bytes {
         Some(bytes) => {
-            decode_settings(bytes, true, None, true).map_err(|why| unsupported(NETWORK, why))?
+            decode_settings(bytes, true, Encoding::Graph).map_err(|why| unsupported(GRAPH, why))?
         }
         None => BTreeMap::new(),
     };
@@ -239,13 +252,15 @@ pub(super) fn read_id_list_settings(
 ) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
     let bytes = read_settings_bytes(save_dir, name, true, MAX_ID_LIST_FILE_BYTES)?;
     let settings = match &bytes {
-        Some(bytes) => decode_settings(bytes, true, Some(list_key), false).map_err(|why| {
-            if why == SETTING_IDS_LIMIT {
-                Issue::new("resource_limit", format!("settings/{name}"), why, false)
-            } else {
-                unsupported(name, why)
-            }
-        })?,
+        Some(bytes) => {
+            decode_settings(bytes, true, Encoding::IntegerList(list_key)).map_err(|why| {
+                if why == SETTING_IDS_LIMIT {
+                    Issue::new("resource_limit", format!("settings/{name}"), why, false)
+                } else {
+                    unsupported(name, why)
+                }
+            })?
+        }
         None => BTreeMap::new(),
     };
     Ok((settings_hash(bytes.as_deref()), settings))
@@ -392,17 +407,24 @@ fn io_issue(file: &str, error: io::Error) -> Issue {
     )
 }
 
-// Accept a flat string-keyed dictionary with primitive values or one designated
-// integer-list entry. Only Network dictionary values may use short string references.
 fn decode(bytes: &[u8], allow_single_pair: bool) -> Result<BTreeMap<String, Value>, &'static str> {
-    decode_settings(bytes, allow_single_pair, None, false)
+    decode_settings(bytes, allow_single_pair, Encoding::Primitive)
+}
+
+// Accept a flat string-keyed dictionary with primitive values and the selected
+// setting type's bounded exceptions.
+#[derive(Clone, Copy)]
+enum Encoding<'a> {
+    Primitive,
+    Network,
+    IntegerList(&'a str),
+    Graph,
 }
 
 fn decode_settings(
     bytes: &[u8],
     allow_single_pair: bool,
-    integer_list_key: Option<&str>,
-    allow_string_references: bool,
+    encoding: Encoding<'_>,
 ) -> Result<BTreeMap<String, Value>, &'static str> {
     // Python emits an unframed protocol-5 encoding for an empty dictionary.
     if allow_single_pair && (bytes == b"\x80\x05}\x94." || bytes == b"\x80\x05}.") {
@@ -411,7 +433,7 @@ fn decode_settings(
     let mut p = Parser {
         bytes,
         pos: 0,
-        string_memo: allow_string_references.then(|| StringMemo {
+        string_memo: matches!(encoding, Encoding::Network).then(|| StringMemo {
             entries: Vec::new(),
             remaining_bytes: MAX_FILE_BYTES as usize,
         }),
@@ -442,7 +464,7 @@ fn decode_settings(
                 Value::String(s) => s,
                 _ => return Err("settings key is not a string"),
             };
-            let value = p.setting_value(&key, integer_list_key)?;
+            let value = p.setting_value(&key, encoding)?;
             if p.byte()? != b's' || p.byte()? != b'.' || p.pos != bytes.len() {
                 return Err("trailing or unsupported pickle data");
             }
@@ -459,7 +481,7 @@ fn decode_settings(
             Value::String(s) => s,
             _ => return Err("settings key is not a string"),
         };
-        let value = p.setting_value(&key, integer_list_key)?;
+        let value = p.setting_value(&key, encoding)?;
         if map.insert(key, value).is_some() {
             return Err("duplicate settings key");
         }
@@ -504,13 +526,15 @@ impl<'a> Parser<'a> {
             }
         }
     }
-    fn setting_value(
-        &mut self,
-        key: &str,
-        integer_list_key: Option<&str>,
-    ) -> Result<Value, &'static str> {
-        if integer_list_key == Some(key) {
-            return self.integer_list().map(Value::IntegerList);
+    fn setting_value(&mut self, key: &str, encoding: Encoding<'_>) -> Result<Value, &'static str> {
+        match encoding {
+            Encoding::IntegerList(list_key) if key == list_key => {
+                return self.integer_list().map(Value::IntegerList);
+            }
+            Encoding::Graph if key == "mobileDroneMode" => {
+                return self.graph_drone_mode();
+            }
+            _ => {}
         }
         if self.string_memo.is_some() && self.peek()? == b'h' {
             self.pos += 1;
@@ -523,6 +547,21 @@ impl<'a> Parser<'a> {
             return self.decoded_string(value);
         }
         self.value()
+    }
+
+    fn graph_drone_mode(&mut self) -> Result<Value, &'static str> {
+        // Stock protocol 5 saves this IntEnum by value. Match the complete
+        // encoding as bytes; no global lookup or object construction occurs.
+        const PREFIX: &[u8] = b"\x8c\x0dservice.const\x94\x8c\x11GraphDpsDroneMode\x94\x93\x94K";
+        if !self.bytes[self.pos..].starts_with(PREFIX) {
+            return self.value();
+        }
+        self.pos += PREFIX.len();
+        let mode = self.byte()?;
+        if !(1..=3).contains(&mode) || self.take(4)? != b"\x85\x94R\x94" {
+            return Err("unsupported graph drone mode encoding");
+        }
+        Ok(Value::Int(i64::from(mode)))
     }
 
     fn integer_list(&mut self) -> Result<Vec<i64>, &'static str> {
@@ -681,6 +720,47 @@ mod tests {
         assert!(decode(&pickle(b"}\x94cos\nsystem\nNs."), true).is_err());
     }
 
+    #[test]
+    fn graph_settings_accept_stock_drone_modes_only_at_their_own_key() {
+        let body = b"}\x94(\x8c\x0fmobileDroneMode\x94\
+                     \x8c\x0dservice.const\x94\x8c\x11GraphDpsDroneMode\x94\x93\x94\
+                     K\x01\x85\x94R\x94\
+                     \x8c\x0dignoreResists\x94\x89\x8c\x0eapplyProjected\x94\x88u.";
+        let mut fixture = pickle(body);
+        for mode in 1..=3 {
+            fixture[71] = mode;
+            let graph = decode_settings(&fixture, true, Encoding::Graph).unwrap();
+            assert_eq!(graph["mobileDroneMode"], Value::Int(i64::from(mode)));
+            assert_eq!(graph["ignoreResists"], Value::Bool(false));
+            assert_eq!(graph["applyProjected"], Value::Bool(true));
+            assert!(decode(&fixture, true).is_err());
+        }
+        fixture[71] = 4;
+        assert_eq!(
+            decode_settings(&fixture, true, Encoding::Graph).unwrap_err(),
+            "unsupported graph drone mode encoding"
+        );
+        fixture[71] = 1;
+        fixture[15 + 1] = b'M';
+        assert!(decode_settings(&fixture, true, Encoding::Graph).is_err());
+
+        let mut duplicate = body[..body.len() - 2].to_vec();
+        duplicate.extend_from_slice(b"\x8c\x0eapplyProjected\x94\x89u.");
+        assert_eq!(
+            decode_settings(&pickle(&duplicate), true, Encoding::Graph).unwrap_err(),
+            "duplicate settings key"
+        );
+        let mut changed_global = pickle(body);
+        changed_global[34] = b'S';
+        assert!(decode_settings(&changed_global, true, Encoding::Graph).is_err());
+        let mut trailing = pickle(body);
+        trailing.push(b'.');
+        assert_eq!(
+            decode_settings(&trailing, true, Encoding::Graph).unwrap_err(),
+            "invalid pickle frame length"
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn reads_stock_disabled_network_settings_and_retains_the_original_hash() {
@@ -749,7 +829,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                decode_settings(&pickle(body), true, None, true).unwrap_err(),
+                decode_settings(&pickle(body), true, Encoding::Network).unwrap_err(),
                 error
             );
         }
@@ -764,13 +844,13 @@ mod tests {
         body.extend_from_slice(b"\x94\x8c\x01b\x94h\x02");
         let mut boundary = body.clone();
         boundary.extend_from_slice(b"u.");
-        let decoded = decode_settings(&pickle(&boundary), true, None, true).unwrap();
+        let decoded = decode_settings(&pickle(&boundary), true, Encoding::Network).unwrap();
         assert_eq!(decoded["a"], decoded["b"]);
         body.extend_from_slice(b"\x8c\x01c\x94Nu.");
         let oversized = pickle(&body);
         assert!(oversized.len() < MAX_FILE_BYTES as usize);
         assert_eq!(
-            decode_settings(&oversized, true, None, true).unwrap_err(),
+            decode_settings(&oversized, true, Encoding::Network).unwrap_err(),
             "decoded settings strings exceed the size limit"
         );
     }

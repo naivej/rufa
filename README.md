@@ -226,6 +226,8 @@ Set `include_general_controls` to `true` to read Pyfa’s saved rack layout, too
 
 Send `{"profile":1,"include_network_access":true}` with your attached handle to read saved Network choices offline. The `network_access` group reports Enable Network as `enabled`, EVE Servers as `eve_servers` and Pricing updates as `pricing_updates`. The EVE and pricing checkboxes can retain their checked values while the global option is off. `eve_allowed` and `pricing_allowed` give the effective permissions under the saved Network settings. Both require Enable Network and the corresponding checkbox. The three choices identify the persisted integer setting or Pyfa's default. `files.pyfaServiceNetworkSettings` gives the file hash, or null when the file is absent.
 
+Send `{"profile":1,"include_damage_stats_options":true}` with your attached handle to read the saved **Apply Projected Items** and **Ignore Target Resists** switches. The `damage_stats_options` group gives each value and its source. Both default to checked if their key is absent. `files.graphSettings` gives the SHA-256 of the saved file, or null if it is absent. Use these choices in the [Damage Stats time-graph example](#compare-saved-damage-stats-choices).
+
 Use `browse_saved_characters` to find committed pilots in an attached profile. Pass the returned `next_after_id` as `after_id` to continue by character ID. Duplicate saved names have separate IDs. Call `inspect_pyfa_character` with `profile` and `character_id`, or with `{"preset":"all_0"}` or `{"preset":"all_5"}` on its own. The returned `pilot` is ready to use as `base` for `import_skill_text` and as the `pilot` for a supported `evaluate_local_fits` candidate. Request up to 64 `skill_type_ids` for their English names, effective levels and provenance. Each requested skill includes `uncapped_level` with the saved or default level before Alpha clone caps, or the fixed preset level. A null `uncapped_level` counts as zero in the effective pilot. Set `include_skill_text` to true to copy the complete character in Pyfa editor format. The result applies recognized Alpha clone limits and reports stale skill IDs.
 
 Read the committed pilot’s security status with `include_security_status` in `inspect_pyfa_character`.
@@ -468,6 +470,28 @@ For Vedmak spool time markers, register the Vedmak fit from `describe_environmen
 ```json
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"spool_time_graph","spool_time_graph":{"series":"dps","samples_s":[0,80,600],"target":{"radius_m":100,"signature_m":400,"speed_m_per_s":0,"angle_deg":0},"distance_m":10000,"target_resistances":[0,0,0,0],"ignore_lock_range":true}}}
 ```
+
+### Compare saved Damage Stats choices
+
+Use `inspect_pyfa_preferences` with your attached profile handle.
+
+```json
+{"profile":1,"include_damage_stats_options":true}
+```
+
+Use `derive_fit` to register the Kestrel with four Scourge Light Missile launchers and an active Stasis Webifier II.
+
+```json
+{"operation":"register","title":"Missile Kestrel with web","fit":{"ship_type_id":602,"modules":[{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":439},{"type_id":399},{"type_id":527,"state":"active"},{"type_id":377},{"type_id":12274},{"type_id":2046}]}}
+```
+
+Call `evaluate_fits` with the returned workspace and revision ID. Use `damage_stats_options.apply_projected_items.value` for `apply_projected`. Use the small target's resistance profile `[0.6,0.1,0.5,0.9]` in EM, thermal, kinetic and explosive order when `damage_stats_options.ignore_target_resists.value` is false. Use `[0,0,0,0]` when it is true. This request applies the web and the target's resistances at 10 km.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_time_graph","missile_time_graph":{"series":"dps","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0.6,0.1,0.5,0.9],"distance_m":10000,"ignore_lock_range":true,"apply_projected":true,"samples_s":[80],"plot_range_s":[0,480]}}}
+```
+
+Repeat with zero resistances and with `apply_projected` set to false to compare the four combinations on the same revision. Read `variants[0].metrics.markers` for DPS at 80 seconds and `variants[0].metrics.plot` for the curve.
 
 ## Fleet comparisons
 

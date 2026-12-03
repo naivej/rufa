@@ -151,6 +151,8 @@ pub use preferences::{
     AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, NetworkAccessPreferences,
     PyfaPreferences, ReopenFitsPreferences, StatViewMode,
 };
+#[doc(hidden)]
+pub use preferences::{DamageStatsOptions, PyfaPreferencesInspection};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use price::market::{
@@ -785,9 +787,24 @@ impl Preview {
         request: InspectPyfaPreferences,
         include_network_access: bool,
     ) -> Result<(PyfaPreferences, Option<NetworkAccessPreferences>), Issue> {
+        self.inspect_pyfa_preferences_with_options(request, include_network_access, false)
+            .map(|snapshot| (snapshot.preferences, snapshot.network_access))
+    }
+
+    #[doc(hidden)]
+    pub fn inspect_pyfa_preferences_with_options(
+        &self,
+        request: InspectPyfaPreferences,
+        include_network_access: bool,
+        include_damage_stats_options: bool,
+    ) -> Result<PyfaPreferencesInspection, Issue> {
         self.profiles()?
             .get(request.profile)?
-            .inspect_pyfa_preferences(&request, include_network_access)
+            .inspect_pyfa_preferences(
+                &request,
+                include_network_access,
+                include_damage_stats_options,
+            )
     }
 
     #[cfg(windows)]
