@@ -25,7 +25,7 @@ const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [
     &[12274, 2046],
 ];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With a hold of ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I, the rack can have one to three active Light Missile Launcher I in physical high slots 0–2. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, the rack can have one to three active Light Missile Launcher I in physical high slots 0–2. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
 
 pub(crate) const KESTREL_VARIATION_LAYOUT: &str = "Use a Kestrel with three Light Missile Launcher I or Arbalest Compact Light Missile Launcher in physical high slots 0–2. You can carry spare launchers of either type or loose Scourge or Inferno. A cargo-free Kestrel can also use an active unloaded Rocket Launcher I in high slot 0 and light launchers in physical high slots 1–3. Light launchers can be active, overheated, or offline. Use Scourge or Inferno Light Missile or leave the light launchers unloaded.";
 
@@ -152,15 +152,14 @@ fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
         return Err(unsupported_fit(format!("fit.{equipment}")));
     }
     let module_count = fit.modules.len();
-    let light_launcher_rack_with_cargo = workspace
+    let light_launcher_rack_with_optional_cargo = workspace
         && (1..=THREE_LAUNCHERS[0].len()).contains(&module_count)
-        && !fit.cargo.is_empty()
         && fit
             .cargo
             .iter()
             .all(|stack| matches!(stack.type_id, SCOURGE | INFERNO | LAUNCHER | AFTERBURNER_I));
     if !fit.cargo.is_empty()
-        && !light_launcher_rack_with_cargo
+        && !light_launcher_rack_with_optional_cargo
         && (module_count != THREE_LAUNCHERS[0].len()
             || fit.cargo.iter().any(|stack| {
                 !matches!(stack.type_id, SCOURGE | INFERNO | LAUNCHER)
@@ -171,7 +170,7 @@ fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
         return Err(unsupported_fit("fit.cargo"));
     }
     let racks = match module_count {
-        1 | 2 if light_launcher_rack_with_cargo => &THREE_LAUNCHERS,
+        1 | 2 if light_launcher_rack_with_optional_cargo => &THREE_LAUNCHERS,
         3 => &THREE_LAUNCHERS,
         10 => &CAPACITOR_EXAMPLE,
         _ => return Err(unsupported_fit("fit.modules")),

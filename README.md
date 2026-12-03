@@ -278,7 +278,7 @@ Moving a fitted Light Missile Launcher I onto a single loose 1MN Afterburner I (
 
 Use `metrics.kind: "fitted_ammunition"` with All 5 to compare launcher magazines on an EFT revision of the three-launcher Kestrel above with all launchers active, or on the four-launcher capacitor example from `describe_environment` with an empty hold. The three-launcher fit can carry Scourge Light Missile (210), Inferno Light Missile (211), spare Light Missile Launcher I (499), Caldari Navy or Guristas Scourge Light Missile (27361, 27353), and Arbalest Compact Light Missile Launcher (8089). Add these stacks with `add_cargo` and read their quantities from the revision's `cargo`. Use `set_charge` on a physical high slot to load ordinary Scourge or Inferno, or `unload_charge` to empty a launcher.
 
-For an EFT Kestrel carrying only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I, compare one to three active Light Missile Launcher I in physical high slots 0–2. Use `remove_module` on the selected slots and compare the parent and child. The four-position `high_slots` array uses `null` for empty slots and `magazine: null` for an installed, unloaded launcher.
+For an EFT Kestrel with an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, compare one to three active Light Missile Launcher I in physical high slots 0–2. Use `remove_module` on the selected slots and compare the parent and child. The four-position `high_slots` array uses `null` for empty slots and `magazine: null` for an installed, unloaded launcher.
 
 ```json
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"fitted_ammunition"}}
