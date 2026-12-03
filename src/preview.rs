@@ -33,6 +33,7 @@ mod market_search;
 mod market_tree;
 mod model;
 mod multi_buy;
+mod mutated_module;
 #[cfg(windows)]
 mod offline_mcp;
 mod powergrid_limits;
@@ -254,6 +255,7 @@ impl ImportFormat {
 /// One client's in-memory workspaces, verified game data, and bounded evaluator.
 pub struct Preview {
     scrambler_bounds: crate::refine_scrambler::OptimalBounds,
+    scrambler_clipboard: mutated_module::ScramblerClipboard,
     catalog: EftCatalog,
     browse_index: catalog_browse::BrowseIndex,
     skill_index: skill_text::SkillIndex,
@@ -277,6 +279,7 @@ impl Preview {
         let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
         Ok(Self {
             scrambler_bounds: crate::refine_scrambler::OptimalBounds::load(&db)?,
+            scrambler_clipboard: mutated_module::ScramblerClipboard::load(&db, &browse_index)?,
             catalog: EftCatalog::from_verified(&db, browse_index.names())?,
             browse_index,
             skill_index,
@@ -986,6 +989,9 @@ impl Preview {
         request: &ExportFit,
         revision: &Revision,
     ) -> Result<String, Issue> {
+        if let ExportFormat::MutatedModule(selection) = request.format {
+            return self.scrambler_clipboard.export(revision, selection);
+        }
         if let (ExportFormat::Eft, Some(racks)) = (request.format, revision.tengu_racks) {
             let mut modules: Vec<_> = revision
                 .fit
@@ -1191,6 +1197,7 @@ impl Preview {
                 ),
             )?,
             ExportFormat::Stats | ExportFormat::Efs => unreachable!("calculated report"),
+            ExportFormat::MutatedModule(_) => unreachable!("selected module export"),
         })
     }
 

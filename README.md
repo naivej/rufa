@@ -106,6 +106,12 @@ The charged Tengu EFT fit uses Electronic Efficiency Gate, Supplemental Screenin
 
 For a Kestrel scrambler comparison, create a Kestrel and use `install_module` to fit Warp Scrambler II (448) in a medium slot. A fit can contain two such scramblers, with up to one converted using the Unstable Warp Scrambler Mutaplasmid (47730). For example, apply `{"edit":"set_module_mutation","slot":"med","slot_index":0,"mutation":{"base_type_id":448,"mutaplasmid_type_id":47730,"attribute_values":{"54":10600}}}`. Attribute 54 is the absolute optimal range in metres. Requests outside the mutaplasmid's 7200–10800 m interval use the nearest endpoint. Each clipping warning gives the requested and applied values in metres under `mutation_clamp`. Read `warnings` when editing or registering a revision, and `fitting_diagnostics` on the result for an inline candidate. Pass an empty attribute map to reset the Abyssal item or `mutation: null` to restore the original Warp Scrambler II in the same slot and state. Compare revisions with All 5 and `metrics: "warp_scramblers"` in `evaluate_local_fits`. The result lists effective optimal range and scramble strength by physical slot. Select a prior revision to undo a workspace edit.
 
+Use `export_fit` to copy the fitted Abyssal scrambler from a created or registered Kestrel, including its edits and forks. Select the zero-based physical medium slot from `revision.racks`. Copy the returned `text` and paste it into an active Pyfa fit with an available medium slot. The three lines use Pyfa's Copy Module to Clipboard format and include the base type, mutaplasmid, and effective mutation values at Pyfa's clipboard precision.
+
+```json
+{"workspace":1,"revision":2,"format":{"mutated_module":{"slot":"med","slot_index":0}}}
+```
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json

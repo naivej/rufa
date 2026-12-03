@@ -205,6 +205,17 @@ pub enum ExportFormat {
     HtmlSafe,
     Stats,
     Efs,
+    /// Pyfa clipboard text for a selected Abyssal scrambler on an in-memory Kestrel.
+    MutatedModule(ExportModuleSlot),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportModuleSlot {
+    /// Select the medium rack (`med`).
+    pub slot: Slot,
+    /// Zero-based physical slot index within the selected rack, including gaps.
+    pub slot_index: u32,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
