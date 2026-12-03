@@ -7,6 +7,8 @@ mod catalog_browse;
 mod catalog_prices;
 mod characters;
 mod combat_profile_export;
+#[cfg(windows)]
+mod combat_profile_import;
 mod combat_profile_library;
 mod combat_profiles;
 mod dna;
@@ -89,6 +91,11 @@ pub use characters::{
     SavedCharacterPage,
 };
 pub use combat_profile_export::{ExportCombatProfiles, ExportedCombatProfiles};
+#[cfg(windows)]
+pub use combat_profile_import::{
+    CombatImportLineIssue, CombatImportLineOutcome, CombatImportOutcome, CombatImportReceipt,
+    ImportCombatProfiles, ImportedCombatProfileLine, ImportedCombatProfiles,
+};
 pub use combat_profile_library::{
     BrowseCombatProfiles, CombatProfileEntry, CombatProfileKind, CombatProfilePage,
 };
@@ -275,7 +282,7 @@ pub struct Preview {
     #[cfg(windows)]
     offline_registration: Option<offline_mcp::OfflineRegistration>,
     #[cfg(windows)]
-    implant_set_imports: Arc<Semaphore>,
+    library_imports: Arc<Semaphore>,
 }
 
 impl Preview {
@@ -300,7 +307,7 @@ impl Preview {
             #[cfg(windows)]
             offline_registration: None,
             #[cfg(windows)]
-            implant_set_imports: Arc::new(Semaphore::new(2)),
+            library_imports: Arc::new(Semaphore::new(2)),
         })
     }
 

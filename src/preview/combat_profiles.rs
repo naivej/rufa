@@ -10,7 +10,7 @@ use super::Issue;
 pub(super) const UNIFORM_DAMAGE: [f64; 4] = [25.0; 4];
 
 /// An omitted choice inherits from the captured revision, then uses the Pyfa default.
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CombatProfileRequest {
     #[serde(skip_serializing_if = "Option::is_none")]

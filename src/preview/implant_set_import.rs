@@ -246,7 +246,7 @@ impl Preview {
             return Err(cancelled());
         }
         let permit = self
-            .implant_set_imports
+            .library_imports
             .clone()
             .try_acquire_owned()
             .map_err(|_| {

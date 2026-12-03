@@ -242,6 +242,18 @@ Use `import_saved_implant_sets` with an attached offline profile and English Pyf
 
 Use `browse_saved_implant_sets` with an attached profile to find named implant sets. Pass a saved set ID to `inspect_saved_implant_set` to retrieve its committed implant links, including disabled implants. A returned cursor continues the page by saved ID. For the supported inline Kestrel shield repair comparison, copy each resolved row’s `type_id` and `active` values into `fit.implants`. Call `export_saved_implant_sets` for the complete pinned English clipboard text, up to 64 KiB. An unresolved implant link blocks the export and identifies the affected set and link.
 
+Use `browse_combat_profiles` to find incoming damage patterns or target profiles. Supply an attached profile to read its custom entries, or omit the profile for built-ins. Use `export_combat_profiles` with an attached profile and the same library kind to copy its saved entries in Pyfa's clipboard format.
+
+On Windows, preview a clipboard import with `import_combat_profiles` and an attached profile.
+
+```json
+{"operation":"preview","profile":1,"kind":"damage_patterns","text":"DamageProfile = Example,10,20,30,40"}
+```
+
+For kind `targets`, submit `TargetProfile` or `TargetResists` lines. Review the line outcomes and fitting values, then send the same profile, kind and text with `operation: "commit"`, `profile_generation` from the attachment's `access.profile_generation`, a unique `operation_id` and the preview's `library_revision` as `expected_library_revision`. Commit requires an operator-managed offline profile. New rows receive IDs in the commit response. Repeated fresh names can create multiple rows. Target import resets HP to unlimited, including when updating a saved target. Copy accepted `values` with no issue into `evaluate_fits` at `metrics.profiles`, or browse again for the final values after repeated updates to one ID.
+
+A `partial` result identifies which lines Pyfa accepts and which lines were malformed, stopped the import, or followed that stop. When the commit writes rows, the receipt includes the backup identity and the operation ID. Retry the same request and operation ID to recover it. Imports accept up to 64 KiB, 128 lines and 4,096 UTF-8 bytes per name. The selected saved library can contain up to 4,096 rows, including up to 1,024 rows matching the imported names.
+
 Use `browse_builtin_implant_sets` without a profile to get all built-in choices from Pyfa's Apply Implant Set menu. Call it with `{}` for all choices or filter by exact name.
 
 ```json

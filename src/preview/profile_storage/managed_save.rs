@@ -35,6 +35,8 @@ use crate::{
 
 #[path = "managed_caracal_copy.rs"]
 mod caracal_copy;
+#[path = "managed_combat_profile_import.rs"]
+mod combat_profile_import;
 #[path = "managed_crystal_copy.rs"]
 mod crystal_copy;
 #[path = "managed_implant_set_import.rs"]
@@ -1391,6 +1393,21 @@ impl CoordinatedOfflineProfile {
         Ok((id, backup_db, file))
     }
 
+    fn attest_library_backup(
+        &self,
+        tx: &Connection,
+        cancellation: &CancellationToken,
+        verify: impl FnOnce(&Connection) -> Result<(), Issue>,
+    ) -> Result<(String, String, ManagedBackup), Issue> {
+        let (id, db, mut file) = self.prepare_checked_backup(tx, cancellation)?;
+        verify(&db)?;
+        db.close().map_err(|(_, error)| backup_error(error))?;
+        let sha256 = file
+            .sha256(BACKUP_LIMIT_BYTES as u64)
+            .map_err(backup_error)?;
+        Ok((id, sha256, file))
+    }
+
     fn prepare_backup(
         &self,
         tx: &Connection,
@@ -2352,13 +2369,21 @@ fn lookup_scoped_receipt(db: &Connection, key: &str) -> Result<Option<ScopedSave
 }
 
 fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issue> {
-    if let Some(operation_id) = fit_key.strip_prefix("rufa.operation.v1/")
-        && has_receipt_key(db, &implant_set_import::receipt_key(operation_id))?
-    {
+    let Some(operation_id) = fit_key.strip_prefix("rufa.operation.v1/") else {
+        return Ok(());
+    };
+    if has_receipt_key(db, &implant_set_import::receipt_key(operation_id))? {
         return Err(problem(
             "operation_id_conflict",
             "operation_id",
             "This operation ID belongs to an implant set import. To recover its result, retry the original import commit with the same inputs.",
+        ));
+    }
+    if has_receipt_key(db, &combat_profile_import::receipt_key(operation_id))? {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to a combat profile import. To recover its result, retry the original import commit with the same inputs.",
         ));
     }
     Ok(())

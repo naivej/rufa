@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    BACKUP_LIMIT_BYTES, Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior,
-    acquire_lease, backup_error, begin_error, check_cancel, check_commit, check_schema, connect,
+    Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
+    begin_error, check_cancel, check_commit, check_schema, combat_profile_import, connect,
     content_hash, has_receipt_key, params, problem, pyfa_modified_now,
     recovery_graph::finish_backup, storage_error, unknown_outcome, unknown_outcome_issue,
     write_connection,
@@ -93,7 +93,12 @@ impl CoordinatedOfflineProfile {
             }
             return Err(operation_id_conflict());
         }
-        if has_receipt_key(&tx, &format!("rufa.operation.v1/{}", command.operation_id))? {
+        if has_receipt_key(&tx, &format!("rufa.operation.v1/{}", command.operation_id))?
+            || has_receipt_key(
+                &tx,
+                &combat_profile_import::receipt_key(command.operation_id),
+            )?
+        {
             return Err(operation_id_conflict());
         }
 
@@ -117,22 +122,19 @@ impl CoordinatedOfflineProfile {
         }
         reject_triggers(&tx)?;
 
-        let (backup_id, backup_db, mut backup) = self.prepare_checked_backup(&tx, cancellation)?;
-        if library_revision(
-            command.text,
-            &read_library(&backup_db, &names, cancellation)?,
-        )? != plan.result.library_revision
-        {
-            return Err(backup_error(
-                "The backup does not contain the expected implant set revision.",
-            ));
-        }
-        backup_db
-            .close()
-            .map_err(|(_, error)| backup_error(error))?;
-        let backup_sha256 = backup
-            .sha256(BACKUP_LIMIT_BYTES as u64)
-            .map_err(backup_error)?;
+        let (backup_id, backup_sha256, backup) =
+            self.attest_library_backup(&tx, cancellation, |backup_db| {
+                if library_revision(
+                    command.text,
+                    &read_library(backup_db, &names, cancellation)?,
+                )? != plan.result.library_revision
+                {
+                    return Err(backup_error(
+                        "The backup does not contain the expected implant set revision.",
+                    ));
+                }
+                Ok(())
+            })?;
         check_cancel(cancellation)?;
         let before = tx.total_changes();
         let expected_rows = write_additions(&tx, &mut plan, &mut library, cancellation)?;

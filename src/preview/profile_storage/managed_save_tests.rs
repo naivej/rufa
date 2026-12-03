@@ -502,6 +502,383 @@ fn ordered_rows(db: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> 
         .unwrap()
 }
 
+#[test]
+#[ignore = "requires a marked disposable Pyfa profile, pinned eve.db and NTFS"]
+fn combat_profile_import_preserves_preimages_rolls_back_and_resolves_receipts() {
+    use crate::preview::{
+        CombatProfileKind, Preview,
+        combat_profile_import::{CombatImportCommit, plan_import},
+        implant_set_import::{LibraryCommit, read_library},
+    };
+    let seed = PathBuf::from(std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE").unwrap());
+    let eve_db = PathBuf::from(std::env::var_os("RUFA_EVE_DB").unwrap());
+    assert!(seed.join("rufa-fixture-owner").is_file());
+    let preview = Preview::open(&eve_db).unwrap();
+    let token = CancellationToken::new();
+    for journal in ["delete", "wal"] {
+        let root = DisposableRoot::new(&format!("combat-import-{journal}"));
+        let profile = root.0.join("profile");
+        let backups = root.0.join("backups");
+        fs::create_dir(&profile).unwrap();
+        let settings = profile.join("settings");
+        fs::create_dir(&settings).unwrap();
+        for entry in fs::read_dir(seed.join("settings")).unwrap() {
+            let entry = entry.unwrap();
+            if entry.file_type().unwrap().is_file() {
+                fs::copy(entry.path(), settings.join(entry.file_name())).unwrap();
+            }
+        }
+        let lease_path = profile.join("rufa-profile.lease");
+        fs::write(&lease_path, [0]).unwrap();
+        let database = profile.join("saveddata.db");
+        connect(&seed)
+            .unwrap()
+            .execute("VACUUM INTO ?1", [database.to_str().unwrap()])
+            .unwrap();
+        provision_test_root(&backups).unwrap();
+        let db = Connection::open(&database).unwrap();
+        db.pragma_update(None, "journal_mode", journal).unwrap();
+        db.pragma_update(None, "wal_autocheckpoint", 0).unwrap();
+        db.execute_batch(
+            "INSERT INTO users (ID, username, password, admin) VALUES (820001, 'import control', 'fixture', 0);
+             INSERT INTO damagePatterns (ID, name, emAmount, thermalAmount, kineticAmount, explosiveAmount)
+                VALUES (820001, '[Control] Other library', 1, 2, 3, 4);
+             INSERT INTO targetResists
+                (ID, name, emAmount, thermalAmount, kineticAmount, explosiveAmount,
+                 maxVelocity, signatureRadius, radius, hp, ownerID, created)
+                VALUES (820001, '[Control] Seed target', 0, 0, 0, 0, 1, 1, 1, 99, 820001, '2000-01-01');
+             INSERT INTO miscdata VALUES ('rufa.combat.test', 'committed preimage marker');",
+        ).unwrap();
+        if journal == "wal" {
+            assert!(
+                fs::metadata(profile.join("saveddata.db-wal"))
+                    .unwrap()
+                    .len()
+                    > 32
+            );
+        }
+
+        let coordinator = CoordinatedOfflineProfile::open(&profile, &backups).unwrap();
+        let generation = coordinator.generation();
+        let kind = CombatProfileKind::Targets;
+        let text = "TargetProfile = [Control] New target,10,20,30,40\n\
+                    TargetProfile = [Control] Seed target,10,20,30,40,300,inf,45";
+        let revision = |kind, text| {
+            plan_import(&db, kind, text, &token)
+                .unwrap()
+                .result
+                .library_revision
+        };
+        let expected_revision = revision(kind, text);
+        let commit = |operation_id: &str,
+                      expected_revision: &str,
+                      text: &str,
+                      cancellation: &CancellationToken| {
+            coordinator.import_combat_profiles(
+                CombatImportCommit {
+                    kind,
+                    profile_generation: generation,
+                    operation_id,
+                    expected_revision,
+                    text,
+                },
+                cancellation,
+            )
+        };
+        let backup_count = || {
+            fs::read_dir(&backups)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .filter(|entry| {
+                    entry
+                        .path()
+                        .extension()
+                        .is_some_and(|extension| extension == "db")
+                })
+                .count()
+        };
+        let before = ordered_rows(&db, "SELECT * FROM targetResists ORDER BY ID");
+        let fits = ordered_rows(&db, "SELECT * FROM fits ORDER BY ID");
+        let modules = ordered_rows(&db, "SELECT * FROM modules ORDER BY ID");
+        let miscdata = ordered_rows(&db, "SELECT * FROM miscdata ORDER BY fieldName");
+        let damage = ordered_rows(&db, "SELECT * FROM damagePatterns ORDER BY ID");
+
+        let empty = "# no importable lines";
+        assert!(
+            commit("combat-noop", &revision(kind, empty), empty, &token)
+                .unwrap()
+                .receipt
+                .is_none()
+        );
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        assert_eq!(
+            commit("combat-commit", &expected_revision, text, &cancelled)
+                .unwrap_err()
+                .code,
+            "cancelled"
+        );
+        assert_eq!(
+            commit("combat-commit", &"0".repeat(64), text, &token)
+                .unwrap_err()
+                .code,
+            "library_conflict"
+        );
+        assert_eq!(
+            coordinator
+                .import_combat_profiles(
+                    CombatImportCommit {
+                        kind,
+                        profile_generation: &"0".repeat(64),
+                        operation_id: "combat-commit",
+                        expected_revision: &expected_revision,
+                        text,
+                    },
+                    &token,
+                )
+                .unwrap_err()
+                .code,
+            "profile_changed"
+        );
+        let lease = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(lease_path)
+            .unwrap();
+        lease.try_lock().unwrap();
+        assert_eq!(
+            commit("combat-commit", &expected_revision, text, &token)
+                .unwrap_err()
+                .code,
+            "profile_busy"
+        );
+        drop(lease);
+
+        db.execute_batch(
+            "CREATE TRIGGER combat_wrong_fit AFTER INSERT ON miscdata BEGIN
+               UPDATE fits SET notes='would clobber a fit';
+             END;",
+        )
+        .unwrap();
+        assert_eq!(
+            commit("combat-commit", &expected_revision, text, &token)
+                .unwrap_err()
+                .code,
+            "unsupported_combat_profile_import"
+        );
+        db.execute_batch(
+            "DROP TRIGGER combat_wrong_fit;
+             ALTER TABLE targetResists ADD COLUMN unexpected REAL;",
+        )
+        .unwrap();
+        assert_eq!(
+            commit("combat-commit", &expected_revision, text, &token)
+                .unwrap_err()
+                .code,
+            "unsupported_combat_profile_import"
+        );
+        db.execute("ALTER TABLE targetResists DROP COLUMN unexpected", [])
+            .unwrap();
+
+        if journal == "delete" {
+            // The reader admits BEGIN IMMEDIATE and the backup but blocks COMMIT.
+            let mut blocker = connect(&profile).unwrap();
+            let snapshot = blocker.transaction().unwrap();
+            assert_eq!(
+                before,
+                ordered_rows(&snapshot, "SELECT * FROM targetResists ORDER BY ID")
+            );
+            assert_eq!(
+                commit("combat-commit", &expected_revision, text, &token)
+                    .unwrap_err()
+                    .code,
+                "profile_busy"
+            );
+            snapshot.rollback().unwrap();
+        }
+        assert_eq!(backup_count(), 0);
+        assert_eq!(
+            before,
+            ordered_rows(&db, "SELECT * FROM targetResists ORDER BY ID")
+        );
+        assert_eq!(
+            miscdata,
+            ordered_rows(&db, "SELECT * FROM miscdata ORDER BY fieldName")
+        );
+
+        let first = commit("combat-commit", &expected_revision, text, &token).unwrap();
+        let receipt = first.receipt.as_ref().unwrap();
+        let mut held =
+            super::managed_backup::HeldBackup::open(&backups, &receipt.backup_id).unwrap();
+        assert_eq!(
+            held.sha256(128 * 1024 * 1024).unwrap(),
+            receipt.backup_sha256
+        );
+        let copied =
+            Connection::open_with_flags(held.path(), OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+        assert_eq!(
+            before,
+            ordered_rows(&copied, "SELECT * FROM targetResists ORDER BY ID")
+        );
+        assert_eq!(
+            miscdata,
+            ordered_rows(&copied, "SELECT * FROM miscdata ORDER BY fieldName")
+        );
+        assert_eq!(fits, ordered_rows(&db, "SELECT * FROM fits ORDER BY ID"));
+        assert_eq!(
+            modules,
+            ordered_rows(&db, "SELECT * FROM modules ORDER BY ID")
+        );
+        assert_eq!(
+            damage,
+            ordered_rows(&db, "SELECT * FROM damagePatterns ORDER BY ID")
+        );
+        drop(copied);
+        drop(held);
+        assert!(
+            db.query_row(
+                "SELECT hp IS NULL AND ownerID=820001 AND created='2000-01-01' AND modified IS NOT NULL
+                     AND maxVelocity=300 AND signatureRadius=?1 AND radius=45 AND emAmount=0.1
+                 FROM targetResists WHERE ID=820001",
+                [f64::INFINITY],
+                |row| row.get::<_, bool>(0),
+            ).unwrap()
+        );
+        let unchanged = "# reduce to the existing row\nTargetProfile = [Control] Seed target,10,20,30,40,300,inf,45";
+        assert!(
+            commit(
+                "combat-unchanged",
+                &revision(kind, unchanged),
+                unchanged,
+                &token
+            )
+            .unwrap()
+            .receipt
+            .is_none()
+        );
+        db.execute("UPDATE targetResists SET radius=71 WHERE ID=820001", [])
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(
+                commit("combat-commit", &expected_revision, text, &token).unwrap()
+            )
+            .unwrap(),
+            serde_json::to_value(first).unwrap()
+        );
+        assert_eq!(
+            commit("combat-commit", &revision(kind, text), text, &token)
+                .unwrap_err()
+                .code,
+            "operation_id_conflict"
+        );
+        assert_eq!(
+            commit("combat-stale", &expected_revision, text, &token)
+                .unwrap_err()
+                .code,
+            "library_conflict"
+        );
+        assert_eq!(
+            coordinator
+                .import_combat_profiles(
+                    CombatImportCommit {
+                        kind: CombatProfileKind::DamagePatterns,
+                        profile_generation: generation,
+                        operation_id: "combat-commit",
+                        expected_revision: &expected_revision,
+                        text,
+                    },
+                    &token,
+                )
+                .unwrap_err()
+                .code,
+            "operation_id_conflict"
+        );
+        assert_eq!(backup_count(), 1);
+        assert_eq!(
+            db.query_row(
+                "SELECT radius FROM targetResists WHERE ID=820001",
+                [],
+                |row| row.get::<_, f64>(0)
+            )
+            .unwrap(),
+            71.0
+        );
+
+        let implant_text = "[Combat profile collision control]";
+        let clipboard = preview.parse_implant_sets(implant_text).unwrap();
+        let library = read_library(&db, &clipboard.names, &token).unwrap();
+        let implant_revision = preview
+            .plan_implant_sets(clipboard, &library)
+            .unwrap()
+            .result
+            .library_revision;
+        let implant_commit = |operation_id| {
+            coordinator.import_implant_sets(
+                &preview,
+                LibraryCommit {
+                    profile_generation: generation,
+                    operation_id,
+                    expected_revision: &implant_revision,
+                    text: implant_text,
+                },
+                &token,
+            )
+        };
+        assert_eq!(
+            implant_commit("combat-commit").unwrap_err().code,
+            "operation_id_conflict"
+        );
+        let implant_result = implant_commit("implant-commit").unwrap();
+        assert!(implant_result.receipt.is_some());
+        assert_eq!(implant_commit("implant-commit").unwrap(), implant_result);
+        assert_eq!(
+            commit("implant-commit", &expected_revision, text, &token)
+                .unwrap_err()
+                .code,
+            "operation_id_conflict"
+        );
+
+        let captured = Attachment::open(&profile).unwrap().capture(1, 1).unwrap();
+        let mut candidate = captured.fit;
+        candidate
+            .modules
+            .iter_mut()
+            .find(|module| module.type_id == 499 && module.slot_index == Some(0))
+            .unwrap()
+            .charge_type_id = Some(211);
+        let mut fit_command = OfflineSaveCommand {
+            operation_id: "combat-commit".into(),
+            profile_generation: generation.into(),
+            source_fit_id: 1,
+            expected_source_revision: captured.origin.provenance.saved_fit_revision.clone(),
+            expected_pilot_revision: captured.origin.provenance.pilot_revision.clone(),
+            name: "Combat profile collision control".into(),
+            candidate,
+            open_after_save: false,
+            caracal_high_order: None,
+        };
+        assert_eq!(
+            coordinator.create(&fit_command, &token).unwrap_err().code,
+            "operation_id_conflict"
+        );
+        fit_command.operation_id = "fit-commit".into();
+        assert_eq!(
+            coordinator
+                .create(&fit_command, &token)
+                .unwrap()
+                .operation_id,
+            "fit-commit"
+        );
+        assert_eq!(
+            commit("fit-commit", &expected_revision, text, &token)
+                .unwrap_err()
+                .code,
+            "operation_id_conflict"
+        );
+        assert_eq!(backup_count(), 3);
+    }
+}
+
 fn verify_live_replacement(journal: &str) {
     let seed = PathBuf::from(std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE").unwrap());
     assert!(seed.join("rufa-fixture-owner").is_file());

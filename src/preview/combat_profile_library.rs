@@ -11,7 +11,7 @@ use super::{
 };
 use crate::TargetProfile;
 
-#[derive(Clone, Copy, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CombatProfileKind {
     DamagePatterns,
@@ -112,7 +112,7 @@ fn target(target: TargetProfile) -> CombatProfileRequest {
     }
 }
 
-fn finite_values(values: &CombatProfileRequest) -> bool {
+pub(super) fn finite_values(values: &CombatProfileRequest) -> bool {
     values
         .incoming_damage_weights
         .into_iter()

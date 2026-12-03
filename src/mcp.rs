@@ -31,10 +31,11 @@ use rufa::preview::{
 };
 #[cfg(windows)]
 use rufa::preview::{
-    CaptureLiveFit, CopySavedFit, DeleteSavedFit, ImportSavedImplantSets, ImportedSavedImplantSets,
-    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults,
-    RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest, SaveResult,
-    SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    CaptureLiveFit, CopySavedFit, DeleteSavedFit, ImportCombatProfiles, ImportSavedImplantSets,
+    ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
+    LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt,
+    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
+    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -763,6 +764,22 @@ Ships and Market accept the effective game_data_language (defaults to en) for ma
     ) -> Result<Json<ExportedCombatProfiles>, Json<Issue>> {
         self.preview
             .export_combat_profiles(request, context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = r#"Preview or commit Pyfa clipboard lines for an attached saved combat library. Try {"operation":"preview","profile":1,"kind":"damage_patterns","text":"DamageProfile = Example,10,20,30,40"}. For kind targets, supply TargetProfile or TargetResists lines. Review line outcomes and reusable fitting values, then send operation commit with the same profile, kind and text plus profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Commit requires an operator-managed offline profile. A partial result identifies the persisted lines and any malformed, invalid or unprocessed lines. Retry the same request and operation ID to recover the receipt."#
+    )]
+    async fn import_combat_profiles(
+        &self,
+        Parameters(request): Parameters<ImportCombatProfiles>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ImportedCombatProfiles>, Json<Issue>> {
+        self.preview
+            .import_combat_profiles(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)
