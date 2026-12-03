@@ -887,6 +887,26 @@ Send the profile generation, saved fit revision and pilot revision to `select_sa
 
 Use `{"source":"built_in","id":-1}` in `incoming_damage_pattern` to select Uniform. Omit either field to keep that side. A changed selection returns the protected backup and durable receipt. Retry identical requests with the same operation ID or recover the receipt with `recover_save_receipt`. An exact match returns `unchanged` without a write, backup or receipt. Recapture with `combat_profiles: true` to check both saved selections. This write covers the capacitor example Kestrel with four active launchers loaded with Scourge Light Missiles, an active afterburner and an active shield booster. Use a saved custom local character whose effective skills are all level 5, with nullsec, character implants and no installed implants. Turn off Use global damage pattern and Factor Reload before comparing and saving.
 
+### Select the pilot assigned to a saved fit
+
+Close Pyfa and attach the registered offline profile. Use the independent capacitor example Kestrel with four loaded Scourge launchers, all ordered fitting slots, nullsec settings, character implants, Uniform incoming damage and no target. Turn off Use global character, Use global damage pattern and Factor Reload. Both the current and chosen pilots must be local custom Omega characters without implants or account associations. Their default skill level is zero, with nonzero levels limited to Missile Launcher Operation, Light Missiles and Drones.
+
+Use `browse_saved_characters` to choose the destination ID. Equal names and equal effective training can refer to different saved characters. Call `inspect_pyfa_character` with that ID to get the revision of its committed record and training.
+
+```json
+{"profile":1,"character_id":6,"include_selection_revision":true}
+```
+
+To compare damage before assigning, capture the Kestrel, export its revision as EFT with `export_fit`, then import it into a workspace with `derive_fit` using `operation: import`. Pass the imported revision to `evaluate_local_fits` with the current and destination `pilot` values from `inspect_pyfa_character`.
+
+For `select_saved_fit_pilot`, take `profile_generation` from `attach_profile`. Capture fit 1 with `capture_fit` and take `saved_fit_revision` and `pilot_revision` from `revision.source.capture`. Send the destination's `selection_revision` as `expected_selection_revision`.
+
+```json
+{"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","character_id":6,"expected_selection_revision":"<selection_revision>","operation_id":"pilot-selection-1"}
+```
+
+A changed assignment updates the fit's pilot reference and modification time and returns a protected backup and a durable receipt with `selected_pilot`. Retry identical inputs with the same operation ID, or use `recover_save_receipt` after a lost reply. Check `saved_revision_status` before relying on the receipt's saved state. Reselecting the current ID returns `unchanged`. Recapture the fit to verify `revision.source.capture.pilot_id`. Pass the new revision and, optionally, the original revision from the same workspace to `evaluate_fits` with `pilots: ["captured"]` to compare paper damage. To switch back, repeat the selection with fresh revisions, the original pilot ID and a new operation ID.
+
 ### Delete and restore a saved fit
 
 Use `delete_saved_fit` with the same selection and revision fields as `copy_saved_fit` and a unique operation ID. The qualified fit and its 13 module rows are removed after Rufa verifies a protected backup. The receipt records the deleted fit ID, name and saved revision. Recover the receipt after a lost reply. Its current verification reports whether the deleted graph is still absent.

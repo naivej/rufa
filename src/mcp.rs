@@ -190,6 +190,8 @@ struct CharacterInspectionRequest {
     character: InspectPyfaCharacter,
     #[serde(default)]
     include_security_status: bool,
+    #[serde(default)]
+    include_selection_revision: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -206,13 +208,20 @@ fn character_inspection_schema() -> Arc<rmcp::model::JsonObject> {
         .get_mut("anyOf")
         .and_then(serde_json::Value::as_array_mut)
         .expect("character inspection selectors");
-    // Each selector rejects additional properties, so the option belongs in each branch.
+    // Each selector rejects additional properties, so include its supported options here.
     for selector in selectors {
         selector["properties"]["include_security_status"] = serde_json::json!({
             "type": "boolean",
             "default": false,
             "description": "Include the saved security status and effective Character Editor value.",
         });
+        if selector["properties"].get("character_id").is_some() {
+            selector["properties"]["include_selection_revision"] = serde_json::json!({
+                "type": "boolean",
+                "default": false,
+                "description": "Return selection_revision for selecting this saved ID with select_saved_fit_pilot.",
+            });
+        }
     }
     schema
 }
@@ -501,6 +510,21 @@ impl Server {
     ) -> Result<Json<rufa::preview::SelectSavedFitCombatProfilesResult>, Json<Issue>> {
         self.preview
             .select_saved_fit_combat_profiles(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Assign one saved pilot by ID to the independent capacitor example Kestrel with four loaded Scourge launchers and all 13 ordered fitting slots in a registered offline Pyfa profile. Close Pyfa and turn off Use global character, Use global damage pattern and Factor Reload. The fit uses nullsec, character implants, Uniform incoming damage and no target. Both pilots must be local custom Omega characters with no account association or implants, default skill level zero, and nonzero levels limited to Missile Launcher Operation, Light Missiles and Drones. Use profile_generation from the attach_profile access result. Call capture_fit for the fit, using revision.source.capture.saved_fit_revision as expected_source_revision and pilot_revision as expected_pilot_revision. Choose the destination ID with browse_saved_characters, then call inspect_pyfa_character, for example {"profile":1,"character_id":6,"include_selection_revision":true}. Send that ID and selection_revision as character_id and expected_selection_revision, alongside profile, fit_id and a unique operation_id. A changed assignment returns a protected backup and durable receipt identifying the selected pilot. An already selected ID returns unchanged. Retry identical inputs or call recover_save_receipt after a lost reply. Check saved_revision_status, recapture the fit to verify pilot_id, then evaluate that revision with pilots ["captured"] for its fitted damage."#
+    )]
+    async fn select_saved_fit_pilot(
+        &self,
+        Parameters(request): Parameters<rufa::preview::SelectSavedFitPilot>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<rufa::preview::SelectSavedFitPilotResult>, Json<Issue>> {
+        self.preview
+            .select_saved_fit_pilot(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)
@@ -1017,10 +1041,19 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
         Parameters(request): Parameters<CharacterInspectionRequest>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<CharacterInspectionResponse>, Json<Issue>> {
-        let result = if request.include_security_status {
+        let result = if request.include_security_status || request.include_selection_revision {
             let preview = Arc::clone(&self.preview);
             tokio::task::spawn_blocking(move || {
-                preview.inspect_pyfa_character_with_security_status(request.character, &context.ct)
+                if request.include_selection_revision {
+                    return preview.inspect_pyfa_character_for_selection(
+                        request.character,
+                        request.include_security_status,
+                        &context.ct,
+                    );
+                }
+                preview
+                    .inspect_pyfa_character_with_security_status(request.character, &context.ct)
+                    .map(|(character, status)| (character, Some(status)))
             })
             .await
             .map_err(|_| {
@@ -1031,7 +1064,6 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
                     true,
                 ))
             })?
-            .map(|(character, status)| (character, Some(status)))
         } else {
             self.preview
                 .inspect_pyfa_character(request.character)

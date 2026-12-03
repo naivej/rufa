@@ -187,6 +187,24 @@ fn read_fit_with_revisions(db: &Connection, fit_id: i64) -> Result<PersistedFit,
     read_versioned_fit(db, fit_id, FitRead::Fit, false)
 }
 
+const PILOT_REVISION_ROWS: [&str; 2] = [
+    "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
+    "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
+];
+
+pub(super) fn character_selection_revision(db: &Connection, id: i64) -> Result<String, Issue> {
+    raw_rows_revision(
+        db,
+        id,
+        &[
+            PILOT_REVISION_ROWS[0],
+            PILOT_REVISION_ROWS[1],
+            "SELECT EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=?1),
+                    EXISTS(SELECT 1 FROM charImplants WHERE charID=?1)",
+        ],
+    )
+}
+
 fn read_versioned_fit(
     db: &Connection,
     fit_id: i64,
@@ -223,15 +241,12 @@ fn read_versioned_fit(
     let (raw_fit, history_fit) = revision_rows(db, fit_id, fit_queries, omit_modified)?;
     let pilot_queries = if crystal_implants {
         &[
-            "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
-            "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
+            PILOT_REVISION_ROWS[0],
+            PILOT_REVISION_ROWS[1],
             "SELECT links.implantID, implants.itemID, implants.active FROM charImplants AS links LEFT JOIN implants ON implants.ID=links.implantID WHERE links.charID=?1 ORDER BY links.implantID",
         ][..]
     } else {
-        &[
-            "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
-            "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
-        ][..]
+        &PILOT_REVISION_ROWS[..]
     };
     let (raw_pilot, history_pilot) =
         revision_rows(db, fit.pilot_id as i64, pilot_queries, omit_modified)?;
@@ -243,7 +258,6 @@ fn read_versioned_fit(
 
 // Hash each SQLite value with a type tag and length. This includes fields that
 // capture does not interpret but a schema-51 graph copy would preserve.
-#[cfg(windows)]
 fn raw_rows_revision(db: &Connection, id: i64, queries: &[&str]) -> Result<String, Issue> {
     Ok(revision_rows(db, id, queries, false)?.0)
 }
@@ -534,22 +548,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
             "pilot implants",
         )?;
     }
-    let (pilot_name, default, alpha, name_too_long): (Option<String>, Option<i64>, Option<i64>, Option<bool>) = db
-        .query_row(
-            "SELECT CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END, defaultLevel, alphaCloneID, length(CAST(name AS BLOB)) > ?2 FROM characters WHERE ID=?1",
-            params![pilot_id, MAX_NAME_BYTES],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-        )
-        .optional()
-        .map_err(db_error)?
-        .ok_or_else(|| {
-            problem(
-                "unsupported_pilot",
-                "fit.pilot",
-                "The referenced pilot does not exist.",
-            )
-        })?;
-    let pilot_name = bounded_name(pilot_name, name_too_long, "pilot.name")?;
+    let (pilot_name, default, alpha) = read_character_header(db, pilot_id)?;
     if alpha.is_some() {
         return Err(problem(
             "unsupported_pilot",
@@ -595,14 +594,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
             "Use Pyfa's built-in All 5 pilot for the saved Vexor fitting comparison.",
         ));
     }
-    let default = match builtin_level {
-        Some(level) => level,
-        None => level(default, "pilot.default_skill_level")?,
-    };
-    let mut skills = BTreeMap::new();
-    visit_pilot_skills(db, pilot_id, builtin_level, |id, level| {
-        skills.insert(id, level.unwrap_or(0));
-    })?;
+    let pilot = read_pilot_levels(db, pilot_id, default, builtin_level)?;
     let kestrel_local_profiles = ship == i64::from(KESTREL) && local_default_profiles;
     let admission = if vexor {
         SavedModuleAdmission::Archived(VEXOR)
@@ -668,7 +660,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         crate::refine_rack_heat::check_saved_fit(&fit).map_err(Issue::from)?;
     }
     let crystal_implants = if crystal_implants {
-        if default != 5 || skills.values().any(|&level| level != 5) {
+        if pilot.default_skill_level != 5 || pilot.skill_levels.values().any(|&level| level != 5) {
             return Err(problem(
                 "unsupported_pilot",
                 "fit.pilot",
@@ -753,16 +745,61 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         notes,
         fit,
         module_positions,
-        pilot: Pilot {
-            default_skill_level: default,
-            skill_levels: skills,
-        },
+        pilot,
         pilot_id: pilot_id as u64,
         pilot_name,
         raw_fit_revision: String::new(),
         raw_pilot_revision: String::new(),
         undo_rows: None,
         combat_profiles,
+    })
+}
+
+fn read_character_header(
+    db: &Connection,
+    id: i64,
+) -> Result<(String, Option<i64>, Option<i64>), Issue> {
+    let (name, default, alpha, name_too_long) = db
+        .query_row(
+            "SELECT CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END,
+                    defaultLevel, alphaCloneID, length(CAST(name AS BLOB)) > ?2
+             FROM characters WHERE ID=?1",
+            params![id, MAX_NAME_BYTES],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()
+        .map_err(db_error)?
+        .ok_or_else(|| {
+            problem(
+                "unsupported_pilot",
+                "fit.pilot",
+                "The referenced pilot does not exist.",
+            )
+        })?;
+    Ok((
+        bounded_name(name, name_too_long, "pilot.name")?,
+        default,
+        alpha,
+    ))
+}
+
+fn read_pilot_levels(
+    db: &Connection,
+    id: i64,
+    default: Option<i64>,
+    builtin_level: Option<u8>,
+) -> Result<Pilot, Issue> {
+    let default_skill_level = match builtin_level {
+        Some(level) => level,
+        None => level(default, "pilot.default_skill_level")?,
+    };
+    let mut skill_levels = BTreeMap::new();
+    visit_pilot_skills(db, id, builtin_level, |skill, level| {
+        skill_levels.insert(skill, level.unwrap_or(0));
+    })?;
+    Ok(Pilot {
+        default_skill_level,
+        skill_levels,
     })
 }
 
@@ -1703,6 +1740,39 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn saved_pilot_selection_revision_binds_id_and_committed_training() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE characters (ID INTEGER PRIMARY KEY, name TEXT);
+             CREATE TABLE characterSkills (characterID INTEGER, itemID INTEGER,
+                 level INTEGER, modified TEXT);
+             CREATE TABLE ssoCharacterMap (characterID INTEGER);
+             CREATE TABLE charImplants (charID INTEGER);
+             INSERT INTO characters VALUES (1,'Same name'), (2,'Same name');
+             INSERT INTO characterSkills VALUES (1,3319,3,'original'), (2,3319,3,'original');",
+        )
+        .unwrap();
+        let revision = |id| character_selection_revision(&db, id).unwrap();
+        let original = revision(1);
+        let other = revision(2);
+        assert_ne!(original, other);
+
+        db.execute(
+            "UPDATE characterSkills SET modified='retrained' WHERE characterID=1",
+            [],
+        )
+        .unwrap();
+        assert_ne!(revision(1), original);
+        assert_eq!(revision(2), other);
+
+        let retrained = revision(1);
+        db.execute("INSERT INTO ssoCharacterMap VALUES (1)", [])
+            .unwrap();
+        assert_ne!(revision(1), retrained);
+        assert_eq!(revision(2), other);
+    }
 
     #[test]
     fn replacement_history_ignores_only_modified_and_preserves_raw_receipt_identity() {

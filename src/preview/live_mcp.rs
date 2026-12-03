@@ -1180,6 +1180,7 @@ impl LiveDesktop {
                 || stored.receipt.history_step.is_some()
                 || stored.receipt.notes_edited
                 || stored.receipt.combat_profiles_selected
+                || stored.receipt.selected_pilot.is_some()
                 || matches!(
                     scope,
                     ReceiptScope::RestoredVexor
@@ -1194,6 +1195,8 @@ impl LiveDesktop {
                 "The receipt records the committed notes edit. Use capture_fit to inspect the current saved notes."
             } else if stored.receipt.combat_profiles_selected {
                 "Use capture_fit with combat_profiles=true to inspect the saved selections."
+            } else if stored.receipt.selected_pilot.is_some() {
+                "The pilot selection committed. Recapture the fit to verify its saved pilot."
             } else if scope == ReceiptScope::RestoredVexor {
                 OPEN_RESTORED_VEXOR
             } else if scope == ReceiptScope::NewCaracal {

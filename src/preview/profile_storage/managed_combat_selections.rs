@@ -160,30 +160,6 @@ pub(super) fn read_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> 
     Ok(loaded)
 }
 
-pub(super) fn check_write_columns(db: &Connection) -> Result<(), Issue> {
-    // Generated values can change during the same UPDATE without adding to
-    // SQLite's row change count. Stock schema 51 uses only ordinary columns.
-    let has_nonordinary_columns: bool = db
-        .query_row(
-            "SELECT EXISTS(
-                SELECT 1 FROM pragma_table_xinfo('fits', 'main') WHERE hidden <> 0
-                UNION ALL
-                SELECT 1 FROM pragma_table_xinfo('miscdata', 'main') WHERE hidden <> 0
-             )",
-            [],
-            |row| row.get(0),
-        )
-        .map_err(storage_error)?;
-    if has_nonordinary_columns {
-        return Err(problem(
-            "unsupported_combat_profile_selection",
-            "profile.schema",
-            "Combat profile selection requires ordinary columns on fits and miscdata.",
-        ));
-    }
-    Ok(())
-}
-
 pub(super) struct SelectionUpdate {
     proposed: FitSelectionIds,
     values: SavedCombatProfiles,
@@ -332,6 +308,7 @@ fn conflict(field: &str) -> Issue {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::preview::profile_storage::managed_save::metadata::check_write_columns;
 
     #[test]
     fn selection_writes_require_ordinary_columns_on_both_tables() {
@@ -341,14 +318,21 @@ mod tests {
              CREATE TABLE miscdata(fieldValue TEXT, fieldName TEXT PRIMARY KEY);",
         )
         .unwrap();
-        check_write_columns(&db).unwrap();
+        let check = || {
+            check_write_columns(
+                &db,
+                "unsupported_combat_profile_selection",
+                "combat profile selection",
+            )
+        };
+        check().unwrap();
 
         for table in ["fits", "miscdata"] {
             db.execute_batch(&format!(
                 "ALTER TABLE {table} ADD COLUMN computed INTEGER GENERATED ALWAYS AS (1) VIRTUAL;",
             ))
             .unwrap();
-            let issue = check_write_columns(&db).unwrap_err();
+            let issue = check().unwrap_err();
             assert_eq!(
                 (issue.code, issue.field.as_str()),
                 ("unsupported_combat_profile_selection", "profile.schema")

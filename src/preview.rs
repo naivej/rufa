@@ -177,7 +177,8 @@ pub use offline_mcp::{
 #[cfg(windows)]
 pub use offline_mcp::{
     EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
-    SelectSavedFitCombatProfiles, SelectSavedFitCombatProfilesResult,
+    SelectSavedFitCombatProfiles, SelectSavedFitCombatProfilesResult, SelectSavedFitPilot,
+    SelectSavedFitPilotResult,
 };
 pub use preferences::{
     AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, NetworkAccessPreferences,
@@ -735,7 +736,7 @@ impl Preview {
         &self,
         request: InspectPyfaCharacter,
     ) -> Result<PyfaCharacter, Issue> {
-        self.inspect_character(request, None)
+        self.inspect_character(request, characters::CharacterInspectionOptions::default())
             .map(|(character, _)| character)
     }
 
@@ -744,17 +745,44 @@ impl Preview {
         request: InspectPyfaCharacter,
         cancellation: &CancellationToken,
     ) -> Result<(PyfaCharacter, CharacterSecurityStatus), Issue> {
-        let (character, stored) = self.inspect_character(request, Some(cancellation))?;
+        let (character, stored) = self.inspect_character(
+            request,
+            characters::CharacterInspectionOptions {
+                include_security_status: true,
+                include_selection_revision: false,
+                cancellation: Some(cancellation),
+            },
+        )?;
         let security_status = CharacterSecurityStatus::for_character(stored, character.preset);
+        Ok((character, security_status))
+    }
+
+    #[doc(hidden)]
+    pub fn inspect_pyfa_character_for_selection(
+        &self,
+        request: InspectPyfaCharacter,
+        include_security_status: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<(PyfaCharacter, Option<CharacterSecurityStatus>), Issue> {
+        let (character, stored) = self.inspect_character(
+            request,
+            characters::CharacterInspectionOptions {
+                include_security_status,
+                include_selection_revision: true,
+                cancellation: Some(cancellation),
+            },
+        )?;
+        let security_status = include_security_status
+            .then(|| CharacterSecurityStatus::for_character(stored, character.preset));
         Ok((character, security_status))
     }
 
     fn inspect_character(
         &self,
         request: InspectPyfaCharacter,
-        security_inspection: Option<&CancellationToken>,
+        options: characters::CharacterInspectionOptions<'_>,
     ) -> Result<(PyfaCharacter, Option<f64>), Issue> {
-        characters::check_inspection_cancelled(security_inspection)?;
+        characters::check_inspection_cancelled(options.cancellation)?;
         let ((mut character, stored_security), include_skill_text, fit_requirements) = match request
         {
             InspectPyfaCharacter::Preset {
@@ -763,6 +791,14 @@ impl Preview {
                 include_skill_text,
                 fit_requirements,
             } => {
+                if options.include_selection_revision {
+                    return Err(Issue::new(
+                        "invalid_character_selector",
+                        "include_selection_revision",
+                        "Use profile and character_id to inspect a saved pilot for selection.",
+                        false,
+                    ));
+                }
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
                 (
                     (characters::preset_character(preset, None, skills), None),
@@ -786,7 +822,7 @@ impl Preview {
                         include_implants,
                         skills,
                         &self.skill_index,
-                        security_inspection,
+                        options,
                     )?,
                     include_skill_text,
                     fit_requirements,
@@ -807,7 +843,7 @@ impl Preview {
                 request,
             )?);
         }
-        characters::check_inspection_cancelled(security_inspection)?;
+        characters::check_inspection_cancelled(options.cancellation)?;
         Ok((character, stored_security))
     }
 

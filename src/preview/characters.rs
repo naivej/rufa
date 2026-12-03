@@ -140,6 +140,9 @@ pub struct PyfaCharacter {
     pub preset: Option<CharacterPreset>,
     /// Effective levels for import_skill_text and supported local evaluations.
     pub pilot: Pilot,
+    /// Revision of a saved candidate for select_saved_fit_pilot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implants: Option<Vec<SavedCharacterImplant>>,
     /// The requested text from Pyfa's character editor.
@@ -153,6 +156,13 @@ pub struct PyfaCharacter {
     pub unresolved_skill_type_ids: Vec<TypeId>,
     /// Detail for the requested IDs in input order.
     pub skills: Vec<CharacterSkill>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct CharacterInspectionOptions<'a> {
+    pub include_security_status: bool,
+    pub include_selection_revision: bool,
+    pub cancellation: Option<&'a CancellationToken>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -331,6 +341,7 @@ pub(super) fn preset_character(
             default_skill_level: level,
             skill_levels: BTreeMap::new(),
         },
+        selection_revision: None,
         implants: None,
         skill_text: None,
         fit_requirements: None,
@@ -401,15 +412,15 @@ impl Attachment {
         include_implants: bool,
         requested: Vec<(TypeId, Arc<str>)>,
         index: &SkillIndex,
-        security_inspection: Option<&CancellationToken>,
+        options: CharacterInspectionOptions<'_>,
     ) -> Result<(PyfaCharacter, Option<f64>), Issue> {
         let snapshot = self.read_snapshot(|db| {
-            check_inspection_cancelled(security_inspection)?;
-            if let Some(token) = security_inspection.cloned() {
+            check_inspection_cancelled(options.cancellation)?;
+            if let Some(token) = options.cancellation.cloned() {
                 db.progress_handler(1000, Some(move || token.is_cancelled()))
                     .map_err(db_error)?;
             }
-            let security_column = if security_inspection.is_some() {
+            let security_column = if options.include_security_status {
                 "secStatus"
             } else {
                 "NULL"
@@ -460,27 +471,34 @@ impl Attachment {
             let implants = include_implants
                 .then(|| read_saved_implants(db, character_id))
                 .transpose()?;
+            let selection_revision = options
+                .include_selection_revision
+                .then(|| super::profile_storage::character_selection_revision(db, character_id))
+                .transpose()?;
             Ok((
                 character,
                 saved_default,
                 saved_levels,
                 unresolved,
                 implants,
+                selection_revision,
                 stored_security,
             ))
         });
-        check_inspection_cancelled(security_inspection)?;
+        check_inspection_cancelled(options.cancellation)?;
         let (
             character,
             saved_default,
             saved_levels,
             unresolved_skill_type_ids,
             implants,
+            selection_revision,
             stored_security,
         ) = snapshot?;
         if let Some(preset) = character.preset {
             let mut result = preset_character(preset, Some(character), requested);
             result.implants = implants;
+            result.selection_revision = selection_revision;
             return Ok((result, stored_security));
         }
 
@@ -544,6 +562,7 @@ impl Attachment {
             character: Some(character),
             preset: None,
             pilot,
+            selection_revision,
             implants,
             skill_text: None,
             fit_requirements: None,

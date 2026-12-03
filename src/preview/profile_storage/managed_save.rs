@@ -53,6 +53,9 @@ mod combat_profile_import;
 #[path = "managed_combat_selections.rs"]
 mod combat_selections;
 pub(in crate::preview) use combat_selections::OfflineCombatSelections;
+#[path = "managed_pilot_selection.rs"]
+mod pilot_selection;
+pub(in crate::preview) use pilot_selection::{OfflinePilotSelection, SelectedPilot};
 #[path = "managed_crystal_copy.rs"]
 mod crystal_copy;
 #[path = "managed_implant_set_import.rs"]
@@ -480,6 +483,9 @@ pub struct ScopedSaveReceipt<R = OfflineSaveReceipt> {
     /// Read back the saved fit together with its selected combat profiles.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) combat_profiles_selected: bool,
+    /// Verified destination of an offline pilot selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) selected_pilot: Option<SelectedPilot>,
 }
 
 impl From<OfflineSaveReceipt> for ScopedSaveReceipt {
@@ -488,6 +494,7 @@ impl From<OfflineSaveReceipt> for ScopedSaveReceipt {
             receipt,
             crystal_implant_source: None,
             combat_profiles_selected: false,
+            selected_pilot: None,
         }
     }
 }
@@ -630,6 +637,7 @@ impl CoordinatedOfflineProfile {
         if original.renamed.is_some()
             || original.notes_edited
             || original.combat_profiles_selected
+            || original.selected_pilot.is_some()
             || original.history_step.is_some()
         {
             return Err(problem(
@@ -1247,6 +1255,7 @@ impl CoordinatedOfflineProfile {
                 receipt,
                 crystal_implant_source: None,
                 combat_profiles_selected: false,
+                selected_pilot: None,
             },
             settings,
             cancellation,
@@ -1276,12 +1285,20 @@ impl CoordinatedOfflineProfile {
                 metadata::write_error(error, "operation_id", "notes edit")
             } else if scoped.combat_profiles_selected {
                 metadata::write_error(error, "operation_id", "combat profile selection")
+            } else if scoped.selected_pilot.is_some() {
+                metadata::write_error(error, "operation_id", "pilot selection")
             } else {
                 storage_error(error)
             }
         })?;
         self.check_identity()?;
-        if &ProfileSettings::read(self.storage.directory())? != settings {
+        let directory = self.storage.directory();
+        let current = if scoped.selected_pilot.is_some() {
+            pilot_selection::read_settings(directory)?
+        } else {
+            ProfileSettings::read(directory)?
+        };
+        if &current != settings {
             return Err(problem(
                 "source_conflict",
                 "profile.settings",
@@ -1468,6 +1485,12 @@ impl CoordinatedOfflineProfile {
                 source,
                 fit_revision,
                 pilot_revision,
+            }
+            | BackupGuard::PilotSelection {
+                source,
+                fit_revision,
+                pilot_revision,
+                ..
             } => {
                 let loaded = match guard {
                     BackupGuard::Caracal { .. } => caracal_copy::read(&backup_db, source)?,
@@ -1475,6 +1498,15 @@ impl CoordinatedOfflineProfile {
                     BackupGuard::Crystal { .. } => crystal_copy::read(&backup_db, source)?,
                     BackupGuard::CombatSelections { .. } => {
                         combat_selections::read_fit(&backup_db, source)?
+                    }
+                    BackupGuard::PilotSelection { selected, .. } => {
+                        metadata::check_independent_local_fit(&backup_db, source)?;
+                        if !selected.has_expected_revision(&backup_db)? {
+                            return Err(backup_error(
+                                "The pre-write backup does not match the selected pilot's revision.",
+                            ));
+                        }
+                        pilot_selection::read_fit(&backup_db, source)?
                     }
                     _ => read_fit_with_revisions(&backup_db, source)?,
                 };
@@ -1562,6 +1594,12 @@ enum BackupGuard<'a> {
         source: i64,
         fit_revision: &'a str,
         pilot_revision: &'a str,
+    },
+    PilotSelection {
+        source: i64,
+        fit_revision: &'a str,
+        pilot_revision: &'a str,
+        selected: &'a SelectedPilot,
     },
     Absent(i64, i64, &'a str),
     NewFit {
@@ -1984,7 +2022,12 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         reject_replacement_links(&snapshot, id)?;
         return Ok((receipt, ReceiptScope::Ordinary));
     }
-    let settings = ProfileSettings::read(profile)?;
+    let read_settings = if receipt.selected_pilot.is_some() {
+        pilot_selection::read_settings
+    } else {
+        ProfileSettings::read
+    };
+    let settings = read_settings(profile)?;
     let copy_hull = if crystal.is_none() {
         scoped_copy_hull(&snapshot, &receipt, id)?
     } else {
@@ -1999,6 +2042,10 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         _ if receipt.combat_profiles_selected => Some(
             metadata::check_independent_local_fit(&snapshot, id)
                 .and_then(|()| combat_selections::read_fit(&snapshot, id)),
+        ),
+        _ if receipt.selected_pilot.is_some() => Some(
+            metadata::check_independent_local_fit(&snapshot, id)
+                .and_then(|()| pilot_selection::read_fit(&snapshot, id)),
         ),
         _ if restored_vexor => Some(vexor_copy::read(&snapshot, id)),
         _ if receipt.new_fit.is_some() => Some(new_fit::read_written(&snapshot, id)),
@@ -2026,14 +2073,21 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         read_fit_with_revisions(&snapshot, id)?
     };
     let (revision, _) = saved_revisions(receipt.saved_fit_id, &loaded, &settings)?;
+    let selection_matches = receipt
+        .selected_pilot
+        .as_ref()
+        .map(|selected| selected.matches(&snapshot, &loaded))
+        .transpose()?
+        .unwrap_or(true);
     if revision != receipt.saved_revision
+        || !selection_matches
         || crystal.is_some_and(|source| {
             loaded
                 .crystal_implants
                 .as_ref()
                 .is_none_or(|context| context.source != source)
         })
-        || ProfileSettings::read(profile)? != settings
+        || read_settings(profile)? != settings
         || database_generation(profile)? != generation
     {
         return Err(problem(

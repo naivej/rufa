@@ -4,11 +4,12 @@ use super::{
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
         CapturedSaveBase, CoordinatedOfflineProfile, MetadataWrite, NewFitCommand,
-        OPEN_SAVED_CRYSTAL, OfflineCombatSelections, OfflineEditNotes, OfflineRename,
-        OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, ReceiptScope, SavedFitWrite,
-        ScopedSaveReceipt, SelectiveRestoreCommand, crystal_copy_offline_only,
-        read_scoped_offline_receipt, validate_effective_revision, validate_operation_id,
-        verify_offline_save, verify_offline_save_scoped, verify_receipt_and_scope,
+        OPEN_SAVED_CRYSTAL, OfflineCombatSelections, OfflineEditNotes, OfflinePilotSelection,
+        OfflineRename, OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, ReceiptScope,
+        SavedFitWrite, ScopedSaveReceipt, SelectedPilot, SelectiveRestoreCommand,
+        crystal_copy_offline_only, read_scoped_offline_receipt, validate_effective_revision,
+        validate_operation_id, verify_offline_save, verify_offline_save_scoped,
+        verify_receipt_and_scope,
     },
 };
 use crate::{
@@ -48,6 +49,14 @@ pub struct SelectSavedFitCombatProfiles {
     pub profile: u64,
     #[serde(flatten)]
     pub command: OfflineCombatSelections,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SelectSavedFitPilot {
+    pub profile: u64,
+    #[serde(flatten)]
+    pub command: OfflinePilotSelection,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -98,8 +107,25 @@ pub enum SelectSavedFitCombatProfilesResult {
 }
 
 enum VerifiedMetadataWrite {
-    Unchanged { saved_revision: String },
+    Unchanged {
+        saved_revision: String,
+        selected_pilot: Option<SelectedPilot>,
+    },
     Committed(Box<SaveResult<ScopedSaveReceipt>>),
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+#[schemars(extend("type" = "object"))]
+pub enum SelectSavedFitPilotResult {
+    Unchanged {
+        saved_fit_id: u64,
+        saved_revision: String,
+        selected_pilot: SelectedPilot,
+    },
+    Selected {
+        save: Box<SaveResult<ScopedSaveReceipt>>,
+    },
 }
 
 #[derive(Debug, JsonSchema)]
@@ -421,7 +447,7 @@ impl Preview {
             )
             .await?
         {
-            VerifiedMetadataWrite::Unchanged { saved_revision } => {
+            VerifiedMetadataWrite::Unchanged { saved_revision, .. } => {
                 Ok(RenameSavedFitResult::Unchanged {
                     saved_fit_id,
                     saved_revision,
@@ -449,7 +475,7 @@ impl Preview {
             )
             .await?
         {
-            VerifiedMetadataWrite::Unchanged { saved_revision } => {
+            VerifiedMetadataWrite::Unchanged { saved_revision, .. } => {
                 Ok(EditSavedFitNotesResult::Unchanged {
                     saved_fit_id,
                     saved_revision,
@@ -477,7 +503,7 @@ impl Preview {
             )
             .await?
         {
-            VerifiedMetadataWrite::Unchanged { saved_revision } => {
+            VerifiedMetadataWrite::Unchanged { saved_revision, .. } => {
                 Ok(SelectSavedFitCombatProfilesResult::Unchanged {
                     saved_fit_id,
                     saved_revision,
@@ -485,6 +511,42 @@ impl Preview {
             }
             VerifiedMetadataWrite::Committed(save) => {
                 Ok(SelectSavedFitCombatProfilesResult::Selected { save })
+            }
+        }
+    }
+
+    pub async fn select_saved_fit_pilot(
+        &self,
+        request: SelectSavedFitPilot,
+        cancellation: &CancellationToken,
+    ) -> Result<SelectSavedFitPilotResult, Issue> {
+        let saved_fit_id = request.command.fit_id;
+        match self
+            .write_fit_metadata(
+                request.profile,
+                cancellation,
+                move |coordinator, cancellation| {
+                    coordinator.select_pilot(&request.command, cancellation)
+                },
+            )
+            .await?
+        {
+            VerifiedMetadataWrite::Unchanged {
+                saved_revision,
+                selected_pilot: Some(selected_pilot),
+            } => Ok(SelectSavedFitPilotResult::Unchanged {
+                saved_fit_id,
+                saved_revision,
+                selected_pilot,
+            }),
+            VerifiedMetadataWrite::Committed(save) => {
+                Ok(SelectSavedFitPilotResult::Selected { save })
+            }
+            VerifiedMetadataWrite::Unchanged {
+                selected_pilot: None,
+                ..
+            } => {
+                unreachable!("pilot selection always identifies the selected pilot")
             }
         }
     }
@@ -509,9 +571,15 @@ impl Preview {
         tokio::task::spawn_blocking(move || {
             let directory = attachment.directory_checked()?;
             match write(&coordinator, &cancellation)? {
-                MetadataWrite::Unchanged { saved_revision } => {
+                MetadataWrite::Unchanged {
+                    saved_revision,
+                    selected_pilot,
+                } => {
                     attachment.directory_checked()?;
-                    Ok(VerifiedMetadataWrite::Unchanged { saved_revision })
+                    Ok(VerifiedMetadataWrite::Unchanged {
+                        saved_revision,
+                        selected_pilot,
+                    })
                 }
                 MetadataWrite::Committed(receipt) => {
                     let verification = verify_offline_save_scoped(directory, &receipt.operation_id)
@@ -842,6 +910,7 @@ impl Preview {
                 receipt,
                 crystal_implant_source: capture.crystal_implant_source,
                 combat_profiles_selected: false,
+                selected_pilot: None,
             };
             let verification = verify_offline_save_scoped(directory, &receipt.operation_id)
                 .and_then(|observed| compare_receipt(&attachment, &receipt, observed));
@@ -951,6 +1020,12 @@ impl Preview {
                 (
                     "desktop_presentation_unsupported",
                     "Use capture_fit with combat_profiles=true to inspect the saved selections.",
+                    false,
+                )
+            } else if result.receipt.selected_pilot.is_some() {
+                (
+                    "desktop_presentation_unsupported",
+                    "The pilot selection committed. Recapture the fit to verify its saved pilot.",
                     false,
                 )
             } else if result.receipt.deleted.is_some() {

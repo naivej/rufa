@@ -268,6 +268,39 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         assert!(!required.contains(&json!("incoming_damage_pattern")));
         assert!(!required.contains(&json!("target")));
 
+        let pilot_selection = tools
+            .iter()
+            .find(|tool| tool["name"] == "select_saved_fit_pilot")
+            .unwrap();
+        assert_eq!(pilot_selection["inputSchema"]["type"], "object");
+        assert_eq!(pilot_selection["outputSchema"]["type"], "object");
+        let required = pilot_selection["inputSchema"]["required"]
+            .as_array()
+            .unwrap();
+        for guard in [
+            "expected_source_revision",
+            "expected_pilot_revision",
+            "expected_selection_revision",
+        ] {
+            assert!(required.contains(&json!(guard)), "{required:?}");
+        }
+
+        let inspect_character = tools
+            .iter()
+            .find(|tool| tool["name"] == "inspect_pyfa_character")
+            .unwrap();
+        for selector in inspect_character["inputSchema"]["anyOf"]
+            .as_array()
+            .unwrap()
+        {
+            let properties = &selector["properties"];
+            if properties.get("character_id").is_some() {
+                assert_eq!(properties["include_selection_revision"]["default"], false);
+            } else {
+                assert!(properties.get("include_selection_revision").is_none());
+            }
+        }
+
         let attach = tools
             .iter()
             .find(|tool| tool["name"] == "attach_profile")
@@ -567,6 +600,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "inspect_live_tabs",
                     "select_live_fit",
                     "select_saved_fit_combat_profiles",
+                    "select_saved_fit_pilot",
                     "inspect_live_history",
                     "step_live_history",
                     "recover_deleted_fit",

@@ -214,6 +214,7 @@ impl CoordinatedOfflineProfile {
                 receipt: &receipt,
                 crystal_implant_source: Some(desired_source),
                 combat_profiles_selected: false,
+                selected_pilot: None,
             },
             &settings,
             cancellation,
