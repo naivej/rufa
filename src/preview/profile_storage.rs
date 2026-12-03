@@ -61,7 +61,8 @@ enum FitRead {
 pub(super) struct PersistedFit {
     /// Hisec and fit implants are admitted together for a saved combat-profile capture.
     pub(super) hisec_fit_implants: bool,
-    pub(super) rack_heat_profiles: bool,
+    pub(super) kestrel_local_profiles: bool,
+    pub(super) kestrel_ammunition_pilot: bool,
     pub(super) crystal_implants: Option<super::model::CrystalImplantContext>,
     pub(super) title: String,
     pub(super) notes: Result<Option<String>, Issue>,
@@ -568,6 +569,18 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         }
         None => None,
     };
+    // Pyfa's getAll5 uses the first exact name match from the schema-51
+    // characters table, whose integer primary key is the rowid.
+    let kestrel_ammunition_pilot = ship == i64::from(KESTREL)
+        && builtin_level == Some(5)
+        && db
+            .query_row(
+                "SELECT ID FROM characters WHERE name = ?1 ORDER BY ID LIMIT 1",
+                [&pilot_name],
+                |row| row.get::<_, i64>(0),
+            )
+            .map_err(db_error)?
+            == pilot_id;
     if caracal && builtin_level != Some(5) {
         return Err(problem(
             "unsupported_pilot",
@@ -590,10 +603,10 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
     visit_pilot_skills(db, pilot_id, builtin_level, |id, level| {
         skills.insert(id, level.unwrap_or(0));
     })?;
-    let rack_heat_profiles = !caracal && !vexor && local_default_profiles;
+    let kestrel_local_profiles = ship == i64::from(KESTREL) && local_default_profiles;
     let admission = if vexor {
         SavedModuleAdmission::Archived(VEXOR)
-    } else if rack_heat_profiles && builtin_level == Some(5) {
+    } else if kestrel_local_profiles && builtin_level == Some(5) {
         SavedModuleAdmission::RackHeat
     } else {
         SavedModuleAdmission::Ordinary
@@ -633,7 +646,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
         }
     }
     if caracal {
-        crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+        crate::refine_fitted_ammunition::check_caracal(&fit, false).map_err(Issue::from)?;
         if default_caracal && (!fit.modules.is_empty() || !fit.cargo.is_empty()) {
             return Err(problem(
                 "unsupported_fit_shape",
@@ -733,7 +746,8 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead) -> Result<PersistedFit, Is
     };
     Ok(PersistedFit {
         hisec_fit_implants,
-        rack_heat_profiles,
+        kestrel_local_profiles,
+        kestrel_ammunition_pilot,
         crystal_implants,
         title,
         notes,

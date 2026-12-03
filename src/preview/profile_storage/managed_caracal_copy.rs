@@ -314,7 +314,7 @@ impl CoordinatedOfflineProfile {
 }
 
 pub(super) fn check_candidate(command: &OfflineSaveCommand) -> Result<(), Issue> {
-    refine_fitted_ammunition::check_fit(&command.candidate).map_err(Issue::from)?;
+    refine_fitted_ammunition::check_caracal(&command.candidate, false).map_err(Issue::from)?;
     if command.caracal_high_order.is_none_or(|mut order| {
         order.sort_unstable();
         order != CARACAL_HIGH_ORDER

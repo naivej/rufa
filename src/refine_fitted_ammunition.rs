@@ -25,7 +25,7 @@ const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [
     &[12274, 2046],
 ];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, the rack can have one to three active Light Missile Launcher I in physical high slots 0–2. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, the rack can have one to three active Light Missile Launcher I in physical high slots 0–2. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. Saved Kestrels with the captured All 5 pilot support the one- to three-launcher rack with an empty hold and the three-launcher Scourge rack with active or overheated states. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
 
 pub(crate) const KESTREL_VARIATION_LAYOUT: &str = "Use a Kestrel with three Light Missile Launcher I or Arbalest Compact Light Missile Launcher in physical high slots 0–2. You can carry spare launchers of either type or loose Scourge or Inferno. A cargo-free Kestrel can also use an active unloaded Rocket Launcher I in high slot 0 and light launchers in physical high slots 1–3. Light launchers can be active, overheated, or offline. Use Scourge or Inferno Light Missile or leave the light launchers unloaded.";
 
@@ -124,19 +124,19 @@ fn unsupported_fit(field: impl Into<String>) -> EvaluationError {
     EvaluationError::new("unsupported_fitted_ammunition_fit", field, COVERAGE)
 }
 
-pub(crate) fn check_fit(fit: &Fit) -> Result<(), EvaluationError> {
-    check(fit, false)
+pub(crate) fn check_captured_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    match fit.ship_type_id {
+        CARACAL => check_caracal(fit, false),
+        KESTREL => check_saved_kestrel(fit),
+        _ => Err(unsupported_fit("fit.ship_type_id")),
+    }
 }
 
 pub(crate) fn check_workspace_fit(fit: &Fit) -> Result<(), EvaluationError> {
-    check(fit, true)
-}
-
-fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
     if fit.ship_type_id == CARACAL {
-        return check_caracal(fit, workspace);
+        return check_caracal(fit, true);
     }
-    if workspace && is_kestrel_variation_layout(fit) {
+    if is_kestrel_variation_layout(fit) {
         return Ok(());
     }
     if fit.ship_type_id != KESTREL {
@@ -152,8 +152,8 @@ fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
         return Err(unsupported_fit(format!("fit.{equipment}")));
     }
     let module_count = fit.modules.len();
-    let light_launcher_rack_with_optional_cargo = workspace
-        && (1..=THREE_LAUNCHERS[0].len()).contains(&module_count)
+    let light_launcher_rack_with_optional_cargo = (1..=THREE_LAUNCHERS[0].len())
+        .contains(&module_count)
         && fit
             .cargo
             .iter()
@@ -163,8 +163,7 @@ fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
         && (module_count != THREE_LAUNCHERS[0].len()
             || fit.cargo.iter().any(|stack| {
                 !matches!(stack.type_id, SCOURGE | INFERNO | LAUNCHER)
-                    && !(workspace
-                        && crate::refine_cargo::workspace_variation(KESTREL, stack.type_id))
+                    && !crate::refine_cargo::workspace_variation(KESTREL, stack.type_id)
             }))
     {
         return Err(unsupported_fit("fit.cargo"));
@@ -203,7 +202,49 @@ fn check(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
     Ok(())
 }
 
-fn check_caracal(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
+fn check_saved_kestrel(fit: &Fit) -> Result<(), EvaluationError> {
+    if let Some(equipment) = fit.unsupported_equipment(false) {
+        return Err(unsupported_fit(format!("fit.{equipment}")));
+    }
+    if fit
+        .modules
+        .iter()
+        .any(|module| module.state == Some(ModuleState::Overheated))
+    {
+        return crate::refine_rack_heat::check_saved_fit(fit)
+            .map_err(|issue| unsupported_fit(issue.field));
+    }
+    let mut high = [false; THREE_LAUNCHERS[0].len()];
+    if !(1..=high.len()).contains(&fit.modules.len()) {
+        return Err(unsupported_fit("fit.modules"));
+    }
+    for (index, module) in fit.modules.iter().enumerate() {
+        let field = || format!("fit.modules[{index}]");
+        let occupied = module
+            .slot_index
+            .and_then(|slot| high.get_mut(slot as usize))
+            .ok_or_else(|| unsupported_fit(field()))?;
+        if *occupied
+            || module.type_id != LAUNCHER
+            || module.state != Some(ModuleState::Active)
+            || module
+                .charge_type_id
+                .is_some_and(|charge| !matches!(charge, SCOURGE | INFERNO))
+            || module.range_m.is_some()
+            || module.spool.is_some()
+            || module.mutation.is_some()
+        {
+            return Err(unsupported_fit(field()));
+        }
+        *occupied = true;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_caracal(fit: &Fit, workspace: bool) -> Result<(), EvaluationError> {
+    if fit.ship_type_id != CARACAL {
+        return Err(unsupported_fit("fit.ship_type_id"));
+    }
     if let Some(equipment) = fit.unsupported_equipment(true) {
         return Err(unsupported_fit(format!("fit.{equipment}")));
     }

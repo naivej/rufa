@@ -83,7 +83,8 @@ pub(super) struct SavedSource {
     pub module_positions: SavedModulePositions,
     pub caracal_high_order: Option<[u8; 5]>,
     pub all_five: bool,
-    pub rack_heat_settings: bool,
+    pub kestrel_local_settings: bool,
+    pub kestrel_ammunition_pilot: bool,
     pub captured_overheat: bool,
     pub notes: Result<Option<String>, Issue>,
     pub provenance: SavedProvenance,
@@ -192,14 +193,15 @@ impl Attachment {
                 false,
             ));
         }
-        let rack_heat_settings =
-            loaded.rack_heat_profiles && !before.factor_reload && !before.global_incoming_damage;
+        let kestrel_local_settings = loaded.kestrel_local_profiles
+            && !before.factor_reload
+            && !before.global_incoming_damage;
         let captured_overheat = loaded
             .fit
             .modules
             .iter()
             .any(|module| module.state == Some(ModuleState::Overheated));
-        if captured_overheat && !rack_heat_settings {
+        if captured_overheat && !kestrel_local_settings {
             return Err(Issue::new(
                 "unsupported_rack_heat_settings",
                 "fit.settings",
@@ -252,7 +254,8 @@ impl Attachment {
                 caracal_high_order,
                 all_five: loaded.pilot.default_skill_level == 5
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),
-                rack_heat_settings,
+                kestrel_local_settings,
+                kestrel_ammunition_pilot: loaded.kestrel_ammunition_pilot,
                 captured_overheat,
                 notes: loaded.notes,
                 provenance: SavedProvenance {

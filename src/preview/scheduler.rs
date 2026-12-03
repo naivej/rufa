@@ -393,29 +393,24 @@ impl Scheduler {
                         .map(|result| Arc::new(ComparisonMetrics::RackHeat(result)));
                 }
                 if matches!(metrics, ComparisonRequest::FittedAmmunition {}) {
-                    if matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
-                        crate::refine_fitted_ammunition::check_workspace_fit(fit)?;
-                    } else {
-                        crate::refine_fitted_ammunition::check_fit(fit)?;
-                    }
                     let preset;
                     let scenario = match &pilot {
                         ScheduledPilot::Preset(PilotPreset::All5) => {
+                            crate::refine_fitted_ammunition::check_workspace_fit(fit)?;
                             preset = PilotPreset::All5
                                 .known_scenario(LOCAL_SETTINGS)
                                 .expect("All 5 preset");
                             &preset
                         }
-                        ScheduledPilot::Saved { scenario, .. }
-                            if fit.ship_type_id == crate::refine_data::CARACAL =>
-                        {
+                        ScheduledPilot::Saved { scenario, .. } => {
+                            crate::refine_fitted_ammunition::check_captured_fit(fit)?;
                             scenario.as_ref()
                         }
                         _ => {
                             return Err(EvaluationError::new(
                                 "unsupported_fitted_ammunition_pilot",
                                 "pilots",
-                                "Use all_5 for a workspace Kestrel or constructed Caracal, and captured for saved or live Caracal ammunition.",
+                                "Use all_5 for a workspace Kestrel or constructed Caracal, or captured for a qualified capture.",
                             ));
                         }
                     };

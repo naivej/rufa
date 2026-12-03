@@ -918,7 +918,7 @@ impl LiveDesktop {
             } else if capture.ship_type_id == VEXOR {
                 check_archived_shape(&fit)?;
             } else {
-                crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+                crate::refine_fitted_ammunition::check_caracal(&fit, false).map_err(Issue::from)?;
             }
             // Every explicit level equals the default. Keep the actual
             // levels in provenance and use the compact equivalent for calculation.

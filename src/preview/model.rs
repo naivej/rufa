@@ -641,7 +641,7 @@ pub enum ComparisonRequest {
     ShieldRepair,
     /// Compare Heat cells on the All 5 Kestrel three-launcher rack.
     RackHeat {},
-    /// Compare fitted launcher magazines on a scoped All 5 Kestrel or Caracal.
+    /// Compare fitted launcher magazines on a scoped All 5 Kestrel or Caracal. Use the captured pilot for a saved fit.
     FittedAmmunition {},
     BoosterEffects,
     /// Compare booster effects with fitted slots, selected effects, signed penalties and duration.
@@ -996,7 +996,7 @@ pub struct CaptureFit {
     pub profile: u64,
     pub fit_id: u64,
     /// Capture the fit's selected damage pattern and target library IDs and values.
-    /// Required for the qualified saved Kestrel Heat, Caracal and Vexor workflows.
+    /// Required for the qualified saved Kestrel Heat and ammunition, Caracal and Vexor workflows.
     #[serde(default)]
     pub combat_profiles: bool,
     /// Capture both implant lists on the supported saved Crystal Kestrel.

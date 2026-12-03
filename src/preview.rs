@@ -2505,7 +2505,7 @@ impl Preview {
             None
         };
         if captured_caracal {
-            crate::refine_fitted_ammunition::check_fit(&fit).map_err(Issue::from)?;
+            crate::refine_fitted_ammunition::check_caracal(&fit, false).map_err(Issue::from)?;
         }
         let updated = Revision {
             parent: Some(base),
@@ -2516,6 +2516,8 @@ impl Preview {
             reactive_armor_pattern,
             projected_modules,
             content_hash: fit_hash,
+            captured_fit_changed: original.captured_fit_changed
+                || (original.has_captured_context() && fit_hash != original.content_hash),
             authored_rifter_small_extender,
             tengu_racks,
         };
@@ -3585,6 +3587,7 @@ impl Workspaces {
             reactive_armor_pattern: original.reactive_armor_pattern,
             projected_modules: original.projected_modules.clone(),
             content_hash: original.content_hash,
+            captured_fit_changed: original.captured_fit_changed,
             authored_rifter_small_extender: original.authored_rifter_small_extender,
             tengu_racks: original.tengu_racks,
         };
@@ -3655,6 +3658,7 @@ struct Revision {
     projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
     // Physical fit only. The targeting metric keys its ordered projection rows separately.
     content_hash: [u8; 32],
+    captured_fit_changed: bool,
     // An imported small extender keeps its earlier editing scope until it is replaced.
     authored_rifter_small_extender: bool,
     tengu_racks: Option<tengu::Racks>,
@@ -3918,6 +3922,27 @@ impl Revision {
             };
         }
         if matches!(&metrics, ComparisonRequest::FittedAmmunition {}) {
+            if let RevisionSource::Saved(source) = &self.source
+                && self.fit.ship_type_id == refine_data::KESTREL
+            {
+                if !source.kestrel_local_settings {
+                    return Err(Issue::new(
+                        "unsupported_fitted_ammunition_settings",
+                        "fit.settings",
+                        "Capture the high-security Kestrel with fit implants, default combat profiles, Factor Reload and global overrides off, and combat_profiles=true.",
+                        false,
+                    ));
+                }
+                if self.captured_fit_changed {
+                    return Err(Issue::new(
+                        "unsupported_fitted_ammunition_revision",
+                        "revision",
+                        "Compare the original saved Kestrel capture or its unchanged fork. Commit changes in Pyfa and capture again to compare them.",
+                        false,
+                    ));
+                }
+                return Ok((metrics, None));
+            }
             let eligible = if self.fit.ship_type_id == refine_data::CARACAL {
                 matches!(&self.source, RevisionSource::Created)
             } else {
@@ -3927,14 +3952,14 @@ impl Revision {
                 return Err(Issue::new(
                     "unsupported_fitted_ammunition_revision",
                     "revision",
-                    "Import the qualified Kestrel EFT, create a Caracal, use capture_fit with combat_profiles=true for a saved Caracal, or use capture_live_fit for a qualified active Caracal.",
+                    "Import the qualified Kestrel EFT, create a Caracal, use capture_fit with combat_profiles=true for a saved Kestrel or Caracal, or use capture_live_fit for a qualified active Caracal.",
                     false,
                 ));
             }
         }
         if let RevisionSource::Saved(source) = &self.source {
             if matches!(&metrics, ComparisonRequest::RackHeat {}) {
-                if !source.rack_heat_settings {
+                if !source.kestrel_local_settings {
                     return Err(Issue::new(
                         "unsupported_rack_heat_settings",
                         "fit.settings",
@@ -3949,7 +3974,7 @@ impl Revision {
                 return Err(Issue::new(
                     "unsupported_capture_scope",
                     "metrics",
-                    "Use rack_heat with the captured pilot for a saved overheated Kestrel.",
+                    "Use rack_heat or fitted_ammunition with the captured pilot for a qualified saved overheated Kestrel.",
                     false,
                 ));
             }
@@ -4175,6 +4200,7 @@ impl Revision {
             reactive_armor_pattern: None,
             projected_modules: Vec::new(),
             content_hash,
+            captured_fit_changed: false,
             authored_rifter_small_extender: false,
             tengu_racks: None,
         })
@@ -4350,7 +4376,10 @@ impl Revision {
         }
         let local_captured_fitting = fitting && (captured_caracal || self.is_captured_vexor());
         let ammunition = matches!(comparison, Some(ComparisonRequest::FittedAmmunition {}));
-        let captured_ammunition = ammunition && captured_caracal;
+        let saved_kestrel_ammunition = ammunition
+            && self.fit.ship_type_id == refine_data::KESTREL
+            && matches!(self.source, RevisionSource::Saved(_));
+        let captured_ammunition = ammunition && (captured_caracal || saved_kestrel_ammunition);
         let ammunition_pilot = if captured_ammunition {
             PilotPreset::Captured
         } else {
@@ -4361,7 +4390,7 @@ impl Revision {
                 "unsupported_fitted_ammunition_pilot",
                 "pilots",
                 if captured_ammunition {
-                    "Use captured for captured Caracal ammunition."
+                    "Use captured to compare ammunition with the Pyfa pilot recorded in the capture."
                 } else {
                     "Use all_5 for a workspace Kestrel or constructed Caracal."
                 },
@@ -4447,20 +4476,29 @@ impl Revision {
             ));
         }
         let rack_heat = matches!(comparison, Some(ComparisonRequest::RackHeat {}));
-        let scenario = if rack_heat {
-            if !source.all_five
+        if saved_kestrel_ammunition && !source.kestrel_ammunition_pilot {
+            return Err(Issue::new(
+                "unsupported_fitted_ammunition_pilot",
+                "pilots",
+                "Use Pyfa's built-in All 5 pilot for saved Kestrel ammunition.",
+                false,
+            ));
+        }
+        if rack_heat
+            && (!source.all_five
                 || !matches!(
                     CharacterPreset::for_name(&source.provenance.pilot_name),
                     Some(CharacterPreset::All5)
-                )
-            {
-                return Err(Issue::new(
-                    "unsupported_rack_heat_pilot",
-                    "pilots",
-                    "Use Pyfa's built-in All 5 pilot for saved rack Heat.",
-                    false,
-                ));
-            }
+                ))
+        {
+            return Err(Issue::new(
+                "unsupported_rack_heat_pilot",
+                "pilots",
+                "Use Pyfa's built-in All 5 pilot for saved rack Heat.",
+                false,
+            ));
+        }
+        let scenario = if rack_heat || saved_kestrel_ammunition {
             // The compact evaluator applies the default to each selected skill.
             // The built-in pilot's explicit effective rows all equal that default.
             Arc::new(source.provenance.settings.scenario(Pilot {

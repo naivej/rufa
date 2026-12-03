@@ -291,6 +291,14 @@ For an EFT Kestrel with an empty hold or only ordinary Scourge, Inferno, spare L
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"fitted_ammunition"}}
 ```
 
+For fitted ammunition on a committed Kestrel, attach the profile, find the fit with `browse_saved_fits`, and call `capture_fit` with `combat_profiles: true`. Use Pyfa's built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. The fit can have one to three active Light Missile Launcher I in physical high slots 0–2, each with Scourge Light Missile, Inferno Light Missile or no charge, and an empty hold. The three-launcher rack also supports overheated launchers when all three carry Scourge.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["captured"],"metrics":{"kind":"fitted_ammunition"}}
+```
+
+Use the workspace and revision IDs returned by capture or by an unchanged fork. After a Pyfa save, capture again in the original workspace to compare the new revision with the original snapshot.
+
 For a Caracal, start with `derive_fit` and `{"operation":"create","title":"Rocket Caracal","ship_type_id":621}`. Fit up to five Rocket Launcher I (10629) in any physical high slots, including a bare hull with no launchers. Use `set_charge` to load Mjolnir Rocket (2512), or leave a launcher unloaded. The workspace can carry Mjolnir Rocket or Caldari Navy Mjolnir Rocket (27321). Compare active, online or offline launchers with the same All 5 request.
 
 To replace a carried stack with a Cargo variation, use `inspect_catalog_item` and its `variation_type_ids`. For example, submit `{"edit":"set_cargo_quantity","type_id":210,"quantity":0}` followed by `{"edit":"add_cargo","type_id":27361,"quantity":3}` in one `derive_fit` batch to exchange three Scourge Light Missiles for the Navy variant. Repeat for selected stacks in the clicked stack’s family, in displayed Cargo row order. Skip the chosen target if already selected. An existing target gains the transferred quantity and keeps its place among the surviving stacks. Retain the parent to compare the original hold and magazines.
