@@ -939,7 +939,6 @@ impl BrowseIndex {
         self.index_of(id).map(|i| &self.items[i])
     }
 
-    #[cfg(windows)]
     pub(super) fn implant_slot(&self, id: u32) -> Option<i64> {
         self.implant_slots.get(&id).copied()
     }

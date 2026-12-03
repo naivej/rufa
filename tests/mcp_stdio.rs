@@ -486,6 +486,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             let mut expected = vec![
                 "attach_profile",
                 "backup_saved_fits",
+                "browse_builtin_implant_sets",
                 "browse_catalog",
                 "browse_combat_profiles",
                 "export_combat_profiles",

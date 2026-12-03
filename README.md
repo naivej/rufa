@@ -242,6 +242,42 @@ Use `import_saved_implant_sets` with an attached offline profile and English Pyf
 
 Use `browse_saved_implant_sets` with an attached profile to find named implant sets. Pass a saved set ID to `inspect_saved_implant_set` to retrieve its committed implant links, including disabled implants. A returned cursor continues the page by saved ID. For the supported inline Kestrel shield repair comparison, copy each resolved row’s `type_id` and `active` values into `fit.implants`. Call `export_saved_implant_sets` for the complete pinned English clipboard text, up to 64 KiB. An unresolved implant link blocks the export and identifies the affected set and link.
 
+Use `browse_builtin_implant_sets` without a profile to get all built-in choices from Pyfa's Apply Implant Set menu. Call it with `{}` for all choices or filter by exact name.
+
+```json
+{"name":"Crystal"}
+```
+
+Each entry gives the set `name`, its `grade`, and its `type_ids` in application order. Genolution has a null grade. The fitting workflow below covers High-grade Crystal on the registered All 5 Kestrel. Register the implant-free fit with `derive_fit`.
+
+```json
+{"operation":"register","title":"Crystal Kestrel","fit":{"ship_type_id":602,"modules":[
+  {"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},
+  {"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},
+  {"type_id":439},{"type_id":399},{"type_id":1195},{"type_id":377},
+  {"type_id":12274},{"type_id":2046}
+]}}
+```
+
+Select the Crystal entry with grade `High-grade`. In one `derive_fit` request, send an `add_implant` edit for each returned type ID in order. Use the workspace and base revision from registration.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[
+  {"edit":"add_implant","type_id":20121},{"edit":"add_implant","type_id":20157},
+  {"edit":"add_implant","type_id":20158},{"edit":"add_implant","type_id":20159},
+  {"edit":"add_implant","type_id":20160},{"edit":"add_implant","type_id":20161}
+]}
+```
+
+Use the returned child and its parent in `evaluate_local_fits` with All 5. A newly added implant starts active. An exact match keeps its active state, and a different implant in the same slot is replaced. Repeat Apply on the fully populated fit to reuse that revision, or select the parent to restore its implant state.
+
+```json
+{"metrics":"shield_repair","candidates":[
+  {"workspace":1,"revision":1,"pilot":{"default_skill_level":5,"skill_levels":{}}},
+  {"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}
+]}
+```
+
 To see what a pilot must train for a workspace fit, add `fit_requirements` to `inspect_pyfa_character` with the fit's `workspace` and `revision`. The report lists fitted types with unmet skills, the pilot's effective levels and each unmet skill's prerequisites. Pyfa skips rigs and cargo when checking training. Add `"export":"plain"`, `"export":"super_condensed"` or `"export":"evemon"` inside `fit_requirements` for clipboard-compatible training text. Captured fits and their forks return `unsupported_training_fit` because Pyfa can select implants from the assigned character.
 
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.

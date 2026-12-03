@@ -1,6 +1,7 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
 mod addition_paste;
+mod builtin_implant_sets;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod catalog_prices;
@@ -74,6 +75,7 @@ use crate::{
     refine_fighters,
     refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
 };
+pub use builtin_implant_sets::{BrowseBuiltinImplantSets, BuiltinImplantSet, BuiltinImplantSets};
 pub use catalog_browse::{
     BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, GameDataLanguage,
     InspectCatalogItem,
@@ -262,6 +264,7 @@ pub struct Preview {
     scrambler_clipboard: mutated_module::ScramblerClipboard,
     catalog: EftCatalog,
     browse_index: catalog_browse::BrowseIndex,
+    builtin_implant_sets: Box<[BuiltinImplantSet]>,
     skill_index: skill_text::SkillIndex,
     profiles: Mutex<Profiles>,
     workspaces: Mutex<Workspaces>,
@@ -285,6 +288,7 @@ impl Preview {
             scrambler_bounds: crate::refine_scrambler::OptimalBounds::load(&db)?,
             scrambler_clipboard: mutated_module::ScramblerClipboard::load(&db, &browse_index)?,
             catalog: EftCatalog::from_verified(&db, browse_index.names())?,
+            builtin_implant_sets: builtin_implant_sets::load(&db, &browse_index)?,
             browse_index,
             skill_index,
             profiles: Mutex::new(Profiles::default()),

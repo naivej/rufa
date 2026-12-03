@@ -23,10 +23,11 @@ use rufa::preview::{
     SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
-    BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, BrowseSavedImplantSets,
-    CharacterSecurityStatus, ExportCombatProfiles, ExportSavedImplantSets, ExportedCombatProfiles,
-    ExportedSavedImplantSets, InspectPyfaCharacter, InspectSavedImplantSet, MarketGroupPage,
-    MarketItemPage, PyfaCharacter, SavedCharacterPage, SavedImplantSetDetail, SavedImplantSetPage,
+    BrowseBuiltinImplantSets, BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters,
+    BrowseSavedImplantSets, BuiltinImplantSets, CharacterSecurityStatus, ExportCombatProfiles,
+    ExportSavedImplantSets, ExportedCombatProfiles, ExportedSavedImplantSets, InspectPyfaCharacter,
+    InspectSavedImplantSet, MarketGroupPage, MarketItemPage, PyfaCharacter, SavedCharacterPage,
+    SavedImplantSetDetail, SavedImplantSetPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -768,6 +769,19 @@ Ships and Market accept the effective game_data_language (defaults to en) for ma
     }
 
     #[tool(
+        description = r#"List Pyfa's built-in Apply Implant Set choices without a profile. Send {} for all choices or {"name":"Crystal"} for an exact set name. Each row gives the name, grade (null for an ungraded set) and ordered implant type IDs. For the qualified Crystal Kestrel, select High-grade, pass one add_implant edit per type ID in a single derive_fit call, and compare the parent and child with evaluate_local_fits and metrics=shield_repair."#
+    )]
+    fn browse_builtin_implant_sets(
+        &self,
+        Parameters(request): Parameters<BrowseBuiltinImplantSets>,
+    ) -> Result<Json<BuiltinImplantSets>, Json<Issue>> {
+        self.preview
+            .browse_builtin_implant_sets(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
         description = "List named sets from the attached Pyfa implant library in saved ID order. Continue with next_after_id. Pass a returned ID to inspect_saved_implant_set."
     )]
     fn browse_saved_implant_sets(
@@ -1085,7 +1099,7 @@ To paste Pyfa Copy Module to Clipboard text onto a created or registered Kestrel
 For the archived Tengu subsystem fit in describe_environment.local_fitting, import its EFT text. To replace the existing defensive subsystem, use {"edit":"install_module","slot":"subsystem","slot_index":0,"type_id":45590}. Use remove_module at the fitted offensive subsystem's physical position to remove it. Both edits publish a child, leaving the original available for comparison in evaluate_local_fits.
 For the charged Tengu use {"operation":"import","inputs":["[Tengu, Subsystems]\nTengu Core - Electronic Efficiency Gate\nTengu Defensive - Supplemental Screening\nTengu Offensive - Accelerated Ejection Bay\nTengu Propulsion - Fuel Catalyst\nHeavy Missile Launcher II, Scourge Heavy Missile"]}. Install Covert Reconfiguration (45589) over the fitted Defensive subsystem at position 1. Compare both revisions at All 5 to see the changed rack capacities and subsystem_attributes. The launcher and its loaded charge remain fitted.
 For Standard Blue Pill Booster, import describe_environment.capacitor.example_eft or register the Merlin with 125mm Railgun I and Iron Charge S from describe_environment.capacitor.schedule_fits. Use {"edit":"add_booster","type_id":9950} to add it active with no side effects. Use {"edit":"set_booster_side_effect","type_id":9950,"effect_id":2739,"active":true} for the turret optimal range penalty. The other supported IDs are 2737 (shield capacity), 2745 (capacitor capacity) and 2749 (missile explosion velocity). Use {"edit":"set_booster_active","type_id":9950,"active":false} to keep the selected effects while disabling the booster, or {"edit":"remove_booster","type_id":9950} to remove it. These edits apply to the qualified in-memory Kestrel and Merlin.
-On a registered typed Crystal Kestrel with one Small Shield Booster I, edit fit-local implants with {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"add_implant","type_id":20161}]}. Adding a High-grade Crystal activates it and replaces any other implant in its slot. Adding an already fitted type preserves its active state. Use remove_implants with type_ids. Use toggle_implant_states with main_type_id and type_ids to set the clicked and selected implants to the inverse of the clicked implant's current state. The clicked implant is included even when omitted from the selection. Select up to six distinct fitted types. A disabled Low-grade Omega can be removed or replaced and must remain disabled while fitted. An unchanged implant-only batch returns the parent. Evaluate the parent or child with metrics=shield_repair to compare repair.
+On a registered typed Crystal Kestrel with one Small Shield Booster I, edit fit-local implants with {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"add_implant","type_id":20161}]}. Use browse_builtin_implant_sets to get the ordered High-grade Crystal type IDs for a single add_implant batch. Adding a High-grade Crystal activates it and replaces any other implant in its slot. Adding an already fitted type preserves its active state. Use remove_implants with type_ids. Use toggle_implant_states with main_type_id and type_ids to set the clicked and selected implants to the inverse of the clicked implant's current state. The clicked implant is included even when omitted from the selection. Select up to six distinct fitted types. A disabled Low-grade Omega can be removed or replaced and must remain disabled while fitted. An unchanged implant-only batch returns the parent. Evaluate the parent or child with metrics=shield_repair to compare repair.
 For supported implant or booster pane text, resolve English names and category/group with inspect_catalog_item, report unresolved or other-pane lines, then apply the corresponding add_implant or add_booster edits. Keep the parent for restoration. To compose selected or all pane text, look up names and slots, sort by slot and join names with line feeds without a trailing newline, including selected disabled rows. Two distinct newly pasted items competing for one slot are outside the qualified scope.
 Apply a committed High-grade Crystal set to the registered example Kestrel with one Small Shield Booster I using {"edit":"apply_saved_implant_set","profile":1,"set_id":1}. Get the IDs from browse_saved_implant_sets. New implants enter active, including those disabled in the saved set. An exact fitted implant keeps its state. A different implant in the same slot is replaced. A batch containing only unchanged set applications returns the existing revision. Compare the resulting revision and parent in evaluate_local_fits with All 5 and metrics=shield_repair. The edit only affects the workspace.
 Text imports preserve input order. Auto detects EFT, DNA or fitting links, XML and offline ESI. The EFT line and byte limits in describe_environment.limits also apply to EFT Config text. For EFT use {"operation":"import","inputs":["[Kestrel, Test]\n\nScourge Light Missile x100\n"]}. EFT aggregates Name xN ammo and collapses gaps in mixed sections.
