@@ -99,6 +99,7 @@ impl NetworkAccess {
 #[derive(Clone, Copy)]
 pub(super) enum CaptureSettings {
     Fit,
+    CrystalImplants,
     CombatProfiles,
 }
 
@@ -144,7 +145,14 @@ impl ProfileSettings {
         let fitting = &maps[FITTING];
         require(fitting, FITTING, GLOBAL_CHARACTER, Value::Bool(false))?;
         let factor_reload = match fitting.get(FACTOR_RELOAD) {
-            Some(Value::Bool(true)) if matches!(capture, Some(CaptureSettings::Fit)) => true,
+            Some(Value::Bool(true))
+                if matches!(
+                    capture,
+                    Some(CaptureSettings::Fit | CaptureSettings::CrystalImplants)
+                ) =>
+            {
+                true
+            }
             Some(Value::Bool(true)) => {
                 return Err(unsupported(
                     FITTING,
@@ -168,7 +176,14 @@ impl ProfileSettings {
             }
         };
         let eos = &maps[EOS];
-        require(eos, EOS, STRICT_SKILL_LEVELS, Value::Bool(true))?;
+        let strict_skill_levels = if matches!(capture, Some(CaptureSettings::Fit))
+            && eos.get(STRICT_SKILL_LEVELS) == Some(&Value::Bool(false))
+        {
+            false
+        } else {
+            require(eos, EOS, STRICT_SKILL_LEVELS, Value::Bool(true))?;
+            true
+        };
         require(
             eos,
             EOS,
@@ -179,7 +194,7 @@ impl ProfileSettings {
         Ok(Self {
             files,
             provenance: "pyfa_2_70_0_persisted_settings",
-            strict_skill_levels: true,
+            strict_skill_levels,
             factor_reload,
             global_incoming_damage,
             default_spool_percent: 100,

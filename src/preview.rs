@@ -5,6 +5,8 @@ mod builtin_implant_sets;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod catalog_prices;
+#[cfg(windows)]
+mod character_skill_edit;
 mod characters;
 #[cfg(windows)]
 mod combat_profile_edit;
@@ -87,6 +89,8 @@ pub use catalog_browse::{
 pub use catalog_prices::{
     CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
 };
+#[cfg(windows)]
+pub use character_skill_edit::{EditSavedCharacterSkills, EditedCharacterSkills};
 pub use characters::{
     BrowseSavedCharacters, CharacterPreset, CharacterSecurityStatus, CharacterSecurityStatusSource,
     CharacterSkill, CharacterSkillSource, InspectPyfaCharacter, PyfaCharacter, SavedCharacter,
@@ -3767,6 +3771,19 @@ fn live_projected_targeting_scope(field: &str) -> Issue {
 }
 
 impl Revision {
+    fn is_nonstrict_saved_capture(&self) -> bool {
+        matches!(&self.source, RevisionSource::Saved(source) if !source.provenance.settings.strict_skill_levels)
+    }
+
+    fn nonstrict_capture_scope(field: &str) -> Issue {
+        Issue::new(
+            "unsupported_captured_settings",
+            field,
+            "Use evaluate_fits with fitting metrics and the captured pilot for this saved Kestrel with Strict Skill Levels disabled.",
+            false,
+        )
+    }
+
     fn check_no_owned_targeting(&self, field: &str) -> Result<(), Issue> {
         if self.is_live_projected_targeting() {
             Err(live_projected_targeting_scope(field))
@@ -3779,6 +3796,9 @@ impl Revision {
 
     fn check_calculation_origin(&self) -> Result<(), Issue> {
         self.check_no_owned_targeting("revision")?;
+        if self.is_nonstrict_saved_capture() {
+            return Err(Self::nonstrict_capture_scope("revision"));
+        }
         if self.is_live_kestrel_heat() {
             return Err(live_kestrel_heat_scope("revision"));
         }
@@ -4023,6 +4043,9 @@ impl Revision {
                     false,
                 ))
             };
+        }
+        if self.is_nonstrict_saved_capture() && matches!(metrics, ComparisonRequest::Fitting) {
+            return Ok((metrics, None));
         }
         self.check_calculation_origin()?;
         if matches!(
@@ -4395,6 +4418,9 @@ impl Revision {
             }
         }
         let fitting = matches!(comparison, Some(ComparisonRequest::Fitting));
+        if self.is_nonstrict_saved_capture() && (!fitting || pilot != PilotPreset::Captured) {
+            return Err(Self::nonstrict_capture_scope("pilots"));
+        }
         let captured_caracal = self.is_captured_caracal();
         if captured_caracal && fitting && pilot != PilotPreset::Captured {
             return Err(captured_caracal_read_scope("pilots"));

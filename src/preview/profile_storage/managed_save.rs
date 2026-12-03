@@ -35,6 +35,11 @@ use crate::{
 
 #[path = "managed_caracal_copy.rs"]
 mod caracal_copy;
+#[path = "managed_character_skill_edit.rs"]
+mod character_skill_edit;
+pub(in crate::preview) use character_skill_edit::{
+    character_skill_raw_revision, check_character_skill_schema,
+};
 #[path = "managed_combat_profile_edit.rs"]
 mod combat_profile_edit;
 pub(in crate::preview) use combat_profile_edit::{check_edit_schema, check_edit_table};
@@ -2425,6 +2430,13 @@ fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issu
             "operation_id_conflict",
             "operation_id",
             "This operation ID belongs to a combat profile edit. To recover its result, retry the original edit commit with the same inputs.",
+        ));
+    }
+    if has_receipt_key(db, &character_skill_edit::receipt_key(operation_id))? {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to a character skill edit. To recover its result, retry the original edit commit with the same inputs.",
         ));
     }
     Ok(())

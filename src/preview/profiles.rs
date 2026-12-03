@@ -143,7 +143,8 @@ impl Attachment {
         scope: SnapshotScope,
     ) -> Result<Captured, Issue> {
         let capture = match scope {
-            SnapshotScope::Fit | SnapshotScope::CrystalImplants => Some(CaptureSettings::Fit),
+            SnapshotScope::Fit => Some(CaptureSettings::Fit),
+            SnapshotScope::CrystalImplants => Some(CaptureSettings::CrystalImplants),
             SnapshotScope::CombatProfiles => Some(CaptureSettings::CombatProfiles),
             #[cfg(windows)]
             SnapshotScope::Replacement { .. } => None,
@@ -235,6 +236,10 @@ impl Attachment {
             saved_revisions(fit_id, &loaded, &before)?
         };
         let mut scenario = settings.scenario(loaded.pilot.clone());
+        if !settings.strict_skill_levels {
+            crate::refine_evaluation::check_saved_skill_comparison(&loaded.fit, &scenario)
+                .map_err(Issue::from)?;
+        }
         if matches!(
             hull,
             crate::refine_data::CARACAL | crate::refine_data::VEXOR

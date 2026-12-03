@@ -610,7 +610,11 @@ impl RefineEvaluator {
         fit: &Fit,
         scenario: &Scenario,
     ) -> Result<Evaluation, EvaluationError> {
-        self.check_captured_fitting(fit, scenario)?;
+        if scenario.pilot.default_skill_level == 0 {
+            check_saved_skill_comparison(fit, scenario)?;
+        } else {
+            self.check_captured_fitting(fit, scenario)?;
+        }
         self.evaluate_with_pilot(fit, scenario, true, CalculationRequest::Fitting(None))
             .map(|result| result.fitting().0)
     }
@@ -2796,6 +2800,51 @@ pub(crate) fn supported_captured_pilot(
             id == MISSILE_LAUNCHER_OPERATION
                 || pilot.skill_levels.get(&id).is_none_or(|&level| level == 3)
         })
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn check_saved_skill_comparison(
+    fit: &Fit,
+    scenario: &Scenario,
+) -> Result<(), EvaluationError> {
+    if scenario.pilot.default_skill_level != 0
+        || scenario
+            .pilot
+            .skill_levels
+            .iter()
+            .any(|(&id, &level)| level != 0 && (level > 5 || !matches!(id, 3319 | 3321 | 3436)))
+    {
+        return Err(EvaluationError::new(
+            "unsupported_captured_pilot",
+            "scenario.pilot",
+            "Use the qualified default-zero pilot with nonzero levels in Missile Launcher Operation, Light Missiles or Drones.",
+        ));
+    }
+    if check_captured_fit(fit).is_err()
+        || fit
+            .modules
+            .iter()
+            .any(|module| module.charge_type_id.is_some_and(|id| id != 210))
+        || fit.unsupported_equipment(false).is_some()
+    {
+        return Err(EvaluationError::new(
+            "unsupported_captured_fit",
+            "fit.modules",
+            "Use the qualified Kestrel with Scourge Light Missiles in all four launchers and no additional equipment.",
+        ));
+    }
+    if scenario.factor_reload
+        || scenario.damage_pattern != [25.0; 4]
+        || scenario.implant_source != ImplantSource::Character
+        || scenario.system_security != SystemSecurity::Nullsec
+    {
+        return Err(EvaluationError::new(
+            "unsupported_captured_settings",
+            "scenario",
+            "Use nullsec, the character implant source, uniform incoming damage and Factor Reload off for the default-zero pilot.",
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(feature = "mcp-preview")]

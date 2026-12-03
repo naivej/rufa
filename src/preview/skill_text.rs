@@ -35,6 +35,26 @@ pub(super) struct SkillIndex {
     alpha_clones: HashMap<i64, HashMap<TypeId, u8>>,
 }
 
+pub(super) trait SkillLevels {
+    fn current(&self, id: TypeId) -> u8;
+    fn set_level(&mut self, id: TypeId, level: Option<u8>);
+}
+
+impl SkillLevels for Pilot {
+    fn current(&self, id: TypeId) -> u8 {
+        current(self, id)
+    }
+
+    fn set_level(&mut self, id: TypeId, level: Option<u8>) {
+        let level = level.unwrap_or(0);
+        if level == self.default_skill_level {
+            self.skill_levels.remove(&id);
+        } else {
+            self.skill_levels.insert(id, level);
+        }
+    }
+}
+
 struct Dependents {
     // Store each edge once. Pyfa's editor uses source order and visits skills only.
     entries: Vec<(TypeId, u8)>,
@@ -216,6 +236,11 @@ impl SkillIndex {
 
     pub(super) fn contains(&self, id: TypeId) -> bool {
         self.skills.contains(&id)
+    }
+
+    #[cfg(windows)]
+    pub(super) fn all_skills(&self) -> impl Iterator<Item = TypeId> + '_ {
+        self.skills.iter().copied()
     }
 
     pub(super) fn inspect(
@@ -402,10 +427,7 @@ impl SkillIndex {
                         "Unknown exact English skill name.",
                     )
                 })?;
-            if current(&pilot, id) != level {
-                self.train_requirements(&mut pilot, id, &mut Vec::new(), &mut work)?;
-                self.set_level(&mut pilot, id, Some(level), &mut work)?;
-            }
+            self.change_level(&mut pilot, id, Some(level), true, &mut work)?;
         }
         Ok(ImportedSkillText {
             pilot,
@@ -413,10 +435,29 @@ impl SkillIndex {
         })
     }
 
+    pub(super) fn change_level(
+        &self,
+        levels: &mut impl SkillLevels,
+        id: TypeId,
+        level: Option<u8>,
+        strict: bool,
+        work: &mut usize,
+    ) -> Result<bool, Issue> {
+        if let Some(value) = level {
+            if levels.current(id) == value {
+                return Ok(false);
+            }
+            self.train_requirements(levels, id, strict, &mut Vec::new(), work)?;
+        }
+        self.set_level(levels, id, level, strict, work)?;
+        Ok(true)
+    }
+
     fn train_requirements(
         &self,
-        pilot: &mut Pilot,
+        levels: &mut impl SkillLevels,
         id: TypeId,
+        strict: bool,
         stack: &mut Vec<TypeId>,
         work: &mut usize,
     ) -> Result<(), Issue> {
@@ -432,9 +473,9 @@ impl SkillIndex {
                 if level > 5 {
                     return Err(invalid("text", "Skill prerequisite level is unsupported."));
                 }
-                if self.contains(required) && current(pilot, required) < level {
-                    self.set_level(pilot, required, Some(level), work)?;
-                    self.train_requirements(pilot, required, stack, work)?;
+                if self.contains(required) && levels.current(required) < level {
+                    self.set_level(levels, required, Some(level), strict, work)?;
+                    self.train_requirements(levels, required, strict, stack, work)?;
                 }
             }
         }
@@ -444,12 +485,16 @@ impl SkillIndex {
 
     fn set_level(
         &self,
-        pilot: &mut Pilot,
+        levels: &mut impl SkillLevels,
         id: TypeId,
         level: Option<u8>,
+        strict: bool,
         work: &mut usize,
     ) -> Result<(), Issue> {
-        set_effective(pilot, id, level.unwrap_or(0));
+        levels.set_level(id, level);
+        if !strict {
+            return Ok(());
+        }
         let mut pending = vec![(id, level)];
         let mut cleared = HashSet::new();
         while let Some((skill, value)) = pending.pop() {
@@ -464,9 +509,9 @@ impl SkillIndex {
                         ));
                     }
                     if value.is_none_or(|value| value < minimum) && cleared.insert(dependent) {
-                        // Pyfa's None active level evaluates as zero, including
-                        // when the custom character's default level is five.
-                        set_effective(pilot, dependent, 0);
+                        // Pyfa's unlearned level evaluates as zero even when the
+                        // character has a nonzero default.
+                        levels.set_level(dependent, None);
                         pending.push((dependent, None));
                     }
                 }
@@ -482,12 +527,4 @@ fn current(pilot: &Pilot, id: TypeId) -> u8 {
         .get(&id)
         .copied()
         .unwrap_or(pilot.default_skill_level)
-}
-
-fn set_effective(pilot: &mut Pilot, id: TypeId, level: u8) {
-    if level == pilot.default_skill_level {
-        pilot.skill_levels.remove(&id);
-    } else {
-        pilot.skill_levels.insert(id, level);
-    }
 }

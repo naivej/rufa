@@ -4,7 +4,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, check_cancel, check_commit, check_schema,
+    begin_error, character_skill_edit, check_cancel, check_commit, check_schema,
     combat_profile_import::{
         self, RECEIPT_SCHEMA, check_combat_table, check_table, read_receipt, reject_side_effects,
     },
@@ -108,6 +108,7 @@ impl CoordinatedOfflineProfile {
         if has_receipt_key(&tx, &format!("rufa.operation.v1/{operation_id}"))?
             || has_receipt_key(&tx, &implant_set_import::receipt_key(operation_id))?
             || has_receipt_key(&tx, &combat_profile_import::receipt_key(operation_id))?
+            || has_receipt_key(&tx, &character_skill_edit::receipt_key(operation_id))?
         {
             return Err(operation_id_conflict());
         }

@@ -7,8 +7,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, check_cancel, check_commit, check_schema, combat_profile_edit, connect,
-    content_hash, has_receipt_key, implant_set_import, params, problem, pyfa_modified_now,
+    begin_error, character_skill_edit, check_cancel, check_commit, check_schema,
+    combat_profile_edit, connect, content_hash, has_receipt_key, implant_set_import, params,
+    problem, pyfa_modified_now,
     recovery_graph::{finish_backup, publish_backup},
     storage_error, unknown_outcome, unknown_outcome_issue, validate_operation_id, write_connection,
 };
@@ -93,6 +94,10 @@ impl CoordinatedOfflineProfile {
         if has_receipt_key(&tx, &format!("rufa.operation.v1/{}", command.operation_id))?
             || has_receipt_key(&tx, &implant_set_import::receipt_key(command.operation_id))?
             || has_receipt_key(&tx, &combat_profile_edit::receipt_key(command.operation_id))?
+            || has_receipt_key(
+                &tx,
+                &character_skill_edit::receipt_key(command.operation_id),
+            )?
         {
             return Err(operation_id_conflict());
         }
@@ -199,7 +204,7 @@ pub(super) fn read_receipt(db: &Connection, key: &str) -> Result<Option<String>,
         .is_some_and(|record| record.len() > MAX_RECEIPT_BYTES)
     {
         return Err(storage_error(
-            "The recorded combat profile receipt exceeds 512 KiB.",
+            "The recorded profile receipt exceeds 512 KiB.",
         ));
     }
     Ok(value)
@@ -267,6 +272,7 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
         fragment
             .replace('(', " ( ")
             .replace(')', " ) ")
+            .replace(',', " , ")
             .split_ascii_whitespace()
             .map(|word| {
                 let lower = word.to_ascii_lowercase();
@@ -281,7 +287,8 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
                         | "fieldname" | "fieldvalue" | "id" | "name" | "emamount"
                         | "thermalamount" | "kineticamount" | "explosiveamount"
                         | "maxvelocity" | "signatureradius" | "radius" | "hp" | "ownerid"
-                        | "created" | "modified"),
+                        | "created" | "modified" | "characterskills" | "characterid"
+                        | "itemid" | "_skill__level" | "characters"),
                     ) => name.to_owned(),
                     _ => lower,
                 }
@@ -289,9 +296,24 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
             .collect()
     }
     let (header, body) = sql.trim().strip_suffix(')')?.split_once('(')?;
-    // Each supported declaration has no internal commas. Any added expression,
-    // default or multicolumn constraint must fail the exact token comparison.
-    let mut declarations: Vec<_> = body.split(',').map(tokens).collect();
+    let mut declarations = Vec::new();
+    let mut start = 0;
+    let mut depth: usize = 0;
+    for (index, ch) in body.char_indices() {
+        match ch {
+            '(' => depth += 1,
+            ')' => depth = depth.checked_sub(1)?,
+            ',' if depth == 0 => {
+                declarations.push(tokens(&body[start..index]));
+                start = index + 1;
+            }
+            _ => {}
+        }
+    }
+    if depth != 0 {
+        return None;
+    }
+    declarations.push(tokens(&body[start..]));
     declarations.sort_unstable();
     Some((tokens(header), declarations))
 }

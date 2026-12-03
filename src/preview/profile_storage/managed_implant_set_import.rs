@@ -5,9 +5,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, check_cancel, check_commit, check_schema, combat_profile_edit,
-    combat_profile_import, connect, content_hash, has_receipt_key, params, problem,
-    pyfa_modified_now, recovery_graph::finish_backup, storage_error, unknown_outcome,
+    begin_error, character_skill_edit, check_cancel, check_commit, check_schema,
+    combat_profile_edit, combat_profile_import, connect, content_hash, has_receipt_key, params,
+    problem, pyfa_modified_now, recovery_graph::finish_backup, storage_error, unknown_outcome,
     unknown_outcome_issue, write_connection,
 };
 use crate::preview::{
@@ -99,6 +99,10 @@ impl CoordinatedOfflineProfile {
                 &combat_profile_import::receipt_key(command.operation_id),
             )?
             || has_receipt_key(&tx, &combat_profile_edit::receipt_key(command.operation_id))?
+            || has_receipt_key(
+                &tx,
+                &character_skill_edit::receipt_key(command.operation_id),
+            )?
         {
             return Err(operation_id_conflict());
         }

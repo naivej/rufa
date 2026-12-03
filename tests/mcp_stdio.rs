@@ -241,6 +241,13 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         assert_eq!(combat_edit["inputSchema"]["type"], "object");
         assert_eq!(combat_edit["outputSchema"]["type"], "object");
 
+        let skill_edit = tools
+            .iter()
+            .find(|tool| tool["name"] == "edit_saved_character_skills")
+            .unwrap();
+        assert_eq!(skill_edit["inputSchema"]["type"], "object");
+        assert_eq!(skill_edit["outputSchema"]["type"], "object");
+
         let combat_selection = tools
             .iter()
             .find(|tool| tool["name"] == "select_saved_fit_combat_profiles")
@@ -543,6 +550,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "capture_live_fit",
                     "copy_saved_fit",
                     "delete_saved_fit",
+                    "edit_saved_character_skills",
                     "edit_saved_fit_notes",
                     "import_combat_profiles",
                     "edit_combat_profiles",
