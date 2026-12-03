@@ -16,13 +16,14 @@ use refine_core::{
 
 use crate::{
     CatalogError, Damage, Evaluation, EvaluationEngine, EvaluationError, Fit, ImplantSource,
-    Module, ModuleState, ResolvedModule, Resource, Scenario, Slot, SpoolKind, SystemSecurity,
-    TypeId, catalog,
+    Module, ModuleState, ResolvedModule, Resource, Scenario, Slot, SystemSecurity, TypeId, catalog,
     evaluation::unknown_type,
     refine_breacher,
     refine_cargo::LocalTypeCatalog,
     refine_data::{self, item_id},
-    refine_drones, refine_fighters, refine_scrambler,
+    refine_drones, refine_fighters,
+    refine_scenario::{self, CapacitorSchedule},
+    refine_scrambler,
 };
 
 #[derive(Clone, Copy)]
@@ -1244,7 +1245,15 @@ impl RefineEvaluator {
         let rack_heat = false;
         let allow_hisec =
             self.local || (report_request && scenario.implant_source == ImplantSource::Fit);
-        let default_level = check_scenario(scenario, captured, self.local, allow_hisec)?;
+        let vedmak_fitting = self.local
+            && !self.catalog_profile
+            && fitting
+            && refine_scenario::has_vedmak_disintegrator(fit);
+        if vedmak_fitting {
+            CapacitorSchedule::Disintegrator.check_fit(fit)?;
+        }
+        let default_level =
+            check_scenario(scenario, captured, self.local, allow_hisec, vedmak_fitting)?;
         let warp_scramblers = matches!(request, CalculationRequest::WarpScramblers);
         let scrambler_mutation = refine_scrambler::has_mutation(fit);
         let scrambler_bounds = if warp_scramblers
@@ -1553,6 +1562,7 @@ impl RefineEvaluator {
             && !golem
             && !cyclone_repair
             && !breacher
+            && !vedmak_fitting
             && fit.modules.iter().any(|module| {
                 !(refine_data::is_mixed_module(fit.ship_type_id, module.type_id)
                     || rocket_family && module.type_id == refine_data::ROCKET_LAUNCHER_I)
@@ -1684,6 +1694,9 @@ impl RefineEvaluator {
         }
         if mixed {
             extra_skills.extend(&self.mixed_skills);
+        }
+        if vedmak_fitting {
+            extra_skills.extend(refine_scenario::DISINTEGRATOR_SKILLS);
         }
         if tempest_fitting && !self.catalog_profile {
             extra_skills.extend(refine_data::tempest::EFFECT_SKILLS);
@@ -1851,6 +1864,9 @@ impl RefineEvaluator {
             (_, SystemSecurity::Hisec) if allow_hisec => SecZone::HiSec(SecZoneCorruption::None),
             _ => SecZone::NullSec,
         });
+        if vedmak_fitting {
+            sol.set_default_spool(refine_scenario::native_spool(scenario.spool));
+        }
         if rupture_armor
             || matches!(request, CalculationRequest::Graph { request, .. } if request.series.uses_incoming_damage())
         {
@@ -1951,6 +1967,21 @@ impl RefineEvaluator {
         let mut module_ids = Vec::with_capacity(fit.modules.len());
         let mut fitted_per_rack = [0.0; Slot::Subsystem as usize + 1];
         for (index, module) in fit.modules.iter().enumerate() {
+            if vedmak_fitting {
+                let fitted = CapacitorSchedule::Disintegrator
+                    .add_module(&mut calculation, module.spool)?
+                    .expect("the qualified disintegrator schedule has one module");
+                module_ids.push(fitted.get_item_id());
+                fitted_per_rack[Slot::High as usize] += 1.0;
+                modules.push(ResolvedModule {
+                    type_id: module.type_id,
+                    charge_type_id: module.charge_type_id,
+                    slot: Slot::High,
+                    slot_index: Some(0),
+                    state: ModuleState::Active,
+                });
+                continue;
+            }
             let slotted;
             let module = if let Some(slots) = helios_slots
                 && module.slot_index.is_none()
@@ -2799,6 +2830,7 @@ fn check_scenario(
     captured: bool,
     local: bool,
     allow_hisec: bool,
+    vedmak_fitting: bool,
 ) -> Result<SkillLevel, EvaluationError> {
     if local {
         for (&id, &level) in &scenario.pilot.skill_levels {
@@ -2825,12 +2857,15 @@ fn check_scenario(
             "the qualified comparison covers fitting and paper damage",
         ),
         (
-            scenario.spool.kind != SpoolKind::SpoolScale
-                || scenario.spool.amount != 1.0
-                || scenario.spool.force,
+            !refine_scenario::is_default_spool(scenario.spool)
+                && !(vedmak_fitting && refine_scenario::is_vedmak_fit_spool(scenario.spool)),
             "unsupported_spool",
             "spool",
-            "the qualified comparison uses default spool",
+            if vedmak_fitting {
+                "Use unforced spool_scale 0, 0.5 or 1, or cycles 2 for the fit-wide Vedmak spool."
+            } else {
+                "the qualified comparison uses default spool"
+            },
         ),
         (
             !local && !captured && !scenario.pilot.skill_levels.is_empty(),

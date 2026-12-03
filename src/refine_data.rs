@@ -2508,10 +2508,8 @@ fn prepare_slice_inner(
                 crate::refine_scenario::NEUTRALIZER,
                 crate::refine_scenario::NOSFERATU,
             ]);
+            ids.extend(crate::refine_scenario::DISINTEGRATOR_SKILLS);
         }
-    }
-    if vedmak_spool {
-        ids.extend([47870, 47871]);
     }
     if local_catalog_effects {
         ids.extend([

@@ -23,12 +23,32 @@ pub(crate) const CONTROLLED_BURSTS: TypeId = 3316;
 pub(crate) const VEDMAK: TypeId = 47270;
 pub(crate) const DISINTEGRATOR: TypeId = 47273;
 pub(crate) const PLASMA: TypeId = 47886;
+pub(crate) const DISINTEGRATOR_MAX_CYCLES: u32 = 31;
+pub(crate) const DISINTEGRATOR_SKILLS: &[TypeId] = &[
+    3300,
+    3310,
+    3315,
+    CONTROLLED_BURSTS,
+    3318,
+    11207,
+    47868,
+    47870,
+    47871,
+];
 pub(crate) const RAVEN: TypeId = 638;
 pub(crate) const BOMB_LAUNCHER: TypeId = 27914;
 pub(crate) const VOID_BOMB: TypeId = 27924;
 pub(crate) const TRANSFER: TypeId = 529;
 pub(crate) const NEUTRALIZER: TypeId = 533;
 pub(crate) const NOSFERATU: TypeId = 13001;
+
+pub(crate) fn has_vedmak_disintegrator(fit: &Fit) -> bool {
+    fit.ship_type_id == VEDMAK
+        && fit
+            .modules
+            .iter()
+            .any(|module| module.type_id == DISINTEGRATOR)
+}
 
 #[derive(Clone, Copy)]
 pub(crate) enum CapacitorSchedule {
@@ -227,12 +247,13 @@ impl CapacitorSchedule {
         if module.spool.is_some_and(|spool| {
             !matches!(self, Self::Disintegrator)
                 || spool.kind != SpoolKind::Cycles
-                || spool.amount != 2.0
+                || !(0.0..=f64::from(DISINTEGRATOR_MAX_CYCLES)).contains(&spool.amount)
+                || spool.amount.fract() != 0.0
                 || spool.force
         }) {
             return Err(reject(
                 "fit.modules[0].spool",
-                "Omit module spool or use the unforced two-cycle disintegrator override.",
+                "Omit module spool or use an unforced disintegrator override of 0 through 31 whole cycles.",
             ));
         }
         Ok(())
@@ -304,20 +325,13 @@ impl CapacitorSchedule {
                 "Use the effective capacitor settings from describe_environment.",
             ));
         }
-        let default_spool = is_default_spool(scenario.spool);
-        let target_spool = (scenario.spool.kind, scenario.spool.amount);
-        let allowed_spool = matches!(self, Self::Disintegrator)
-            && fit.modules[0].spool.is_none()
-            && !scenario.spool.force
-            && matches!(
-                target_spool,
-                (SpoolKind::SpoolScale, 0.0 | 0.5) | (SpoolKind::Cycles, 2.0)
-            );
-        if !default_spool && !allowed_spool {
+        if !is_default_spool(scenario.spool)
+            && !(matches!(self, Self::Disintegrator) && is_vedmak_fit_spool(scenario.spool))
+        {
             return Err(EvaluationError::new(
                 "unsupported_capacitor_scope",
                 "metrics.spool",
-                "Use the default spool or a qualified unforced Vedmak spool setting. Use the default with a module override.",
+                "Use the default spool or an unforced Vedmak fit-wide setting of spool_scale 0, 0.5 or 1, or cycles 2.",
             ));
         }
         if matches!(self, Self::Disintegrator) && trace.is_some_and(|trace| trace.through_s > 120.0)
@@ -529,12 +543,20 @@ pub(crate) fn is_default_spool(spool: Spool) -> bool {
     spool.kind == SpoolKind::SpoolScale && spool.amount == 1.0 && !spool.force
 }
 
-fn native_spool(spool: Spool) -> refine_core::Spool {
+pub(crate) fn is_vedmak_fit_spool(spool: Spool) -> bool {
+    !spool.force
+        && matches!(
+            (spool.kind, spool.amount),
+            (SpoolKind::SpoolScale, 0.0 | 0.5 | 1.0) | (SpoolKind::Cycles, 2.0)
+        )
+}
+
+pub(crate) fn native_spool(spool: Spool) -> refine_core::Spool {
     match spool.kind {
         SpoolKind::SpoolScale => refine_core::Spool::SpoolScale(
             UnitInterval::from_f64_checked(spool.amount).expect("qualified spool scale"),
         ),
-        SpoolKind::Cycles => refine_core::Spool::Cycles(Count::from_u32(2)),
+        SpoolKind::Cycles => refine_core::Spool::Cycles(Count::from_u32(spool.amount as u32)),
         _ => unreachable!("qualified spool selection"),
     }
 }

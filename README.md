@@ -320,7 +320,7 @@ For the other qualified capacitor schedules, register a typed fit from `describe
 - An All 5 Kestrel with Warp Core Stabilizer I.
 - An All 0 or All 5 Merlin with 125mm Railgun I and Iron Charge S. Set `metrics.factor_reload` to true or false.
 - An All 5 Kestrel with Small Shield Booster I, a projected Small Energy Neutralizer I followed by a projected Small Remote Capacitor Transmitter I, both active at 0 metres.
-- An All 5 Vedmak with Heavy Entropic Disintegrator I and Tetryon Exotic Plasma M. Use default spool, unforced scale 0 or 0.5, unforced two cycles, or an unforced two-cycle module override. Vedmak traces end at or before 120 seconds.
+- An All 5 Vedmak with Heavy Entropic Disintegrator I and Tetryon Exotic Plasma M. Use the fit-wide spool settings and local override described under [Vedmak Spoolup Cycles](#vedmak-spoolup-cycles). Vedmak traces end at or before 120 seconds.
 - An unfitted All 5 Raven with a projected Bomb Launcher I and Void Bomb at exactly 30,000 metres.
 
 The projected modules and order are part of the request. Other equipment, projection ranges and spool settings are outside the qualified schedules. For example, use the registered one-booster Kestrel revision for simultaneous effects:
@@ -579,6 +579,24 @@ An inline fit or ESI revision with a qualified Firbolg I squadron can include up
 When qualified fighter rows are present, `evaluate_local_fits` automatically includes `metrics.fighter_squadrons` with ordered rows containing `stack_index`, `type_id`, `quantity`, `active`, stored `active_effect_ids`, `effective_active_effect_ids`, `max_velocity_m_per_s` and `signature_radius_m`. A stowed squadron retains its ability selection for its next launch. Its selected Microwarpdrive has no effective mobility change while stowed.
 
 The guarded evaluator accepts maintained bare hull, selected local module, cargo, mode and ordinary light-drone families. It checks each hull, equipment, role and state combination and rejects inputs outside that scope. A fit can have at most 64 modules. Its family cases and reported groups are qualified against the pinned Pyfa tuple; this does not expose or qualify the broader offline catalog corpus. The local and workspace tools share the comparison, worker and cache limits above. The broader Pyfa workflow remains under development.
+
+### Vedmak Spoolup Cycles
+
+Register the Vedmak (47270) from `describe_environment.capacitor.schedule_fits`. It has one active Heavy Entropic Disintegrator I (47273) loaded with Tetryon Exotic Plasma M (47886) in high slot 0. Select a fixed cycle count on a child with `derive_fit`.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_module_spool_cycles","slot":"high","slot_index":0,"cycles":2}]}
+```
+
+Use a whole number from 0 through 31, including counts between the entries displayed by the stock menu. The revision's high slot 0 reports `spool` when a selection is stored. Use `cycles: null` to restore the fit-wide setting. Choosing a cycle equal to the effective default still records an override. A spool-only batch with no stored changes returns the base revision and equal before and after slot values. Each changed child keeps its parent available for comparison.
+
+Use `evaluate_local_fits` with the returned revision IDs, explicit All 5 pilots and default fitting metrics. The example compares the inherited default and the two-cycle override with fit-wide spool at zero.
+
+```json
+{"spool":{"kind":"spool_scale","amount":0},"candidates":[{"workspace":1,"revision":1,"pilot":{"default_skill_level":5,"skill_levels":{}}},{"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
+```
+
+Compare `paper_dps.total` and `paper_volley_hp.total` in each variant's metrics. The batch uses full spool when `spool` is omitted. Supply unforced `spool_scale` 0, 0.5 or 1, or `cycles` 2. The stored module selection takes precedence. Keep reload off. Pass the same spool object under `metrics.spool` in `evaluate_fits` with `metrics.kind` set to `capacitor` to compare capacitor traces.
 
 ## Saved-fit handoff
 

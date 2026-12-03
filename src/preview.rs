@@ -70,7 +70,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     CapacitorEvaluation, CatalogError, Fit, Module, ModuleState, PYFA_BUILD, Pilot,
-    RefineEvaluator, Slot, TypeId, VERSION, catalog, refine_data, refine_drones, refine_fighters,
+    RefineEvaluator, Slot, Spool, SpoolKind, TypeId, VERSION, catalog, refine_data, refine_drones,
+    refine_fighters,
+    refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
 };
 pub use catalog_browse::{
     BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, GameDataLanguage,
@@ -543,6 +545,7 @@ impl Preview {
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
+                    "For Vedmak Spoolup Cycles, register the Vedmak in capacitor.schedule_fits and use set_module_spool_cycles on high slot 0. Accepts 0 to 31 whole cycles or null to reset. Compare parent and child at All 5 with default fitting metrics, reload off and optional fit-wide spool. Use unforced spool_scale 0, 0.5 or 1, or cycles 2. Omit spool for full spool. Stored overrides take precedence. Read paper_dps and paper_volley_hp. ",
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
                     "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I (2454) or Warrior II (2488), or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
@@ -1839,6 +1842,9 @@ impl Preview {
         let only_module_variations = edits
             .iter()
             .all(|edit| matches!(edit, FitEdit::SetModuleVariation { .. }));
+        let only_module_spool = edits
+            .iter()
+            .all(|edit| matches!(edit, FitEdit::SetModuleSpoolCycles { .. }));
         for (index, mut edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
             if thanatos_import && !matches!(edit, FitEdit::SetFighterActive { .. }) {
@@ -1861,6 +1867,78 @@ impl Preview {
                     ),
                     false,
                 ));
+            }
+            if let FitEdit::SetModuleSpoolCycles {
+                slot,
+                slot_index,
+                cycles,
+            } = edit
+            {
+                if !matches!(source, RevisionSource::Typed)
+                    || fit.ship_type_id != VEDMAK
+                    || !projected_modules.is_empty()
+                {
+                    return Err(Issue::new(
+                        "unsupported_module_spool_edit",
+                        format!("edits[{index}].edit"),
+                        "Register the qualified local Vedmak before editing its Spoolup Cycles.",
+                        false,
+                    ));
+                }
+                if slot != Slot::High || slot_index != 0 {
+                    return Err(Issue::new(
+                        "unsupported_module_spool_edit",
+                        format!(
+                            "edits[{index}].{}",
+                            if slot != Slot::High {
+                                "slot"
+                            } else {
+                                "slot_index"
+                            }
+                        ),
+                        "Select the Heavy Entropic Disintegrator I in high slot 0.",
+                        false,
+                    ));
+                }
+                CapacitorSchedule::Disintegrator
+                    .check_fit(&fit)
+                    .map_err(|error| {
+                        Issue::new(
+                            "unsupported_module_spool_edit",
+                            error.field,
+                            error.detail,
+                            false,
+                        )
+                    })?;
+                if cycles
+                    .0
+                    .is_some_and(|cycles| cycles > DISINTEGRATOR_MAX_CYCLES)
+                {
+                    return Err(Issue::new(
+                        "invalid_module_spool_cycles",
+                        format!("edits[{index}].cycles"),
+                        format!(
+                            "Use 0 through {DISINTEGRATOR_MAX_CYCLES} cycles or null to reset."
+                        ),
+                        false,
+                    ));
+                }
+                let module = &mut Arc::make_mut(&mut fit).modules[0];
+                let before = module_view(module);
+                module.spool = cycles.0.map(|cycles| Spool {
+                    kind: SpoolKind::Cycles,
+                    amount: f64::from(cycles),
+                    force: false,
+                });
+                changes.push(Change::Slot {
+                    slot,
+                    slot_index,
+                    before: Some(before),
+                    after: Some(module_view(module)),
+                    adjusted_states: Vec::new(),
+                });
+                checked_hash = None;
+                continue;
             }
             if let FitEdit::SetReactiveArmorPattern {
                 slot,
@@ -2348,7 +2426,9 @@ impl Preview {
                     source_before,
                     source_after,
                 } => implants_before == implants_after && source_before == source_after,
-                Change::Slot { before, after, .. } if only_mutations || only_module_variations => {
+                Change::Slot { before, after, .. }
+                    if only_mutations || only_module_variations || only_module_spool =>
+                {
                     before == after
                 }
                 Change::DroneStack(change) => matches!((&change.before, &change.after),
@@ -2975,6 +3055,10 @@ impl Preview {
                 LOCAL_SETTINGS.security
             },
             factor_reload: request.factor_reload,
+            spool_scale: LOCAL_SETTINGS
+                .spool_scale
+                .filter(|_| request.spool.is_none()),
+            spool: request.spool,
             ..LOCAL_SETTINGS
         };
         let _permit = self.comparisons.try_acquire().map_err(|_| {
@@ -3061,6 +3145,23 @@ impl Preview {
                     continue;
                 }
             };
+            if request.spool.is_some()
+                && (!matches!(request.metrics, LocalFitMetrics::Fitting)
+                    || !crate::refine_scenario::has_vedmak_disintegrator(&fit))
+            {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue: Issue::new(
+                        "unsupported_spool",
+                        "spool",
+                        "Use fit-wide spool with fitting metrics for the qualified Vedmak.",
+                        false,
+                    ),
+                });
+                continue;
+            }
             let explicit_security = system_security.and_then(|security| security.0);
             let rupture_fitting = matches!(request.metrics, LocalFitMetrics::Fitting)
                 && refine_data::rupture::applies(&fit);
@@ -4642,7 +4743,8 @@ fn apply_edit(
     let (slot, slot_index) = match edit {
         FitEdit::SetTacticalMode { .. }
         | FitEdit::SetSystemSecurity { .. }
-        | FitEdit::SetReactiveArmorPattern { .. } => {
+        | FitEdit::SetReactiveArmorPattern { .. }
+        | FitEdit::SetModuleSpoolCycles { .. } => {
             unreachable!("applied fit settings edit")
         }
         FitEdit::SetCharge {
@@ -4940,6 +5042,7 @@ fn apply_edit(
         | FitEdit::SetTacticalMode { .. }
         | FitEdit::SetSystemSecurity { .. }
         | FitEdit::SetReactiveArmorPattern { .. }
+        | FitEdit::SetModuleSpoolCycles { .. }
         | FitEdit::AddImplant { .. }
         | FitEdit::RemoveImplants { .. }
         | FitEdit::ToggleImplantStates { .. }

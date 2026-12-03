@@ -392,6 +392,14 @@ pub enum FitEdit {
         slot_index: u32,
         pattern: ReactiveArmorPattern,
     },
+    /// Select Spoolup Cycles for the qualified Vedmak's loaded disintegrator in high slot 0.
+    SetModuleSpoolCycles {
+        slot: Slot,
+        slot_index: u32,
+        /// Select 0 through 31 cycles. Use null to reset to the fit-wide setting.
+        #[serde(deserialize_with = "ModuleSpoolCycles::deserialize")]
+        cycles: ModuleSpoolCycles,
+    },
     /// Convert, set rolled values, reset, or revert a fitted scrambler in a physical medium slot.
     SetModuleMutation {
         slot: Slot,
@@ -736,6 +744,8 @@ pub struct EvaluateLocalFits {
     /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
     #[serde(default)]
     pub factor_reload: bool,
+    /// Fit-wide spool for Vedmak fitting metrics. Use unforced spool_scale 0, 0.5 or 1, or cycles 2. Omit for full spool.
+    pub spool: Option<Spool>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -758,6 +768,11 @@ pub enum LocalFitMetrics {
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct SystemSecuritySelection(pub Option<SystemSecurity>);
+
+/// An explicit cycle count or null to restore the fit-wide default.
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ModuleSpoolCycles(#[schemars(range(max = 31))] pub Option<u32>);
 
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged, deny_unknown_fields)]
