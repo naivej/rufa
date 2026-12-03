@@ -42,3 +42,7 @@ zeroize = { version = "1.9", optional = true }
 
 [build-dependencies]
 serde_json = "1"
+
+# Keep Refine's effect-table initialization within the Windows main-thread stack.
+[profile.dev.package.refine-core]
+opt-level = 1
