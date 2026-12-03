@@ -601,7 +601,7 @@ impl Preview {
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
                     "For an All 5 Helios (11172), fit at most one Covert Ops Cloaking Device II (11578), Interdiction Nullifier I (58919) and Warp Core Stabilizer I (10998), with each state explicitly offline, online or active. Supply up to one Hobgoblin I (2454), stowed or active. Use inline fits or register and edit physical module positions with set_state. The default fitting result includes travel and drone bandwidth; overages appear in fitting_diagnostics. ",
-                    "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. A disabled Low-grade Crystal Omega (33928) can occupy slot six instead. Use derive_fit on a registered Crystal Kestrel to apply a committed saved set, add or remove fit implants, or toggle their active states. Keep reload off. ",
+                    "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use distinct High-grade Crystal type IDs 20121, 20157, 20158, 20159, 20160 and 20161, with active=false to disable an implant. A disabled Low-grade Crystal Omega (33928) can occupy slot six instead. Use derive_fit on a registered Crystal Kestrel to apply a committed saved set, add or remove fit implants, or toggle their active states. To apply a set to a saved Kestrel, capture it with crystal_implants=true and Fit implants selected, then use evaluate_fits with the captured pilot. Keep reload off. ",
                     "Use inline or registered Golem (28710) fits with All 5, Bastion Module I (33400), Cruise Missile Launcher II (19739) loaded with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). Optionally add one Damage Control I (2046). Use unheated modules and set Bastion active or online to compare its effect. Select metrics=shield_repair to report reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. ",
                     "Use metrics=shield_repair for an inline All 5 Cyclone (16231) with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. Use active, online or offline. Omit incoming_damage_weights for uniform damage or supply finite nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. For pure EM use [100,0,0,0]. Explicit weights are returned with the candidate. Read reinforced shield_repair_hp_per_s and sustained_shield_repair_hp_per_s in HP/s, and effective_shield_repair_hp_per_s and effective_sustained_shield_repair_hp_per_s in EHP/s. Peak passive recharge is shield_recharge_hp_per_s in HP/s and shield_recharge_ehp_per_s in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online and offline return zero active repair and include passive recharge. ",
                     "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
@@ -2291,11 +2291,16 @@ impl Preview {
                 RevisionSource::Saved(saved) if saved.crystal_implants.is_some() => Some(saved),
                 _ => None,
             };
-            if saved_crystal.is_some() && !matches!(edit, FitEdit::AddImplant { .. }) {
+            if saved_crystal.is_some()
+                && !matches!(
+                    edit,
+                    FitEdit::AddImplant { .. } | FitEdit::ApplySavedImplantSet { .. }
+                )
+            {
                 return Err(Issue::new(
                     "unsupported_implant_edit_fit",
                     format!("edits[{index}].edit"),
-                    "Use add_implant for the saved Crystal Kestrel.",
+                    "Use add_implant or apply_saved_implant_set for the saved Crystal Kestrel.",
                     false,
                 ));
             }
@@ -2348,13 +2353,24 @@ impl Preview {
                         false,
                     )
                 };
-                if !matches!(original.source, RevisionSource::Typed) {
-                    return Err(invalid(
-                        "Register the typed Crystal Kestrel before applying a saved set.".into(),
-                    ));
+                if let Some(saved) = saved_crystal {
+                    if saved.provenance.settings.implant_source != "fit" {
+                        return Err(Issue::new(
+                            "unsupported_implant_edit_fit",
+                            format!("edits[{index}].edit"),
+                            "Select Fit implants in Pyfa, commit the change and capture the saved Kestrel again before applying a set.",
+                            false,
+                        ));
+                    }
+                } else {
+                    if !matches!(original.source, RevisionSource::Typed) {
+                        return Err(invalid(
+                            "Register the typed Crystal Kestrel or capture the saved Kestrel with Fit implants before applying a set.".into(),
+                        ));
+                    }
+                    implant_library::normalize_crystal_kestrel(fit.as_ref().clone())
+                        .map_err(|issue| invalid(issue.detail))?;
                 }
-                implant_library::normalize_crystal_kestrel(fit.as_ref().clone())
-                    .map_err(|issue| invalid(issue.detail))?;
                 let change =
                     self.apply_saved_implant_set(Arc::make_mut(&mut fit), profile, set_id, index)?;
                 checked_hash = None;
@@ -3011,7 +3027,7 @@ impl Preview {
                     ..implementation()
                 },
                 ComparisonRequest::ShieldRepair => Implementation {
-                    coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants",
+                    coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants, including workspace revisions after applying a saved set to a Fit-source capture",
                     ..implementation()
                 },
                 ComparisonRequest::Propulsion => Implementation {

@@ -32,15 +32,13 @@ pub(super) fn read(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
 fn check_persisted(db: &Connection, id: i64, loaded: &PersistedFit) -> Result<(), Issue> {
     metadata::check_independent_local_fit(db, id)?;
     let crystal = loaded.crystal_implants.as_ref().expect("Crystal read");
-    if crystal.source == ImplantSource::Character {
-        check_saved_crystal_copy_shape(
-            db,
-            id,
-            &loaded.fit.implants,
-            &crystal.character_implants,
-            crystal.source,
-        )?;
-    }
+    check_saved_crystal_copy_shape(
+        db,
+        id,
+        &loaded.fit.implants,
+        &crystal.character_implants,
+        crystal.source,
+    )?;
     if loaded.notes.is_err() {
         return Err(problem(
             "unsupported_save",

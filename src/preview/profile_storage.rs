@@ -30,9 +30,10 @@ mod managed_save_tests;
 #[cfg(test)]
 mod offline_save_probe;
 mod propulsion;
+#[cfg(windows)]
+use crate::FitImplant;
 use crate::{
-    CargoStack, DroneStack, Fit, FitImplant, ImplantSource, Module, ModuleState, Pilot, Slot,
-    TypeId,
+    CargoStack, DroneStack, Fit, ImplantSource, Module, ModuleState, Pilot, Slot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{
         CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET, MODULES, ROCKET_LAUNCHER_I, VEXOR,
@@ -742,7 +743,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
                 })
             })
             .collect::<Result<Vec<_>, Issue>>()?;
-        if character_implants.is_empty() {
+        if implants == 1 && character_implants.is_empty() {
             return Err(problem(
                 "unsupported_pilot",
                 "fit.pilot",
@@ -776,13 +777,13 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         let source = if implants == 1 {
             ImplantSource::Character
         } else {
-            check_saved_crystal_copy_shape(
-                db,
-                id,
-                &fit.implants,
-                &character_implants,
-                ImplantSource::Fit,
-            )?;
+            if !has_saved_crystal_module_layout(db, id, true)? {
+                return Err(problem(
+                    "unsupported_fit_settings",
+                    "fit.modules",
+                    "Use four active Light Missile Launcher I (499) loaded with Scourge Light Missiles (210), active 439 and 399 followed by online 1195 and 377 in the medium rack, online 12274 and 2046 in the low rack, and empty rigs.",
+                ));
+            }
             ImplantSource::Fit
         };
         Some(super::model::CrystalImplantContext {
@@ -860,8 +861,30 @@ fn read_pilot_levels(
     })
 }
 
+#[cfg(windows)]
 const CRYSTAL_OMEGA: TypeId = crate::refine_data::HIGH_GRADE_CRYSTALS[5];
 
+fn has_saved_crystal_module_layout(
+    db: &Connection,
+    id: i64,
+    allow_omitted_rigs: bool,
+) -> Result<bool, Issue> {
+    // read_modules has already checked that positions are consecutive and attributes are supported.
+    db.query_row(
+        "SELECT (count(*)=13 OR (?2 AND count(*)=10)) AND coalesce(sum(CASE
+            WHEN position BETWEEN 0 AND 3 THEN itemID IS 499 AND chargeID IS 210 AND state IS 1
+            ELSE itemID IS CASE position WHEN 4 THEN 439 WHEN 5 THEN 399 WHEN 6 THEN 1195
+                WHEN 7 THEN 377 WHEN 8 THEN 12274 WHEN 9 THEN 2046 END
+                AND chargeID IS NULL AND state IS (position IN (4, 5))
+                AND dummySlot IS CASE WHEN position >= 10 THEN 4 END
+            END),0)=count(*) FROM modules WHERE fitID=?1",
+        params![id, allow_omitted_rigs],
+        |row| row.get(0),
+    )
+    .map_err(db_error)
+}
+
+#[cfg(windows)]
 fn check_saved_crystal_copy_shape(
     db: &Connection,
     id: i64,
@@ -871,19 +894,7 @@ fn check_saved_crystal_copy_shape(
 ) -> Result<(), Issue> {
     use crate::refine_data::{HIGH_GRADE_CRYSTALS, LOW_GRADE_CRYSTAL_OMEGA};
 
-    let qualified: bool = db
-        .query_row(
-            "SELECT count(*)=13 AND coalesce(sum(CASE
-                WHEN position BETWEEN 0 AND 3 THEN itemID IS 499 AND chargeID IS 210 AND state IS 1
-                ELSE itemID IS CASE position WHEN 4 THEN 439 WHEN 5 THEN 399 WHEN 6 THEN 1195
-                    WHEN 7 THEN 377 WHEN 8 THEN 12274 WHEN 9 THEN 2046 END
-                    AND chargeID IS NULL AND state IS (position IN (4, 5))
-                    AND dummySlot IS CASE WHEN position >= 10 THEN 4 END
-                END),0)=13 FROM modules WHERE fitID=?1",
-            [id],
-            |row| row.get(0),
-        )
-        .map_err(db_error)?;
+    let qualified = has_saved_crystal_module_layout(db, id, false)?;
     let complete_set = |rows: &[FitImplant], omega_optional: bool| {
         rows.len() == HIGH_GRADE_CRYSTALS.len()
             && HIGH_GRADE_CRYSTALS.iter().all(|&type_id| {
@@ -1797,6 +1808,36 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn saved_crystal_capture_accepts_omitted_rig_rows_without_widening_copy_layout() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE modules (fitID INTEGER, position INTEGER, itemID INTEGER,
+                 chargeID INTEGER, state INTEGER, dummySlot INTEGER);
+             INSERT INTO modules VALUES
+                 (1,0,499,210,1,NULL), (1,1,499,210,1,NULL),
+                 (1,2,499,210,1,NULL), (1,3,499,210,1,NULL),
+                 (1,4,439,NULL,1,NULL), (1,5,399,NULL,1,NULL),
+                 (1,6,1195,NULL,0,NULL), (1,7,377,NULL,0,NULL),
+                 (1,8,12274,NULL,0,NULL), (1,9,2046,NULL,0,NULL);",
+        )
+        .unwrap();
+        assert!(has_saved_crystal_module_layout(&db, 1, true).unwrap());
+        assert!(!has_saved_crystal_module_layout(&db, 1, false).unwrap());
+
+        db.execute_batch(
+            "INSERT INTO modules VALUES (1,10,NULL,NULL,0,4),
+                (1,11,NULL,NULL,0,4), (1,12,NULL,NULL,0,4);",
+        )
+        .unwrap();
+        assert!(has_saved_crystal_module_layout(&db, 1, true).unwrap());
+        assert!(has_saved_crystal_module_layout(&db, 1, false).unwrap());
+
+        db.execute("UPDATE modules SET chargeID=211 WHERE position=0", [])
+            .unwrap();
+        assert!(!has_saved_crystal_module_layout(&db, 1, true).unwrap());
+    }
 
     #[test]
     fn saved_pilot_selection_revision_binds_id_and_committed_training() {

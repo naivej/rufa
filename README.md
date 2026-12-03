@@ -776,6 +776,14 @@ The captured fitting calculation supports the Kestrel loadout and this charge va
 
 For the qualified saved Crystal Kestrel with a custom All 5 pilot and character implants, capture with `{"profile":1,"fit_id":1,"crystal_implants":true}`. Use high security, default combat profiles and Factor Reload off. `revision.implants` contains the fit-local rows. `revision.implant_context` contains the selected source and captured character rows. Compare the captured pilot's shield repair with `{"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"shield_repair"}}`. An `add_implant` edit creates a child using the fit-local rows, even when that implant was already fitted. Reuse the parent to restore the captured character-source comparison. This workflow changes workspace revisions only.
 
+To apply a saved set directly to the committed Kestrel, select Fit implants in Pyfa and capture it with the same request. Use the four active Light Missile Launcher I loaded with Scourge Light Missiles, active modules 439 and 399 and online modules 1195 and 377 in medium slots 0–3, online modules 12274 and 2046 in low slots 0–1, and empty rigs. The fit-local and character lists may be empty. Find the set ID with `browse_saved_implant_sets`, then call `derive_fit` with the returned workspace and revision IDs.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"apply_saved_implant_set","profile":1,"set_id":1}]}
+```
+
+Use the captured pilot with `evaluate_fits` and `metrics.kind` set to `shield_repair` for the parent and child. An exact fitted type keeps its active state. A new type enters active and replaces a different type in the same slot. Repeat an unchanged application to get the base revision back. The saved fit and implant set are read from the profile and the edit applies to the workspace.
+
 To work with implant or booster pane text, resolve each English name with `inspect_catalog_item` and use its category and group to identify the intended pane. For supported items, apply `add_implant` or `add_booster` edits to a workspace revision. Report unresolved or other-pane lines and keep the parent for comparison or restoration. To compose text for selected or all additions, look up their names and slots, sort by slot, and join names with line feeds without a trailing newline. Include disabled rows when they are selected. This composition covers the qualified Crystal Kestrel and Standard Blue Pill Kestrel or Merlin. It does not define the result of pasting two different new items into the same slot.
 
 
