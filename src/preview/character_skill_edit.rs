@@ -176,6 +176,23 @@ impl SavedSkillLevels {
     }
 }
 
+pub(super) fn apply_choice(
+    levels: &mut impl SkillLevels,
+    change: &CharacterSkillEdit,
+    strict: bool,
+    index: &SkillIndex,
+    work: &mut usize,
+    field: &str,
+) -> Result<bool, Issue> {
+    let level = match change.level {
+        CharacterSkillLevel::Numeric(level) => Some(level),
+        CharacterSkillLevel::Unlearned => None,
+    };
+    index
+        .change_level(levels, change.type_id, level, strict, work)
+        .map_err(|issue| Issue::new("invalid_skill_changes", field, issue.detail, false))
+}
+
 impl Preview {
     pub async fn edit_saved_character_skills(
         self: &Arc<Self>,
@@ -191,7 +208,7 @@ impl Preview {
                 profile, changes, ..
             } => (*profile, changes),
         };
-        check_changes(changes, &self.skill_index)?;
+        check_changes(changes, &self.skill_index, "changes")?;
         let attachment = self.profiles()?.get(profile)?;
         let coordinator = match &request {
             EditSavedCharacterSkills::Preview { .. } => None,
@@ -242,7 +259,7 @@ impl Preview {
                         &preview.skill_index,
                         &cancellation,
                     )?;
-                    check_strict_levels(directory, strict)?;
+                    check_strict_levels(directory, strict, character_conflict)?;
                     Ok(plan.result)
                 }),
                 EditSavedCharacterSkills::Commit {
@@ -274,11 +291,15 @@ impl Preview {
     }
 }
 
-fn check_changes(changes: &[CharacterSkillEdit], index: &SkillIndex) -> Result<(), Issue> {
+pub(super) fn check_changes(
+    changes: &[CharacterSkillEdit],
+    index: &SkillIndex,
+    field: &str,
+) -> Result<(), Issue> {
     if changes.is_empty() || changes.len() > MAX_CHANGES {
         return Err(Issue::new(
             "resource_limit",
-            "changes",
+            field,
             "Supply 1 through 64 ordered skill edits.",
             false,
         ));
@@ -287,7 +308,7 @@ fn check_changes(changes: &[CharacterSkillEdit], index: &SkillIndex) -> Result<(
         if !index.contains(change.type_id) {
             return Err(Issue::new(
                 "invalid_skill_type",
-                format!("changes[{position}].type_id"),
+                format!("{field}[{position}].type_id"),
                 "Use a skill type ID from the pinned game catalog.",
                 false,
             ));
@@ -295,7 +316,7 @@ fn check_changes(changes: &[CharacterSkillEdit], index: &SkillIndex) -> Result<(
         if matches!(change.level, CharacterSkillLevel::Numeric(level) if level > 5) {
             return Err(Issue::new(
                 "invalid_skill_level",
-                format!("changes[{position}].level"),
+                format!("{field}[{position}].level"),
                 "Use a level from 0 through 5, or null for Not learned.",
                 false,
             ));
@@ -319,9 +340,13 @@ pub(super) fn strict_levels(directory: &Path) -> Result<bool, Issue> {
     .map(|setting| setting.value)
 }
 
-pub(super) fn check_strict_levels(directory: &Path, expected: bool) -> Result<(), Issue> {
+pub(super) fn check_strict_levels(
+    directory: &Path,
+    expected: bool,
+    conflict: fn() -> Issue,
+) -> Result<(), Issue> {
     if strict_levels(directory)? != expected {
-        return Err(character_conflict());
+        return Err(conflict());
     }
     Ok(())
 }
@@ -391,13 +416,7 @@ pub(super) fn plan_edit(
     let mut writes = BTreeMap::new();
     for change in request.changes {
         check_cancelled(cancellation)?;
-        let level = match change.level {
-            CharacterSkillLevel::Numeric(level) => Some(level),
-            CharacterSkillLevel::Unlearned => None,
-        };
-        let save = index
-            .change_level(&mut levels, change.type_id, level, strict, &mut work)
-            .map_err(|issue| Issue::new("invalid_skill_changes", "changes", issue.detail, false))?;
+        let save = apply_choice(&mut levels, change, strict, index, &mut work, "changes")?;
         if save {
             // Pyfa flushes absent learned defaults with its first direct edit.
             if let Some(default) = learned_defaults.take() {

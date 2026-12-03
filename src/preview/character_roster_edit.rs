@@ -1,0 +1,581 @@
+//! Plan creation, branching or renaming of a saved Pyfa character by ID.
+use std::{collections::BTreeMap, sync::Arc};
+
+use rusqlite::{Connection, OptionalExtension};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    Issue, Preview,
+    character_skill_edit::{
+        CharacterSkillEdit, CharacterSkillEditOutcome, CharacterSkillEditReceipt, apply_choice,
+        check_changes, check_strict_levels, read_levels, strict_levels,
+    },
+    characters::{CharacterPreset, check_inspection_cancelled},
+    content_hash,
+    profile_storage::{
+        db_error, level,
+        managed_save::{
+            character_roster_raw_revision, check_character_roster_schema,
+            inspect_profile_generation, validate_operation_id,
+        },
+        visit_pilot_skills,
+    },
+    skill_text::{SkillIndex, SkillLevels},
+};
+use crate::{Pilot, TypeId};
+
+const MAX_NAME_BYTES: usize = 128;
+pub(super) const UNSUPPORTED: &str = "unsupported_character_roster_edit";
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(extend("type" = "object"))]
+pub enum EditSavedCharacterRoster {
+    Preview {
+        profile: u64,
+        edit: CharacterRosterEdit,
+    },
+    Commit {
+        profile: u64,
+        edit: CharacterRosterEdit,
+        profile_generation: String,
+        operation_id: String,
+        expected_roster_revision: String,
+    },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CharacterRosterEdit {
+    Create {
+        /// Defaults to New Character.
+        name: Option<String>,
+    },
+    Copy {
+        source: CharacterRosterSource,
+        /// Defaults to Pyfa's service copy name or its Save As suggestion for pending changes.
+        name: Option<String>,
+        /// Stage up to 64 ordered choices on a local Omega pilot before Save As.
+        #[serde(default)]
+        changes: Vec<CharacterSkillEdit>,
+    },
+    Rename {
+        character_id: i64,
+        name: String,
+    },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum CharacterRosterSource {
+    Saved { character_id: i64 },
+    Preset { preset: CharacterPreset },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct EditedCharacterRoster {
+    pub outcome: CharacterSkillEditOutcome,
+    /// The saved ID, or null while previewing a new pilot.
+    pub character_id: Option<i64>,
+    pub name: String,
+    pub roster_revision: String,
+    pub strict_skill_levels: bool,
+    /// Effective skill levels. The local evaluator restricts supported skill overrides.
+    pub pilot: Pilot,
+    /// Verification of the original committed ID, including on historical retries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub saved_character_state: Option<SavedCharacterState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<CharacterSkillEditReceipt>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SavedCharacterState {
+    Verified,
+    Changed,
+    Missing,
+}
+
+pub(super) struct RosterEditCommit<'a> {
+    pub edit: &'a CharacterRosterEdit,
+    pub generation: &'a str,
+    pub operation_id: &'a str,
+    pub expected_revision: &'a str,
+}
+
+pub(super) struct RosterPlan {
+    pub result: EditedCharacterRoster,
+    pub stored: BTreeMap<TypeId, Option<u8>>,
+    pub source: Option<(i64, String)>,
+    pub preset: Option<CharacterPreset>,
+    dirty_source: Option<(i64, String)>,
+    /// The Character Editor makes a clean copy before renaming it.
+    pub copied_then_renamed: bool,
+}
+
+impl RosterPlan {
+    pub(super) fn target_name_taken(&self, db: &Connection) -> Result<bool, Issue> {
+        let name = &self.result.name;
+        if self
+            .dirty_source
+            .as_ref()
+            .is_some_and(|(_, display)| display == name)
+        {
+            return Ok(true);
+        }
+        let alpha_base = name.strip_suffix(" (α)");
+        let dirty_source_id = self.dirty_source.as_ref().map(|(id, _)| *id);
+        db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM characters WHERE ID IS NOT ?3
+             AND ((COALESCE(alphaCloneID, 0)=0 AND name COLLATE BINARY=?1)
+                 OR (alphaCloneID<>0 AND name COLLATE BINARY=?2)))",
+            rusqlite::params![name, alpha_base, dirty_source_id],
+            |row| row.get(0),
+        )
+        .map_err(db_error)
+    }
+}
+
+struct LocalCharacter {
+    name: String,
+    default: Option<u8>,
+    alpha: Option<i64>,
+}
+
+// Each choice uses the source's default until Save As. The created pilot has
+// independent rows and a NULL default, as in Character.__deepcopy__.
+struct BranchLevels {
+    default: Option<u8>,
+    stored: BTreeMap<TypeId, Option<u8>>,
+}
+
+impl SkillLevels for BranchLevels {
+    fn current(&self, id: TypeId) -> u8 {
+        self.stored
+            .get(&id)
+            .copied()
+            .unwrap_or(self.default)
+            .unwrap_or(0)
+    }
+
+    fn set_level(&mut self, id: TypeId, level: Option<u8>) {
+        self.stored.insert(id, level);
+    }
+}
+
+impl Preview {
+    pub async fn edit_saved_character_roster(
+        self: &Arc<Self>,
+        request: EditSavedCharacterRoster,
+        cancellation: &CancellationToken,
+    ) -> Result<EditedCharacterRoster, Issue> {
+        check_inspection_cancelled(Some(cancellation))?;
+        let (profile, edit) = match &request {
+            EditSavedCharacterRoster::Preview { profile, edit }
+            | EditSavedCharacterRoster::Commit { profile, edit, .. } => (*profile, edit),
+        };
+        if let CharacterRosterEdit::Copy { changes, .. } = edit
+            && !changes.is_empty()
+        {
+            check_changes(changes, &self.skill_index, "edit.changes")?;
+        }
+        let attachment = self.profiles()?.get(profile)?;
+        let coordinator = match &request {
+            EditSavedCharacterRoster::Preview { .. } => None,
+            EditSavedCharacterRoster::Commit {
+                operation_id,
+                expected_roster_revision,
+                ..
+            } => {
+                validate_operation_id(operation_id)?;
+                if expected_roster_revision.len() != 64 {
+                    return Err(roster_conflict());
+                }
+                Some(
+                    self.offline_registration_for(&attachment)?
+                        .coordinator
+                        .clone(),
+                )
+            }
+        };
+        let permit = self
+            .library_imports
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                Issue::new(
+                    "profile_busy",
+                    "profile",
+                    "Other library operations are running. Retry shortly.",
+                    true,
+                )
+            })?;
+        let preview = self.clone();
+        let cancellation = cancellation.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            match request {
+                EditSavedCharacterRoster::Preview { edit, .. } => attachment.read_snapshot(|db| {
+                    let directory = attachment.directory_checked()?;
+                    let generation = inspect_profile_generation(directory)?;
+                    let strict = strict_levels(directory)?;
+                    check_character_roster_schema(db)?;
+                    let plan = plan_roster(
+                        db,
+                        &edit,
+                        &generation,
+                        None,
+                        strict,
+                        &preview.skill_index,
+                        &cancellation,
+                    )?;
+                    check_strict_levels(directory, strict, roster_conflict)?;
+                    Ok(plan.result)
+                }),
+                EditSavedCharacterRoster::Commit {
+                    edit,
+                    profile_generation,
+                    operation_id,
+                    expected_roster_revision,
+                    ..
+                } => coordinator
+                    .expect("commit resolved its registration")
+                    .edit_character_roster(
+                        RosterEditCommit {
+                            edit: &edit,
+                            generation: &profile_generation,
+                            operation_id: &operation_id,
+                            expected_revision: &expected_roster_revision,
+                        },
+                        &preview.skill_index,
+                        &cancellation,
+                    ),
+            }
+        })
+        .await
+        .map_err(super::offline_mcp::join_error)?
+    }
+}
+
+pub(super) fn plan_roster(
+    db: &Connection,
+    edit: &CharacterRosterEdit,
+    generation: &str,
+    expected_revision: Option<&str>,
+    strict: bool,
+    index: &SkillIndex,
+    cancellation: &CancellationToken,
+) -> Result<RosterPlan, Issue> {
+    check_inspection_cancelled(Some(cancellation))?;
+    let (source_id, preset) = match edit {
+        CharacterRosterEdit::Copy {
+            source: CharacterRosterSource::Saved { character_id },
+            ..
+        }
+        | CharacterRosterEdit::Rename { character_id, .. } => (Some(*character_id), None),
+        CharacterRosterEdit::Copy {
+            source: CharacterRosterSource::Preset { preset },
+            ..
+        } => (preset_source_id(db, *preset)?, Some(*preset)),
+        _ => (None, None),
+    };
+    let source = source_id
+        .map(|id| character_roster_raw_revision(db, id).map(|revision| (id, revision)))
+        .transpose()?;
+    let roster_revision = format!(
+        "{:x}",
+        content_hash(
+            &(
+                "rufa.character_roster.v1",
+                generation,
+                edit,
+                strict,
+                &source
+            ),
+            "roster_revision",
+        )?
+    );
+    if expected_revision.is_some_and(|expected| roster_revision != expected) {
+        return Err(roster_conflict());
+    }
+    let mut outcome = CharacterSkillEditOutcome::Preview;
+    let mut character_id = None;
+    let mut copied_then_renamed = false;
+    let mut dirty_source = None;
+    let (name, default, stored) = match edit {
+        CharacterRosterEdit::Create { name } => (
+            explicit_name(name.as_deref().unwrap_or("New Character"))?,
+            None,
+            index.all_skills().map(|id| (id, None)).collect(),
+        ),
+        CharacterRosterEdit::Copy {
+            source: selected,
+            name,
+            changes,
+        } => {
+            let (display, stored) = match selected {
+                CharacterRosterSource::Preset { preset } => {
+                    if !changes.is_empty() {
+                        return Err(unsupported_source());
+                    }
+                    (
+                        preset.name().to_owned(),
+                        copy_preset(db, *preset, source_id, index)?,
+                    )
+                }
+                CharacterRosterSource::Saved { character_id: id } => {
+                    let saved = read_local(db, *id, changes.is_empty())?;
+                    let (display, stored) =
+                        copy_saved(db, *id, saved, changes, strict, index, cancellation)?;
+                    if !changes.is_empty() {
+                        dirty_source = Some((*id, format!("{display} *")));
+                    }
+                    (display, stored)
+                }
+            };
+            let name = if let Some((_, dirty_display)) = &dirty_source {
+                match name {
+                    Some(name) => explicit_name(name)?,
+                    None => checked_name(
+                        trim_pyfa_name(&format!("{dirty_display} Copy")).to_owned(),
+                        MAX_NAME_BYTES + " * Copy".len(),
+                    )?,
+                }
+            } else {
+                let service_name = format!("{display} copy");
+                match name {
+                    Some(name) => {
+                        let name = explicit_name(name)?;
+                        copied_then_renamed = name != service_name;
+                        name
+                    }
+                    None => checked_name(service_name, MAX_NAME_BYTES + " copy".len())?,
+                }
+            };
+            (name, None, stored)
+        }
+        CharacterRosterEdit::Rename {
+            character_id: id,
+            name,
+        } => {
+            let name = explicit_name(name)?;
+            let saved = read_local(db, *id, false)?;
+            character_id = Some(*id);
+            if name == saved.name {
+                outcome = CharacterSkillEditOutcome::Unchanged;
+            }
+            (name, saved.default, read_levels(db, *id)?)
+        }
+    };
+    let default_skill_level = default.unwrap_or(0);
+    let skill_levels = stored
+        .iter()
+        .filter_map(|(&id, &level)| {
+            let effective = level.unwrap_or(0);
+            (effective != default_skill_level && index.contains(id)).then_some((id, effective))
+        })
+        .collect();
+    check_inspection_cancelled(Some(cancellation))?;
+    let plan = RosterPlan {
+        result: EditedCharacterRoster {
+            outcome,
+            character_id,
+            name,
+            roster_revision,
+            strict_skill_levels: strict,
+            pilot: Pilot {
+                default_skill_level,
+                skill_levels,
+            },
+            saved_character_state: None,
+            receipt: None,
+        },
+        stored,
+        source,
+        preset,
+        dirty_source,
+        copied_then_renamed,
+    };
+    if outcome != CharacterSkillEditOutcome::Unchanged && plan.target_name_taken(db)? {
+        return Err(Issue::new(
+            "character_name_conflict",
+            "edit.name",
+            "A Pyfa character already displays that name.",
+            false,
+        ));
+    }
+    Ok(plan)
+}
+
+pub(super) fn preset_source_id(
+    db: &Connection,
+    preset: CharacterPreset,
+) -> Result<Option<i64>, Issue> {
+    db.query_row(
+        "SELECT ID FROM characters WHERE name COLLATE BINARY=?1 ORDER BY ID LIMIT 1",
+        [preset.name()],
+        |row| row.get(0),
+    )
+    .optional()
+    .map_err(db_error)
+}
+
+fn copy_preset(
+    db: &Connection,
+    preset: CharacterPreset,
+    source_id: Option<i64>,
+    index: &SkillIndex,
+) -> Result<BTreeMap<TypeId, Option<u8>>, Issue> {
+    let level = Some(preset.level());
+    let mut stored: BTreeMap<_, _> = index.all_skills().map(|id| (id, level)).collect();
+    if let Some(id) = source_id {
+        let nonstandard: bool = db
+            .query_row(
+                "SELECT COALESCE(alphaCloneID, 0)<>0 OR ownerID IS NOT NULL
+                 OR EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=characters.ID)
+             FROM characters WHERE ID=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(db_error)?;
+        if nonstandard {
+            return Err(unsupported_source());
+        }
+        // Pyfa's fixed preset getter normalizes even historical skill rows
+        // before deepcopy uses their levels. Leave those source rows alone.
+        visit_pilot_skills(db, id, level, |id, level| {
+            stored.insert(id, level);
+        })?;
+    }
+    Ok(stored)
+}
+
+fn copy_saved(
+    db: &Connection,
+    id: i64,
+    saved: LocalCharacter,
+    changes: &[CharacterSkillEdit],
+    strict: bool,
+    index: &SkillIndex,
+    cancellation: &CancellationToken,
+) -> Result<(String, BTreeMap<TypeId, Option<u8>>), Issue> {
+    let mut levels = BranchLevels {
+        default: saved.default,
+        stored: read_levels(db, id)?,
+    };
+    for id in index.all_skills() {
+        levels.stored.entry(id).or_insert(saved.default);
+    }
+    if !changes.is_empty() {
+        let original = levels.stored.clone();
+        let mut work = 0;
+        for change in changes {
+            check_inspection_cancelled(Some(cancellation))?;
+            apply_choice(
+                &mut levels,
+                change,
+                strict,
+                index,
+                &mut work,
+                "edit.changes",
+            )?;
+        }
+        if levels.stored == original {
+            return Err(Issue::new(
+                "no_pending_skill_changes",
+                "edit.changes",
+                "The ordered choices leave the original training intact. Omit changes for an ordinary copy.",
+                false,
+            ));
+        }
+    }
+    let display = if let Some(alpha) = saved.alpha {
+        let caps = index.alpha_clone(alpha).ok_or_else(unsupported_source)?;
+        for (id, level) in &mut levels.stored {
+            *level = level.map(|value| value.min(caps.get(id).copied().unwrap_or(0)));
+        }
+        format!("{} (α)", saved.name)
+    } else {
+        saved.name
+    };
+    Ok((display, levels.stored))
+}
+
+fn read_local(db: &Connection, id: i64, allow_alpha: bool) -> Result<LocalCharacter, Issue> {
+    let (name, default, alpha, owned, linked): (Option<String>, Option<i64>, Option<i64>, bool, bool) = db.query_row(
+        "SELECT CASE WHEN octet_length(name)<=2048 THEN name END, defaultLevel, alphaCloneID,
+                ownerID IS NOT NULL, EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=characters.ID)
+         FROM characters WHERE ID=?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
+    ).optional().map_err(db_error)?.ok_or_else(|| Issue::new(
+        "character_not_found", "edit", "Use browse_saved_characters to select an existing saved ID.", false,
+    ))?;
+    let name = name
+        .filter(|name| {
+            !name.trim().is_empty()
+                && !name.contains('\0')
+                && name.len() <= 1024
+                && CharacterPreset::for_name(name).is_none()
+        })
+        .ok_or_else(unsupported_source)?;
+    let alpha = alpha.filter(|alpha| *alpha != 0);
+    if id <= 0 || owned || linked || (!allow_alpha && alpha.is_some()) {
+        return Err(unsupported_source());
+    }
+    let default = default
+        .map(|value| level(Some(value), "character.default_level"))
+        .transpose()?;
+    Ok(LocalCharacter {
+        name,
+        default,
+        alpha,
+    })
+}
+
+fn explicit_name(name: &str) -> Result<String, Issue> {
+    checked_name(trim_pyfa_name(name).to_owned(), MAX_NAME_BYTES)
+}
+
+fn trim_pyfa_name(name: &str) -> &str {
+    // Python str.strip also recognizes the four ASCII information separators.
+    name.trim_matches(|ch: char| ch.is_whitespace() || ('\u{001c}'..='\u{001f}').contains(&ch))
+}
+
+fn checked_name(name: String, max_bytes: usize) -> Result<String, Issue> {
+    if name.is_empty()
+        || name.contains('\0')
+        || CharacterPreset::for_name(&name).is_some()
+        || name.len() > max_bytes
+    {
+        return Err(invalid_name(format!(
+            "Use a nonempty name of at most {max_bytes} UTF-8 bytes without NUL. All 0 and All 5 are reserved."
+        )));
+    }
+    Ok(name)
+}
+
+fn invalid_name(detail: impl Into<String>) -> Issue {
+    Issue::new("invalid_character_name", "edit.name", detail, false)
+}
+
+fn unsupported_source() -> Issue {
+    Issue::new(
+        UNSUPPORTED,
+        "edit",
+        "Select an unlinked local pilot. Use Omega for training and rename, or specify a built-in preset for a clean copy.",
+        false,
+    )
+}
+
+pub(super) fn roster_conflict() -> Issue {
+    Issue::new(
+        "character_conflict",
+        "expected_roster_revision",
+        "The profile generation, source pilot, strict preference or requested edit changed. Preview the roster edit again.",
+        false,
+    )
+}

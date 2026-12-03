@@ -4,17 +4,17 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, check_cancel, check_commit, check_schema, combat_profile_edit,
-    combat_profile_import::{self, RECEIPT_SCHEMA, check_table, read_receipt},
-    connect, content_hash, has_receipt_key, implant_set_import, params, problem, pyfa_modified_now,
+    begin_error, check_cancel, check_commit, check_library_operation_id, check_schema,
+    combat_profile_import::{RECEIPT_SCHEMA, check_table, read_receipt},
+    connect, content_hash, params, problem, pyfa_modified_now,
     recovery_graph::{finish_backup, publish_backup},
     storage_error, unknown_outcome, unknown_outcome_issue, write_connection,
 };
 use crate::preview::{
     character_skill_edit::{
         CharacterSkillEditOutcome, CharacterSkillEditReceipt, EditedCharacterSkills,
-        SavedSkillSource, SkillEditCommit, check_strict_levels, plan_edit, read_levels,
-        strict_levels,
+        SavedSkillSource, SkillEditCommit, character_conflict, check_strict_levels, plan_edit,
+        read_levels, strict_levels,
     },
     skill_text::SkillIndex,
 };
@@ -24,6 +24,11 @@ const SKILL_SCHEMA: &str = "
     CREATE TABLE characterSkills (characterID INTEGER NOT NULL, itemID INTEGER NOT NULL,
         _Skill__level INTEGER, created DATETIME, modified DATETIME, PRIMARY KEY (characterID, itemID),
         FOREIGN KEY (characterID) REFERENCES characters (ID))";
+pub(super) const CHARACTER_SKILL_ROWS: [&str; 3] = [
+    "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
+    "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
+    "SELECT ssoCharacterID FROM ssoCharacterMap WHERE characterID=?1 ORDER BY ssoCharacterID",
+];
 
 #[derive(Deserialize, Serialize)]
 struct RecordedEdit {
@@ -39,20 +44,19 @@ pub(in crate::preview) fn character_skill_raw_revision(
     db: &Connection,
     id: i64,
 ) -> Result<String, Issue> {
-    super::super::raw_rows_revision(
-        db,
-        id,
-        &[
-            "SELECT * FROM characters WHERE ID=?1 ORDER BY ID",
-            "SELECT * FROM characterSkills WHERE characterID=?1 ORDER BY itemID",
-            "SELECT ssoCharacterID FROM ssoCharacterMap WHERE characterID=?1 ORDER BY ssoCharacterID",
-        ],
-    )
+    super::super::raw_rows_revision(db, id, &CHARACTER_SKILL_ROWS)
+}
+
+pub(super) fn check_character_skill_tables(
+    db: &Connection,
+    issue: &'static str,
+) -> Result<(), Issue> {
+    check_table(db, "miscdata", RECEIPT_SCHEMA, issue)?;
+    check_table(db, "characterSkills", SKILL_SCHEMA, issue)
 }
 
 pub(in crate::preview) fn check_character_skill_schema(db: &Connection) -> Result<(), Issue> {
-    check_table(db, "miscdata", RECEIPT_SCHEMA, UNSUPPORTED)?;
-    check_table(db, "characterSkills", SKILL_SCHEMA, UNSUPPORTED)?;
+    check_character_skill_tables(db, UNSUPPORTED)?;
     let trigger = db
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
@@ -127,16 +131,7 @@ impl CoordinatedOfflineProfile {
             }
             return Err(operation_id_conflict());
         }
-        for key in [
-            format!("rufa.operation.v1/{operation_id}"),
-            implant_set_import::receipt_key(operation_id),
-            combat_profile_import::receipt_key(operation_id),
-            combat_profile_edit::receipt_key(operation_id),
-        ] {
-            if has_receipt_key(&tx, &key)? {
-                return Err(operation_id_conflict());
-            }
-        }
+        check_library_operation_id(&tx, operation_id, &key)?;
 
         check_character_skill_schema(&tx)?;
         let strict = strict_levels(profile)?;
@@ -149,7 +144,7 @@ impl CoordinatedOfflineProfile {
             cancellation,
         )?;
         if plan.result.outcome == CharacterSkillEditOutcome::Unchanged {
-            check_strict_levels(profile, strict)?;
+            check_strict_levels(profile, strict, character_conflict)?;
             self.check_identity()?;
             check_cancel(cancellation)?;
             return Ok(plan.result);
@@ -214,7 +209,7 @@ impl CoordinatedOfflineProfile {
         if tx.total_changes().checked_sub(before) != Some(expected_changes) {
             return Err(unexpected_rows());
         }
-        check_strict_levels(profile, strict)?;
+        check_strict_levels(profile, strict, character_conflict)?;
         self.check_identity()?;
         let (tx, backup) = publish_backup(tx, Some(backup), cancellation)?;
         finish_backup(backup, check_commit(tx.commit(), &db))?;

@@ -5,10 +5,9 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, character_skill_edit, check_cancel, check_commit, check_schema,
-    combat_profile_edit, combat_profile_import, connect, content_hash, has_receipt_key, params,
-    problem, pyfa_modified_now, recovery_graph::finish_backup, storage_error, unknown_outcome,
-    unknown_outcome_issue, write_connection,
+    begin_error, check_cancel, check_commit, check_library_operation_id, check_schema, connect,
+    content_hash, params, problem, pyfa_modified_now, recovery_graph::finish_backup, storage_error,
+    unknown_outcome, unknown_outcome_issue, write_connection,
 };
 use crate::preview::{
     Preview,
@@ -93,19 +92,7 @@ impl CoordinatedOfflineProfile {
             }
             return Err(operation_id_conflict());
         }
-        if has_receipt_key(&tx, &format!("rufa.operation.v1/{}", command.operation_id))?
-            || has_receipt_key(
-                &tx,
-                &combat_profile_import::receipt_key(command.operation_id),
-            )?
-            || has_receipt_key(&tx, &combat_profile_edit::receipt_key(command.operation_id))?
-            || has_receipt_key(
-                &tx,
-                &character_skill_edit::receipt_key(command.operation_id),
-            )?
-        {
-            return Err(operation_id_conflict());
-        }
+        check_library_operation_id(&tx, command.operation_id, &key)?;
 
         let clipboard = preview.parse_implant_sets(command.text)?;
         let names = clipboard.names.clone();

@@ -7,9 +7,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, character_skill_edit, check_cancel, check_commit, check_schema,
-    combat_profile_edit, connect, content_hash, has_receipt_key, implant_set_import, params,
-    problem, pyfa_modified_now,
+    begin_error, check_cancel, check_commit, check_library_operation_id, check_schema, connect,
+    content_hash, params, problem, pyfa_modified_now,
     recovery_graph::{finish_backup, publish_backup},
     storage_error, unknown_outcome, unknown_outcome_issue, validate_operation_id, write_connection,
 };
@@ -91,16 +90,7 @@ impl CoordinatedOfflineProfile {
             }
             return Err(operation_id_conflict());
         }
-        if has_receipt_key(&tx, &format!("rufa.operation.v1/{}", command.operation_id))?
-            || has_receipt_key(&tx, &implant_set_import::receipt_key(command.operation_id))?
-            || has_receipt_key(&tx, &combat_profile_edit::receipt_key(command.operation_id))?
-            || has_receipt_key(
-                &tx,
-                &character_skill_edit::receipt_key(command.operation_id),
-            )?
-        {
-            return Err(operation_id_conflict());
-        }
+        check_library_operation_id(&tx, command.operation_id, &key)?;
 
         let table = check_combat_table(&tx, command.kind, "unsupported_combat_profile_import")?;
         let mut plan = plan_import(&tx, command.kind, command.text, cancellation)?;
@@ -288,7 +278,8 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
                         | "thermalamount" | "kineticamount" | "explosiveamount"
                         | "maxvelocity" | "signatureradius" | "radius" | "hp" | "ownerid"
                         | "created" | "modified" | "characterskills" | "characterid"
-                        | "itemid" | "_skill__level" | "characters"),
+                        | "itemid" | "_skill__level" | "characters" | "defaultlevel"
+                        | "alphacloneid" | "secstatus"),
                     ) => name.to_owned(),
                     _ => lower,
                 }

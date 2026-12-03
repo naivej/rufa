@@ -39,7 +39,7 @@ impl CharacterPreset {
         }
     }
 
-    fn name(self) -> &'static str {
+    pub(super) fn name(self) -> &'static str {
         match self {
             Self::All0 => "All 0",
             Self::All5 => "All 5",

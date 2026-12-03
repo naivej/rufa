@@ -35,6 +35,11 @@ use crate::{
 
 #[path = "managed_caracal_copy.rs"]
 mod caracal_copy;
+#[path = "managed_character_roster_edit.rs"]
+mod character_roster_edit;
+pub(in crate::preview) use character_roster_edit::{
+    character_roster_raw_revision, check_character_roster_schema,
+};
 #[path = "managed_character_skill_edit.rs"]
 mod character_skill_edit;
 pub(in crate::preview) use character_skill_edit::{
@@ -2438,6 +2443,37 @@ fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issu
             "operation_id",
             "This operation ID belongs to a character skill edit. To recover its result, retry the original edit commit with the same inputs.",
         ));
+    }
+    if has_receipt_key(db, &character_roster_edit::receipt_key(operation_id))? {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to a character roster edit. To recover its result, retry the original edit commit with the same inputs.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_library_operation_id(
+    db: &Connection,
+    operation_id: &str,
+    own_key: &str,
+) -> Result<(), Issue> {
+    for key in [
+        format!("rufa.operation.v1/{operation_id}"),
+        implant_set_import::receipt_key(operation_id),
+        combat_profile_import::receipt_key(operation_id),
+        combat_profile_edit::receipt_key(operation_id),
+        character_skill_edit::receipt_key(operation_id),
+        character_roster_edit::receipt_key(operation_id),
+    ] {
+        if key != own_key && has_receipt_key(db, &key)? {
+            return Err(problem(
+                "operation_id_conflict",
+                "operation_id",
+                "Use a new operation ID for a different operation.",
+            ));
+        }
     }
     Ok(())
 }

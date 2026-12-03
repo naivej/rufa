@@ -32,11 +32,12 @@ use rufa::preview::{
 #[cfg(windows)]
 use rufa::preview::{
     CaptureLiveFit, CombatProfileEditResult, CopySavedFit, DeleteSavedFit, EditCombatProfiles,
-    EditSavedCharacterSkills, EditedCharacterSkills, ImportCombatProfiles, ImportSavedImplantSets,
-    ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
-    LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt,
-    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
-    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    EditSavedCharacterRoster, EditSavedCharacterSkills, EditedCharacterRoster,
+    EditedCharacterSkills, ImportCombatProfiles, ImportSavedImplantSets, ImportedCombatProfiles,
+    ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory,
+    LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes,
+    SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit, StepLiveHistory,
+    SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -1057,6 +1058,22 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
     ) -> Result<Json<EditedCharacterSkills>, Json<Issue>> {
         self.preview
             .edit_saved_character_skills(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = r#"Create, branch or rename a pilot in a managed offline Pyfa profile. Try {"operation":"preview","profile":1,"edit":{"kind":"create","name":"First Pilot"}}. For copy, use {"kind":"copy","source":{"character_id":3}} after browse_saved_characters, or source {"preset":"all_0"} or {"preset":"all_5"}. An omitted name uses the service suffix ' copy' for a clean copy or the Save As suffix ' * Copy' for pending training. For an Omega training branch, give up to 64 ordered changes with type_id and level (0–5 or null) that leave pending edits. Pyfa can save under the source's committed name when its pending display shows ' *' and no other pilot displays the requested name. For a clean copy, omit changes. A copy creates a local Omega pilot with independent skill rows, no implants, and zero security status. Use the returned pilot with evaluate_local_fits for supported skill overrides. For a supported saved Kestrel, call capture_fit, export its revision with export_fit format eft, import the text with derive_fit operation import, then pass the imported workspace and revision with the returned pilot to evaluate_local_fits. For a saved All 5 copy with no unresolved skill IDs, compare full skill text with the all_5 preset and pass the preset's pilot if they match. For rename use {"kind":"rename","character_id":3,"name":"New Name"}. Select existing pilots by ID. Owned and account-linked pilots are outside this scope. To commit, send the same edit with operation commit, profile_generation from attach_profile, roster_revision as expected_roster_revision, and a unique operation_id. Retry the identical commit for its protected backup receipt. On commit and retry, saved_character_state reports verified, changed or missing. Use the returned character_id with inspect_pyfa_character when verified."#
+    )]
+    async fn edit_saved_character_roster(
+        &self,
+        Parameters(request): Parameters<EditSavedCharacterRoster>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<EditedCharacterRoster>, Json<Issue>> {
+        self.preview
+            .edit_saved_character_roster(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

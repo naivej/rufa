@@ -4,11 +4,11 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
-    begin_error, character_skill_edit, check_cancel, check_commit, check_schema,
+    begin_error, check_cancel, check_commit, check_library_operation_id, check_schema,
     combat_profile_import::{
-        self, RECEIPT_SCHEMA, check_combat_table, check_table, read_receipt, reject_side_effects,
+        RECEIPT_SCHEMA, check_combat_table, check_table, read_receipt, reject_side_effects,
     },
-    connect, content_hash, has_receipt_key, implant_set_import, params, problem, pyfa_modified_now,
+    connect, content_hash, params, problem, pyfa_modified_now,
     recovery_graph::{finish_backup, publish_backup},
     storage_error, unknown_outcome, unknown_outcome_issue, validate_operation_id, write_connection,
 };
@@ -105,13 +105,7 @@ impl CoordinatedOfflineProfile {
             }
             return Err(operation_id_conflict());
         }
-        if has_receipt_key(&tx, &format!("rufa.operation.v1/{operation_id}"))?
-            || has_receipt_key(&tx, &implant_set_import::receipt_key(operation_id))?
-            || has_receipt_key(&tx, &combat_profile_import::receipt_key(operation_id))?
-            || has_receipt_key(&tx, &character_skill_edit::receipt_key(operation_id))?
-        {
-            return Err(operation_id_conflict());
-        }
+        check_library_operation_id(&tx, operation_id, &key)?;
         if expected_revision.len() != 64 {
             return Err(problem(
                 "library_conflict",

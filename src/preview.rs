@@ -6,6 +6,8 @@ mod builtin_implant_sets;
 mod catalog_browse;
 mod catalog_prices;
 #[cfg(windows)]
+mod character_roster_edit;
+#[cfg(windows)]
 mod character_skill_edit;
 mod characters;
 #[cfg(windows)]
@@ -90,7 +92,15 @@ pub use catalog_prices::{
     CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
 };
 #[cfg(windows)]
-pub use character_skill_edit::{EditSavedCharacterSkills, EditedCharacterSkills};
+pub use character_roster_edit::{
+    CharacterRosterEdit, CharacterRosterSource, EditSavedCharacterRoster, EditedCharacterRoster,
+    SavedCharacterState,
+};
+#[cfg(windows)]
+pub use character_skill_edit::{
+    CharacterSkillEdit, CharacterSkillEditOutcome, CharacterSkillEditReceipt, CharacterSkillLevel,
+    EditSavedCharacterSkills, EditedCharacterSkills,
+};
 pub use characters::{
     BrowseSavedCharacters, CharacterPreset, CharacterSecurityStatus, CharacterSecurityStatusSource,
     CharacterSkill, CharacterSkillSource, InspectPyfaCharacter, PyfaCharacter, SavedCharacter,
