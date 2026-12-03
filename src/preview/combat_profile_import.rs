@@ -615,7 +615,7 @@ pub(super) fn with_lookup_budget<T>(
         return Err(Issue::new(
             "cancelled",
             "profile",
-            "The combat library lookup was cancelled before commit.",
+            "The profile library lookup was cancelled before commit.",
             true,
         ));
     }
@@ -623,7 +623,7 @@ pub(super) fn with_lookup_budget<T>(
         return Err(Issue::new(
             "resource_limit",
             "profile",
-            "The combat library lookup exceeded its SQLite work limit.",
+            "The profile library lookup exceeded its SQLite work limit.",
             false,
         ));
     }

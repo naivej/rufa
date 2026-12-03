@@ -32,12 +32,12 @@ use rufa::preview::{
 #[cfg(windows)]
 use rufa::preview::{
     CaptureLiveFit, CombatProfileEditResult, CopySavedFit, DeleteSavedFit, EditCombatProfiles,
-    EditSavedCharacterRoster, EditSavedCharacterSkills, EditedCharacterRoster,
-    EditedCharacterSkills, ImportCombatProfiles, ImportSavedImplantSets, ImportedCombatProfiles,
-    ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory,
-    LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes,
-    SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit, StepLiveHistory,
-    SteppedLiveHistory, live_client::LiveClient,
+    EditSavedCharacterRoster, EditSavedCharacterSkills, EditSavedImplantSet, EditedCharacterRoster,
+    EditedCharacterSkills, EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets,
+    ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
+    LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt,
+    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
+    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -425,6 +425,21 @@ impl Server {
     ) -> Result<Json<ImportedSavedImplantSets>, Json<Issue>> {
         self.preview
             .import_saved_implant_sets(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Copy, rename or remove one physical implant in a saved Pyfa set. Preview with {"operation":"preview","profile":1,"edit":{"kind":"copy","set_id":1,"name":"Crystal Branch"}}. Select set_id through browse_saved_implant_sets. Use kind rename with set_id and name, or remove_implant with set_id and the physical implant_id from inspect_saved_implant_set. Names are trimmed and must be unused, with exact case matching. Copy keeps enabled and disabled state on new independent rows. Commit on a registered offline profile with the same edit and profile, profile_generation from attach_profile, expected_library_revision from preview and a new operation_id. A successful commit returns before and after snapshots, saved IDs and a protected backup receipt. Retry identical inputs with the same operation_id after an uncertain commit. A historical result shows the original operation. Use inspect_saved_implant_set for current state."#
+    )]
+    async fn edit_saved_implant_set(
+        &self,
+        Parameters(request): Parameters<EditSavedImplantSet>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<EditedSavedImplantSet>, Json<Issue>> {
+        self.preview
+            .edit_saved_implant_set(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

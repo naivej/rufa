@@ -63,6 +63,9 @@ mod pilot_selection;
 pub(in crate::preview) use pilot_selection::{OfflinePilotSelection, SelectedPilot};
 #[path = "managed_crystal_copy.rs"]
 mod crystal_copy;
+#[path = "managed_implant_set_edit.rs"]
+mod implant_set_edit;
+pub(in crate::preview) use implant_set_edit::preview_implant_set_edit;
 #[path = "managed_implant_set_import.rs"]
 mod implant_set_import;
 pub(in crate::preview) use crystal_copy::{
@@ -2482,6 +2485,13 @@ fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issu
             "This operation ID belongs to an implant set import. To recover its result, retry the original import commit with the same inputs.",
         ));
     }
+    if has_receipt_key(db, &implant_set_edit::receipt_key(operation_id))? {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to an implant set edit. To recover its result, retry the original edit commit with the same inputs.",
+        ));
+    }
     if has_receipt_key(db, &combat_profile_import::receipt_key(operation_id))? {
         return Err(problem(
             "operation_id_conflict",
@@ -2521,6 +2531,7 @@ fn check_library_operation_id(
     for key in [
         format!("rufa.operation.v1/{operation_id}"),
         implant_set_import::receipt_key(operation_id),
+        implant_set_edit::receipt_key(operation_id),
         combat_profile_import::receipt_key(operation_id),
         combat_profile_edit::receipt_key(operation_id),
         character_skill_edit::receipt_key(operation_id),

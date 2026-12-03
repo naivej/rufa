@@ -30,6 +30,8 @@ mod fitting_restrictions;
 mod fleet;
 mod implant_library;
 #[cfg(windows)]
+mod implant_set_edit;
+#[cfg(windows)]
 mod implant_set_import;
 mod item_effects;
 #[cfg(windows)]
@@ -133,6 +135,11 @@ pub use fleet::{
 pub use implant_library::{
     BrowseSavedImplantSets, ExportSavedImplantSets, ExportedSavedImplantSets,
     InspectSavedImplantSet, SavedImplantSetDetail, SavedImplantSetPage,
+};
+#[cfg(windows)]
+pub use implant_set_edit::{
+    EditSavedImplantSet, EditedSavedImplantSet, ImplantSetEdit, ImplantSetEditOutcome,
+    ImplantSetEditRow, ImplantSetEditSnapshot,
 };
 #[cfg(windows)]
 pub use implant_set_import::{

@@ -16,10 +16,10 @@ use crate::{
     refine_propulsion::{CRYSTAL_ALPHA, ROGUE_NAVIGATION},
 };
 
-const FIT_IMPLANTS_SCHEMA: &str = "
+pub(super) const FIT_IMPLANTS_SCHEMA: &str = "
     CREATE TABLE fitImplants (fitID INTEGER, implantID INTEGER NOT NULL, PRIMARY KEY (implantID),
         FOREIGN KEY (fitID) REFERENCES fits (ID), FOREIGN KEY (implantID) REFERENCES implants (ID))";
-const IMPLANT_SET_MAP_SCHEMA: &str = "
+pub(super) const IMPLANT_SET_MAP_SCHEMA: &str = "
     CREATE TABLE implantSetMap (setID INTEGER, implantID INTEGER NOT NULL, PRIMARY KEY (implantID),
         FOREIGN KEY (setID) REFERENCES implantSets (ID), FOREIGN KEY (implantID) REFERENCES implants (ID))";
 const MAX_CHARACTER_IMPLANTS: usize = 10;

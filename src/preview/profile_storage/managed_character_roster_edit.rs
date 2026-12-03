@@ -32,10 +32,10 @@ const CHARACTERS_SCHEMA: &str = "
     CREATE TABLE characters (ID INTEGER NOT NULL, name VARCHAR NOT NULL, defaultLevel INTEGER,
         alphaCloneID INTEGER, ownerID INTEGER, secStatus FLOAT, created DATETIME, modified DATETIME,
         PRIMARY KEY (ID), FOREIGN KEY (ownerID) REFERENCES users (ID))";
-const CHAR_IMPLANTS_SCHEMA: &str = "
+pub(super) const CHAR_IMPLANTS_SCHEMA: &str = "
     CREATE TABLE charImplants (charID INTEGER, implantID INTEGER NOT NULL, PRIMARY KEY (implantID),
         FOREIGN KEY (charID) REFERENCES characters (ID), FOREIGN KEY (implantID) REFERENCES implants (ID))";
-const IMPLANTS_SCHEMA: &str = "
+pub(super) const IMPLANTS_SCHEMA: &str = "
     CREATE TABLE implants (ID INTEGER NOT NULL, itemID INTEGER, active BOOLEAN, created DATETIME,
         modified DATETIME, PRIMARY KEY (ID))";
 const MAX_DELETE_IMPLANTS: usize = 64;
