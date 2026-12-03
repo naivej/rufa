@@ -148,8 +148,8 @@ pub use offline_mcp::{
     EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
 };
 pub use preferences::{
-    AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, PyfaPreferences,
-    ReopenFitsPreferences, StatViewMode,
+    AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, NetworkAccessPreferences,
+    PyfaPreferences, ReopenFitsPreferences, StatViewMode,
 };
 #[cfg(windows)]
 #[doc(hidden)]
@@ -775,9 +775,19 @@ impl Preview {
         &self,
         request: InspectPyfaPreferences,
     ) -> Result<PyfaPreferences, Issue> {
+        self.inspect_pyfa_preferences_for_mcp(request, false)
+            .map(|(preferences, _)| preferences)
+    }
+
+    #[doc(hidden)]
+    pub fn inspect_pyfa_preferences_for_mcp(
+        &self,
+        request: InspectPyfaPreferences,
+        include_network_access: bool,
+    ) -> Result<(PyfaPreferences, Option<NetworkAccessPreferences>), Issue> {
         self.profiles()?
             .get(request.profile)?
-            .inspect_pyfa_preferences(&request)
+            .inspect_pyfa_preferences(&request, include_network_access)
     }
 
     #[cfg(windows)]

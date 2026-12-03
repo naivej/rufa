@@ -33,6 +33,20 @@ fn downstream_callers_can_construct_existing_saved_fit_capture() {
 }
 
 #[test]
+fn downstream_callers_can_construct_existing_preference_inspection() {
+    use rufa::preview::{InspectPyfaPreferences, Issue, Preview, PyfaPreferences};
+
+    let request = InspectPyfaPreferences {
+        profile: 1,
+        include_general_controls: true,
+        include_reopen_fits: false,
+    };
+    let _: fn(&Preview, InspectPyfaPreferences) -> Result<PyfaPreferences, Issue> =
+        Preview::inspect_pyfa_preferences;
+    assert!(request.include_general_controls);
+}
+
+#[test]
 fn downstream_callers_can_construct_explicit_incoming_targeting() {
     use rufa::preview::ComparisonRequest;
 

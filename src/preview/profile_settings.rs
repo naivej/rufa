@@ -22,7 +22,6 @@ const SETTING_IDS_LIMIT: &str = "settings ID list exceeds the 64-entry limit";
 const MAX_SHORT_MEMO_ENTRIES: usize = u8::MAX as usize + 1;
 #[cfg(windows)]
 const RECENT_MARKET: &str = "pyfaMarketRecentlyUsedModules";
-#[cfg(windows)]
 pub(super) const NETWORK: &str = "pyfaServiceNetworkSettings";
 pub(super) const FITTING: &str = "pyfaServiceFittingOptions";
 pub(super) const EOS: &str = "pyfaEOSSettings";
@@ -53,6 +52,47 @@ pub(super) enum Value {
     Float(f64),
     String(String),
     IntegerList(Vec<i64>),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct NetworkAccess(i64);
+
+impl Default for NetworkAccess {
+    fn default() -> Self {
+        // NetworkSettings enables all four categories in the pinned release.
+        Self(15)
+    }
+}
+
+impl NetworkAccess {
+    pub(super) const KEY: &str = "access";
+
+    pub(super) fn from_setting(value: &Value) -> Option<Self> {
+        match value {
+            Value::Int(mask) => Some(Self(*mask)),
+            _ => None,
+        }
+    }
+
+    pub(super) fn enabled(self) -> bool {
+        self.0 & 1 != 0
+    }
+
+    pub(super) fn eve_servers(self) -> bool {
+        self.0 & 2 != 0
+    }
+
+    pub(super) fn pricing_updates(self) -> bool {
+        self.0 & 4 != 0
+    }
+
+    pub(super) fn allows_eve(self) -> bool {
+        self.enabled() && self.eve_servers()
+    }
+
+    pub(super) fn allows_pricing(self) -> bool {
+        self.enabled() && self.pricing_updates()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -161,7 +201,6 @@ pub(super) fn read_primitive_settings(
 }
 
 /// Stock Network settings share a memoized string for identical address and port values.
-#[cfg(windows)]
 pub(super) fn read_network_settings(
     save_dir: &Path,
 ) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {

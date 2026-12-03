@@ -10,6 +10,7 @@ use std::{
 
 use rmcp::{RoleServer, ServiceExt, transport::async_rw::AsyncRwTransport};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream},
     sync::Notify,
@@ -185,15 +186,25 @@ impl Session {
 #[test]
 #[ignore = "requires RUFA_EVE_DB and RUFA_MARKET_CASES from tools.mcp.market_quotes --prepare"]
 fn market_stdio_resolves_the_pinned_pyfa_provider_requests() {
+    replay_cases("RUFA_MARKET_CASES", 17);
+}
+
+#[test]
+#[ignore = "requires RUFA_EVE_DB and RUFA_NETWORK_MARKET_CASES from tools.mcp.network_access --check"]
+fn market_stdio_obeys_saved_pyfa_network_access() {
+    replay_cases("RUFA_NETWORK_MARKET_CASES", 7);
+}
+
+fn replay_cases(fixture_variable: &str, count: usize) {
     runtime().block_on(async {
         let db = PathBuf::from(std::env::var_os("RUFA_EVE_DB").unwrap());
-        let fixture = PathBuf::from(std::env::var_os("RUFA_MARKET_CASES").unwrap());
+        let fixture = PathBuf::from(std::env::var_os(fixture_variable).unwrap());
         let cases: Vec<Value> = serde_json::from_slice(&fs::read(&fixture).unwrap()).unwrap();
+        assert_eq!(cases.len(), count);
         let root = fs::canonicalize(fixture.parent().unwrap()).unwrap();
         for case in &cases {
             replay_case(&db, &root, case).await;
         }
-        assert_eq!(cases.len(), 17);
     });
 }
 
@@ -204,8 +215,12 @@ async fn replay_case(db: &Path, root: &Path, case: &Value) {
     assert_eq!(profile.parent(), Some(root));
     assert!(profile.join("rufa-fixture-owner").is_file());
     let before = files(&profile);
+    if let Some(expected_hash) = case["settings_sha256"].as_str() {
+        assert_eq!(format!("{:x}", Sha256::digest(&before[2])), expected_hash);
+    }
     let trace = case["trace"].as_array().unwrap();
     let replies = case["replies"].as_array().unwrap();
+    assert_eq!(trace.len(), replies.len());
     let exchanges = trace
         .iter()
         .zip(replies)
@@ -268,6 +283,13 @@ async fn replay_case(db: &Path, root: &Path, case: &Value) {
             trace.len(),
             "{name}"
         );
+        if let Some(expected_access) = case["provider_access"].as_str() {
+            assert_eq!(result["provider_access"], expected_access, "{name}");
+            println!(
+                "{}",
+                json!({"case":name, "settings_sha256":case["settings_sha256"], "quotes":result})
+            );
+        }
         if name == "eve_partial_then_fuzzwork" {
             assert_eq!(result["attempts"][1]["http_status"], 429);
             assert_eq!(result["attempts"][1]["issue"], "http_status");

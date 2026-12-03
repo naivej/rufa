@@ -15,11 +15,12 @@ use rufa::preview::{
     EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
     FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
-    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult, PlanSavedFitPurchase,
-    Preview, PriceEstimate, ProfileAccess, PyfaPreferences, RecentSavedFitList, RecentSavedFits,
-    ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
-    SavedFitPage, SavedFitPurchase, SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup,
-    SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
+    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult,
+    NetworkAccessPreferences, PlanSavedFitPurchase, Preview, PriceEstimate, ProfileAccess,
+    PyfaPreferences, RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
+    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedFitPage, SavedFitPurchase,
+    SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle,
+    SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
     BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters, BrowseSavedImplantSets,
@@ -110,6 +111,9 @@ struct InspectPyfaPreferencesRequest {
     /// Include saved reopening preference and remembered fit IDs.
     #[serde(default)]
     include_reopen_fits: bool,
+    /// Include the saved Network page choices and effective EVE and pricing permissions.
+    #[serde(default)]
+    include_network_access: bool,
     /// Include the guarded defaults of a new bare Caracal in a registered offline profile.
     #[cfg(windows)]
     #[serde(default)]
@@ -120,6 +124,8 @@ struct InspectPyfaPreferencesRequest {
 struct PyfaPreferencesResponse {
     #[serde(flatten)]
     preferences: PyfaPreferences,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    network_access: Option<NetworkAccessPreferences>,
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     new_fit_defaults: Option<NewFitDefaults>,
@@ -973,19 +979,22 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
     }
 
     #[tool(
-        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's bare Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. The group reads the profile's integer access setting offline. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's bare Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,
         Parameters(request): Parameters<InspectPyfaPreferencesRequest>,
     ) -> Result<Json<PyfaPreferencesResponse>, Json<Issue>> {
-        let preferences = self
+        let (preferences, network_access) = self
             .preview
-            .inspect_pyfa_preferences(InspectPyfaPreferences {
-                profile: request.profile,
-                include_general_controls: request.include_general_controls,
-                include_reopen_fits: request.include_reopen_fits,
-            })
+            .inspect_pyfa_preferences_for_mcp(
+                InspectPyfaPreferences {
+                    profile: request.profile,
+                    include_general_controls: request.include_general_controls,
+                    include_reopen_fits: request.include_reopen_fits,
+                },
+                request.include_network_access,
+            )
             .map_err(Json)?;
         #[cfg(windows)]
         let new_fit_defaults = request
@@ -995,6 +1004,7 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
             .map_err(Json)?;
         Ok(Json(PyfaPreferencesResponse {
             preferences,
+            network_access,
             #[cfg(windows)]
             new_fit_defaults,
         }))

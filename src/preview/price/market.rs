@@ -19,7 +19,7 @@ use crate::{
     preview::{
         Issue, Preview, content_hash,
         profile_settings::{
-            FITTING, NETWORK, Value, primitive_settings_hash, read_network_settings,
+            FITTING, NETWORK, NetworkAccess, Value, primitive_settings_hash, read_network_settings,
         },
         profiles::Attachment,
     },
@@ -241,24 +241,27 @@ impl Preview {
 
 fn network_settings(directory: &Path) -> Result<(Option<String>, MarketNetwork), Issue> {
     let (hash, settings) = read_network_settings(directory)?;
-    let int = |name, default| match settings.get(name) {
-        Some(Value::Int(value)) => Ok(*value),
-        None => Ok(default),
-        _ => Err(Issue::new(
+    let invalid_integer = |name| {
+        Issue::new(
             "unsupported_profile_setting",
             format!("profile.settings.{NETWORK}.{name}"),
             "Expected a persisted Pyfa network setting as an integer.",
             false,
-        )),
+        )
     };
-    // Network.ENABLED and Network.PRICES must both be set.
-    let access = int("access", 15)?;
-    let network = if access & 5 != 5 {
+    let access = match settings.get(NetworkAccess::KEY) {
+        Some(value) => {
+            NetworkAccess::from_setting(value).ok_or_else(|| invalid_integer(NetworkAccess::KEY))?
+        }
+        None => NetworkAccess::default(),
+    };
+    let network = if !access.allows_pricing() {
         MarketNetwork::Disabled
     } else {
-        match int("mode", 1)? {
-            0 | 1 => MarketNetwork::DirectAllowed,
-            _ => MarketNetwork::UnsupportedProxyMode,
+        match settings.get("mode") {
+            None | Some(Value::Int(0 | 1)) => MarketNetwork::DirectAllowed,
+            Some(Value::Int(_)) => MarketNetwork::UnsupportedProxyMode,
+            _ => return Err(invalid_integer("mode")),
         }
     };
     Ok((hash, network))

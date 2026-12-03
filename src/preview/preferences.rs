@@ -8,7 +8,8 @@ use super::{
     model::Issue,
     profile_settings::{
         DEFAULT_SPOOL_SCALE, EOS, FACTOR_RELOAD, FITTING, GLOBAL_CHARACTER, GLOBAL_DAMAGE_PATTERN,
-        STRICT_SKILL_LEVELS, Value, read_id_list_settings, read_primitive_settings,
+        NETWORK, NetworkAccess, STRICT_SKILL_LEVELS, Value, read_id_list_settings,
+        read_network_settings, read_primitive_settings,
     },
     profiles::Attachment,
 };
@@ -116,6 +117,45 @@ pub struct PyfaPreferences {
     pub effective_eos_locale: String,
     /// Language Pyfa selects for game-data names, including its English fallback.
     pub pyfa_item_name_locale: &'static str,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct NetworkAccessPreferences {
+    /// Checked choice for Enable Network.
+    pub enabled: Preference<bool>,
+    /// Checked choice for EVE Servers, even when Enable Network is off.
+    pub eve_servers: Preference<bool>,
+    /// Checked choice for Pricing updates, even when Enable Network is off.
+    pub pricing_updates: Preference<bool>,
+    /// Saved Network permission for EVE Servers.
+    pub eve_allowed: bool,
+    /// Saved Network permission for Pricing updates.
+    pub pricing_allowed: bool,
+}
+
+impl NetworkAccessPreferences {
+    fn read(directory: &Path, files: &mut BTreeMap<String, Option<String>>) -> Result<Self, Issue> {
+        let (hash, settings) = read_network_settings(directory)?;
+        let access = value(
+            &settings,
+            NETWORK,
+            NetworkAccess::KEY,
+            NetworkAccess::default(),
+            NetworkAccess::from_setting,
+        )?;
+        files.insert(NETWORK.to_owned(), hash);
+        let choice = |value| Preference {
+            value,
+            source: access.source,
+        };
+        Ok(Self {
+            enabled: choice(access.value.enabled()),
+            eve_servers: choice(access.value.eve_servers()),
+            pricing_updates: choice(access.value.pricing_updates()),
+            eve_allowed: access.value.allows_eve(),
+            pricing_allowed: access.value.allows_pricing(),
+        })
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
@@ -399,7 +439,11 @@ fn spool_scale(raw: &Value) -> Option<f64> {
     }
 }
 
-fn read(request: &InspectPyfaPreferences, directory: &Path) -> Result<PyfaPreferences, Issue> {
+fn read(
+    request: &InspectPyfaPreferences,
+    directory: &Path,
+    include_network_access: bool,
+) -> Result<(PyfaPreferences, Option<NetworkAccessPreferences>), Issue> {
     let mut files = BTreeMap::new();
     let mut settings = BTreeMap::new();
     for name in [
@@ -485,7 +529,10 @@ fn read(request: &InspectPyfaPreferences, directory: &Path) -> Result<PyfaPrefer
         .include_reopen_fits
         .then(|| ReopenFitsPreferences::read(directory, &mut files))
         .transpose()?;
-    Ok(PyfaPreferences {
+    let network_access = include_network_access
+        .then(|| NetworkAccessPreferences::read(directory, &mut files))
+        .transpose()?;
+    let preferences = PyfaPreferences {
         profile: request.profile,
         source_state: "persisted",
         pyfa_defaults_release: crate::PYFA_BUILD.pyfa_release,
@@ -533,17 +580,19 @@ fn read(request: &InspectPyfaPreferences, directory: &Path) -> Result<PyfaPrefer
         eos_locale,
         effective_eos_locale,
         pyfa_item_name_locale,
-    })
+    };
+    Ok((preferences, network_access))
 }
 
 impl Attachment {
     pub(super) fn inspect_pyfa_preferences(
         &self,
         request: &InspectPyfaPreferences,
-    ) -> Result<PyfaPreferences, Issue> {
+        include_network_access: bool,
+    ) -> Result<(PyfaPreferences, Option<NetworkAccessPreferences>), Issue> {
         let directory = self.directory_checked()?;
-        let first = read(request, directory)?;
-        let second = read(request, directory)?;
+        let first = read(request, directory, include_network_access)?;
+        let second = read(request, directory, include_network_access)?;
         self.directory_checked()?;
         if first != second {
             return Err(Issue::new(
