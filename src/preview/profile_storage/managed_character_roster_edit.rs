@@ -16,7 +16,7 @@ use crate::preview::{
     character_roster_edit::{
         CharacterDeletion, CharacterRosterEdit, EditedCharacterRoster, RosterEditCommit,
         RosterPlan, SavedCharacterState, UNSUPPORTED, plan_roster, preset_source_id,
-        roster_conflict, saved_fit_dependencies, with_deletion_cancellation,
+        roster_conflict, saved_fit_dependencies, with_roster_cancellation,
     },
     character_skill_edit::{
         CharacterSkillEditOutcome, CharacterSkillEditReceipt, check_strict_levels, read_levels,
@@ -227,7 +227,7 @@ impl CoordinatedOfflineProfile {
                 })?;
                 recorded.result.saved_character_state =
                     Some(if recorded.result.deletion.is_some() {
-                        let absent = with_deletion_cancellation(&tx, cancellation, || {
+                        let absent = with_roster_cancellation(&tx, cancellation, || {
                             deletion_is_absent(&tx, id)
                         })?;
                         if absent {
@@ -241,7 +241,9 @@ impl CoordinatedOfflineProfile {
                                 "The recorded character roster edit has no saved revision.",
                             )
                         })?;
-                        character_state(&tx, id, revision)?
+                        with_roster_cancellation(&tx, cancellation, || {
+                            character_state(&tx, id, revision)
+                        })?
                     });
                 self.check_identity()?;
                 return Ok(recorded.result);
@@ -302,7 +304,7 @@ impl CoordinatedOfflineProfile {
         let before = tx.total_changes();
         let (id, changed_rows) = if let Some(deletion) = &plan.result.deletion {
             let id = plan.result.character_id.expect("deletion has a saved ID");
-            with_deletion_cancellation(&tx, cancellation, || {
+            with_roster_cancellation(&tx, cancellation, || {
                 delete_character(&tx, id, deletion, plan.stored.len(), cancellation)
             })?;
             (
@@ -311,12 +313,25 @@ impl CoordinatedOfflineProfile {
             )
         } else if let Some(id) = plan.result.character_id {
             check_cancel(cancellation)?;
-            let changed = tx
-                .execute(
-                    "UPDATE OR ABORT characters SET name=?2, modified=?3 WHERE ID=?1",
-                    params![id, plan.result.name, pyfa_modified_now(&tx)?],
+            let timestamp = pyfa_modified_now(&tx)?;
+            let changed = if let Some(change) = &plan.result.clone_change {
+                tx.execute(
+                    "UPDATE OR ABORT characters SET alphaCloneID=?2, modified=?3
+                     WHERE ID=?1 AND alphaCloneID IS ?4",
+                    params![
+                        id,
+                        change.after_alpha_clone_id,
+                        timestamp,
+                        change.before_alpha_clone_id
+                    ],
                 )
-                .map_err(storage_error)?;
+            } else {
+                tx.execute(
+                    "UPDATE OR ABORT characters SET name=?2, modified=?3 WHERE ID=?1",
+                    params![id, plan.result.name, timestamp],
+                )
+            }
+            .map_err(storage_error)?;
             if changed != 1 {
                 return Err(unexpected_rows());
             }
@@ -330,7 +345,9 @@ impl CoordinatedOfflineProfile {
         let written_revision = if plan.result.deletion.is_some() {
             None
         } else {
-            Some(character_roster_raw_revision(&tx, id)?)
+            Some(with_roster_cancellation(&tx, cancellation, || {
+                character_roster_raw_revision(&tx, id)
+            })?)
         };
         plan.result.character_id = Some(id);
         plan.result.outcome = CharacterSkillEditOutcome::Committed;
@@ -376,7 +393,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         if let Some(deletion) = &recorded.result.deletion {
-            let absent = with_deletion_cancellation(&snapshot, cancellation, || {
+            let absent = with_roster_cancellation(&snapshot, cancellation, || {
                 Ok(deletion_is_absent(&snapshot, id)?
                     && implant_rows_are_absent(&snapshot, deletion)?)
             })
@@ -386,12 +403,16 @@ impl CoordinatedOfflineProfile {
                     "A fresh database reader did not confirm the removed character and dependencies.",
                 ));
             }
-        } else if Some(character_roster_raw_revision(&snapshot, id).map_err(unknown_outcome_issue)?)
-            != recorded.written_revision
-        {
-            return Err(unknown_outcome(
-                "A fresh database reader did not confirm the saved character and receipt.",
-            ));
+        } else {
+            let observed = with_roster_cancellation(&snapshot, cancellation, || {
+                character_roster_raw_revision(&snapshot, id)
+            })
+            .map_err(unknown_outcome_issue)?;
+            if Some(observed) != recorded.written_revision {
+                return Err(unknown_outcome(
+                    "A fresh database reader did not confirm the saved character and receipt.",
+                ));
+            }
         }
         self.check_identity().map_err(unknown_outcome_issue)?;
         Ok(recorded.result)
@@ -403,14 +424,15 @@ fn preimage_matches(
     plan: &RosterPlan,
     cancellation: &CancellationToken,
 ) -> Result<bool, Issue> {
-    let Some(deletion) = &plan.result.deletion else {
-        return Ok(!plan.target_name_taken(db)? && source_matches(db, plan)?);
-    };
-    let id = plan.result.character_id.expect("deletion has a saved ID");
-    with_deletion_cancellation(db, cancellation, || {
-        Ok(read_deletion_implant_ids(db, id)? == deletion.implant_ids
-            && saved_fit_dependencies(db, id)?.is_empty()
-            && source_matches(db, plan)?)
+    with_roster_cancellation(db, cancellation, || {
+        if let Some(deletion) = &plan.result.deletion {
+            let id = plan.result.character_id.expect("deletion has a saved ID");
+            Ok(read_deletion_implant_ids(db, id)? == deletion.implant_ids
+                && saved_fit_dependencies(db, id)?.is_empty()
+                && source_matches(db, plan)?)
+        } else {
+            Ok(!plan.target_name_taken(db)? && source_matches(db, plan)?)
+        }
     })
 }
 

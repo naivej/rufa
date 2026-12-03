@@ -366,6 +366,13 @@ impl SkillIndex {
         self.alpha_clones.get(&id)
     }
 
+    #[cfg(windows)]
+    pub(super) fn single_alpha_clone_id(&self) -> Option<i64> {
+        let mut ids = self.alpha_clones.keys().copied().filter(|&id| id > 0);
+        let id = ids.next()?;
+        ids.next().is_none().then_some(id)
+    }
+
     pub(super) fn import(
         &self,
         catalog: &eft::EftCatalog,

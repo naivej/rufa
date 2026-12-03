@@ -66,9 +66,21 @@ pub enum CharacterRosterEdit {
         character_id: i64,
         name: String,
     },
+    SetClone {
+        /// The saved ID of an unlinked local pilot.
+        character_id: i64,
+        clone: CharacterClone,
+    },
     Delete {
         character_id: i64,
     },
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CharacterClone {
+    Alpha,
+    Omega,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -88,6 +100,9 @@ pub struct EditedCharacterRoster {
     pub strict_skill_levels: bool,
     /// Effective skill levels. The local evaluator restricts supported skill overrides.
     pub pilot: Pilot,
+    /// Raw saved and proposed clone IDs for a clone switch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clone_change: Option<CharacterCloneChange>,
     /// The selected pilot and its saved dependencies before deletion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deletion: Option<CharacterDeletion>,
@@ -96,6 +111,14 @@ pub struct EditedCharacterRoster {
     pub saved_character_state: Option<SavedCharacterState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<CharacterSkillEditReceipt>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct CharacterCloneChange {
+    /// The currently saved clone ID from the preview or original commit.
+    pub before_alpha_clone_id: Option<i64>,
+    /// The proposed clone ID. Null selects Omega.
+    pub after_alpha_clone_id: Option<i64>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -139,7 +162,7 @@ pub(super) struct RosterPlan {
 
 impl RosterPlan {
     pub(super) fn target_name_taken(&self, db: &Connection) -> Result<bool, Issue> {
-        if self.result.deletion.is_some() {
+        if self.result.deletion.is_some() || self.result.clone_change.is_some() {
             return Ok(false);
         }
         let name = &self.result.name;
@@ -307,8 +330,11 @@ pub(super) fn plan_roster(
             cancellation,
         )
     };
-    if matches!(edit, CharacterRosterEdit::Delete { .. }) {
-        with_deletion_cancellation(db, cancellation, plan)
+    if matches!(
+        edit,
+        CharacterRosterEdit::Delete { .. } | CharacterRosterEdit::SetClone { .. }
+    ) {
+        with_roster_cancellation(db, cancellation, plan)
     } else {
         plan()
     }
@@ -330,6 +356,7 @@ fn plan_roster_edit(
             ..
         }
         | CharacterRosterEdit::Rename { character_id, .. }
+        | CharacterRosterEdit::SetClone { character_id, .. }
         | CharacterRosterEdit::Delete { character_id } => (Some(*character_id), None),
         CharacterRosterEdit::Copy {
             source: CharacterRosterSource::Preset { preset },
@@ -347,6 +374,24 @@ fn plan_roster_edit(
     let source = source_id
         .map(|id| character_roster_raw_revision(db, id).map(|revision| (id, revision)))
         .transpose()?;
+    let proposed_clone_id = if matches!(
+        edit,
+        CharacterRosterEdit::SetClone {
+            clone: CharacterClone::Alpha,
+            ..
+        }
+    ) {
+        Some(index.single_alpha_clone_id().ok_or_else(|| {
+            Issue::new(
+                UNSUPPORTED,
+                "edit.clone",
+                "Alpha selection requires exactly one positive Alpha clone ID in the game database.",
+                false,
+            )
+        })?)
+    } else {
+        None
+    };
     let preimage = (
         "rufa.character_roster.v1",
         generation,
@@ -356,6 +401,9 @@ fn plan_roster_edit(
     );
     let revision = match &delete_dependencies {
         Some((_, fit_ids)) => content_hash(&(preimage, fit_ids), "roster_revision")?,
+        None if matches!(edit, CharacterRosterEdit::SetClone { .. }) => {
+            content_hash(&(preimage, proposed_clone_id), "roster_revision")?
+        }
         None => content_hash(&preimage, "roster_revision")?,
     };
     let roster_revision = format!("{revision:x}");
@@ -375,6 +423,7 @@ fn plan_roster_edit(
     let mut copied_then_renamed = false;
     let mut dirty_source = None;
     let mut deletion = None;
+    let mut clone_change = None;
     let (name, default, stored) = match edit {
         CharacterRosterEdit::Create { name } => (
             explicit_name(name.as_deref().unwrap_or("New Character"))?,
@@ -439,6 +488,29 @@ fn plan_roster_edit(
             }
             (name, saved.default, read_levels(db, *id)?)
         }
+        CharacterRosterEdit::SetClone {
+            character_id: id, ..
+        } => {
+            let saved = read_local(db, *id, true)?;
+            let before = saved.alpha_clone_id;
+            if before.is_some_and(|id| id < 0 || (id != 0 && index.alpha_clone(id).is_none())) {
+                return Err(Issue::new(
+                    UNSUPPORTED,
+                    "edit.character_id",
+                    "The saved pilot has an unrecognized Alpha clone ID.",
+                    false,
+                ));
+            }
+            if before == proposed_clone_id {
+                outcome = CharacterSkillEditOutcome::Unchanged;
+            }
+            character_id = Some(*id);
+            clone_change = Some(CharacterCloneChange {
+                before_alpha_clone_id: before,
+                after_alpha_clone_id: proposed_clone_id,
+            });
+            (saved.name, saved.default, read_levels(db, *id)?)
+        }
         CharacterRosterEdit::Delete { character_id: id } => {
             let saved = read_local(db, *id, true)?;
             character_id = Some(*id);
@@ -455,9 +527,10 @@ fn plan_roster_edit(
             (saved.name, saved.default, read_levels(db, *id)?)
         }
     };
-    let caps = deletion
+    let caps = clone_change
         .as_ref()
-        .and_then(|value| value.alpha_clone_id)
+        .and_then(|change| change.after_alpha_clone_id)
+        .or_else(|| deletion.as_ref().and_then(|value| value.alpha_clone_id))
         .filter(|&id| id != 0)
         .and_then(|id| index.alpha_clone(id));
     let pilot = effective_saved_pilot(index, &stored, default, caps);
@@ -470,6 +543,7 @@ fn plan_roster_edit(
             roster_revision,
             strict_skill_levels: strict,
             pilot,
+            clone_change,
             deletion,
             saved_character_state: None,
             receipt: None,
@@ -491,7 +565,7 @@ fn plan_roster_edit(
     Ok(plan)
 }
 
-pub(super) fn with_deletion_cancellation<T>(
+pub(super) fn with_roster_cancellation<T>(
     db: &Connection,
     cancellation: &CancellationToken,
     run: impl FnOnce() -> Result<T, Issue>,
@@ -676,7 +750,7 @@ fn unsupported_source() -> Issue {
     Issue::new(
         UNSUPPORTED,
         "edit",
-        "Select an unlinked local pilot. Use Omega for training and rename, or specify a built-in preset for a clean copy.",
+        "Select a local pilot outside the built-in presets with no account owner or link. Training and rename require Omega. A clean copy can use a built-in preset through source.preset.",
         false,
     )
 }

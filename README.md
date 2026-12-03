@@ -639,8 +639,6 @@ Use `evaluate_local_fits` to compare up to eight typed fits or eligible workspac
 
 Select `metrics: "activation"` with All 5 for a Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot 0, or an Orca (28606) with one Large Industrial Core I (58945) in high slot 0. Set `system_security` to `hisec` or `nullsec` per candidate. Omission uses the local hisec default shown in `settings.security`. Each result reports its effective security, fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull compatibility and security activation restriction. Register either single-module fit and use `set_state` for offline, online or active. A typed fit that omits state uses active for either module. Register a bare Bifrost or Orca and use `install_module` to fit its module. Installation starts the generator online and the core active. A supplied Kestrel with either module retains its state for comparison. Installation on the Kestrel is refused in both fitting-limit modes.
 
-To compare effective Alpha and Omega clone skills, use `metrics: "propulsion"` with a Kestrel (602), an active 1MN Afterburner I (439) in medium slot 0, and an online Improved Cloaking Device II (11577) in high slot 0. Supply the fit inline or register it once with `derive_fit`, then use that revision with each complete `pilot` from `inspect_pyfa_character`. The result adds `metrics.propulsion` with `max_speed_m_per_s` and the fitted afterburner's `cycle_ms`, alongside missing skills and fitting diagnostics.
-
 ```json
 {"candidates":[{"fit":{"ship_type_id":602},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
 ```
@@ -707,6 +705,16 @@ An inline fit or ESI revision with a qualified Firbolg I squadron can include up
 When qualified fighter rows are present, `evaluate_local_fits` automatically includes `metrics.fighter_squadrons` with ordered rows containing `stack_index`, `type_id`, `quantity`, `active`, stored `active_effect_ids`, `effective_active_effect_ids`, `max_velocity_m_per_s` and `signature_radius_m`. A stowed squadron retains its ability selection for its next launch. Its selected Microwarpdrive has no effective mobility change while stowed.
 
 The guarded evaluator accepts maintained bare hull, selected local module, cargo, mode and ordinary light-drone families. It checks each hull, equipment, role and state combination and rejects inputs outside that scope. A fit can have at most 64 modules. Its family cases and reported groups are qualified against the pinned Pyfa tuple; this does not expose or qualify the broader offline catalog corpus. The local and workspace tools share the comparison, worker and cache limits above. The broader Pyfa workflow remains under development.
+
+### Alpha and Omega propulsion
+
+Register the propulsion Kestrel with `derive_fit`. It has an active 1MN Afterburner I (439) in medium slot 0 and an online Improved Cloaking Device II (11577) in high slot 0.
+
+```json
+{"operation":"register","title":"Clone propulsion","fit":{"ship_type_id":602,"modules":[{"type_id":439},{"type_id":11577,"state":"online"}]}}
+```
+
+Call `evaluate_local_fits` with `metrics: "propulsion"` and two candidates for the same workspace and revision. Pass the complete current `pilot` from `inspect_pyfa_character` and the proposed `pilot` from the clone switch preview, one per candidate. You can also supply the fit inline. Compare `metrics.propulsion.max_speed_m_per_s`, the fitted afterburner's `cycle_ms` and `metrics.missing_skills`.
 
 ### Vedmak Spoolup Cycles
 
@@ -886,6 +894,22 @@ Send the profile generation, saved fit revision and pilot revision to `select_sa
 ```
 
 Use `{"source":"built_in","id":-1}` in `incoming_damage_pattern` to select Uniform. Omit either field to keep that side. A changed selection returns the protected backup and durable receipt. Retry identical requests with the same operation ID or recover the receipt with `recover_save_receipt`. An exact match returns `unchanged` without a write, backup or receipt. Recapture with `combat_profiles: true` to check both saved selections. This write covers the capacitor example Kestrel with four active launchers loaded with Scourge Light Missiles, an active afterburner and an active shield booster. Use a saved custom local character whose effective skills are all level 5, with nullsec, character implants and no installed implants. Turn off Use global damage pattern and Factor Reload before comparing and saving.
+
+### Preview an Alpha or Omega clone switch
+
+Attach the registered offline profile and use `browse_saved_characters` to choose a local pilot by ID. Preview the switch with `edit_saved_character_roster`.
+
+```json
+{"operation":"preview","profile":1,"edit":{"kind":"set_clone","character_id":3,"clone":"alpha"}}
+```
+
+The result includes the saved ID and name, the effective `pilot` for the proposal, and the raw `clone_change.before_alpha_clone_id` and `clone_change.after_alpha_clone_id`. [Compare the current and proposed pilots on the registered propulsion Kestrel](#alpha-and-omega-propulsion) before committing.
+
+```json
+{"operation":"commit","profile":1,"edit":{"kind":"set_clone","character_id":3,"clone":"alpha"},"profile_generation":"<generation>","expected_roster_revision":"<roster_revision>","operation_id":"pilot-3-alpha"}
+```
+
+Use `inspect_pyfa_character` to verify the saved clone and its training. The switch keeps the character ID, saved name, training rows, implants and fit assignments. To switch back, preview `"clone":"omega"`, then commit with that preview's revision and a new operation ID. Omega uses the saved null clone ID, so explicitly setting Omega on a legacy zero clone ID normalizes it to null. Selecting an already saved raw ID returns `unchanged`.
 
 ### Select the pilot assigned to a saved fit
 
