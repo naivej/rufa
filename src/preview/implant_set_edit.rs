@@ -43,10 +43,18 @@ pub enum ImplantSetEdit {
         set_id: i64,
         name: String,
     },
+    AddImplant {
+        set_id: i64,
+        /// A catalog implant type ID for slots 1 through 10.
+        type_id: TypeId,
+    },
     RemoveImplant {
         set_id: i64,
         /// A physical implant ID from inspect_saved_implant_set for this set.
         implant_id: i64,
+    },
+    Delete {
+        set_id: i64,
     },
 }
 
@@ -74,16 +82,19 @@ pub struct EditedSavedImplantSet {
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct ImplantSetEditSnapshot {
-    /// A copy preview has no assigned saved ID.
+    /// A copy preview has no assigned saved ID. A deletion keeps the selected ID here.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub set_id: Option<i64>,
     pub name: String,
     pub implants: Vec<ImplantSetEditRow>,
+    /// True in the after snapshot for a whole-set deletion.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub deleted: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct ImplantSetEditRow {
-    /// A copy preview has no assigned physical implant IDs.
+    /// Newly added or copied implants receive a physical ID at commit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implant_id: Option<i64>,
     pub type_id: TypeId,

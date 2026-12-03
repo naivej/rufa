@@ -63,11 +63,25 @@ struct CopyAllocation {
     dangling_link: bool,
 }
 
+#[derive(Serialize)]
+struct AddAllocation {
+    implant_id: i64,
+    dangling_link: bool,
+}
+
+#[derive(Serialize)]
+#[serde(untagged)] // Preserve the v1 copy revision preimage.
+enum EditAllocation {
+    Copy(CopyAllocation),
+    Add(AddAllocation),
+}
+
 struct EditPlan {
     before: StoredSet,
-    after: StoredSet,
+    after: Option<StoredSet>,
     library_revision: String,
-    removed_implant: Option<i64>,
+    added_implant: Option<i64>,
+    removed_implants: Vec<i64>,
 }
 
 pub(super) fn receipt_key(operation_id: &str) -> String {
@@ -78,7 +92,7 @@ fn library_conflict() -> Issue {
     problem(
         "library_conflict",
         "expected_library_revision",
-        "The edit, selected set, destination name or physical rows changed. Preview the edit again.",
+        "The edit, selected set, destination name or physical row state changed. Preview the edit again.",
     )
 }
 
@@ -296,6 +310,9 @@ fn plan_edit(
             (*set_id, Some(name.as_str()), None)
         }
         ImplantSetEdit::RemoveImplant { set_id, implant_id } => (*set_id, None, Some(*implant_id)),
+        ImplantSetEdit::AddImplant { set_id, .. } | ImplantSetEdit::Delete { set_id } => {
+            (*set_id, None, None)
+        }
     };
     if set_id <= 0 {
         return Err(problem(
@@ -326,11 +343,15 @@ fn plan_edit(
                 .map_err(storage_error)?,
             None => false,
         };
-        let allocation = before
-            .as_ref()
-            .filter(|_| !taken && matches!(edit, ImplantSetEdit::Copy { .. }))
-            .map(|row| allocate_copy(db, row.implants.len()))
-            .transpose()?;
+        let allocation = match (edit, &before) {
+            (ImplantSetEdit::Copy { .. }, Some(row)) if !taken => {
+                Some(EditAllocation::Copy(allocate_copy(db, row.implants.len())?))
+            }
+            (ImplantSetEdit::AddImplant { .. }, Some(_)) => {
+                Some(EditAllocation::Add(allocate_add(db)?))
+            }
+            _ => None,
+        };
         Ok((before, taken, allocation))
     })?;
     let library_revision = format!(
@@ -376,35 +397,78 @@ fn plan_edit(
         }
     }
 
+    if matches!(edit, ImplantSetEdit::Delete { .. }) {
+        let removed_implants = before.implants.iter().map(|implant| implant.id).collect();
+        return Ok(EditPlan {
+            before,
+            after: None,
+            library_revision,
+            added_implant: None,
+            removed_implants,
+        });
+    }
     let mut after = before.clone();
     if let Some(name) = name {
         after.name = name.to_owned();
     }
-    if let Some(allocation) = allocation {
-        if allocation.dangling_link {
-            return Err(problem(
-                UNSUPPORTED,
-                "edit.set_id",
-                "A dangling saved link already refers to an ID Pyfa would allocate for the copy.",
-            ));
-        }
-        let mut used_slots = [false; MAX_SET_IMPLANTS as usize];
-        after.id = allocation.set_id;
-        for (implant, id) in after.implants.iter_mut().zip(allocation.implant_ids) {
-            let type_id = implant.type_id.expect("valid stored type ID") as TypeId;
-            let slot = catalog
-                .implant_slot(type_id)
-                .filter(|slot| (1..=MAX_SET_IMPLANTS).contains(slot));
-            let used = slot.and_then(|slot| used_slots.get_mut(slot as usize - 1));
-            if used.is_none_or(|occupied| std::mem::replace(occupied, true)) {
+    let mut added_implant = None;
+    let mut removed_implants = Vec::new();
+    match allocation {
+        Some(EditAllocation::Copy(allocation)) => {
+            if allocation.dangling_link {
                 return Err(problem(
                     UNSUPPORTED,
                     "edit.set_id",
-                    "Copying requires catalog implants in distinct slots 1 through 10.",
+                    "A dangling saved link already refers to an ID Pyfa would allocate for the copy.",
                 ));
             }
-            implant.id = id;
+            checked_slots(
+                &before,
+                catalog,
+                "Copying requires catalog implants in distinct slots 1 through 10.",
+            )?;
+            after.id = allocation.set_id;
+            for (implant, id) in after.implants.iter_mut().zip(allocation.implant_ids) {
+                implant.id = id;
+            }
         }
+        Some(EditAllocation::Add(allocation)) => {
+            let ImplantSetEdit::AddImplant { type_id, .. } = *edit else {
+                unreachable!("only an implant addition allocates one implant ID")
+            };
+            let slot = catalog_slot(catalog, type_id).ok_or_else(|| {
+                problem(
+                    UNSUPPORTED,
+                    "edit.type_id",
+                    "Choose a catalog implant for slots 1 through 10.",
+                )
+            })?;
+            if allocation.dangling_link {
+                return Err(problem(
+                    UNSUPPORTED,
+                    "edit.type_id",
+                    "A dangling saved link already refers to the next physical implant ID.",
+                ));
+            }
+            let slots = checked_slots(
+                &before,
+                catalog,
+                "Adding requires catalog implants in distinct slots 1 through 10.",
+            )?;
+            if let Some(position) = slots[slot] {
+                removed_implants.push(after.implants.remove(position).id);
+            }
+            after.implants.push(StoredImplant {
+                id: allocation.implant_id,
+                type_id: Some(i64::from(type_id)),
+                active: Some(1),
+                created: None,
+                modified: None,
+                shared: false,
+            });
+            added_implant = Some(allocation.implant_id);
+        }
+        None => {}
     }
     if let Some(implant_id) = removed_implant {
         let position = after
@@ -418,14 +482,38 @@ fn plan_edit(
                     "Choose a physical implant ID from this set's inspection.",
                 )
             })?;
-        after.implants.remove(position);
+        removed_implants.push(after.implants.remove(position).id);
     }
     Ok(EditPlan {
         before,
-        after,
+        after: Some(after),
         library_revision,
-        removed_implant,
+        added_implant,
+        removed_implants,
     })
+}
+
+fn catalog_slot(catalog: &BrowseIndex, type_id: TypeId) -> Option<usize> {
+    catalog
+        .implant_slot(type_id)
+        .filter(|slot| (1..=MAX_SET_IMPLANTS).contains(slot))
+        .map(|slot| slot as usize - 1)
+}
+
+fn checked_slots(
+    set: &StoredSet,
+    catalog: &BrowseIndex,
+    detail: &str,
+) -> Result<[Option<usize>; MAX_SET_IMPLANTS as usize], Issue> {
+    let mut slots = [None; MAX_SET_IMPLANTS as usize];
+    for (position, implant) in set.implants.iter().enumerate() {
+        let type_id = implant.type_id.expect("valid stored type ID") as TypeId;
+        let slot = catalog_slot(catalog, type_id).map(|slot| &mut slots[slot]);
+        if slot.is_none_or(|occupant| occupant.replace(position).is_some()) {
+            return Err(problem(UNSUPPORTED, "edit.set_id", detail));
+        }
+    }
+    Ok(slots)
 }
 
 fn edit_name(name: &str) -> Result<&str, Issue> {
@@ -535,20 +623,10 @@ fn allocate_copy(db: &Connection, count: usize) -> Result<CopyAllocation, Issue>
             .ok_or_else(exhausted)
     };
     let set_id = next_id(greatest_set, 1)?;
-    let mut dangling_link: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM implantSetMap WHERE setID=?1)",
-            [set_id],
-            |row| row.get(0),
-        )
-        .map_err(storage_error)?;
+    let mut dangling_link = set_referenced(db, set_id)?;
     let mut implant_ids = Vec::new();
     if count > 0 {
-        let greatest_implant: i64 = db
-            .query_row("SELECT COALESCE(MAX(ID),0) FROM implants", [], |row| {
-                row.get(0)
-            })
-            .map_err(storage_error)?;
+        let greatest_implant = greatest_implant_id(db)?;
         for offset in 1..=count as i64 {
             let id = next_id(greatest_implant, offset)?;
             dangling_link |= implant_referenced(db, id)?;
@@ -560,6 +638,39 @@ fn allocate_copy(db: &Connection, count: usize) -> Result<CopyAllocation, Issue>
         implant_ids,
         dangling_link,
     })
+}
+
+fn allocate_add(db: &Connection) -> Result<AddAllocation, Issue> {
+    let implant_id = greatest_implant_id(db)?
+        .checked_add(1)
+        .filter(|&id| id > 0)
+        .ok_or_else(|| {
+            problem(
+                "resource_limit",
+                "edit.type_id",
+                "Pyfa's next implant ID is outside the supported positive range.",
+            )
+        })?;
+    Ok(AddAllocation {
+        implant_id,
+        dangling_link: implant_referenced(db, implant_id)?,
+    })
+}
+
+fn greatest_implant_id(db: &Connection) -> Result<i64, Issue> {
+    db.query_row("SELECT COALESCE(MAX(ID),0) FROM implants", [], |row| {
+        row.get(0)
+    })
+    .map_err(storage_error)
+}
+
+fn set_referenced(db: &Connection, id: i64) -> Result<bool, Issue> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM implantSetMap WHERE setID=?1)",
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(storage_error)
 }
 
 fn implant_referenced(db: &Connection, id: i64) -> Result<bool, Issue> {
@@ -579,13 +690,24 @@ impl EditPlan {
         outcome: ImplantSetEditOutcome,
         receipt: Option<ImplantImportReceipt>,
     ) -> EditedSavedImplantSet {
-        let hide_copy_ids =
-            outcome == ImplantSetEditOutcome::Preview && self.before.id != self.after.id;
+        let preview = outcome == ImplantSetEditOutcome::Preview;
+        let after = match &self.after {
+            Some(after) => after.snapshot(
+                preview && self.before.id != after.id,
+                if preview { self.added_implant } else { None },
+            ),
+            None => ImplantSetEditSnapshot {
+                set_id: Some(self.before.id),
+                name: self.before.name.clone(),
+                implants: Vec::new(),
+                deleted: Some(true),
+            },
+        };
         EditedSavedImplantSet {
             outcome,
             library_revision: self.library_revision.clone(),
-            before: self.before.snapshot(false),
-            after: self.after.snapshot(hide_copy_ids),
+            before: self.before.snapshot(false, None),
+            after,
             receipt,
             historical: None,
         }
@@ -593,7 +715,7 @@ impl EditPlan {
 }
 
 impl StoredSet {
-    fn snapshot(&self, hide_ids: bool) -> ImplantSetEditSnapshot {
+    fn snapshot(&self, hide_ids: bool, unassigned: Option<i64>) -> ImplantSetEditSnapshot {
         ImplantSetEditSnapshot {
             set_id: (!hide_ids).then_some(self.id),
             name: self.name.clone(),
@@ -601,30 +723,23 @@ impl StoredSet {
                 .implants
                 .iter()
                 .map(|implant| ImplantSetEditRow {
-                    implant_id: (!hide_ids).then_some(implant.id),
+                    implant_id: (!hide_ids && unassigned != Some(implant.id)).then_some(implant.id),
                     type_id: implant.type_id.expect("validated implant type") as TypeId,
                     active: implant.active == Some(1),
                 })
                 .collect(),
+            deleted: None,
         }
     }
 }
 
 fn apply_edit(db: &Connection, edit: &ImplantSetEdit, plan: &mut EditPlan) -> Result<u64, Issue> {
-    let after = &mut plan.after;
-    match edit {
-        ImplantSetEdit::Copy { .. } => {
+    let mut rows = match (edit, &mut plan.after) {
+        (ImplantSetEdit::Copy { .. }, Some(after)) => {
             // Pyfa flushes the cloned implants before their new set and links.
             let implant_created = pyfa_modified_now(db)?;
             for implant in &mut after.implants {
-                implant.created = Some(implant_created.clone());
-                implant.modified = None;
-                if db.execute(
-                    "INSERT OR ABORT INTO implants (itemID, active, created) VALUES (?1, ?2, ?3)",
-                    params![implant.type_id, implant.active, implant.created],
-                ).map_err(storage_error)? != 1 || db.last_insert_rowid() != implant.id {
-                    return Err(unexpected_rows());
-                }
+                insert_implant(db, implant, implant_created.clone())?;
             }
             after.created = Some(pyfa_modified_now(db)?);
             after.modified = None;
@@ -641,16 +756,7 @@ fn apply_edit(db: &Connection, edit: &ImplantSetEdit, plan: &mut EditPlan) -> Re
                 return Err(unexpected_rows());
             }
             for implant in &after.implants {
-                if db
-                    .execute(
-                        "INSERT OR ABORT INTO implantSetMap (setID, implantID) VALUES (?1, ?2)",
-                        params![after.id, implant.id],
-                    )
-                    .map_err(storage_error)?
-                    != 1
-                {
-                    return Err(unexpected_rows());
-                }
+                link_implant(db, after.id, implant.id)?;
             }
             let mut rows = 1 + 2 * after.implants.len() as u64;
             // Pyfa finishes creating the physical copy before renaming the set.
@@ -658,30 +764,87 @@ fn apply_edit(db: &Connection, edit: &ImplantSetEdit, plan: &mut EditPlan) -> Re
                 rename_set(db, after)?;
                 rows += 1;
             }
-            Ok(rows)
+            rows
         }
-        ImplantSetEdit::Rename { .. } => {
+        (ImplantSetEdit::Rename { .. }, Some(after)) => {
             rename_set(db, after)?;
-            Ok(1)
+            1
         }
-        ImplantSetEdit::RemoveImplant { implant_id, .. } => {
-            if db
-                .execute(
-                    "DELETE FROM implantSetMap WHERE setID=?1 AND implantID=?2",
-                    params![after.id, implant_id],
-                )
+        (ImplantSetEdit::AddImplant { .. }, Some(after)) => {
+            let implant = after.implants.last_mut().expect("planned the new implant");
+            // Pyfa inserts the new row before deleting the displaced orphan.
+            insert_implant(db, implant, pyfa_modified_now(db)?)?;
+            link_implant(db, after.id, implant.id)?;
+            2
+        }
+        (ImplantSetEdit::RemoveImplant { .. }, Some(_)) | (ImplantSetEdit::Delete { .. }, None) => {
+            0
+        }
+        _ => unreachable!("only deletion plans an absent set"),
+    };
+    for implant_id in &plan.removed_implants {
+        if db
+            .execute(
+                "DELETE FROM implantSetMap WHERE setID=?1 AND implantID=?2",
+                params![plan.before.id, implant_id],
+            )
+            .map_err(storage_error)?
+            != 1
+            || db
+                .execute("DELETE FROM implants WHERE ID=?1", [implant_id])
                 .map_err(storage_error)?
                 != 1
-                || db
-                    .execute("DELETE FROM implants WHERE ID=?1", [implant_id])
-                    .map_err(storage_error)?
-                    != 1
-            {
-                return Err(unexpected_rows());
-            }
-            Ok(2)
+        {
+            return Err(unexpected_rows());
         }
+        rows += 2;
     }
+    if plan.after.is_none() {
+        if db
+            .execute("DELETE FROM implantSets WHERE ID=?1", [plan.before.id])
+            .map_err(storage_error)?
+            != 1
+        {
+            return Err(unexpected_rows());
+        }
+        rows += 1;
+    }
+    Ok(rows)
+}
+
+fn insert_implant(
+    db: &Connection,
+    implant: &mut StoredImplant,
+    created: String,
+) -> Result<(), Issue> {
+    implant.created = Some(created);
+    implant.modified = None;
+    if db
+        .execute(
+            "INSERT OR ABORT INTO implants (itemID, active, created) VALUES (?1, ?2, ?3)",
+            params![implant.type_id, implant.active, implant.created],
+        )
+        .map_err(storage_error)?
+        != 1
+        || db.last_insert_rowid() != implant.id
+    {
+        return Err(unexpected_rows());
+    }
+    Ok(())
+}
+
+fn link_implant(db: &Connection, set_id: i64, implant_id: i64) -> Result<(), Issue> {
+    if db
+        .execute(
+            "INSERT OR ABORT INTO implantSetMap (setID, implantID) VALUES (?1, ?2)",
+            params![set_id, implant_id],
+        )
+        .map_err(storage_error)?
+        != 1
+    {
+        return Err(unexpected_rows());
+    }
+    Ok(())
 }
 
 fn rename_set(db: &Connection, set: &mut StoredSet) -> Result<(), Issue> {
@@ -700,13 +863,17 @@ fn rename_set(db: &Connection, set: &mut StoredSet) -> Result<(), Issue> {
 }
 
 fn verify_edit(db: &Connection, plan: &EditPlan) -> Result<(), Issue> {
-    if read_set(db, plan.after.id)?.as_ref() != Some(&plan.after)
-        || (plan.before.id != plan.after.id
+    let after_id = plan.after.as_ref().map_or(plan.before.id, |after| after.id);
+    if read_set(db, after_id)?.as_ref() != plan.after.as_ref()
+        || (plan.before.id != after_id
             && read_set(db, plan.before.id)?.as_ref() != Some(&plan.before))
     {
         return Err(unexpected_rows());
     }
-    if let Some(id) = plan.removed_implant {
+    if plan.after.is_none() && set_referenced(db, after_id)? {
+        return Err(unexpected_rows());
+    }
+    for &id in &plan.removed_implants {
         let exists: bool = db
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM implants WHERE ID=?1)",
@@ -726,8 +893,7 @@ mod tests {
     use super::*;
     use crate::refine_data::HIGH_GRADE_CRYSTALS;
 
-    #[test]
-    fn exact_set_copy_keeps_disabled_rows_and_stale_remove_rejects_reused_implant() {
+    fn saved_set_db() -> Connection {
         let db = Connection::open_in_memory().unwrap();
         for schema in [
             IMPLANT_SETS_SCHEMA,
@@ -745,19 +911,28 @@ mod tests {
              INSERT INTO implantSetMap VALUES (1,3),(2,4);",
         )
         .unwrap();
-        let crystal = HIGH_GRADE_CRYSTALS[0];
         db.execute(
             "INSERT INTO implants (ID,itemID,active,created) VALUES
              (3,?1,1,'2000-01-01 00:00:00.000000'),(4,?1,0,'2000-01-01 00:00:01.000000')",
-            [crystal],
+            [HIGH_GRADE_CRYSTALS[0]],
         )
         .unwrap();
+        db
+    }
+
+    fn catalog() -> BrowseIndex {
         let eve_db =
             std::env::var_os("RUFA_EVE_DB").expect("Set RUFA_EVE_DB to the pinned Pyfa eve.db");
         let eve_db =
             Connection::open_with_flags(eve_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap();
-        let catalog = BrowseIndex::load(&eve_db).unwrap();
+        BrowseIndex::load(&eve_db).unwrap()
+    }
+
+    #[test]
+    fn exact_set_copy_keeps_disabled_rows_and_stale_remove_rejects_reused_implant() {
+        let db = saved_set_db();
+        let catalog = catalog();
         let token = CancellationToken::new();
         check_edit_schema(&db, &token).unwrap();
         let copy = ImplantSetEdit::Copy {
@@ -773,13 +948,14 @@ mod tests {
 
         assert_eq!(apply_edit(&db, &copy, &mut plan).unwrap(), 4);
         verify_edit(&db, &plan).unwrap();
-        assert_eq!(plan.after.name, "Crystals branch");
-        assert_eq!(plan.after.id, 3);
-        let copy_row = &plan.after.implants[0];
+        let after = plan.after.as_ref().unwrap();
+        assert_eq!(after.name, "Crystals branch");
+        assert_eq!(after.id, 3);
+        let copy_row = &after.implants[0];
         assert_eq!(copy_row.id, 5);
         assert_eq!(copy_row.active, Some(0));
-        assert!(copy_row.created <= plan.after.created);
-        assert!(plan.after.created <= plan.after.modified);
+        assert!(copy_row.created <= after.created);
+        assert!(after.created <= after.modified);
 
         let removal = ImplantSetEdit::RemoveImplant {
             set_id: 3,
@@ -790,7 +966,7 @@ mod tests {
         verify_edit(&db, &plan).unwrap();
         db.execute(
             "INSERT INTO implants (ID,itemID,active,created) VALUES (5,?1,0,'2000-01-01 00:00:02.000000')",
-            [crystal],
+            [HIGH_GRADE_CRYSTALS[0]],
         ).unwrap();
         db.execute("INSERT INTO implantSetMap VALUES (3,5)", [])
             .unwrap();
@@ -815,5 +991,87 @@ mod tests {
             read_set(&db, 1).unwrap().unwrap().implants[0].active,
             Some(1)
         );
+    }
+
+    #[test]
+    fn replacement_binds_allocator_and_raw_ownership_before_displacing_highest_id() {
+        let db = saved_set_db();
+        let catalog = catalog();
+        let token = CancellationToken::new();
+        let edit = ImplantSetEdit::AddImplant {
+            set_id: 2,
+            type_id: HIGH_GRADE_CRYSTALS[0],
+        };
+        let delete = ImplantSetEdit::Delete { set_id: 2 };
+        let plan = |edit: &ImplantSetEdit, revision: Option<&str>| {
+            plan_edit(&db, "generation", edit, revision, &catalog, &token)
+        };
+        let mut add_plan = plan(&edit, None).unwrap();
+        let mut delete_plan = plan(&delete, None).unwrap();
+        let preview = add_plan.result(ImplantSetEditOutcome::Preview, None);
+        assert_eq!(preview.before.implants[0].implant_id, Some(4));
+        assert!(!preview.before.implants[0].active);
+        assert_eq!(preview.after.implants[0].implant_id, None);
+        assert!(preview.after.implants[0].active);
+
+        db.execute("INSERT INTO implants (ID) VALUES (5)", [])
+            .unwrap();
+        assert_eq!(
+            plan(&edit, Some(&add_plan.library_revision))
+                .err()
+                .unwrap()
+                .code,
+            "library_conflict"
+        );
+        db.execute_batch(
+            "DELETE FROM implants WHERE ID=5; INSERT INTO charImplants VALUES (NULL,5);",
+        )
+        .unwrap();
+        assert_eq!(
+            plan(&edit, Some(&add_plan.library_revision))
+                .err()
+                .unwrap()
+                .code,
+            "library_conflict"
+        );
+        let dangling = plan(&edit, None).err().unwrap();
+        assert_eq!(dangling.code, UNSUPPORTED);
+        assert_eq!(dangling.field, "edit.type_id");
+
+        db.execute_batch(
+            "DELETE FROM charImplants WHERE implantID=5; INSERT INTO fitImplants VALUES (NULL,4);",
+        )
+        .unwrap();
+        assert_eq!(
+            plan(&delete, Some(&delete_plan.library_revision))
+                .err()
+                .unwrap()
+                .code,
+            "library_conflict"
+        );
+        assert_eq!(plan(&delete, None).err().unwrap().code, UNSUPPORTED);
+        assert_eq!(plan(&edit, None).err().unwrap().code, UNSUPPORTED);
+        db.execute("DELETE FROM fitImplants WHERE implantID=4", [])
+            .unwrap();
+
+        assert_eq!(apply_edit(&db, &edit, &mut add_plan).unwrap(), 4);
+        verify_edit(&db, &add_plan).unwrap();
+        let committed = add_plan.result(ImplantSetEditOutcome::Committed, None);
+        assert_eq!(committed.after.implants[0].implant_id, Some(5));
+        assert_eq!(
+            plan(&delete, Some(&delete_plan.library_revision))
+                .err()
+                .unwrap()
+                .code,
+            "library_conflict"
+        );
+        delete_plan = plan(&delete, None).unwrap();
+        assert_eq!(apply_edit(&db, &delete, &mut delete_plan).unwrap(), 3);
+        verify_edit(&db, &delete_plan).unwrap();
+        let deleted = delete_plan.result(ImplantSetEditOutcome::Committed, None);
+        assert_eq!(deleted.after.set_id, Some(2));
+        assert_eq!(deleted.after.deleted, Some(true));
+        assert!(deleted.after.implants.is_empty());
+        assert_eq!(read_set(&db, 1).unwrap().unwrap().implants[0].id, 3);
     }
 }
