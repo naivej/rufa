@@ -1091,13 +1091,13 @@ After consent, use the returned `connection` with `read_esi_character` and choos
 
 A character with no saved fittings returns an empty list. To compare an existing fitting, select the character that owns it during sign-in. Use `derive_fit` for a supported Kestrel, Vexor or Thanatos. [Offline ESI import](#in-memory-mcp-preview)
 
-For the typed All 5 capacitor Kestrel from `describe_environment`, use `derive_fit` to add up to three supported projected dampeners or painters. For example, add a range-scripted Remote Sensor Dampener II at 10 km to revision 1:
+Import `describe_environment.capacitor.example_eft` with `derive_fit` or register the same charged Kestrel. Use the returned workspace and revision IDs to add up to three projected dampeners or painters. This example adds a range-scripted Remote Sensor Dampener II at 10 km to revision 1.
 
 ```json
 {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"add_projected_module","type_id":1969,"charge_type_id":29015,"range_m":10000}]}
 ```
 
-Change scripts, state or range, or remove a row by `module_index`. Evaluate the resulting candidate-owned revisions with `revision_incoming_targeting`; the original revision remains available for comparison. The supported distance is unset or 10,000 m. These projections cannot be saved to a profile.
+Change scripts, state or range, or remove a row by `module_index`. Evaluate the resulting candidate-owned revisions with `revision_incoming_targeting` and All 5. Keep the original revision for comparison and export. The supported distance is unset or 10,000 m. These projections cannot be saved to a profile.
 
 ```json
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_targeting"}}

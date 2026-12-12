@@ -427,7 +427,7 @@ pub enum FitEdit {
         slot: Slot,
         slot_index: u32,
     },
-    /// Append a targeting module to a registered capacitor Kestrel.
+    /// Append a targeting module to an EFT-imported or registered capacitor Kestrel.
     AddProjectedModule {
         type_id: TypeId,
         charge_type_id: Option<TypeId>,
@@ -664,7 +664,7 @@ pub enum ComparisonRequest {
         #[schemars(length(max = 3))]
         projected_modules: Vec<crate::Module>,
     },
-    /// Compare stored targeting projections on a qualified registered or live capacitor Kestrel.
+    /// Compare stored targeting projections on a qualified EFT-imported, registered or live capacitor Kestrel.
     RevisionIncomingTargeting {},
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]

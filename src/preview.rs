@@ -2251,11 +2251,11 @@ impl Preview {
                 ));
             }
             if edit.is_projected_module() {
-                if !matches!(source, RevisionSource::Typed) {
+                if !matches!(source, RevisionSource::Typed | RevisionSource::Eft(_)) {
                     return Err(Issue::new(
                         "unsupported_targeting_edit_origin",
                         "base",
-                        "Register the typed charged capacitor Kestrel before editing projected modules.",
+                        "Import the charged capacitor Kestrel from EFT or register it before editing projected modules.",
                         false,
                     ));
                 }
@@ -4193,12 +4193,13 @@ impl Revision {
             return Err(reactive_armor_pattern_scope());
         }
         if matches!(metrics, ComparisonRequest::RevisionIncomingTargeting {}) {
-            if !matches!(self.source, RevisionSource::Typed) && !self.is_live_projected_targeting()
+            if !matches!(self.source, RevisionSource::Typed | RevisionSource::Eft(_))
+                && !self.is_live_projected_targeting()
             {
                 return Err(Issue::new(
                     "unsupported_incoming_targeting_revision",
                     "revision",
-                    "Register the typed charged capacitor Kestrel or capture its visible Projected pane before evaluating revision targeting.",
+                    "Import the charged capacitor Kestrel from EFT, register it or capture its visible Projected pane before evaluating revision targeting.",
                     false,
                 ));
             }
