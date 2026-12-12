@@ -648,7 +648,11 @@ pub enum ComparisonRequest {
     /// Compare Heat cells on the All 5 Kestrel three-launcher rack.
     RackHeat {},
     /// Compare fitted launcher magazines on a scoped All 5 Kestrel or Caracal. Use the captured pilot for a saved fit.
-    FittedAmmunition {},
+    FittedAmmunition {
+        /// Include fitted Item Stats changes and skill multipliers for an active launcher-only All 5 Kestrel EFT with an empty hold.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        include_modifiers: bool,
+    },
     BoosterEffects,
     /// Compare booster effects with fitted slots, selected effects, signed penalties and duration.
     FittedBoosterEffects,

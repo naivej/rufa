@@ -381,6 +381,14 @@ Use `metrics.kind: "fitted_ammunition"` with All 5 to compare launcher magazines
 
 For an EFT Kestrel with an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, compare one to three Light Missile Launcher I in physical high slots 0–2. Each can be active, online, offline or overheated. Use `remove_module` on the selected slots and compare the parent and child. The four-position `high_slots` array uses `null` for empty slots and `magazine: null` for an installed, unloaded launcher.
 
+To inspect Item Stats and its Affected by page, use the following request on an All 5 Kestrel EFT with an empty hold and only one to three active Light Missile Launcher I in high slots 0–2. Compare a parent and its charge edit.
+
+```json
+{"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"fitted_ammunition","include_modifiers":true}}
+```
+
+Read `modified_attributes` on each launcher and on its magazine, when loaded. Join `attribute_id` to `inspect_catalog_item` with `include_attributes: true` for that item. Look up each `skill_type_id` with the same tool. To reproduce Pyfa’s tree labels, use the launcher’s display names where available, falling back to internal names even for the charge. Group by skill or attribute and multiply the base value by the listed multipliers to check the fitted value. For example, Missile Launcher Operation and Rapid Launch take a 16,000 ms cycle to 12,240 ms. Unloading the launcher removes its magazine while preserving that cycle.
+
 For an ordinary State click on an active selected launcher, set the selected launchers online in one `derive_fit` edit. For example, send `{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_state","slot":"high","slot_index":0,"state":"online"},{"edit":"set_state","slot":"high","slot_index":2,"state":"online"}]}` for slots 0 and 2. Skip empty slots. Clicking outside the selection changes only the clicked launcher. On a mixed rack the clicked launcher determines the target state. Ctrl or middle click takes the selected launchers offline. Use `fitted_ammunition` to check that the rounds stayed loaded and `evaluate_local_fits` to compare damage.
 
 ```json

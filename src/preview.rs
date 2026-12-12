@@ -3096,7 +3096,7 @@ impl Preview {
                         {
                             rack_heat_settings = source.provenance.settings;
                         }
-                        if matches!(request.metrics, ComparisonRequest::FittedAmmunition {}) {
+                        if matches!(request.metrics, ComparisonRequest::FittedAmmunition { .. }) {
                             if let Some(input) = &input
                                 && let RevisionSource::Saved(source) = &input.source
                                 && source.provenance.settings.security == "nullsec"
@@ -3148,8 +3148,12 @@ impl Preview {
                     coverage: crate::refine_rack_heat::COVERAGE,
                     ..implementation()
                 },
-                ComparisonRequest::FittedAmmunition {} => Implementation {
-                    coverage: crate::refine_fitted_ammunition::COVERAGE,
+                ComparisonRequest::FittedAmmunition { include_modifiers } => Implementation {
+                    coverage: if *include_modifiers {
+                        crate::refine_fitted_ammunition::MODIFIER_SCOPE
+                    } else {
+                        crate::refine_fitted_ammunition::COVERAGE
+                    },
                     ..implementation()
                 },
                 ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects => {
@@ -3274,7 +3278,7 @@ impl Preview {
                         ..LOCAL_SETTINGS
                     },
                     ComparisonRequest::RackHeat {} => rack_heat_settings,
-                    ComparisonRequest::FittedAmmunition {} => {
+                    ComparisonRequest::FittedAmmunition { .. } => {
                         match (stock_ammunition_settings, local_ammunition) {
                             (Some(_), true) => Settings {
                                 security: "per_revision",
@@ -4334,9 +4338,23 @@ impl Revision {
                 Err(captured_vexor_read_scope("metrics"))
             };
         }
+        if matches!(
+            metrics,
+            ComparisonRequest::FittedAmmunition {
+                include_modifiers: true
+            }
+        ) && !matches!(self.source, RevisionSource::Eft(_))
+        {
+            return Err(Issue::new(
+                "unsupported_fitted_modifiers_revision",
+                "revision",
+                crate::refine_fitted_ammunition::MODIFIER_SCOPE,
+                false,
+            ));
+        }
         if self.is_captured_caracal() {
             return match metrics {
-                ComparisonRequest::FittedAmmunition {} => Ok((metrics, None)),
+                ComparisonRequest::FittedAmmunition { .. } => Ok((metrics, None)),
                 ComparisonRequest::Fitting
                     if !matches!(self.source, RevisionSource::Saved(_))
                         || self.has_saved_hisec_fit_implants() =>
@@ -4346,7 +4364,7 @@ impl Revision {
                 _ => Err(captured_caracal_read_scope("metrics")),
             };
         }
-        if matches!(&metrics, ComparisonRequest::FittedAmmunition {}) {
+        if matches!(&metrics, ComparisonRequest::FittedAmmunition { .. }) {
             if let RevisionSource::Saved(source) = &self.source
                 && self.fit.ship_type_id == refine_data::KESTREL
             {
@@ -4839,7 +4857,7 @@ impl Revision {
             return Err(captured_caracal_read_scope("pilots"));
         }
         let local_captured_fitting = fitting && (captured_caracal || self.is_captured_vexor());
-        let ammunition = matches!(comparison, Some(ComparisonRequest::FittedAmmunition {}));
+        let ammunition = matches!(comparison, Some(ComparisonRequest::FittedAmmunition { .. }));
         let saved_kestrel_ammunition = ammunition
             && self.fit.ship_type_id == refine_data::KESTREL
             && matches!(self.source, RevisionSource::Saved(_));
@@ -4853,7 +4871,14 @@ impl Revision {
             return Err(Issue::new(
                 "unsupported_fitted_ammunition_pilot",
                 "pilots",
-                if captured_ammunition {
+                if matches!(
+                    comparison,
+                    Some(ComparisonRequest::FittedAmmunition {
+                        include_modifiers: true
+                    })
+                ) {
+                    crate::refine_fitted_ammunition::MODIFIER_SCOPE
+                } else if captured_ammunition {
                     "Use captured to compare ammunition with the Pyfa pilot recorded in the capture."
                 } else {
                     "Use all_5 for a workspace Kestrel or constructed Caracal."

@@ -46,7 +46,9 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     RackHeat,
     #[cfg(feature = "mcp-preview")]
-    FittedAmmunition,
+    FittedAmmunition {
+        include_modifiers: bool,
+    },
     #[cfg(feature = "mcp-preview")]
     BoosterEffects {
         include_fitted_boosters: bool,
@@ -673,12 +675,13 @@ impl RefineEvaluator {
         &self,
         fit: &Fit,
         scenario: &Scenario,
+        include_modifiers: bool,
     ) -> Result<crate::refine_fitted_ammunition::FittedAmmunitionEvaluation, EvaluationError> {
         match self.evaluate_with_pilot(
             fit,
             scenario,
             false,
-            CalculationRequest::FittedAmmunition,
+            CalculationRequest::FittedAmmunition { include_modifiers },
         )? {
             CalculatedResults::FittedAmmunition(result) => Ok(result),
             _ => unreachable!("requested fitted ammunition"),
@@ -1203,6 +1206,15 @@ impl RefineEvaluator {
         #[cfg(not(feature = "mcp-preview"))]
         let report_request = false;
         #[cfg(feature = "mcp-preview")]
+        let fitted_modifiers = matches!(
+            request,
+            CalculationRequest::FittedAmmunition {
+                include_modifiers: true
+            }
+        );
+        #[cfg(not(feature = "mcp-preview"))]
+        let fitted_modifiers = false;
+        #[cfg(feature = "mcp-preview")]
         let ecm_damps = matches!(request, CalculationRequest::EcmBurstGraph { .. })
             && fit.modules.iter().any(|m| m.type_id == 1969);
         #[cfg(not(feature = "mcp-preview"))]
@@ -1211,7 +1223,7 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let compact_light_launcher = if self.local
             && !self.catalog_profile
-            && (fitting || matches!(request, CalculationRequest::FittedAmmunition))
+            && (fitting || matches!(request, CalculationRequest::FittedAmmunition { .. }))
             && fit
                 .modules
                 .iter()
@@ -1264,8 +1276,9 @@ impl RefineEvaluator {
         let rack_heat = matches!(request, CalculationRequest::RackHeat);
         #[cfg(not(feature = "mcp-preview"))]
         let rack_heat = false;
-        let allow_hisec =
-            self.local || (report_request && scenario.implant_source == ImplantSource::Fit);
+        let allow_hisec = self.local
+            || ((report_request || fitted_modifiers)
+                && scenario.implant_source == ImplantSource::Fit);
         let vedmak_fitting = self.local
             && !self.catalog_profile
             && fitting
@@ -1572,7 +1585,7 @@ impl RefineEvaluator {
         let rocket_family = rocket_family
             || (self.local
                 && fit.ship_type_id == refine_data::CARACAL
-                && matches!(request, CalculationRequest::FittedAmmunition));
+                && matches!(request, CalculationRequest::FittedAmmunition { .. }));
         let kestrel = fit.ship_type_id == refine_data::KESTREL;
         let charged_tengu_shape =
             self.local && fitting && crate::refine_tengu::supports_charged_assembly(fit);
@@ -1674,7 +1687,7 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let qualified_local_settings = qualified_local_settings
             || (self.local
-                && matches!(request, CalculationRequest::FittedAmmunition)
+                && matches!(request, CalculationRequest::FittedAmmunition { .. })
                 && fit.ship_type_id == refine_data::CARACAL
                 && fit.modules.is_empty()
                 && fit.unsupported_equipment(false).is_none()
@@ -1718,8 +1731,12 @@ impl RefineEvaluator {
         if cyclone_repair {
             extra_skills.insert(crate::refine_tank::SHIELD_OPERATION);
         }
-        if rack_heat {
+        if rack_heat || fitted_modifiers {
             extra_skills.insert(refine_data::THERMODYNAMICS);
+        }
+        if fitted_modifiers {
+            // Missile Bombardment, Missile Projection, Guided Missile Precision and Target Navigation Prediction.
+            extra_skills.extend([12441, 12442, 20312, 20314]);
         }
         if (shield_repair || propulsion_implants) && !fit.implants.is_empty() {
             extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
@@ -2212,12 +2229,13 @@ impl RefineEvaluator {
                 .map(CalculatedResults::RackHeat);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::FittedAmmunition) {
+        if let CalculationRequest::FittedAmmunition { include_modifiers } = request {
             return crate::refine_fitted_ammunition::measure(
                 &mut sol,
                 fit.ship_type_id,
                 modules,
                 module_ids,
+                include_modifiers,
             )
             .map(CalculatedResults::FittedAmmunition);
         }

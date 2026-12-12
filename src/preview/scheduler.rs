@@ -99,7 +99,7 @@ impl CombatProfileKey {
 enum MetricKey {
     Fitting,
     RackHeat,
-    FittedAmmunition,
+    FittedAmmunition { include_modifiers: bool },
     BoosterEffects { include_fitted_boosters: bool },
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
@@ -138,7 +138,9 @@ impl MetricKey {
         Ok(match request {
             ComparisonRequest::Fitting => Self::Fitting,
             ComparisonRequest::RackHeat {} => Self::RackHeat,
-            ComparisonRequest::FittedAmmunition {} => Self::FittedAmmunition,
+            ComparisonRequest::FittedAmmunition { include_modifiers } => Self::FittedAmmunition {
+                include_modifiers: *include_modifiers,
+            },
             ComparisonRequest::ShieldRepair => Self::LocalShieldRepair,
             ComparisonRequest::Propulsion => Self::SavedPropulsion,
             ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects => {
@@ -420,17 +422,21 @@ impl Scheduler {
                         .evaluate_rack_heat(fit, scenario)
                         .map(|result| Arc::new(ComparisonMetrics::RackHeat(result)));
                 }
-                if matches!(metrics, ComparisonRequest::FittedAmmunition {}) {
+                if let ComparisonRequest::FittedAmmunition { include_modifiers } = metrics {
                     let preset;
                     let scenario = match &pilot {
                         ScheduledPilot::Preset(PilotPreset::All5) => {
-                            crate::refine_fitted_ammunition::check_workspace_fit(fit)?;
+                            if include_modifiers {
+                                crate::refine_fitted_ammunition::check_modifier_fit(fit)?;
+                            } else {
+                                crate::refine_fitted_ammunition::check_workspace_fit(fit)?;
+                            }
                             preset = PilotPreset::All5
                                 .known_scenario(LOCAL_SETTINGS)
                                 .expect("All 5 preset");
                             &preset
                         }
-                        ScheduledPilot::Saved { scenario, .. } => {
+                        ScheduledPilot::Saved { scenario, .. } if !include_modifiers => {
                             crate::refine_fitted_ammunition::check_captured_fit(fit)?;
                             scenario.as_ref()
                         }
@@ -438,7 +444,11 @@ impl Scheduler {
                             return Err(EvaluationError::new(
                                 "unsupported_fitted_ammunition_pilot",
                                 "pilots",
-                                "Use all_5 for a workspace Kestrel or constructed Caracal, or captured for a qualified capture.",
+                                if include_modifiers {
+                                    crate::refine_fitted_ammunition::MODIFIER_SCOPE
+                                } else {
+                                    "Use all_5 for a workspace Kestrel or constructed Caracal, or captured for a qualified capture."
+                                },
                             ));
                         }
                     };
@@ -453,10 +463,14 @@ impl Scheduler {
                         Ok(())
                     };
                     check_cancelled()?;
-                    let evaluator = local_evaluator()?;
+                    let evaluator = if include_modifiers {
+                        engine.as_ref()
+                    } else {
+                        local_evaluator()?
+                    };
                     check_cancelled()?;
                     return evaluator
-                        .evaluate_fitted_ammunition(fit, scenario)
+                        .evaluate_fitted_ammunition(fit, scenario, include_modifiers)
                         .map(|result| Arc::new(ComparisonMetrics::FittedAmmunition(result)));
                 }
                 if matches!(

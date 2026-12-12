@@ -2422,7 +2422,7 @@ fn prepare_slice_inner(
     )?;
     let mut fleet_skills = BTreeSet::new();
     if fleet {
-        ids.insert(MJOLNIR_ROCKET);
+        ids.extend([MJOLNIR_ROCKET, THERMODYNAMICS]);
         let fleet_ids: Vec<_> = [
             BASILISK,
             ZARMAZD,
@@ -2612,7 +2612,11 @@ fn prepare_slice_inner(
                 .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
                 .chain(local_mcp_effects.then_some(&TARGET_PAINTER_EFFECT))
                 .chain(EWAR_GRAPH_EFFECTS.iter().filter(|_| local_mcp_effects))
-                .chain(RACK_HEAT_EFFECTS.iter().filter(|_| local_mcp_effects))
+                .chain(
+                    RACK_HEAT_EFFECTS
+                        .iter()
+                        .filter(|_| local_mcp_effects || fleet),
+                )
                 .chain(
                     EWAR_DAMP_EFFECTS
                         .iter()

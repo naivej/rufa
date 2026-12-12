@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use refine_core::{ItemId, Sol};
+use refine_core::{ItemCommon, ItemId, Sol};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -12,6 +12,9 @@ use crate::{
     },
     refine_evaluation::engine_error,
 };
+
+mod modifiers;
+use modifiers::ModifiedAttribute;
 
 const LAUNCHER: TypeId = 499;
 const COMPACT: TypeId = COMPACT_LIGHT_LAUNCHER.id;
@@ -110,6 +113,9 @@ pub struct FittedLauncher {
     pub state: ModuleState,
     /// Null marks an unloaded launcher.
     pub magazine: Option<FittedMagazine>,
+    /// Fitted launcher changes when include_modifiers is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_attributes: Option<Box<[ModifiedAttribute]>>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -119,6 +125,9 @@ pub struct FittedMagazine {
     pub magazine_charges: u32,
     /// Number of shots available in the fitted magazine when fully loaded.
     pub magazine_shots: u32,
+    /// Fitted charge changes when include_modifiers is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified_attributes: Option<Box<[ModifiedAttribute]>>,
 }
 
 fn unsupported_fit(field: impl Into<String>) -> EvaluationError {
@@ -205,6 +214,27 @@ pub(crate) fn check_workspace_fit(fit: &Fit) -> Result<(), EvaluationError> {
     Ok(())
 }
 
+pub(crate) const MODIFIER_SCOPE: &str = "For include_modifiers use all_5 on a Kestrel EFT with an empty hold, only one to three active Light Missile Launcher I in high slots 0–2 and Scourge, Inferno or no charge. Omit include_modifiers for other magazine comparisons.";
+
+pub(crate) fn check_modifier_fit(fit: &Fit) -> Result<(), EvaluationError> {
+    let unsupported = |field: &str| {
+        EvaluationError::new("unsupported_fitted_modifiers_fit", field, MODIFIER_SCOPE)
+    };
+    if fit.ship_type_id != KESTREL {
+        return Err(unsupported("fit.ship_type_id"));
+    }
+    if !fit.cargo.is_empty() {
+        return Err(unsupported("fit.cargo"));
+    }
+    if fit.modules.iter().any(|module| {
+        module.type_id != LAUNCHER
+            || module.state.unwrap_or(ModuleState::Active) != ModuleState::Active
+    }) {
+        return Err(unsupported("fit.modules"));
+    }
+    check_workspace_fit(fit).map_err(|issue| unsupported(&issue.field))
+}
+
 fn check_saved_kestrel(fit: &Fit) -> Result<(), EvaluationError> {
     if let Some(equipment) = fit.unsupported_equipment(false) {
         return Err(unsupported_fit(format!("fit.{equipment}")));
@@ -282,6 +312,7 @@ pub(crate) fn measure(
     ship_type_id: TypeId,
     modules: Vec<ResolvedModule>,
     module_ids: Vec<ItemId>,
+    include_modifiers: bool,
 ) -> Result<FittedAmmunitionEvaluation, EvaluationError> {
     let mut high_slots = match ship_type_id {
         CARACAL => FittedHighSlots::Caracal(Default::default()),
@@ -291,6 +322,7 @@ pub(crate) fn measure(
         FittedHighSlots::Caracal(slots) => slots,
         FittedHighSlots::Kestrel(slots) => slots,
     };
+    let mut hull = modifiers::HullSkills::default();
     for (resolved, id) in modules.into_iter().zip(module_ids) {
         if resolved.slot != Slot::High {
             continue;
@@ -313,6 +345,15 @@ pub(crate) fn measure(
                 charge_type_id,
                 magazine_charges: charges.into_u32(),
                 magazine_shots: magazine.cycles,
+                modified_attributes: if include_modifiers {
+                    let charge = module
+                        .get_charge()
+                        .ok_or_else(|| engine_error("fit.modules", "Missing fitted charge"))?
+                        .get_item_id();
+                    Some(modifiers::read(sol, charge, &mut hull)?)
+                } else {
+                    None
+                },
             })
         } else {
             None
@@ -321,6 +362,9 @@ pub(crate) fn measure(
             type_id: resolved.type_id,
             state: resolved.state,
             magazine,
+            modified_attributes: include_modifiers
+                .then(|| modifiers::read(sol, id, &mut hull))
+                .transpose()?,
         });
     }
     Ok(FittedAmmunitionEvaluation { high_slots })
