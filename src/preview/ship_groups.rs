@@ -1,4 +1,7 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use rusqlite::Connection;
 use schemars::JsonSchema;
@@ -12,11 +15,16 @@ use super::{
 };
 use crate::catalog::CatalogError;
 
+const MAX_RACES: usize = ShipRace::Upwell as usize + 1;
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseShipGroups {
     /// Omit to list visible Pyfa groups. Supply a returned ID to list its hulls.
     pub group_id: Option<i64>,
+    /// With group_id, return Pyfa race order and labels. Use [] to see all races.
+    #[schemars(length(max = MAX_RACES))]
+    pub races: Option<Vec<ShipRace>>,
     /// Effective Eos language for game-data group and hull names. Defaults to en.
     pub game_data_language: Option<GameDataLanguage>,
     /// Pyfa interface locale for the synthetic group -1 label only. Defaults to en_US.
@@ -26,6 +34,83 @@ pub struct BrowseShipGroups {
     /// With a profile, hide groups and hulls with zero saved fits. Defaults to false.
     #[serde(default)]
     pub hide_empty: bool,
+}
+
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, JsonSchema, Ord, PartialEq, PartialOrd, Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ShipRace {
+    // Pyfa ShipBrowser.RACE_ORDER, with raceless hulls placed last separately.
+    Amarr,
+    Caldari,
+    Gallente,
+    Minmatar,
+    Sisters,
+    Ore,
+    Concord,
+    Serpentis,
+    Angel,
+    Blood,
+    Sansha,
+    Guristas,
+    Mordu,
+    Deathless,
+    Jove,
+    Triglavian,
+    Upwell,
+}
+
+impl ShipRace {
+    fn from_faction(id: Option<i64>) -> Option<Self> {
+        Some(match id? {
+            500001 => Self::Caldari,
+            500002 => Self::Minmatar,
+            500003 => Self::Amarr,
+            500004 => Self::Gallente,
+            500005 => Self::Jove,
+            500010 => Self::Guristas,
+            500011 => Self::Angel,
+            500012 => Self::Blood,
+            500014 => Self::Ore,
+            500016 => Self::Sisters,
+            500018 => Self::Mordu,
+            500019 => Self::Sansha,
+            500020 => Self::Serpentis,
+            500026 => Self::Triglavian,
+            500027 => Self::Upwell,
+            500029 => Self::Deathless,
+            _ => return None,
+        })
+    }
+
+    fn from_race_id(id: i64) -> Option<Self> {
+        Some(match id {
+            1 => Self::Caldari,
+            2 => Self::Minmatar,
+            4 => Self::Amarr,
+            5 | 32 => Self::Sansha,
+            6 => Self::Blood,
+            8 => Self::Gallente,
+            9 => Self::Guristas,
+            12 => Self::Sisters,
+            15 => Self::Concord,
+            16 => Self::Jove,
+            128 => Self::Ore,
+            135 => Self::Triglavian,
+            168 => Self::Upwell,
+            _ => return None,
+        })
+    }
+
+    fn from_skill_races(skill_races: &[i64]) -> Option<Self> {
+        // Angel and Serpentis share the same sum. Pyfa distinguishes their skill order.
+        match skill_races.iter().sum() {
+            10 if skill_races == [2, 8] => Some(Self::Angel),
+            10 => Some(Self::Serpentis),
+            id => Self::from_race_id(id),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
@@ -68,9 +153,12 @@ impl ShipBrowserUiLocale {
 pub struct ShipGroupPage {
     /// Groups in group ID order.
     pub groups: Arc<[ShipGroupSummary]>,
-    /// Present when the request selects a group. Hulls are ordered by type ID.
+    /// Present when the request selects a group. Ordered by type ID without races.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub hulls: Option<Arc<[ShipGroupHull]>>,
+    /// Present with races. Named races in the group before selection or hide_empty.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_races: Option<Arc<[ShipRace]>>,
     /// Present with a profile. Counts describe the persisted snapshot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_state: Option<&'static str>,
@@ -91,6 +179,9 @@ pub struct ShipGroupSummary {
 pub struct ShipGroupHull {
     pub type_id: u32,
     pub name: Arc<str>,
+    /// Present with races. Null for a raceless hull.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub race: Option<Option<ShipRace>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub saved_fit_count: Option<u64>,
 }
@@ -100,6 +191,7 @@ pub(super) struct ShipGroups {
     groups: BTreeMap<i64, ShipGroupPage>,
     raw_names: BTreeMap<i64, Arc<str>>,
     localized_names: BTreeMap<i64, [Option<Arc<str>>; 5]>,
+    races: Box<[(u32, ShipRace)]>,
 }
 
 impl ShipGroups {
@@ -163,6 +255,7 @@ impl ShipGroups {
                 members.push(ShipGroupHull {
                     type_id: item.type_id,
                     name: item.name.clone(),
+                    race: None,
                     saved_fit_count: None,
                 });
             }
@@ -177,6 +270,7 @@ impl ShipGroups {
                 ShipGroupPage {
                     groups: Arc::new([summary]),
                     hulls: Some(members.into()),
+                    available_races: None,
                     source_state: None,
                 },
             );
@@ -185,12 +279,53 @@ impl ShipGroups {
             root: ShipGroupPage {
                 groups: summaries.into(),
                 hulls: None,
+                available_races: None,
                 source_state: None,
             },
             groups,
             raw_names,
             localized_names,
+            races: Self::load_races(db)?,
         })
+    }
+
+    fn load_races(db: &Connection) -> Result<Box<[(u32, ShipRace)]>, CatalogError> {
+        // Visit the ship and structure groups first so SQLite uses invtypes' group index.
+        let mut hull_query = db.prepare(
+            "SELECT t.typeID, g.categoryID, t.factionID, t.raceID, t.reqskills
+             FROM invgroups g CROSS JOIN invtypes t USING (groupID)
+             WHERE g.categoryID IN (6,65) AND t.typeName IS NOT NULL",
+        )?;
+        // Pyfa iterates the stored reqskills object's keys in JSON order.
+        let mut skill_query = db.prepare(
+            "SELECT skill.raceID
+             FROM json_each(?1) required
+             JOIN invtypes skill ON skill.typeID = CAST(required.key AS INTEGER)
+             WHERE skill.raceID != 0
+             ORDER BY required.id",
+        )?;
+        let mut races = Vec::new();
+        let mut rows = hull_query.query([])?;
+        while let Some(row) = rows.next()? {
+            let race = if row.get::<_, u32>(1)? == 65 {
+                Some(ShipRace::Upwell)
+            } else if let Some(faction) = ShipRace::from_faction(row.get(2)?) {
+                Some(faction)
+            } else {
+                let skills = row.get::<_, Option<String>>(4)?.filter(|s| !s.is_empty());
+                let skill_races = skill_query
+                    .query_map([skills], |skill| skill.get(0))?
+                    .collect::<Result<Vec<_>, _>>()?;
+                ShipRace::from_skill_races(&skill_races).or(ShipRace::from_race_id(
+                    row.get::<_, Option<i64>>(3)?.unwrap_or_default(),
+                ))
+            };
+            if let Some(race) = race {
+                races.push((row.get(0)?, race));
+            }
+        }
+        races.sort_unstable_by_key(|&(id, _)| id);
+        Ok(races.into_boxed_slice())
     }
 
     pub(super) fn raw_name(&self, id: u32) -> Option<Arc<str>> {
@@ -211,11 +346,40 @@ impl ShipGroups {
         }
     }
 
-    fn members(&self, group_id: i64) -> &[ShipGroupHull] {
-        self.groups[&group_id]
-            .hulls
-            .as_deref()
-            .expect("every indexed group carries its hulls")
+    fn members<'a>(&'a self, page: &'a ShipGroupPage, group_id: i64) -> &'a [ShipGroupHull] {
+        page.hulls.as_deref().unwrap_or_else(|| {
+            self.groups[&group_id]
+                .hulls
+                .as_deref()
+                .expect("every indexed group carries its hulls")
+        })
+    }
+
+    fn select_races(&self, page: &mut ShipGroupPage, races: &[ShipRace]) {
+        let hulls = page.hulls.as_deref().expect("races requires a group");
+        let mut available = BTreeSet::new();
+        let mut marked_hulls: Vec<_> = hulls
+            .iter()
+            .map(|hull| {
+                let race = self
+                    .races
+                    .binary_search_by_key(&hull.type_id, |&(id, _)| id)
+                    .ok()
+                    .map(|index| self.races[index].1);
+                available.extend(race);
+                ShipGroupHull {
+                    race: Some(race),
+                    ..hull.clone()
+                }
+            })
+            .collect();
+        if races.iter().any(|race| available.contains(race)) {
+            marked_hulls
+                .retain(|hull| hull.race.flatten().is_none_or(|race| races.contains(&race)));
+        }
+        Arc::make_mut(&mut page.groups)[0].hull_count = marked_hulls.len();
+        page.hulls = Some(marked_hulls.into());
+        page.available_races = Some(available.into_iter().collect());
     }
 
     fn localize(
@@ -249,6 +413,17 @@ impl ShipGroups {
                 }
             }
         }
+        if page.available_races.is_some()
+            && let Some(hulls) = &mut page.hulls
+        {
+            let race_order =
+                |hull: &ShipGroupHull| hull.race.flatten().map_or(MAX_RACES, |race| race as usize);
+            Arc::make_mut(hulls).sort_by(|left, right| {
+                race_order(left)
+                    .cmp(&race_order(right))
+                    .then_with(|| left.name.cmp(&right.name))
+            });
+        }
         page
     }
 
@@ -266,7 +441,7 @@ impl ShipGroups {
         for summary in page.groups.iter() {
             let mut fit_count = 0;
             let mut hull_count = 0;
-            for hull in self.members(summary.group_id) {
+            for hull in self.members(page, summary.group_id) {
                 let count = counts.get(&hull.type_id).copied().unwrap_or_default();
                 if hide_empty && count == 0 {
                     continue;
@@ -291,6 +466,7 @@ impl ShipGroups {
         ShipGroupPage {
             groups: groups.into(),
             hulls: hulls.map(Arc::from),
+            available_races: page.available_races.clone(),
             source_state: Some("persisted"),
         }
     }
@@ -303,7 +479,26 @@ impl Preview {
         cancellation: CancellationToken,
     ) -> Result<ShipGroupPage, Issue> {
         let groups = &self.browse_index.ship_groups;
-        let page = groups.page(request.group_id)?;
+        let mut page = groups.page(request.group_id)?.clone();
+        if let Some(races) = &request.races {
+            if request.group_id.is_none() {
+                return Err(Issue::new(
+                    "ship_group_required",
+                    "races",
+                    "Supply a group_id to browse its races.",
+                    false,
+                ));
+            }
+            if races.len() > MAX_RACES {
+                return Err(Issue::new(
+                    "too_many_races",
+                    "races",
+                    format!("Supply at most {MAX_RACES} race keys."),
+                    false,
+                ));
+            }
+            groups.select_races(&mut page, races);
+        }
         let localize = |page| {
             groups.localize(
                 &self.browse_index,
@@ -321,7 +516,7 @@ impl Preview {
                     false,
                 ));
             }
-            return Ok(localize(page.clone()));
+            return Ok(localize(page));
         };
         let attachment = self.profiles()?.get(profile)?;
         let ids: Vec<_> = page
@@ -329,7 +524,7 @@ impl Preview {
             .iter()
             .flat_map(|group| {
                 groups
-                    .members(group.group_id)
+                    .members(&page, group.group_id)
                     .iter()
                     .map(|hull| hull.type_id)
             })
@@ -364,9 +559,50 @@ impl Preview {
             )
         })??;
         Ok(localize(groups.with_saved_counts(
-            page,
+            &page,
             &counts,
             request.hide_empty,
         )))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ship_races_follow_faction_and_preserve_required_skill_order() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            r#"
+            CREATE TABLE invgroups (groupID INTEGER PRIMARY KEY, categoryID INTEGER);
+            CREATE TABLE invtypes (
+                typeID INTEGER PRIMARY KEY, groupID INTEGER, typeName TEXT,
+                factionID INTEGER, raceID INTEGER, reqskills TEXT
+            );
+            INSERT INTO invgroups VALUES (25, 6), (1657, 65), (257, 16);
+            INSERT INTO invtypes VALUES
+                (1, 25, 'Angel', NULL, 4, '{"900":1,"800":1}'),
+                (2, 25, 'Serpentis', NULL, 4, '{"800":1,"900":1}'),
+                (3, 25, 'Jove', 500017, 16, '{"700":1,"600":1}'),
+                (4, 25, 'Caldari', 500001, 4, '{"900":1,"800":1}'),
+                (5, 1657, 'Upwell', 500001, 4, NULL),
+                (6, 25, 'Raceless', NULL, NULL, NULL),
+                (700, 257, 'Generic skill', NULL, 0, NULL),
+                (800, 257, 'Gallente skill', NULL, 8, NULL),
+                (900, 257, 'Minmatar skill', NULL, 2, NULL);
+            "#,
+        )
+        .unwrap();
+        assert_eq!(
+            ShipGroups::load_races(&db).unwrap().as_ref(),
+            [
+                (1, ShipRace::Angel),
+                (2, ShipRace::Serpentis),
+                (3, ShipRace::Jove),
+                (4, ShipRace::Caldari),
+                (5, ShipRace::Upwell),
+            ]
+        );
     }
 }

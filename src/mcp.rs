@@ -786,7 +786,7 @@ Ships and Market accept the effective game_data_language (defaults to en) for ma
     }
 
     #[tool(
-        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Omit either selector for English. From inspect_pyfa_preferences use pyfa_item_name_locale for game_data_language and a supported locale.value for ui_locale. Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
+        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. Try {\"group_id\":25,\"races\":[]} for Pyfa race and name order, each hull's race (null if raceless), and available_races before hide_empty. Pass offered keys such as [\"caldari\"] to select those races and keep raceless hulls. If no requested race is offered, show all. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Omit either selector for English. From inspect_pyfa_preferences use pyfa_item_name_locale for game_data_language and a supported locale.value for ui_locale. Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
     )]
     async fn browse_ship_groups(
         &self,

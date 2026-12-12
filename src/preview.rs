@@ -225,7 +225,7 @@ pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
 pub use ship_groups::{
-    BrowseShipGroups, ShipBrowserUiLocale, ShipGroupHull, ShipGroupPage, ShipGroupSummary,
+    BrowseShipGroups, ShipBrowserUiLocale, ShipGroupHull, ShipGroupPage, ShipGroupSummary, ShipRace,
 };
 pub use skill_text::{
     CatalogSkillDependent, CatalogSkillDependentPage, CatalogSkillInfo, CatalogSkillRequirement,
