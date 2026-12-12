@@ -588,7 +588,7 @@ impl Preview {
                 missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1Ã¢â‚¬â€œ201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
                 application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0Ã¢â‚¬â€œ100000 m and DPS is HP/s: provide 1Ã¢â‚¬â€œ201 ordered markers and optionally the full 251-point segment over the chosen 0Ã¢â‚¬â€œ100 km range. Omit series or use dps for HP/s; use volley for HP per four-launcher volley at markers and plot points. The T2 crossover reports marker_ammunition in marker order and its transition volley per launcher; the single-segment T1 slice reports its winner in ammo. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
                 spool_time_graph_coverage: "Register the Vedmak capacitor schedule fit (47270, one active 47273 with 47886), All 5, no drones or projections. Damage Stats time markers use 1-201 increasing seconds from 0 to 600, begin at zero spool and include the initial volley. The only admitted physical target has radius 100 m, signature 400 m, speed 0 and angle 0, at 10000 m with zero resists; ignore lock range is true. Attacker speed is zero. Reload occurs outside this window. Select dps, volley or damage. This request returns markers.",
-                missile_time_graph_coverage: "Use the example Kestrel with All 5, four active Light Missile Launcher I with Scourge Light Missile, and the same two explicit targets and resistance fractions as missile_graph. Supply up to 201 ordered times and one optional plot range from 0 to 2500 seconds. Use series dps, volley, or damage. Supply distance_m to apply range and the requested lock cutoff. To check a web projection, replace Cap Recharger I in medium slot 2 with an active Stasis Webifier II (527). apply_projected defaults to true and applies the fitted web at the requested distance. With no distance it applies its full effect. Pyfa's time graph includes the missile magazine reload. Saved sources and other projections are outside this scope.",
+                missile_time_graph_coverage: "Use the example Kestrel with All 5, four active Light Missile Launcher I with Scourge Light Missile, and the same two explicit targets and resistance fractions as missile_graph. Supply up to 201 ordered times and one optional plot range from 0 to 2500 seconds. Use series dps, volley, or damage. Supply distance_m to apply range and the requested lock cutoff. To check a web projection, replace Cap Recharger I in medium slot 2 with an active Stasis Webifier II (527). apply_projected defaults to true and applies the fitted web at the requested distance. With no distance it applies its full effect. Pyfa's time graph includes the missile magazine reload. For a saved Kestrel without a web, use the same capture, settings and pilot as missile_graph. Copy target and target_resistances from its resolved profiles into each time request. Other projections are outside this scope.",
             },
             local_fitting: LocalFittingEnvironment {
                 tool: "evaluate_local_fits",
@@ -4160,6 +4160,16 @@ impl Revision {
             if source.provenance.settings.security == "hisec" && source.provenance.settings.implant_source == "fit")
     }
 
+    fn saved_missile_time_source(&self) -> bool {
+        self.has_saved_hisec_fit_implants()
+            && self.fit.ship_type_id == refine_data::KESTREL
+            && !self
+                .fit
+                .modules
+                .iter()
+                .any(|m| m.type_id == refine_data::WEBIFIER_II)
+    }
+
     fn resolve_profiles(
         &self,
         metrics: ComparisonRequest,
@@ -4400,7 +4410,6 @@ impl Revision {
             | ComparisonRequest::ApplicationProfile { .. }
             | ComparisonRequest::SpoolTimeGraph { .. }
             | ComparisonRequest::MissileTargetGraph { .. }
-            | ComparisonRequest::MissileTimeGraph { .. }
                 if matches!(&self.source, RevisionSource::Saved(_)) =>
             {
                 return Err(Issue::new(
@@ -4409,6 +4418,20 @@ impl Revision {
                     "Saved sources are outside the qualified graph scope because captured projected effects are not included.",
                     false,
                 ));
+            }
+            ComparisonRequest::MissileTimeGraph { .. }
+                if matches!(&self.source, RevisionSource::Saved(_)) =>
+            {
+                if !self.saved_missile_time_source() {
+                    return Err(Issue::new(
+                        "unsupported_graph_fit",
+                        "fit",
+                        "Capture the high-security Kestrel with fit implants, no web and combat_profiles=true.",
+                        false,
+                    ));
+                }
+                // Time requests already carry an explicit target and resistance vector.
+                return Ok((metrics, None));
             }
             ComparisonRequest::MissileGraph { mut missile_graph } => {
                 if matches!(&self.source, RevisionSource::Saved(_))
@@ -4431,7 +4454,7 @@ impl Revision {
                 return Err(Issue::new(
                     "unsupported_capture_scope",
                     "fit.settings",
-                    "This saved hisec Kestrel with fit implants is qualified for the applied missile graph.",
+                    "Use the missile range or time graph for this saved hisec Kestrel with fit implants.",
                     false,
                 ));
             }
@@ -4810,7 +4833,10 @@ impl Revision {
                 Some(source.provenance.pilot_revision.clone()),
             ));
         }
-        if matches!(comparison, Some(ComparisonRequest::MissileGraph { .. })) {
+        if matches!(comparison, Some(ComparisonRequest::MissileGraph { .. }))
+            || (matches!(comparison, Some(ComparisonRequest::MissileTimeGraph { .. }))
+                && self.saved_missile_time_source())
+        {
             if !source.all_five {
                 return Err(Issue::new(
                     "unsupported_graph_pilot",

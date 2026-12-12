@@ -551,11 +551,13 @@ Use its returned workspace and revision with All 5 and either target from `descr
 
 `axis` also accepts `speed_percent`, `signature_m` and `signature_percent`. `series` accepts `dps`, `volley` or `damage`. Samples are markers and `plot_range` is optional. Omit `distance_m` to bypass distance cutoffs. Omit `time_s` for target-applied DPS or volley. DPS without a time excludes magazine reload time. Total damage requires a time. A signature sweep holds speed at 100% unless `target_speed_percent` is supplied. Use `missile_time_graph` to compare damage over time at a fixed distance.
 
-The missile time graph uses the registered Kestrel to show damage, volley and DPS through 2,500 seconds. Supply up to 201 marker times, a plot range, or both. The graph includes magazine reload. To add a web, replace Cap Recharger I in medium slot 2 with one active Stasis Webifier II. `apply_projected` defaults to true and applies the web at `distance_m`. An omitted distance uses full web effect.
+The missile time graph uses the example Kestrel to show damage, volley and DPS through 2,500 seconds. Supply up to 201 marker times, a plot range, or both. The graph includes magazine reload. For a registered fit, add a web by replacing Cap Recharger I in medium slot 2 with one active Stasis Webifier II. `apply_projected` defaults to true and applies the web at `distance_m`. An omitted distance uses full web effect.
 
 ```json
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"missile_time_graph","missile_time_graph":{"series":"damage","target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"target_resistances":[0,0,0,0],"distance_m":10000,"ignore_lock_range":false,"apply_projected":true,"samples_s":[0,80,455],"plot_range_s":[0,480]}}}
 ```
+
+For a saved Kestrel without a web, capture the same high-security fit as for `missile_graph` with `combat_profiles: true`, fit implants, Factor Reload off and no incoming projections. Keep the revision and use `all_5` or an equivalent `captured` pilot. Copy `profiles.target` and `profiles.target_resistances` from the range result into `missile_time_graph`. Both fields are required even for a saved target.
 
 For an Ishtar drone application graph, register an All 5 Ishtar (12005) with one online Drone Damage Amplifier II (4405) in low slot 0 and a stack of five Ogre II (2446). Set `active_quantity` from zero through five and request `target_damage_graph` for either supported target in `describe_environment`. The result includes paper and applied DPS at the requested distances, plus the 75 km lock and 85 km drone control ranges. Applied DPS is zero beyond the shorter range.
 
