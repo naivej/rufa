@@ -354,7 +354,7 @@ def capture_targeting_projection(frame, fit, stale_view):
 
 
 def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False, allow_kestrel_heat=False,
-                       allow_crystal_implants=False, projected_targeting=False):
+                       allow_crystal_implants=False, projected_targeting=False, include_crystal_fit_order=False):
     """Copy the completed visible fit and its calculation inputs on the wx lane."""
     import eos.config
     import eos.db
@@ -560,6 +560,9 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         if frame.charSelection.charChoice.GetStringSelection() != pilot.name:
             raise refreshing()
         implants = capture_crystal_implants(frame, fit, pilot, refreshing) if crystal else None
+        if implants is not None and include_crystal_fit_order:
+            # Character.checkRequirements walks the original list. The pane sorts a copy.
+            implants["fit_order"] = [row.itemID for row in fit.implants]
         projections = capture_targeting_projection(frame, fit, refreshing) if projected_targeting else None
         settings = dict(security=FitSystemSecurity(security).name.lower(),
                         default_security=fit.systemSecurity is None,
@@ -951,7 +954,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                 fields.add("command")
             elif request.get("method") == "capture_active_fit":
                 for capability in ("include_vexor_drones", "include_kestrel_heat", "include_crystal_implants",
-                                   "include_projected_targeting"):
+                                   "include_crystal_fit_order", "include_projected_targeting"):
                     if capability in request:
                         if request[capability] is not True:
                             raise ValueError("Invalid read-only capture request")
@@ -1032,7 +1035,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                     result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills", "capture_caracal_ammunition",
                                                            "capture_vexor_drones", "capture_kestrel_heat", "capture_crystal_implants",
-                                                           "capture_projected_targeting",
+                                                           "capture_crystal_fit_order", "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
                     if history_steps:
@@ -1067,6 +1070,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                             app, wx, profile, allow_caracal=True, allow_vexor=request.get("include_vexor_drones", False),
                             allow_kestrel_heat=request.get("include_kestrel_heat", False),
                             allow_crystal_implants=request.get("include_crystal_implants", False),
+                            include_crystal_fit_order=request.get("include_crystal_fit_order", False),
                             projected_targeting=request.get("include_projected_targeting", False),
                         )
                         if (result["capture"]["ship_type_id"] not in (621, 626)

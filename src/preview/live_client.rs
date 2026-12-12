@@ -108,6 +108,7 @@ pub struct LiveClient {
     caracal_ammunition_capture: bool,
     kestrel_heat_capture: bool,
     crystal_implant_capture: bool,
+    crystal_fit_order: bool,
     projected_targeting_capture: bool,
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
@@ -316,6 +317,7 @@ impl LiveClient {
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            crystal_fit_order: false,
             projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
@@ -355,6 +357,8 @@ impl LiveClient {
         client.crystal_implant_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_crystal_implants");
+        client.crystal_fit_order =
+            client.crystal_implant_capture && supports("capture_crystal_fit_order");
         client.projected_targeting_capture = client.capture_enabled
             && client.temporary_skill_capture
             && supports("capture_projected_targeting");
@@ -585,6 +589,9 @@ impl LiveClient {
         }
         if self.crystal_implant_capture {
             request["include_crystal_implants"] = json!(true);
+            if self.crystal_fit_order {
+                request["include_crystal_fit_order"] = json!(true);
+            }
         }
         self.exchange(request, timeout, cancellation)
     }
@@ -866,6 +873,7 @@ mod tests {
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            crystal_fit_order: false,
             projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
@@ -945,6 +953,7 @@ for line in sys.stdin.buffer:
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            crystal_fit_order: false,
             projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
@@ -1025,6 +1034,7 @@ for line in sys.stdin.buffer:
             caracal_ammunition_capture: false,
             kestrel_heat_capture: false,
             crystal_implant_capture: false,
+            crystal_fit_order: false,
             projected_targeting_capture: false,
             vexor_drone_capture: false,
             vexor_copy_presentation: false,

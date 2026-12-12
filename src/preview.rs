@@ -4101,6 +4101,9 @@ impl Revision {
         let saved_positions = match &self.source {
             // PurchaseDraft reads in saved position order and replaces modules in place.
             RevisionSource::Purchase(_) => return admitted,
+            // The desktop adapter walks fit.modules in Pyfa position order.
+            #[cfg(windows)]
+            RevisionSource::Live(_) => return admitted,
             RevisionSource::Saved(saved) => Some(&saved.module_positions),
             _ => None,
         };

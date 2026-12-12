@@ -950,6 +950,7 @@ impl LiveDesktop {
             }
             None => None,
         };
+        let crystal_fit_order = capture.crystal_fit_order();
         let (skill_edits, unlearned_skill_ids) = capture
             .details
             .map(|details| (details.skill_edits, details.unlearned_skill_ids))
@@ -958,6 +959,7 @@ impl LiveDesktop {
         let origin = LiveSource {
             kestrel_heat: capture.kestrel_heat,
             projected_targeting,
+            crystal_fit_order,
             crystal_implants: capture
                 .crystal_implants
                 .map(|implants| CrystalImplantContext {
@@ -1347,6 +1349,7 @@ pub(super) struct LiveSource {
     pub(super) kestrel_heat: bool,
     pub(super) projected_targeting: bool,
     pub(super) crystal_implants: Option<CrystalImplantContext>,
+    pub(super) crystal_fit_order: Option<[TypeId; 6]>,
     pub(super) provenance: LiveProvenance,
     pub(super) scenario: Arc<crate::Scenario>,
     pub(super) scenario_hash: [u8; 32],
@@ -1516,6 +1519,8 @@ struct ActiveFit {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ActiveCrystalImplants {
+    // Older launchers only supply slot-sorted rows for the pane and calculation.
+    fit_order: Option<[TypeId; 6]>,
     fit: Vec<FitImplant>,
     character: Vec<FitImplant>,
 }
@@ -1531,6 +1536,17 @@ impl ActiveCrystalImplants {
                         },
                     )
             };
+        if let Some(mut order) = self.fit_order {
+            order.sort_unstable();
+            if order != HIGH_GRADE_CRYSTALS {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "fit.implants",
+                    "The training order must contain each captured Crystal implant once.",
+                    false,
+                ));
+            }
+        }
         if !expected(&self.fit, true) || !expected(&self.character, false) {
             return Err(Issue::new(
                 "unsupported_live_fit",
@@ -1680,12 +1696,18 @@ impl ActiveFit {
             "{:x}",
             if let Some(rows) = &self.targeting_projections {
                 content_hash(&("live_projected_targeting", effective, rows), "fit")?
+            } else if let Some(order) = self.crystal_fit_order() {
+                content_hash(&("live_crystal_fit_order", effective, order), "fit")?
             } else {
                 content_hash(&effective, "fit")?
             }
         );
         Ok((effective_revision, pilot_revision, settings_revision))
     }
+    fn crystal_fit_order(&self) -> Option<[TypeId; 6]> {
+        self.crystal_implants.as_ref()?.fit_order
+    }
+
     fn check_protocol(&self, temporary_skill_capture: bool) -> Result<(), Issue> {
         if temporary_skill_capture != self.details.is_some() {
             return Err(Issue::new(
@@ -2115,6 +2137,26 @@ mod tests {
             let issue = save.into_result().unwrap_err();
             assert_eq!((issue.code, issue.retryable), (code, flag.unwrap_or(false)));
         }
+    }
+
+    #[test]
+    fn live_crystal_file_order_requires_a_permutation_of_the_displayed_implants() {
+        let rows = |fit: bool| {
+            super::HIGH_GRADE_CRYSTALS
+                .map(|id| json!({"type_id": id, "active": fit || id != 20161}))
+        };
+        let mut implants: super::ActiveCrystalImplants = serde_json::from_value(json!({
+            "fit": rows(true), "character": rows(false)
+        }))
+        .unwrap();
+        assert!(implants.check().is_ok());
+        let mut order = super::HIGH_GRADE_CRYSTALS;
+        order.reverse();
+        implants.fit_order = Some(order);
+        assert!(implants.check().is_ok());
+        order[0] = order[1];
+        implants.fit_order = Some(order);
+        assert_eq!(implants.check().unwrap_err().code, "desktop_mismatch");
     }
 
     #[test]

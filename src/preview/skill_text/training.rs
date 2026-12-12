@@ -68,7 +68,7 @@ impl Revision {
             Issue::new(
                 "unsupported_training_fit",
                 "fit_requirements.revision",
-                "Use an ordinary workspace fit or a supported committed capture, fork or edit. Training excludes live captures, captured fits with projected modules and mutated items.",
+                "Use a fit without mutations, captured projected modules or live projected targeting.",
                 false,
             )
         };
@@ -87,6 +87,10 @@ impl Revision {
                     .crystal_implants
                     .as_ref()
                     .map_or(source.scenario.implant_source, |crystal| crystal.source))
+            }
+            #[cfg(windows)]
+            RevisionSource::Live(source) if !source.projected_targeting => {
+                Ok(source.scenario.implant_source)
             }
             _ if self.has_captured_context() => Err(unsupported()),
             _ => Ok(ImplantSource::Fit),
@@ -128,11 +132,25 @@ impl SkillIndex {
         types.push(fit.ship_type_id);
         match implant_source {
             ImplantSource::Fit => {
-                // Propulsion captures store the physical rows separately, including disabled implants.
-                if let Some(context) = revision.propulsion_context() {
-                    types.extend(context.fit_implants.iter().map(|row| row.type_id));
-                } else {
-                    types.extend(fit.implants.iter().map(|row| row.type_id));
+                match (&revision.source, revision.propulsion_context()) {
+                    #[cfg(windows)]
+                    (RevisionSource::Live(source), _)
+                        if plan && source.crystal_implants.is_some() =>
+                    {
+                        types.extend(source.crystal_fit_order.ok_or_else(|| {
+                            Issue::new(
+                                "unsupported_training_fit",
+                                "fit_requirements.revision",
+                                "Recapture with an updated Pyfa launcher for Fit implant file order, or request clipboard text.",
+                                false,
+                            )
+                        })?);
+                    }
+                    (_, Some(context)) => {
+                        // Physical rows include disabled implants.
+                        types.extend(context.fit_implants.iter().map(|row| row.type_id));
+                    }
+                    _ => types.extend(fit.implants.iter().map(|row| row.type_id)),
                 }
             }
             ImplantSource::Character => {
