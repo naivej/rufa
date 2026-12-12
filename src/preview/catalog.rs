@@ -5,6 +5,7 @@ use std::{
     sync::{Arc, LazyLock},
 };
 
+use super::market_jargon::{Dictionary, JargonSource};
 use super::market_search::MarketSearch;
 use super::market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroupPage, MarketItemColumns, MarketItemPage,
@@ -168,6 +169,8 @@ pub struct BrowseCatalog {
     pub text: String,
     #[serde(default)]
     pub view: CatalogView,
+    /// Market only. Use this attached profile's saved user_jargon.yaml overrides.
+    pub profile: Option<u64>,
     /// With view=market or view=ships, selects the language for matching and returned names. Defaults to en.
     pub game_data_language: Option<GameDataLanguage>,
     pub category_id: Option<u32>,
@@ -197,6 +200,9 @@ fn default_limit() -> usize {
 
 #[derive(Serialize, JsonSchema)]
 pub struct CatalogPage {
+    /// Present only when a Market profile was selected.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub jargon: Option<JargonSource>,
     pub items: Vec<CatalogItem>,
     pub total: usize,
     pub next_offset: Option<usize>,
@@ -602,16 +608,19 @@ impl BrowseIndex {
             .iter()
             .map(|item| (item.name.clone(), item.type_id))
     }
-    pub(super) fn browse(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
-        request.validate()?;
+    pub(super) fn browse(
+        &self,
+        request: BrowseCatalog,
+        jargon: Option<&Dictionary>,
+    ) -> Result<CatalogPage, Issue> {
         if request.view == CatalogView::Market {
             let language = request.game_data_language.unwrap_or_default();
-            let matches = self
-                .market_search
-                .read(&request.text, language, |cancellation| {
-                    self.scan_market(&request.text, language, cancellation)
-                })?;
-            return Ok(self.market_page(&request, &matches, language));
+            let matches =
+                self.market_search
+                    .read(&request.text, language, jargon, |cancellation| {
+                        self.scan_market(&request.text, language, jargon, cancellation)
+                    })?;
+            return Ok(self.market_page(&request, &matches, language, jargon));
         }
         if matches!(request.view, CatalogView::Ships | CatalogView::Skills) {
             let needle = request.text.to_ascii_lowercase();
@@ -677,29 +686,31 @@ impl BrowseIndex {
     pub(super) async fn browse_market_async(
         &self,
         request: &BrowseCatalog,
+        jargon: Option<&Dictionary>,
         cancellation: &CancellationToken,
         scan: impl FnOnce(&str, GameDataLanguage, &CancellationToken) -> Result<Arc<[usize]>, Issue>
         + Send
         + 'static,
     ) -> Result<CatalogPage, Issue> {
-        request.validate()?;
         let language = request.game_data_language.unwrap_or_default();
         let indices = self
             .market_search
-            .read_async(&request.text, language, cancellation, scan)
+            .read_async(&request.text, language, jargon, cancellation, scan)
             .await?;
-        Ok(self.market_page(request, &indices, language))
+        Ok(self.market_page(request, &indices, language, jargon))
     }
 
     pub(super) fn scan_market(
         &self,
         text: &str,
         language: GameDataLanguage,
+        jargon: Option<&Dictionary>,
         cancellation: &CancellationToken,
     ) -> Result<Arc<[usize]>, Issue> {
         let translated = language.translation_index();
         self.market_search.scan(
             text,
+            jargon,
             |index| match translated {
                 Some(language) => self.translated_name(index, language),
                 None => Some(self.items[index].name.as_ref()),
@@ -713,12 +724,18 @@ impl BrowseIndex {
         request: &BrowseCatalog,
         matched: &[usize],
         language: GameDataLanguage,
+        jargon: Option<&Dictionary>,
     ) -> CatalogPage {
         let visible = matched
             .iter()
             .map(|&index| &self.items[index])
             .filter(|item| market_publication(item, false) && request.matches_filters(item));
-        self.localized_page(request, visible, language)
+        let mut page = self.localized_page(request, visible, language);
+        page.jargon = request.profile.map(|profile| JargonSource {
+            profile,
+            file_sha256: jargon.map(|values| values.digest.clone()),
+        });
+        page
     }
 
     fn localized_page<'a>(
@@ -759,6 +776,14 @@ impl BrowseIndex {
 
 impl BrowseCatalog {
     pub(super) fn validate(&self) -> Result<(), Issue> {
+        if self.profile.is_some() && self.view != CatalogView::Market {
+            return Err(Issue::new(
+                "invalid_profile",
+                "profile",
+                "Use profile only with view=market to apply saved jargon.",
+                false,
+            ));
+        }
         if matches!(self.view, CatalogView::Raw | CatalogView::Skills)
             && self.game_data_language.is_some()
         {
@@ -822,6 +847,7 @@ impl BrowseCatalog {
         }
         let next = self.offset.saturating_add(items.len());
         CatalogPage {
+            jargon: None,
             items,
             total,
             next_offset: (next < total && next <= 10000).then_some(next),

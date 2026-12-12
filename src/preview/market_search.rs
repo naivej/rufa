@@ -1,4 +1,4 @@
-//! Pyfa's default Market search syntax and publication-candidate selection.
+//! Pyfa's Market search syntax and publication-candidate selection.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -14,11 +14,12 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Issue,
     catalog_browse::{CatalogItem, GameDataLanguage},
+    market_jargon::{self, Dictionary},
 };
 
 const CANDIDATE_LIMIT: usize = 100;
 const CACHE_SIZE: usize = 8;
-const MAX_SUBSCRIBERS: usize = 8;
+pub(super) const MAX_SUBSCRIBERS: usize = 8;
 const REGEX_SIZE: usize = 256 * 1024;
 const REGEX_CACHE_SIZE: usize = 128 * 1024;
 const REGEX_NEST_LIMIT: u32 = 32;
@@ -35,11 +36,16 @@ static STOCK: LazyLock<StockSearch> = LazyLock::new(|| {
     serde_json::from_str(include_str!("pyfa_market_search.json")).expect("valid pinned Market data")
 });
 
+pub(super) fn is_bundled_key(key: &str) -> bool {
+    STOCK.jargon.contains_key(key)
+}
+
 type Matches = Arc<[usize]>;
 type SearchResult = Result<Matches, Issue>;
 
 #[derive(Clone, PartialEq)]
 struct SearchKey {
+    jargon_digest: Option<Arc<str>>,
     text: String,
     language: GameDataLanguage,
 }
@@ -183,6 +189,7 @@ impl MarketSearch {
         &self,
         text: &str,
         language: GameDataLanguage,
+        jargon: Option<&Dictionary>,
         work: impl FnOnce(&CancellationToken) -> SearchResult,
     ) -> SearchResult {
         let cancellation = CancellationToken::new();
@@ -190,6 +197,7 @@ impl MarketSearch {
             SearchKey {
                 text: text.to_owned(),
                 language,
+                jargon_digest: jargon.map(|values| values.digest.clone()),
             },
             &cancellation,
             false,
@@ -208,6 +216,7 @@ impl MarketSearch {
         &self,
         text: &str,
         language: GameDataLanguage,
+        jargon: Option<&Dictionary>,
         cancellation: &CancellationToken,
         work: impl FnOnce(&str, GameDataLanguage, &CancellationToken) -> SearchResult + Send + 'static,
     ) -> SearchResult {
@@ -215,6 +224,7 @@ impl MarketSearch {
             SearchKey {
                 text: text.to_owned(),
                 language,
+                jargon_digest: jargon.map(|values| values.digest.clone()),
             },
             cancellation,
             true,
@@ -251,11 +261,12 @@ impl MarketSearch {
     pub(super) fn scan<'a>(
         &self,
         text: &str,
+        jargon: Option<&Dictionary>,
         name: impl Fn(usize) -> Option<&'a str>,
         cancellation: &CancellationToken,
     ) -> SearchResult {
         let mut matching = Vec::new();
-        if let Some(query) = Query::parse(text, cancellation)? {
+        if let Some(query) = Query::parse(text, jargon, cancellation)? {
             // Stock SQLite scans the verified Market population in type ID order,
             // applies the 100-row limit and only then checks publication.
             for &index in &self.candidates {
@@ -277,15 +288,15 @@ fn busy(detail: &str) -> Issue {
     Issue::new("market_search_busy", "text", detail, true)
 }
 
-fn read_failed() -> Issue {
+pub(super) fn read_failed() -> Issue {
     Issue::new("read_failed", "text", "Market search stopped.", true)
 }
 
-fn cancelled() -> Issue {
+pub(super) fn cancelled() -> Issue {
     Issue::new("cancelled", "text", "Market search was cancelled.", true)
 }
 
-fn check_cancelled(cancellation: &CancellationToken) -> Result<(), Issue> {
+pub(super) fn check_cancelled(cancellation: &CancellationToken) -> Result<(), Issue> {
     if cancellation.is_cancelled() {
         return Err(cancelled());
     }
@@ -295,7 +306,11 @@ fn check_cancelled(cancellation: &CancellationToken) -> Result<(), Issue> {
 struct Query(Vec<Pattern>);
 
 impl Query {
-    fn parse(text: &str, cancellation: &CancellationToken) -> Result<Option<Self>, Issue> {
+    fn parse(
+        text: &str,
+        dictionary: Option<&Dictionary>,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Self>, Issue> {
         // The stock search box reads the first line and reselects its group
         // instead of searching when removing the two wildcard characters leaves nothing.
         let text = text.split(['\r', '\n']).next().unwrap_or_default();
@@ -318,7 +333,13 @@ impl Query {
         };
         let expanded = tokens
             .iter()
-            .map(|token| STOCK.jargon.get(&token.to_lowercase()).map(Vec::as_slice))
+            .map(|token| {
+                let key = token.to_lowercase();
+                match dictionary.and_then(|file| file.terms.get(&key)) {
+                    Some(values) => Some((values, true)),
+                    None => STOCK.jargon.get(&key).map(|values| (values, false)),
+                }
+            })
             .collect::<Vec<_>>();
         let length = tokens
             .iter()
@@ -326,7 +347,7 @@ impl Query {
             .map(|(token, jargon)| {
                 jargon.map_or_else(
                     || token.chars().count(),
-                    |alts| {
+                    |(alts, _)| {
                         1 + alts
                             .iter()
                             .map(|alt| alt.chars().count() + 1)
@@ -343,9 +364,16 @@ impl Query {
         let mut patterns = Vec::new();
         for (token, jargon) in tokens.iter().zip(expanded) {
             check_cancelled(cancellation)?;
-            if seen.insert((token.as_str(), jargon.is_some())) {
+            if seen.insert(token.as_str()) {
                 patterns.push(match jargon {
-                    Some(alternatives) => Pattern::jargon(alternatives),
+                    Some((alternatives, false)) => Pattern::jargon(alternatives),
+                    Some((alternatives, true)) => {
+                        // Only pinned expressions may take the trusted jargon path.
+                        let pattern = format!("({})", alternatives.join("|"));
+                        Pattern::request(&pattern, true).map_err(|_| market_jargon::unsupported(
+                            "A selected user_jargon.yaml replacement exceeds the supported Market regex syntax or size.",
+                        ))?
+                    }
                     None => Pattern::request(token, custom_regex)?,
                 });
             }
@@ -446,6 +474,7 @@ fn validate_user_regex(pattern: &str) -> Result<(), &'static str> {
                 validate_escape(escape, &pattern[offset + escape.len_utf8()..], in_class)?;
             }
             '[' if !in_class => in_class = true,
+            '[' => return Err("Nested Market regex character classes are unavailable."),
             ']' if in_class => in_class = false,
             '&' | '-' | '~'
                 if in_class && remainder.as_bytes().get(1) == Some(&(character as u8)) =>
@@ -548,9 +577,14 @@ fn translate_escapes(pattern: &str) -> String {
     translated
 }
 
-fn validate_repetitions(expression: &Ast) -> Result<(), &'static str> {
+fn validate_repetitions(expression: &Ast, pattern: &str) -> Result<(), &'static str> {
     let children = match expression {
         Ast::Repetition(repetition) => {
+            // Rust accepts spaces around counts. Pyfa treats those braces literally.
+            let span = &repetition.op.span;
+            if pattern[span.start.offset..span.end.offset].contains(whitespace) {
+                return Err("Use repetition counts without spaces or escape literal braces.");
+            }
             let target = repetition.ast.as_ref();
             if matches!(target, Ast::Assertion(_) | Ast::Repetition(_)) {
                 return Err("Group an assertion or repetition before applying a regex quantifier.");
@@ -562,7 +596,9 @@ fn validate_repetitions(expression: &Ast) -> Result<(), &'static str> {
         Ast::Concat(concat) => &concat.asts,
         _ => return Ok(()),
     };
-    children.iter().try_for_each(validate_repetitions)
+    children
+        .iter()
+        .try_for_each(|child| validate_repetitions(child, pattern))
 }
 
 fn compile(pattern: &str) -> Result<Regex, regex::Error> {
@@ -594,7 +630,8 @@ impl Pattern {
                 .build()
                 .parse(&pattern)
                 .map_err(|error| issue(format!("Invalid Market regex. {error}")))?;
-            validate_repetitions(&expression).map_err(|detail| issue(detail.to_owned()))?;
+            validate_repetitions(&expression, &pattern)
+                .map_err(|detail| issue(detail.to_owned()))?;
         } else if pattern.contains(['İ', 'ı']) {
             // Python IGNORECASE folds all four I forms. Neither non-ASCII form
             // occurs in the pinned name columns. Jargon lookup precedes this fold.
@@ -729,12 +766,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn market_rejects_spaces_inside_repetition_counts() {
+        assert!(Pattern::request("(Shield{1} Booster)", true).is_ok());
+        assert!(Pattern::request("(Shield{ 1 } Booster)", true).is_err());
+        assert!(Pattern::request(r"(Shield\{ 1 \} Booster)", true).is_ok());
+    }
+
+    #[test]
     fn shared_scan_survives_one_subscriber_and_retains_lane_until_all_cancelled_work_exits() {
         let search = MarketSearch::new(&[]);
         let caller = CancellationToken::new();
         let key = |text: &str| SearchKey {
             text: text.to_owned(),
             language: GameDataLanguage::En,
+            jargon_digest: None,
         };
         let Admission::Read(first, Some(job)) = search.admit(key("shared"), &caller, true).unwrap()
         else {

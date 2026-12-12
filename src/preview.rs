@@ -39,6 +39,7 @@ mod item_effects;
 pub mod live_client;
 #[cfg(windows)]
 mod live_mcp;
+mod market_jargon;
 #[cfg(windows)]
 mod market_recent;
 mod market_search;
@@ -312,6 +313,8 @@ pub struct Preview {
     attributes: item_attributes::AttributeIndex,
     builtin_implant_sets: Box<[BuiltinImplantSet]>,
     skill_index: skill_text::SkillIndex,
+    jargon: market_jargon::Cache,
+    jargon_reads: Arc<Semaphore>,
     profiles: Mutex<Profiles>,
     workspaces: Mutex<Workspaces>,
     engine: Arc<RefineEvaluator>,
@@ -339,6 +342,8 @@ impl Preview {
             browse_index,
             attributes: item_attributes::AttributeIndex::load(&db)?,
             skill_index,
+            jargon: market_jargon::Cache::default(),
+            jargon_reads: Arc::new(Semaphore::new(market_search::MAX_SUBSCRIBERS)),
             profiles: Mutex::new(Profiles::default()),
             workspaces: Mutex::new(Workspaces::default()),
             scheduler: Scheduler::new(engine.clone(), eve_db.to_path_buf()),
@@ -354,7 +359,22 @@ impl Preview {
     }
 
     pub fn browse_catalog(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
-        self.browse_index.browse(request)
+        request.validate()?;
+        let jargon = if let Some(profile) = request.profile {
+            self.market_dictionary(profile, &CancellationToken::new())?
+        } else {
+            None
+        };
+        self.browse_index.browse(request, jargon.as_deref())
+    }
+
+    fn market_dictionary(
+        &self,
+        profile: u64,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<Arc<market_jargon::Dictionary>>, Issue> {
+        let attachment = self.profiles()?.get(profile)?;
+        self.jargon.load(&attachment, cancellation)
     }
 
     pub async fn search_market_catalog(
@@ -362,15 +382,46 @@ impl Preview {
         request: BrowseCatalog,
         cancellation: CancellationToken,
     ) -> Result<CatalogPage, Issue> {
+        request.validate()?;
+        let jargon = if let Some(profile) = request.profile {
+            market_search::check_cancelled(&cancellation)?;
+            let permit = self.jargon_reads.clone().try_acquire_owned().map_err(|_| {
+                Issue::new(
+                    "market_search_busy",
+                    "profile",
+                    "Retry after the current Market profile reads finish.",
+                    true,
+                )
+            })?;
+            let preview = Arc::clone(self);
+            let token = cancellation.clone();
+            tokio::select! {
+                biased;
+                _ = cancellation.cancelled() => return Err(market_search::cancelled()),
+                result = tokio::task::spawn_blocking(move || {
+                    let _permit = permit;
+                    preview.market_dictionary(profile, &token)
+                }) => {
+                    result.map_err(|_| market_search::read_failed())??
+                }
+            }
+        } else {
+            None
+        };
         let preview = Arc::clone(self);
+        let scan_jargon = jargon.clone();
         self.browse_index
             .browse_market_async(
                 &request,
+                jargon.as_deref(),
                 &cancellation,
                 move |text, language, cancellation| {
-                    preview
-                        .browse_index
-                        .scan_market(text, language, cancellation)
+                    preview.browse_index.scan_market(
+                        text,
+                        language,
+                        scan_jargon.as_deref(),
+                        cancellation,
+                    )
                 },
             )
             .await

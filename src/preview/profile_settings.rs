@@ -346,7 +346,7 @@ fn verify_containment(file: &File, path: &Path, save_dir: &Path, name: &str) -> 
 }
 
 #[cfg(windows)]
-fn opened_path(file: &File, _path: &Path) -> io::Result<std::path::PathBuf> {
+pub(super) fn opened_path(file: &File, _path: &Path) -> io::Result<std::path::PathBuf> {
     use std::{
         ffi::OsString,
         os::windows::{ffi::OsStringExt, io::AsRawHandle},

@@ -8,7 +8,7 @@ license = "AGPL-3.0-or-later"
 [features]
 default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
+mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
 
 esi-development-vault = ["mcp-preview", "windows-sys/Win32_Security_Cryptography", "windows-sys/Win32_System_Com", "windows-sys/Win32_UI_Shell"]
 
@@ -28,6 +28,9 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 tokio-util = { version = "0.7", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "query", "tokio"], optional = true }
