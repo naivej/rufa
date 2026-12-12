@@ -33,6 +33,7 @@ mod implant_library;
 mod implant_set_edit;
 #[cfg(windows)]
 mod implant_set_import;
+mod item_attributes;
 mod item_effects;
 #[cfg(windows)]
 pub mod live_client;
@@ -146,6 +147,7 @@ pub use implant_set_import::{
     BlockOutcome, ImplantImportReceipt, ImportOutcome, ImportSavedImplantSets, ImportedBlock,
     ImportedLine, ImportedSavedImplantSets, LineOutcome,
 };
+pub use item_attributes::CatalogAttribute;
 pub use item_effects::CatalogEffect;
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
@@ -307,6 +309,7 @@ pub struct Preview {
     scrambler_clipboard: mutated_module::ScramblerClipboard,
     catalog: EftCatalog,
     browse_index: catalog_browse::BrowseIndex,
+    attributes: item_attributes::AttributeIndex,
     builtin_implant_sets: Box<[BuiltinImplantSet]>,
     skill_index: skill_text::SkillIndex,
     profiles: Mutex<Profiles>,
@@ -334,6 +337,7 @@ impl Preview {
             catalog: EftCatalog::from_verified(&db, browse_index.names())?,
             builtin_implant_sets: builtin_implant_sets::load(&db, &browse_index)?,
             browse_index,
+            attributes: item_attributes::AttributeIndex::load(&db)?,
             skill_index,
             profiles: Mutex::new(Profiles::default()),
             workspaces: Mutex::new(Workspaces::default()),
@@ -435,17 +439,23 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (include_damage_weights, include_effects) = match &request {
+        let (include_damage_weights, include_attributes, include_effects) = match &request {
             InspectCatalogItem::Id {
                 include_damage_weights,
+                include_attributes,
                 include_effects,
                 ..
             }
             | InspectCatalogItem::Name {
                 include_damage_weights,
+                include_attributes,
                 include_effects,
                 ..
-            } => (*include_damage_weights, *include_effects),
+            } => (
+                *include_damage_weights,
+                *include_attributes,
+                *include_effects,
+            ),
         };
         let (type_id, rigs, compare, skill_info, description, traits, language, item_columns) =
             match request {
@@ -513,6 +523,9 @@ impl Preview {
         )?;
         if include_damage_weights {
             details.damage_weights = catalog_browse::item_damage_weights(type_id);
+        }
+        if include_attributes {
+            details.attributes = Some(self.attributes.for_item(type_id));
         }
         if include_effects {
             details.effects = Some(item_effects::for_item(type_id));

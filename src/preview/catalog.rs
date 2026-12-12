@@ -14,6 +14,7 @@ use super::ship_groups::ShipGroups;
 use super::{
     Issue,
     catalog_prices::{CatalogPriceComparison, CompareCatalogPrices},
+    item_attributes::CatalogAttribute,
     item_effects::CatalogEffect,
     replacements::{MarketReplacements, ReplacementIndex},
     skill_text::{CatalogSkillInfo, InspectCatalogSkills},
@@ -72,6 +73,9 @@ pub struct CatalogItemDetails {
     /// Raw item damage in EM, thermal, kinetic, explosive order. Present when requested and at least one damage attribute has a value.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub damage_weights: Option<[f64; 4]>,
+    /// Raw catalog attributes by ID, including zero and unpublished values. Present when requested.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attributes: Option<Vec<CatalogAttribute>>,
     /// Pinned Pyfa Item Stats Effects sorted by name. An empty array represents an empty page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<Vec<&'static CatalogEffect>>,
@@ -177,7 +181,7 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, include_effects, replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, include_attributes, include_effects, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
@@ -196,6 +200,9 @@ pub enum InspectCatalogItem {
         /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
         #[serde(default)]
         include_damage_weights: bool,
+        /// Include raw catalog values from Item Stats before fitting and overrides.
+        #[serde(default)]
+        include_attributes: bool,
         /// Include the selected item's pinned Pyfa Effects page.
         #[serde(default)]
         include_effects: bool,
@@ -223,6 +230,9 @@ pub enum InspectCatalogItem {
         /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
         #[serde(default)]
         include_damage_weights: bool,
+        /// Include raw catalog values from Item Stats before fitting and overrides.
+        #[serde(default)]
+        include_attributes: bool,
         /// Include the selected item's pinned Pyfa Effects page.
         #[serde(default)]
         include_effects: bool,
@@ -888,6 +898,7 @@ impl BrowseIndex {
                         None
                     },
                     damage_weights: None,
+                    attributes: None,
                     effects: None,
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
