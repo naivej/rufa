@@ -8,7 +8,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{BrowseIndex, CatalogSkillRequirement, Issue, Pilot, SkillIndex, TypeId, current};
-use crate::{preview::Revision, refine_data};
+use crate::{
+    ImplantSource,
+    preview::{PyfaCharacter, Revision, RevisionSource},
+    refine_data,
+};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -57,25 +61,52 @@ pub struct MissingSkill {
     pub current_level: u8,
 }
 
+impl Revision {
+    pub(in crate::preview) fn training_implant_source(&self) -> Result<ImplantSource, Issue> {
+        let unsupported = || {
+            Issue::new(
+                "unsupported_training_fit",
+                "fit_requirements.revision",
+                "Use an ordinary workspace fit or a supported committed Kestrel capture, fork or edit. Training excludes live captures, captures with propulsion=true, other captured hulls, captured fits with projected modules and mutated items.",
+                false,
+            )
+        };
+        if self
+            .fit
+            .modules
+            .iter()
+            .any(|module| module.mutation.is_some())
+        {
+            return Err(unsupported());
+        }
+        match &self.source {
+            RevisionSource::Saved(source)
+                if self.fit.ship_type_id == refine_data::KESTREL
+                    && source.propulsion.is_none()
+                    && self.projected_modules.is_empty() =>
+            {
+                // A Crystal edit can switch the active source without changing saved provenance.
+                Ok(source
+                    .crystal_implants
+                    .as_ref()
+                    .map_or(source.scenario.implant_source, |crystal| crystal.source))
+            }
+            _ if self.has_captured_context() => Err(unsupported()),
+            _ => Ok(ImplantSource::Fit),
+        }
+    }
+}
+
 impl SkillIndex {
     pub(in crate::preview) fn fit_training(
         &self,
         catalog: &BrowseIndex,
-        pilot: &Pilot,
+        character: &PyfaCharacter,
         revision: &Revision,
+        implant_source: ImplantSource,
         request: FitTrainingRequest,
     ) -> Result<FitTraining, Issue> {
         let fit = &revision.fit;
-        if revision.has_captured_context()
-            || fit.modules.iter().any(|module| module.mutation.is_some())
-        {
-            return Err(Issue::new(
-                "unsupported_training_fit",
-                "fit_requirements.revision",
-                "Use a workspace fit with ordinary equipment. Captures can select character implants and mutated items require their effective attributes.",
-                false,
-            ));
-        }
         let mut types = BTreeSet::from([fit.ship_type_id]);
         for module in &fit.modules {
             if !refine_data::is_local_rig(module.type_id) {
@@ -85,14 +116,25 @@ impl SkillIndex {
         }
         types.extend(fit.drones.iter().map(|row| row.type_id));
         types.extend(fit.fighters.iter().map(|row| row.type_id));
-        types.extend(fit.implants.iter().map(|row| row.type_id));
+        match implant_source {
+            ImplantSource::Fit => types.extend(fit.implants.iter().map(|row| row.type_id)),
+            ImplantSource::Character => {
+                let mut slots = BTreeSet::new();
+                // Pyfa keeps the first valid implant in each slot regardless of active state.
+                types.extend(character.implants.iter().flatten().filter_map(|row| {
+                    let type_id = TypeId::try_from(row.type_id?).ok()?;
+                    let slot = catalog.implant_slot(type_id)?;
+                    slots.insert(slot).then_some(type_id)
+                }));
+            }
+        }
         types.extend(fit.boosters.iter().map(|row| row.type_id));
 
         let mut items = Vec::new();
         for type_id in types {
             let item = catalog.item(type_id).ok_or_else(|| unknown_type(type_id))?;
             let mut missing = Vec::new();
-            self.missing_training(catalog, pilot, type_id, None, &mut missing)?;
+            self.missing_training(catalog, &character.pilot, type_id, None, &mut missing)?;
             if !missing.is_empty() {
                 items.push(ItemTraining {
                     type_id,

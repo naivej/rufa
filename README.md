@@ -322,7 +322,13 @@ Use the returned child and its parent in `evaluate_local_fits` with All 5. A new
 ]}
 ```
 
-To see what a pilot must train for a workspace fit, add `fit_requirements` to `inspect_pyfa_character` with the fit's `workspace` and `revision`. The report lists fitted types with unmet skills, the pilot's effective levels and each unmet skill's prerequisites. Pyfa skips rigs and cargo when checking training. Add `"export":"plain"`, `"export":"super_condensed"` or `"export":"evemon"` inside `fit_requirements` for clipboard-compatible training text. Captured fits and their forks return `unsupported_training_fit` because Pyfa can select implants from the assigned character.
+To see what a pilot must train for a workspace fit, pass its `workspace` and `revision` to `inspect_pyfa_character`. Use the revision from `capture_fit` to inspect a committed Kestrel directly, including a Crystal Kestrel, or use the revision from a supported fork or edit. For example, compare the training required by a profile-free All 0 pilot using the IDs from your capture.
+
+```json
+{"preset":"all_0","fit_requirements":{"workspace":1,"revision":1,"export":"plain"}}
+```
+
+The report lists fitted types with unmet skills, the pilot's effective levels and each unmet skill's prerequisites. Pyfa skips rigs and cargo when checking training. Choose `plain`, `super_condensed` or `evemon` for clipboard-compatible training text. For a captured Kestrel using Character implants, the check reads up to 64 implant rows for the inspected saved pilot. It checks the first valid implant in each slot in saved ID order, including implants with disabled or unset active states. Profile-free presets have an empty implant list. With Fit implants, the check uses the revision's fit implant list. The saved character's raw implant rows appear in the response only when you request `include_implants`. Live captures, captures with `propulsion=true` and captured hulls other than Kestrel return `unsupported_training_fit`.
 
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 

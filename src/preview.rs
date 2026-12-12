@@ -794,6 +794,28 @@ impl Preview {
         options: characters::CharacterInspectionOptions<'_>,
     ) -> Result<(PyfaCharacter, Option<f64>), Issue> {
         characters::check_inspection_cancelled(options.cancellation)?;
+        let (fit_requirements, include_implants) = match &request {
+            InspectPyfaCharacter::Preset {
+                fit_requirements, ..
+            } => (fit_requirements, false),
+            InspectPyfaCharacter::Saved {
+                fit_requirements,
+                include_implants,
+                ..
+            } => (fit_requirements, *include_implants),
+        };
+        let training_fit = fit_requirements
+            .as_ref()
+            .map(|request| {
+                let revision = self.lock()?.revision(
+                    request.workspace,
+                    request.revision,
+                    "fit_requirements.revision",
+                )?;
+                let implant_source = revision.training_implant_source()?;
+                Ok::<_, Issue>((revision, implant_source))
+            })
+            .transpose();
         let ((mut character, stored_security), include_skill_text, fit_requirements) = match request
         {
             InspectPyfaCharacter::Preset {
@@ -820,17 +842,19 @@ impl Preview {
             InspectPyfaCharacter::Saved {
                 profile,
                 character_id,
-                include_implants,
                 skill_type_ids,
                 include_skill_text,
                 fit_requirements,
+                ..
             } => {
                 let attachment = self.profiles()?.get(profile)?;
                 let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
+                let read_implants = include_implants
+                    || matches!(training_fit, Ok(Some((_, crate::ImplantSource::Character))));
                 (
                     attachment.inspect_saved_character(
                         character_id,
-                        include_implants,
+                        read_implants,
                         skills,
                         &self.skill_index,
                         options,
@@ -841,18 +865,17 @@ impl Preview {
             }
         };
         character.add_skill_text(include_skill_text, &self.browse_index, &self.skill_index);
-        if let Some(request) = fit_requirements {
-            let revision = self.lock()?.revision(
-                request.workspace,
-                request.revision,
-                "fit_requirements.revision",
-            )?;
+        if let Some(((revision, implant_source), request)) = training_fit?.zip(fit_requirements) {
             character.fit_requirements = Some(self.skill_index.fit_training(
                 &self.browse_index,
-                &character.pilot,
+                &character,
                 &revision,
+                implant_source,
                 request,
             )?);
+        }
+        if !include_implants {
+            character.implants = None;
         }
         characters::check_inspection_cancelled(options.cancellation)?;
         Ok((character, stored_security))
