@@ -334,13 +334,15 @@ Use the returned child and its parent in `evaluate_local_fits` with All 5. A new
 ]}
 ```
 
-To see what a pilot must train for a workspace fit, pass its `workspace` and `revision` to `inspect_pyfa_character`. Use the revision from `capture_fit` to inspect a committed Kestrel directly, including Crystal and propulsion captures, or use the revision from a supported fork or edit. For example, compare the training required by a profile-free All 0 pilot using the IDs from your capture.
+To see what a pilot must train for a workspace fit, pass its `workspace` and `revision` to `inspect_pyfa_character`. Use the revision from `capture_fit` to inspect a committed Kestrel (including Crystal and propulsion captures), Caracal or Vexor directly, or use the revision from a supported fork or edit. For example, compare the training required by a profile-free All 0 pilot using the IDs from your capture.
 
 ```json
 {"preset":"all_0","fit_requirements":{"workspace":1,"revision":1,"export":"plain"}}
 ```
 
-The report lists fitted types with unmet skills, the pilot's effective levels and each unmet skill's prerequisites. Pyfa skips rigs and cargo when checking training. Choose `plain`, `super_condensed` or `evemon` for clipboard-compatible training text. For a captured Kestrel using Character implants, the check reads up to 64 implant rows for the inspected saved pilot. It checks the first valid implant in each slot in saved ID order, including implants with disabled or unset active states. Profile-free presets have an empty implant list. With Fit implants, the check uses the revision's fit implant list. The saved character's raw implant rows appear in the response only when you request `include_implants`. Live captures and captured hulls other than Kestrel return `unsupported_training_fit`.
+For a saved Caracal or Vexor, first call `capture_fit` with `combat_profiles` enabled, for example `{"profile":1,"fit_id":11,"combat_profiles":true}`. Use the returned handles in the training request above. A capture that requires the assigned All 5 pilot for evaluation can still show what another pilot needs to train. Stowed and deployed drones both count. Moving the same drones to cargo removes their training requirements.
+
+The report lists fitted types with unmet skills, the pilot's effective levels and each unmet skill's prerequisites. Pyfa skips rigs and cargo when checking training. Choose `plain`, `super_condensed` or `evemon` for clipboard-compatible training text. For a committed capture using Character implants, the check reads up to 64 implant rows for the inspected saved pilot. It checks the first valid implant in each slot in saved ID order, including implants with disabled or unset active states. Profile-free presets have an empty implant list. With Fit implants, the check uses the revision's fit implant list. The saved character's raw implant rows appear in the response only when you request `include_implants`. Live captures, captured fits with projected modules and mutated items return `unsupported_training_fit`.
 
 Use `evaluate_fits` to compare revisions with `all_0`, `all_5`, or both pilot presets. Each revision and pilot pair returns a result or an issue. Use the IDs from your own responses.
 

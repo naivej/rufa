@@ -67,7 +67,7 @@ impl Revision {
             Issue::new(
                 "unsupported_training_fit",
                 "fit_requirements.revision",
-                "Use an ordinary workspace fit or a supported committed Kestrel capture, fork or edit. Training excludes live captures, other captured hulls, captured fits with projected modules and mutated items.",
+                "Use an ordinary workspace fit or a supported committed capture, fork or edit. Training excludes live captures, captured fits with projected modules and mutated items.",
                 false,
             )
         };
@@ -80,10 +80,7 @@ impl Revision {
             return Err(unsupported());
         }
         match &self.source {
-            RevisionSource::Saved(source)
-                if self.fit.ship_type_id == refine_data::KESTREL
-                    && self.projected_modules.is_empty() =>
-            {
+            RevisionSource::Saved(source) if self.projected_modules.is_empty() => {
                 // A Crystal edit can switch the active source without changing saved provenance.
                 Ok(source
                     .crystal_implants
