@@ -21,6 +21,7 @@ use super::{
     },
     skill_text::SkillIndex,
 };
+mod command_layouts;
 #[cfg(windows)]
 pub(super) mod managed_backup;
 #[cfg(windows)]
@@ -379,6 +380,77 @@ fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), I
     Ok(())
 }
 
+fn check_equipment_tables(
+    db: &Connection,
+    id: i64,
+    hull: TypeId,
+    command_recipient: bool,
+) -> Result<(), Issue> {
+    if !matches!(hull, CARACAL | VEXOR) {
+        reject_rows(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
+            id,
+            "cargo",
+        )?;
+    }
+    if hull != VEXOR {
+        reject_rows(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM drones WHERE fitID=?1)",
+            id,
+            "drones",
+        )?;
+    }
+    for (sql, label) in [
+        (
+            "SELECT EXISTS(SELECT 1 FROM fighters WHERE fitID=?1)",
+            "fighters",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM boosters WHERE fitID=?1)",
+            "boosters",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM projectedFits WHERE victimID=?1)",
+            "projected fits",
+        ),
+    ] {
+        reject_rows(db, sql, id, label)?;
+    }
+    if !command_recipient {
+        for (sql, label) in [
+            (
+                "SELECT EXISTS(SELECT 1 FROM commandFits WHERE boostedID=?1)",
+                "command fits",
+            ),
+            (
+                "SELECT EXISTS(SELECT 1 FROM commandLinks WHERE fitID=?1)",
+                "command links",
+            ),
+        ] {
+            reject_rows(db, sql, id, label)?;
+        }
+    }
+    for (sql, label) in [
+        (
+            "SELECT EXISTS(SELECT 1 FROM modules WHERE fitID=?1 AND projected != 0)",
+            "projected modules",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM mutators JOIN modules ON modules.ID=mutators.moduleID WHERE modules.fitID=?1)",
+            "module mutations",
+        ),
+        (
+            "SELECT EXISTS(SELECT 1 FROM overrides WHERE ?1 IS NOT NULL)",
+            "game data overrides",
+        ),
+    ] {
+        reject_rows(db, sql, id, label)?;
+    }
+    Ok(())
+}
+
 fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit, Issue> {
     let include_profiles = match scope {
         FitRead::CombatProfiles => true,
@@ -513,58 +585,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
             "The fit does not reference a supported saved pilot.",
         )
     })?;
-    if !caracal && !vexor {
-        reject_rows(
-            db,
-            "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
-            id,
-            "cargo",
-        )?;
-    }
-    if !vexor {
-        reject_rows(
-            db,
-            "SELECT EXISTS(SELECT 1 FROM drones WHERE fitID=?1)",
-            id,
-            "drones",
-        )?;
-    }
-    for (sql, label) in [
-        (
-            "SELECT EXISTS(SELECT 1 FROM fighters WHERE fitID=?1)",
-            "fighters",
-        ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM boosters WHERE fitID=?1)",
-            "boosters",
-        ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM projectedFits WHERE victimID=?1)",
-            "projected fits",
-        ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM commandFits WHERE boostedID=?1)",
-            "command fits",
-        ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM commandLinks WHERE fitID=?1)",
-            "command links",
-        ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM modules WHERE fitID=?1 AND projected != 0)",
-            "projected modules",
-        ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM mutators JOIN modules ON modules.ID=mutators.moduleID WHERE modules.fitID=?1)",
-            "module mutations",
-        ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM overrides WHERE ?1 IS NOT NULL)",
-            "game data overrides",
-        ),
-    ] {
-        reject_rows(db, sql, id, label)?;
-    }
+    check_equipment_tables(db, id, ship as TypeId, false)?;
     if !crystal_implants && !propulsion {
         reject_rows(
             db,
@@ -1437,6 +1458,7 @@ pub(super) struct SavedModuleRows {
 pub(super) enum SavedModuleAdmission {
     EmptyOnly,
     Ordinary,
+    CommandLayout,
     Archived(TypeId),
     RackHeat,
     WithPassiveItems(fn(TypeId) -> Option<Slot>),
@@ -1517,6 +1539,7 @@ pub(super) fn read_module_rows(
                     )
                 })?;
                 let ordinary = match admission {
+                    SavedModuleAdmission::CommandLayout => super::fleet::module_support(id),
                     SavedModuleAdmission::Archived(hull) => {
                         super::eft::archived_module_support(hull, id)
                     }
@@ -1733,9 +1756,22 @@ fn saved_fit_label(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedFitLabel> {
     })
 }
 
+fn command_flag(row: &rusqlite::Row<'_>, index: usize, field: &str) -> Result<bool, Issue> {
+    match row.get::<_, i64>(index).map_err(db_error)? {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(problem(
+            "unsupported_profile_input",
+            field,
+            "Expected a stored command flag of 0 or 1.",
+        )),
+    }
+}
+
 pub(super) fn saved_command_sources(
     db: &Connection,
     fit_id: i64,
+    include_layouts: bool,
 ) -> Result<super::saved_browser::SavedCommandSources, Issue> {
     use super::saved_browser::{SavedCommandFit, SavedCommandSources, SavedGenericLink};
     const MAX_ROWS: usize = 100;
@@ -1749,18 +1785,6 @@ pub(super) fn saved_command_sources(
             ));
         }
         Ok(())
-    }
-
-    fn flag(row: &rusqlite::Row<'_>, index: usize, field: &str) -> Result<bool, Issue> {
-        match row.get::<_, i64>(index).map_err(db_error)? {
-            0 => Ok(false),
-            1 => Ok(true),
-            _ => Err(problem(
-                "unsupported_profile_input",
-                field,
-                "Expected a stored command flag of 0 or 1.",
-            )),
-        }
     }
 
     let exists: bool = db
@@ -1793,7 +1817,7 @@ pub(super) fn saved_command_sources(
         let label = saved_fit_label(row).map_err(db_error)?;
         command_fits.push(SavedCommandFit {
             fit_id: label.fit_id,
-            active: flag(row, 5, "command_fits.active")?,
+            active: command_flag(row, 5, "command_fits.active")?,
             missing_fit: row.get(4).map_err(db_error)?,
             name: label.name,
             name_oversize: label.name_oversize,
@@ -1826,16 +1850,21 @@ pub(super) fn saved_command_sources(
             link_id: row.get(0).map_err(db_error)?,
             link_type,
             strength: row.get(2).map_err(db_error)?,
-            mindlink: flag(row, 3, "generic_links.mindlink")?,
-            active: flag(row, 4, "generic_links.active")?,
+            mindlink: command_flag(row, 3, "generic_links.mindlink")?,
+            active: command_flag(row, 4, "generic_links.active")?,
         });
     }
-    Ok(SavedCommandSources {
+    let mut sources = SavedCommandSources {
         source_state: "persisted",
         fit_id,
         command_fits,
         generic_links,
-    })
+        layouts: None,
+    };
+    if include_layouts {
+        sources.layouts = Some(command_layouts::read(db, &sources)?);
+    }
+    Ok(sources)
 }
 
 pub(super) fn scan_saved_fit_labels(

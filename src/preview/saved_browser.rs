@@ -190,6 +190,18 @@ pub struct SavedCommandSources {
     pub command_fits: Vec<SavedCommandFit>,
     /// In link ID order, including disabled and unrecognized presets.
     pub generic_links: Vec<SavedGenericLink>,
+    /// When requested, the recipient followed by every fitted booster in command_fits order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layouts: Option<Vec<SavedCommandLayout>>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedCommandLayout {
+    pub fit_id: i64,
+    pub title: String,
+    pub pilot: super::characters::CharacterPreset,
+    /// Pass to derive_fit with operation register in a common workspace.
+    pub fit: crate::Fit,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -220,9 +232,19 @@ impl Preview {
         fit_id: i64,
         cancellation: CancellationToken,
     ) -> Result<SavedCommandSources, Issue> {
+        self.browse_command_sources(profile, fit_id, false, cancellation)
+    }
+
+    pub fn browse_command_sources(
+        &self,
+        profile: u64,
+        fit_id: i64,
+        include_layouts: bool,
+        cancellation: CancellationToken,
+    ) -> Result<SavedCommandSources, Issue> {
         let attachment = self.profiles()?.get(profile)?;
         let mut sources = attachment.read_saved_fit_page(Some(cancellation), |db| {
-            profile_storage::saved_command_sources(db, fit_id)
+            profile_storage::saved_command_sources(db, fit_id, include_layouts)
         })?;
         for source in &mut sources.command_fits {
             source.ship_name = source

@@ -36,8 +36,8 @@ use crate::{
     refine_tank::{RepairLayer, effective_repair, hp_and_resonance},
 };
 
-const MAX_SHIPS: usize = 6;
-const MAX_LINKS: usize = 8;
+pub(super) const MAX_SHIPS: usize = 6;
+pub(super) const MAX_LINKS: usize = 8;
 const MAX_SWAPS: usize = 4;
 const MAX_RANGE_M: f64 = 300_000.0;
 
@@ -1133,7 +1133,7 @@ fn is_hull_repair_source(fit: &Fit) -> bool {
         && matches!(fit.modules.as_slice(), [module] if module.type_id == SMALL_REMOTE_HULL_REPAIRER_I)
 }
 
-fn is_fitted_kestrel(fit: &Fit) -> bool {
+pub(super) fn is_fitted_kestrel(fit: &Fit) -> bool {
     fit.ship_type_id == KESTREL && fit.modules.len() == equipment(KESTREL).len()
 }
 
