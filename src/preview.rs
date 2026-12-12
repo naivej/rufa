@@ -2724,8 +2724,6 @@ impl Preview {
             reactive_armor_pattern,
             projected_modules,
             content_hash: fit_hash,
-            captured_fit_changed: original.captured_fit_changed
-                || (original.has_captured_context() && fit_hash != original.content_hash),
             authored_rifter_small_extender,
             tengu_racks,
         };
@@ -3855,7 +3853,6 @@ impl Workspaces {
             reactive_armor_pattern: original.reactive_armor_pattern,
             projected_modules: original.projected_modules.clone(),
             content_hash: original.content_hash,
-            captured_fit_changed: original.captured_fit_changed,
             authored_rifter_small_extender: original.authored_rifter_small_extender,
             tengu_racks: original.tengu_racks,
         };
@@ -3926,7 +3923,6 @@ struct Revision {
     projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
     // Physical fit only. The targeting metric keys its ordered projection rows separately.
     content_hash: [u8; 32],
-    captured_fit_changed: bool,
     // An imported small extender keeps its earlier editing scope until it is replaced.
     authored_rifter_small_extender: bool,
     tengu_racks: Option<tengu::Racks>,
@@ -4263,14 +4259,6 @@ impl Revision {
                         false,
                     ));
                 }
-                if self.captured_fit_changed {
-                    return Err(Issue::new(
-                        "unsupported_fitted_ammunition_revision",
-                        "revision",
-                        "Compare the original saved Kestrel capture or its unchanged fork. Commit changes in Pyfa and capture again to compare them.",
-                        false,
-                    ));
-                }
                 return Ok((metrics, None));
             }
             let eligible = if self.fit.ship_type_id == refine_data::CARACAL {
@@ -4546,7 +4534,6 @@ impl Revision {
             reactive_armor_pattern: None,
             projected_modules: Vec::new(),
             content_hash,
-            captured_fit_changed: false,
             authored_rifter_small_extender: false,
             tengu_racks: None,
         })

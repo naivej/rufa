@@ -387,7 +387,17 @@ For fitted ammunition on a committed Kestrel, attach the profile, find the fit w
 {"workspace":1,"revisions":[1],"pilots":["captured"],"metrics":{"kind":"fitted_ammunition"}}
 ```
 
-Use the workspace and revision IDs returned by capture or by an unchanged fork. After a Pyfa save, capture again in the original workspace to compare the new revision with the original snapshot.
+To preview a change, use `derive_fit` with the captured workspace and base revision. For example, on a Kestrel loaded with Scourge in high slot 0 and Inferno in slot 1, exchange the two charges and compare the physical magazines. Replace the example IDs with those returned by capture and edit.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_charge","slot":"high","slot_index":0,"charge_type_id":211},{"edit":"set_charge","slot":"high","slot_index":1,"charge_type_id":210}]}
+```
+
+```json
+{"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"fitted_ammunition"}}
+```
+
+The edit keeps the captured pilot and leaves the Pyfa profile unchanged. You can also unload, move or remove a launcher within the same limits. After a Pyfa save, capture again in the original workspace to compare the committed revision with the preview.
 
 For a Caracal, start with `derive_fit` and `{"operation":"create","title":"Rocket Caracal","ship_type_id":621}`. Fit up to five Rocket Launcher I (10629) in any physical high slots, including a bare hull with no launchers. Use `set_charge` to load Mjolnir Rocket (2512), or leave a launcher unloaded. The workspace can carry Mjolnir Rocket or Caldari Navy Mjolnir Rocket (27321). Compare active, online or offline launchers with the same All 5 request.
 
