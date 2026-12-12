@@ -26,7 +26,7 @@ const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [
     &[12274, 2046],
 ];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, the rack can have one to three active Light Missile Launcher I in physical high slots 0–2. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. For a saved Kestrel with the captured All 5 pilot and an empty hold, fit one to three active Light Missile Launcher I in any high slots 0–3. Overheating requires three Scourge launchers in slots 0–2. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, the rack can have one to three Light Missile Launcher I in physical high slots 0–2. These launcher-only racks allow active, online, offline and overheated states independently. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. For a saved Kestrel with the captured All 5 pilot and an empty hold, fit one to three active Light Missile Launcher I in any high slots 0–3. Overheating requires three Scourge launchers in slots 0–2. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
 
 pub(crate) const KESTREL_VARIATION_LAYOUT: &str = "Use a Kestrel with three Light Missile Launcher I or Arbalest Compact Light Missile Launcher in physical high slots 0–2. You can carry spare launchers of either type or loose Scourge or Inferno. A cargo-free Kestrel can also use an active unloaded Rocket Launcher I in high slot 0 and light launchers in physical high slots 1–3. Light launchers can be active, overheated, or offline. Use Scourge or Inferno Light Missile or leave the light launchers unloaded.";
 
@@ -169,10 +169,12 @@ pub(crate) fn check_workspace_fit(fit: &Fit) -> Result<(), EvaluationError> {
     {
         return Err(unsupported_fit("fit.cargo"));
     }
-    let racks = match module_count {
-        1 | 2 if light_launcher_rack_with_optional_cargo => &THREE_LAUNCHERS,
-        3 => &THREE_LAUNCHERS,
-        10 => &CAPACITOR_EXAMPLE,
+    // State changes leave the magazine installed. Only the separate capacitor
+    // fixture requires the default states of all its modules.
+    let (racks, require_default_states) = match module_count {
+        1 | 2 if light_launcher_rack_with_optional_cargo => (&THREE_LAUNCHERS, false),
+        3 => (&THREE_LAUNCHERS, false),
+        10 => (&CAPACITOR_EXAMPLE, true),
         _ => return Err(unsupported_fit("fit.modules")),
     };
 
@@ -189,7 +191,7 @@ pub(crate) fn check_workspace_fit(fit: &Fit) -> Result<(), EvaluationError> {
             .and_then(|rack| rack.get(slot_index as usize))
             != Some(&module.type_id)
             || !occupied.insert((slot, slot_index))
-            || module.state.unwrap_or(default_state) != default_state
+            || (require_default_states && module.state.unwrap_or(default_state) != default_state)
             || module.range_m.is_some()
             || module.spool.is_some()
             || module.mutation.is_some()
