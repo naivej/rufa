@@ -405,6 +405,7 @@ impl Preview {
         let fit = &revision.fit;
         let hull = fit.ship_type_id;
         if !matches!(hull, refine_data::KESTREL | refine_data::CARACAL)
+            || revision.projected_drones.is_some()
             || !revision.projected_modules.is_empty()
             || fit.modules.iter().any(|module| {
                 module.mutation.is_some()
@@ -415,7 +416,7 @@ impl Preview {
             return Err(Issue::new(
                 "unsupported_market_charge_fit",
                 "fit_charges.revision",
-                "Use an ordinary Kestrel or Caracal revision with standard fitting modules and without projected or mutated modules.",
+                "Use an ordinary Kestrel or Caracal revision with standard fitting modules and without projections or mutated modules.",
                 false,
             ));
         }
@@ -2067,6 +2068,7 @@ impl Preview {
         let mut system_security = original.system_security;
         let mut reactive_armor_pattern = original.reactive_armor_pattern;
         let mut projected_modules = original.projected_modules.clone();
+        let mut projected_drones = original.projected_drones;
         let mut source = original.source.clone();
         let mut authored_rifter_small_extender = original.authored_rifter_small_extender;
         let in_memory = !original.has_captured_context();
@@ -2097,6 +2099,32 @@ impl Preview {
                     "Use set_fighter_active to change deployment on an imported Thanatos. Register a typed Thanatos to edit its equipment, squadron size or abilities.",
                     false,
                 ));
+            }
+            if matches!(
+                edit,
+                FitEdit::SetProjectedDrones(_) | FitEdit::RemoveProjectedDrones {}
+            ) {
+                if !matches!(source, RevisionSource::Typed | RevisionSource::Eft(_)) {
+                    return Err(Issue::new(
+                        "unsupported_projected_drone_origin",
+                        "base",
+                        "Import the charged capacitor Kestrel from EFT or register it before editing projected drones.",
+                        false,
+                    ));
+                }
+                if !projected_modules.is_empty() {
+                    return Err(owned_targeting_scope(format!("edits[{index}].edit")));
+                }
+                crate::refine_incoming_ecm::check_kestrel(&fit).map_err(Issue::from)?;
+                changes.push(projected_targeting::apply_drones(
+                    &mut projected_drones,
+                    edit,
+                    index,
+                )?);
+                continue;
+            }
+            if projected_drones.is_some() {
+                return Err(owned_drone_scope(format!("edits[{index}].edit")));
             }
             if matches!(edit, FitEdit::SetModuleVariation { .. })
                 && (!matches!(source, RevisionSource::Eft(_)) || !projected_modules.is_empty())
@@ -2678,6 +2706,10 @@ impl Preview {
         }
         if !changes.is_empty()
             && changes.iter().all(|change| match change {
+                Change::ProjectedDrones {
+                    projected_drones_before,
+                    projected_drones_after,
+                } => projected_drones_before == projected_drones_after,
                 Change::ImplantSet { added_type_ids, .. } => added_type_ids.is_empty(),
                 Change::Implants {
                     implants_before,
@@ -2747,6 +2779,7 @@ impl Preview {
             system_security,
             reactive_armor_pattern,
             projected_modules,
+            projected_drones,
             content_hash: fit_hash,
             authored_rifter_small_extender,
             tengu_racks,
@@ -3137,7 +3170,8 @@ impl Preview {
                     coverage: "Revision-owned dampeners and target painters at unset distance or 10 km on the example All 5 Kestrel",
                     ..implementation()
                 },
-                ComparisonRequest::IncomingEcm { .. } => Implementation {
+                ComparisonRequest::IncomingEcm { .. }
+                | ComparisonRequest::RevisionIncomingEcm {} => Implementation {
                     coverage: "Incoming Hornet EC-300 jam chance on the example All 5 Kestrel",
                     ..implementation()
                 },
@@ -3254,6 +3288,7 @@ impl Preview {
                     ComparisonRequest::BoosterEffects
                     | ComparisonRequest::FittedBoosterEffects
                     | ComparisonRequest::IncomingEcm { .. }
+                    | ComparisonRequest::RevisionIncomingEcm {}
                     | ComparisonRequest::IncomingTargeting { .. }
                     | ComparisonRequest::RevisionIncomingTargeting {}
                     | ComparisonRequest::Graph { .. }
@@ -3876,6 +3911,7 @@ impl Workspaces {
             system_security: original.system_security,
             reactive_armor_pattern: original.reactive_armor_pattern,
             projected_modules: original.projected_modules.clone(),
+            projected_drones: original.projected_drones,
             content_hash: original.content_hash,
             authored_rifter_small_extender: original.authored_rifter_small_extender,
             tengu_racks: original.tengu_racks,
@@ -3945,7 +3981,8 @@ struct Revision {
     system_security: Option<crate::SystemSecurity>,
     reactive_armor_pattern: Option<ReactiveArmorPattern>,
     projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
-    // Physical fit only. The targeting metric keys its ordered projection rows separately.
+    projected_drones: Option<model::ProjectedDrones>,
+    // Physical fit only. Targeting and ECM key their projection inputs separately.
     content_hash: [u8; 32],
     // An imported small extender keeps its earlier editing scope until it is replaced.
     authored_rifter_small_extender: bool,
@@ -4032,6 +4069,15 @@ fn live_crystal_scope(field: &str) -> Issue {
     )
 }
 
+fn owned_drone_scope(field: impl Into<String>) -> Issue {
+    Issue::new(
+        "unsupported_owned_drone_projection",
+        field,
+        "Use revision_incoming_ecm to compare the stored drones. For other actions use the unprojected parent or remove_projected_drones in a child revision.",
+        false,
+    )
+}
+
 fn owned_targeting_scope(field: impl Into<String>) -> Issue {
     Issue::new(
         "unsupported_owned_targeting_projection",
@@ -4067,6 +4113,8 @@ impl Revision {
     fn check_no_owned_targeting(&self, field: &str) -> Result<(), Issue> {
         if self.is_live_projected_targeting() {
             Err(live_projected_targeting_scope(field))
+        } else if self.projected_drones.is_some() {
+            Err(owned_drone_scope(field))
         } else if self.projected_modules.is_empty() {
             Ok(())
         } else {
@@ -4209,6 +4257,32 @@ impl Revision {
         &self,
         metrics: ComparisonRequest,
     ) -> Result<(ComparisonRequest, Option<combat_profiles::ResolvedProfiles>), Issue> {
+        if matches!(metrics, ComparisonRequest::RevisionIncomingEcm {}) {
+            if !matches!(self.source, RevisionSource::Typed | RevisionSource::Eft(_)) {
+                return Err(Issue::new(
+                    "unsupported_incoming_ecm_revision",
+                    "revision",
+                    "Import or register the example Kestrel in a workspace.",
+                    false,
+                ));
+            }
+            if !self.projected_modules.is_empty() {
+                return Err(owned_targeting_scope("revision"));
+            }
+            let (active_drones, range_m) = self
+                .projected_drones
+                .map_or((0, 0.0), |stack| (stack.active_drones, stack.range_m));
+            return Ok((
+                ComparisonRequest::IncomingEcm {
+                    active_drones,
+                    range_m,
+                },
+                None,
+            ));
+        }
+        if self.projected_drones.is_some() {
+            return Err(owned_drone_scope("revision"));
+        }
         if matches!(metrics, ComparisonRequest::Propulsion) {
             return Ok((metrics, None));
         }
@@ -4558,6 +4632,7 @@ impl Revision {
             system_security: None,
             reactive_armor_pattern: None,
             projected_modules: Vec::new(),
+            projected_drones: None,
             content_hash,
             authored_rifter_small_extender: false,
             tengu_racks: None,
@@ -4633,6 +4708,7 @@ impl Revision {
             drones: self.fit.drones.clone(),
             fighters: self.fit.fighters.clone(),
             projected_modules: projected_targeting::view(self.projected_modules.iter().copied()),
+            projected_drones: self.projected_drones,
             source: match &self.source {
                 RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
                 RevisionSource::EftCfg(text) => RevisionOrigin::EftCfg { bytes: text.len() },
@@ -5234,6 +5310,9 @@ fn apply_edit(
         | FitEdit::MoveModule {
             slot, slot_index, ..
         } => (slot, slot_index),
+        FitEdit::SetProjectedDrones(_) | FitEdit::RemoveProjectedDrones {} => {
+            unreachable!("applied a projected-drone edit")
+        }
         FitEdit::AddProjectedModule { .. }
         | FitEdit::SetProjectedModuleCharge { .. }
         | FitEdit::SetProjectedModuleState { .. }
@@ -5495,6 +5574,8 @@ fn apply_edit(
         FitEdit::InstallModule { .. }
         | FitEdit::SetModuleVariation { .. }
         | FitEdit::MoveModule { .. }
+        | FitEdit::SetProjectedDrones(_)
+        | FitEdit::RemoveProjectedDrones {}
         | FitEdit::AddProjectedModule { .. }
         | FitEdit::SetProjectedModuleCharge { .. }
         | FitEdit::SetProjectedModuleState { .. }

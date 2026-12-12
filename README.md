@@ -1109,6 +1109,26 @@ Change scripts, state or range, or remove a row by `module_index`. Evaluate the 
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_targeting"}}
 ```
 
+### Compare projected drones on the same Kestrel
+
+For a single comparison, use `evaluate_fits` with `{"kind":"incoming_ecm","active_drones":5,"range_m":7500}` in `metrics`. To compare several distances in one call, start from the charged `describe_environment.capacitor.example_eft` import or its registered equivalent with no projected modules. Derive two children with `derive_fit`, substituting the returned IDs.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_projected_drones","type_id":23707,"active_drones":5,"range_m":7500}]}
+```
+
+```json
+{"operation":"edit","workspace":1,"base":2,"edits":[{"edit":"set_projected_drones","type_id":23707,"active_drones":5,"range_m":7500.01}]}
+```
+
+Each edit replaces the entire projected stack of one to five active Hornet EC-300s. Check `revision.projected_drones` and call `evaluate_fits` with the parent and both children.
+
+```json
+{"workspace":1,"revisions":[1,2,3],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_ecm"}}
+```
+
+The first and last revisions both give zero jam chance. The parent reports zero drones and zero meters. The last child still has five drones. Only the middle revision gives about 32.56%. Use `{"edit":"remove_projected_drones"}` to clear the stack before changing the local fit, exporting it or using another comparison. The stack stays in the workspace and cannot be saved to Pyfa. As in Pyfa, `inspect_pyfa_character.fit_requirements` checks the recipient’s own equipment and excludes incoming drones.
+
 ## License
 
 Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Pinned Refine license](https://github.com/naivej/refine/blob/a188b74fb54064ec44b96066ed8b4c26429a2b03/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/7e6b50c096e73da9bd9ef3e2a2f6075412e643b3/LICENSE)

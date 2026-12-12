@@ -150,6 +150,9 @@ impl MetricKey {
                 }
             }
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
+            ComparisonRequest::RevisionIncomingEcm {} => {
+                unreachable!("revision drones resolve to incoming_ecm before scheduling")
+            }
             ComparisonRequest::IncomingEcm {
                 active_drones,
                 range_m,

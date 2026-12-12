@@ -323,6 +323,7 @@ pub(super) fn paste_slot(revision: &Revision) -> Result<u32, Issue> {
     let fit = &revision.fit;
     if fit.ship_type_id != refine_data::KESTREL
         || fit.unsupported_equipment(false).is_some()
+        || revision.projected_drones.is_some()
         || !revision.projected_modules.is_empty()
         || fit.modules.len() > 1
         || fit
