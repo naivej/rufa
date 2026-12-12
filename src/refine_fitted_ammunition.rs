@@ -18,14 +18,15 @@ const COMPACT: TypeId = COMPACT_LIGHT_LAUNCHER.id;
 const SCOURGE: TypeId = 210;
 const INFERNO: TypeId = 211;
 const AFTERBURNER_I: TypeId = 439;
+const KESTREL_HIGH_SLOTS: usize = 4;
 const THREE_LAUNCHERS: [&[TypeId]; 3] = [&[LAUNCHER; 3], &[], &[]];
 const CAPACITOR_EXAMPLE: [&[TypeId]; 3] = [
-    &[LAUNCHER; 4],
+    &[LAUNCHER; KESTREL_HIGH_SLOTS],
     &[AFTERBURNER_I, 399, 1195, 377],
     &[12274, 2046],
 ];
 
-pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, the rack can have one to three active Light Missile Launcher I in physical high slots 0–2. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. Saved Kestrels with the captured All 5 pilot support the one- to three-launcher rack with an empty hold and the three-launcher Scourge rack with active or overheated states. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
+pub(crate) const COVERAGE: &str = "All 5 Kestrel EFT with three active Light Missile Launcher I in high slots 0–2, no other fitted equipment, and optional Scourge or Inferno Light Missile, spare Light Missile Launcher I, Caldari Navy or Guristas Scourge Light Missile, or Arbalest Compact Light Missile Launcher cargo. With an empty hold or only ordinary Scourge, Inferno, spare Light Missile Launcher I or 1MN Afterburner I in cargo, the rack can have one to three active Light Missile Launcher I in physical high slots 0–2. Also supports the cargo-free capacitor example and the workspace launcher variation layouts. The three-light-launcher variation layout can carry spare launchers of either type and loose Scourge or Inferno. Kestrel light launchers can use Scourge Light Missile, Inferno Light Missile or no charge. For a saved Kestrel with the captured All 5 pilot and an empty hold, fit one to three active Light Missile Launcher I in any high slots 0–3. Overheating requires three Scourge launchers in slots 0–2. Also supports a constructed or qualified saved or live All 5 Caracal with up to five Rocket Launcher I, active, online or offline, with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. A constructed Caracal can also carry Caldari Navy Mjolnir Rocket.";
 
 pub(crate) const KESTREL_VARIATION_LAYOUT: &str = "Use a Kestrel with three Light Missile Launcher I or Arbalest Compact Light Missile Launcher in physical high slots 0–2. You can carry spare launchers of either type or loose Scourge or Inferno. A cargo-free Kestrel can also use an active unloaded Rocket Launcher I in high slot 0 and light launchers in physical high slots 1–3. Light launchers can be active, overheated, or offline. Use Scourge or Inferno Light Missile or leave the light launchers unloaded.";
 
@@ -45,7 +46,7 @@ pub(crate) fn is_kestrel_variation_layout(fit: &Fit) -> bool {
     {
         return false;
     }
-    let mut high = [None; 4];
+    let mut high = [None; KESTREL_HIGH_SLOTS];
     for module in &fit.modules {
         let Some(slot) = module
             .slot_index
@@ -99,7 +100,7 @@ pub struct FittedAmmunitionEvaluation {
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum FittedHighSlots {
-    Kestrel([Option<FittedLauncher>; 4]),
+    Kestrel([Option<FittedLauncher>; KESTREL_HIGH_SLOTS]),
     Caracal([Option<FittedLauncher>; CARACAL_HIGH_SLOTS as usize]),
 }
 
@@ -214,8 +215,8 @@ fn check_saved_kestrel(fit: &Fit) -> Result<(), EvaluationError> {
         return crate::refine_rack_heat::check_saved_fit(fit)
             .map_err(|issue| unsupported_fit(issue.field));
     }
-    let mut high = [false; THREE_LAUNCHERS[0].len()];
-    if !(1..=high.len()).contains(&fit.modules.len()) {
+    let mut high = [false; KESTREL_HIGH_SLOTS];
+    if !(1..=THREE_LAUNCHERS[0].len()).contains(&fit.modules.len()) {
         return Err(unsupported_fit("fit.modules"));
     }
     for (index, module) in fit.modules.iter().enumerate() {

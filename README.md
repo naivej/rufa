@@ -379,7 +379,7 @@ For an EFT Kestrel with an empty hold or only ordinary Scourge, Inferno, spare L
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"fitted_ammunition"}}
 ```
 
-For fitted ammunition on a committed Kestrel, attach the profile, find the fit with `browse_saved_fits`, and call `capture_fit` with `combat_profiles: true`. Use Pyfa's built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. The fit can have one to three active Light Missile Launcher I in physical high slots 0–2, each with Scourge Light Missile, Inferno Light Missile or no charge, and an empty hold. The three-launcher rack also supports overheated launchers when all three carry Scourge.
+For fitted ammunition on a committed Kestrel, attach the profile, find the fit with `browse_saved_fits`, and call `capture_fit` with `combat_profiles: true`. Use Pyfa's built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. Keep the hold empty and fit one to three active Light Missile Launcher I in any of the four high slots (0–3). Each can hold Scourge Light Missile, Inferno Light Missile or no charge. Overheating requires three Scourge launchers in slots 0–2. If the last two Ammo cells are blank, check `high_slots[3]`. A null slot is empty. A launcher with `magazine: null` is unloaded.
 
 ```json
 {"workspace":1,"revisions":[1],"pilots":["captured"],"metrics":{"kind":"fitted_ammunition"}}
