@@ -67,7 +67,7 @@ impl Revision {
             Issue::new(
                 "unsupported_training_fit",
                 "fit_requirements.revision",
-                "Use an ordinary workspace fit or a supported committed Kestrel capture, fork or edit. Training excludes live captures, captures with propulsion=true, other captured hulls, captured fits with projected modules and mutated items.",
+                "Use an ordinary workspace fit or a supported committed Kestrel capture, fork or edit. Training excludes live captures, other captured hulls, captured fits with projected modules and mutated items.",
                 false,
             )
         };
@@ -82,7 +82,6 @@ impl Revision {
         match &self.source {
             RevisionSource::Saved(source)
                 if self.fit.ship_type_id == refine_data::KESTREL
-                    && source.propulsion.is_none()
                     && self.projected_modules.is_empty() =>
             {
                 // A Crystal edit can switch the active source without changing saved provenance.
@@ -117,7 +116,14 @@ impl SkillIndex {
         types.extend(fit.drones.iter().map(|row| row.type_id));
         types.extend(fit.fighters.iter().map(|row| row.type_id));
         match implant_source {
-            ImplantSource::Fit => types.extend(fit.implants.iter().map(|row| row.type_id)),
+            ImplantSource::Fit => {
+                // Propulsion captures store the physical rows separately, including disabled implants.
+                if let Some(context) = revision.propulsion_context() {
+                    types.extend(context.fit_implants.iter().map(|row| row.type_id));
+                } else {
+                    types.extend(fit.implants.iter().map(|row| row.type_id));
+                }
+            }
             ImplantSource::Character => {
                 let mut slots = BTreeSet::new();
                 // Pyfa keeps the first valid implant in each slot regardless of active state.
