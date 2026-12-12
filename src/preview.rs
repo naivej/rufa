@@ -147,7 +147,7 @@ pub use implant_set_import::{
     BlockOutcome, ImplantImportReceipt, ImportOutcome, ImportSavedImplantSets, ImportedBlock,
     ImportedLine, ImportedSavedImplantSets, LineOutcome,
 };
-pub use item_attributes::CatalogAttribute;
+pub use item_attributes::{AttributeComparison, CatalogAttribute};
 pub use item_effects::CatalogEffect;
 #[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
@@ -439,24 +439,28 @@ impl Preview {
         request: InspectCatalogItem,
         cancellation: CancellationToken,
     ) -> Result<CatalogItemDetails, Issue> {
-        let (include_damage_weights, include_attributes, include_effects) = match &request {
-            InspectCatalogItem::Id {
-                include_damage_weights,
-                include_attributes,
-                include_effects,
-                ..
-            }
-            | InspectCatalogItem::Name {
-                include_damage_weights,
-                include_attributes,
-                include_effects,
-                ..
-            } => (
-                *include_damage_weights,
-                *include_attributes,
-                *include_effects,
-            ),
-        };
+        let (include_damage_weights, include_attributes, compare_attributes, include_effects) =
+            match &request {
+                InspectCatalogItem::Id {
+                    include_damage_weights,
+                    include_attributes,
+                    compare_attributes,
+                    include_effects,
+                    ..
+                }
+                | InspectCatalogItem::Name {
+                    include_damage_weights,
+                    include_attributes,
+                    compare_attributes,
+                    include_effects,
+                    ..
+                } => (
+                    *include_damage_weights,
+                    *include_attributes,
+                    *compare_attributes,
+                    *include_effects,
+                ),
+            };
         let (type_id, rigs, compare, skill_info, description, traits, language, item_columns) =
             match request {
                 InspectCatalogItem::Id {
@@ -526,6 +530,12 @@ impl Preview {
         }
         if include_attributes {
             details.attributes = Some(self.attributes.for_item(type_id));
+        }
+        if compare_attributes {
+            details.attribute_comparison = Some(Box::new(
+                self.attributes
+                    .compare(&self.browse_index, &details.variation_type_ids)?,
+            ));
         }
         if include_effects {
             details.effects = Some(item_effects::for_item(type_id));

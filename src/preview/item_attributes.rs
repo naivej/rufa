@@ -1,10 +1,17 @@
 //! Raw catalog values used by Pyfa's Item Stats Attributes page.
-use std::{collections::HashMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    sync::Arc,
+};
 
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::Serialize;
 
+use super::{
+    Issue,
+    catalog_browse::{BrowseIndex, check_comparison_size},
+};
 use crate::{TypeId, catalog::CatalogError};
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -21,16 +28,47 @@ pub struct CatalogAttribute {
     pub value: f64,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AttributeComparison {
+    /// Differing named attributes in Pyfa's first-seen order.
+    columns: Vec<ComparisonColumn>,
+    /// Fresh Compare order by raw Meta Level (missing as zero), then English name.
+    rows: Vec<ComparisonRow>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct ComparisonColumn {
+    attribute_id: u16,
+    name: Arc<str>,
+    display_name: Arc<str>,
+    unit_name: Option<Arc<str>>,
+    /// English unit label from the database, before Pyfa display conversions.
+    unit_label: Option<Arc<str>>,
+    /// English names for resolvable type, group or attribute ID values, keyed by decimal ID.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    value_names: BTreeMap<u32, Arc<str>>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct ComparisonRow {
+    type_id: TypeId,
+    name: Arc<str>,
+    /// Raw values aligned to columns. Null is a blank cell and sorts as zero.
+    values: Vec<Option<f64>>,
+}
+
 struct Definition {
     name: Arc<str>,
     display_name: Option<Arc<str>>,
     published: bool,
     unit_id: Option<u32>,
     unit_name: Option<Arc<str>>,
+    unit_label: Option<Arc<str>>,
 }
 
 pub(super) struct AttributeIndex {
     definitions: HashMap<u16, Definition>,
+    groups: HashMap<u32, Arc<str>>,
     entries: Box<[(TypeId, u16, u16)]>,
     values: Box<[f64]>,
 }
@@ -39,7 +77,7 @@ impl AttributeIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
         let definitions = db
             .prepare(
-                "SELECT a.attributeID, a.attributeName, a.displayName, a.published, a.unitID, u.unitName
+                "SELECT a.attributeID, a.attributeName, a.displayName, a.published, a.unitID, u.unitName, u.displayName
                  FROM dgmattribs a LEFT JOIN dgmunits u USING(unitID)",
             )?
             .query_map([], |row| {
@@ -51,8 +89,15 @@ impl AttributeIndex {
                         published: row.get(3)?,
                         unit_id: row.get(4)?,
                         unit_name: row.get::<_, Option<String>>(5)?.map(Arc::from),
+                        unit_label: row.get::<_, Option<String>>(6)?.map(Arc::from),
                     },
                 ))
+            })?
+            .collect::<Result<_, _>>()?;
+        let groups = db
+            .prepare("SELECT groupID, name FROM invgroups WHERE name IS NOT NULL")?
+            .query_map([], |row| {
+                Ok((row.get(0)?, Arc::from(row.get::<_, String>(1)?)))
             })?
             .collect::<Result<_, _>>()?;
         // The pinned snapshot repeats fewer than 5,000 values across 300,000 rows.
@@ -60,7 +105,7 @@ impl AttributeIndex {
         let mut indices = HashMap::new();
         let mut values = Vec::new();
         let mut entries = db
-            .prepare("SELECT typeID, attributeID, value FROM dgmtypeattribs")?
+            .prepare("SELECT typeID, attributeID, value FROM dgmtypeattribs ORDER BY rowid")?
             .query_map([], |row| {
                 let value: f64 = row.get(2)?;
                 let index = indices.entry(value.to_bits()).or_insert_with(|| {
@@ -71,19 +116,102 @@ impl AttributeIndex {
                 Ok((row.get(0)?, row.get(1)?, *index))
             })?
             .collect::<Result<Vec<_>, _>>()?;
-        entries.sort_unstable();
+        // The pinned Pyfa read visits an item's attributes in SQLite row order.
+        // Keep that order for Compare, including late rows such as launcher capacity.
+        entries.sort_by_key(|entry| entry.0);
         Ok(Self {
             definitions,
+            groups,
             entries: entries.into_boxed_slice(),
             values: values.into_boxed_slice(),
         })
     }
 
-    pub(super) fn for_item(&self, type_id: TypeId) -> Vec<CatalogAttribute> {
+    fn entries_for(&self, type_id: TypeId) -> &[(TypeId, u16, u16)] {
         let start = self.entries.partition_point(|row| row.0 < type_id);
-        self.entries[start..]
+        let rest = &self.entries[start..];
+        &rest[..rest.partition_point(|row| row.0 == type_id)]
+    }
+
+    pub(super) fn compare(
+        &self,
+        catalog: &BrowseIndex,
+        family: &[TypeId],
+    ) -> Result<AttributeComparison, Issue> {
+        check_comparison_size(family, "compare_attributes")?;
+        let mut items: Vec<_> = family
             .iter()
-            .take_while(|row| row.0 == type_id)
+            .map(|&id| catalog.item_compare_identity(id))
+            .collect();
+        items.sort_unstable_by_key(|(item, level)| (*level, &item.name, item.type_id));
+
+        // Keep first appearance across the initial rows. The same English label
+        // can describe several attributes, and presence alone can differ.
+        let mut positions = HashMap::new();
+        let mut candidates: Vec<(u16, Vec<Option<f64>>)> = Vec::new();
+        for (i, (item, _)) in items.iter().enumerate() {
+            for &(_, id, value) in self.entries_for(item.type_id) {
+                if self.definitions[&id]
+                    .display_name
+                    .as_deref()
+                    .is_none_or(str::is_empty)
+                {
+                    continue;
+                }
+                let pos = *positions.entry(id).or_insert_with(|| {
+                    candidates.push((id, vec![None; family.len()]));
+                    candidates.len() - 1
+                });
+                candidates[pos].1[i] = Some(self.values[usize::from(value)]);
+            }
+        }
+        candidates.retain(|(_, values)| values.iter().any(|v| *v != values[0]));
+        let mut rows: Vec<_> = items
+            .into_iter()
+            .map(|(item, _)| ComparisonRow {
+                type_id: item.type_id,
+                name: item.name.clone(),
+                values: Vec::with_capacity(candidates.len()),
+            })
+            .collect();
+        let mut columns = Vec::with_capacity(candidates.len());
+        for (id, values) in candidates {
+            let definition = &self.definitions[&id];
+            let mut value_names = BTreeMap::new();
+            for (row, value) in rows.iter_mut().zip(values) {
+                row.values.push(value);
+                if let Some(value) = value {
+                    let key = value as u32;
+                    let name = match definition.unit_name.as_deref() {
+                        Some("typeID") => catalog.item(key).map(|item| &item.name),
+                        Some("groupID") => self.groups.get(&key),
+                        Some("attributeID") => u16::try_from(key)
+                            .ok()
+                            .and_then(|attr| self.definitions.get(&attr))
+                            .map(|attr| &attr.name),
+                        _ => None,
+                    };
+                    if let Some(name) = name {
+                        value_names.insert(key, name.clone());
+                    }
+                }
+            }
+            columns.push(ComparisonColumn {
+                attribute_id: id,
+                name: definition.name.clone(),
+                display_name: definition.display_name.clone().expect("named attribute"),
+                unit_name: definition.unit_name.clone(),
+                unit_label: definition.unit_label.clone(),
+                value_names,
+            });
+        }
+        Ok(AttributeComparison { columns, rows })
+    }
+
+    pub(super) fn for_item(&self, type_id: TypeId) -> Vec<CatalogAttribute> {
+        let mut rows: Vec<_> = self
+            .entries_for(type_id)
+            .iter()
             .map(|&(_, attribute_id, index)| {
                 let definition = &self.definitions[&attribute_id];
                 CatalogAttribute {
@@ -96,7 +224,9 @@ impl AttributeIndex {
                     value: self.values[usize::from(index)],
                 }
             })
-            .collect()
+            .collect();
+        rows.sort_unstable_by_key(|attr| attr.attribute_id);
+        rows
     }
 }
 
@@ -109,7 +239,8 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE dgmattribs(attributeID, attributeName, displayName, published, unitID);
-             CREATE TABLE dgmunits(unitID, unitName);
+             CREATE TABLE dgmunits(unitID, unitName, displayName);
+             CREATE TABLE invgroups(groupID, name);
              CREATE TABLE dgmtypeattribs(typeID, attributeID, value);
              INSERT INTO dgmattribs VALUES (10, 'first', 'Group', 1, NULL),
                                            (11, 'second', 'Group', 0, NULL);
@@ -119,6 +250,8 @@ mod tests {
         .unwrap();
         let index = AttributeIndex::load(&db).unwrap();
         assert_eq!(index.values.len(), 3);
+        // Compare sees storage order. A plain attributes request still sees ID order.
+        assert_eq!(index.entries_for(9)[0].1, 11);
         assert_eq!(index.for_item(7)[0].value, -0.125);
         assert!(index.for_item(8).is_empty());
         let last = index.for_item(9);

@@ -14,7 +14,7 @@ use super::ship_groups::ShipGroups;
 use super::{
     Issue,
     catalog_prices::{CatalogPriceComparison, CompareCatalogPrices},
-    item_attributes::CatalogAttribute,
+    item_attributes::{AttributeComparison, CatalogAttribute},
     item_effects::CatalogEffect,
     replacements::{MarketReplacements, ReplacementIndex},
     skill_text::{CatalogSkillInfo, InspectCatalogSkills},
@@ -24,6 +24,27 @@ use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+
+pub(super) fn check_comparison_size(family: &[u32], field: &'static str) -> Result<(), Issue> {
+    const MAX_COMPARE_ITEMS: usize = 512;
+    if family.len() < 2 {
+        return Err(Issue::new(
+            "no_item_comparison",
+            field,
+            "Pyfa Item Compare requires at least two variations.",
+            false,
+        ));
+    }
+    if family.len() > MAX_COMPARE_ITEMS {
+        return Err(Issue::new(
+            "resource_limit",
+            field,
+            format!("Item Compare supports up to {MAX_COMPARE_ITEMS} variations."),
+            false,
+        ));
+    }
+    Ok(())
+}
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct CatalogItem {
@@ -76,6 +97,9 @@ pub struct CatalogItemDetails {
     /// Raw catalog attributes by ID, including zero and unpublished values. Present when requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<Vec<CatalogAttribute>>,
+    /// Variation differences from Pyfa Item Compare. Present when compare_attributes is true.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribute_comparison: Option<Box<AttributeComparison>>,
     /// Pinned Pyfa Item Stats Effects sorted by name. An empty array represents an empty page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<Vec<&'static CatalogEffect>>,
@@ -181,7 +205,7 @@ pub struct CatalogPage {
 #[serde(
     untagged,
     deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, include_attributes, include_effects, replacement_rigs, compare_prices and skill_info."
+    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, include_attributes, compare_attributes, include_effects, replacement_rigs, compare_prices and skill_info."
 )]
 pub enum InspectCatalogItem {
     Id {
@@ -203,6 +227,9 @@ pub enum InspectCatalogItem {
         /// Include raw catalog values from Item Stats before fitting and overrides.
         #[serde(default)]
         include_attributes: bool,
+        /// Compare the varying named attributes of this English variation family.
+        #[serde(default)]
+        compare_attributes: bool,
         /// Include the selected item's pinned Pyfa Effects page.
         #[serde(default)]
         include_effects: bool,
@@ -233,6 +260,9 @@ pub enum InspectCatalogItem {
         /// Include raw catalog values from Item Stats before fitting and overrides.
         #[serde(default)]
         include_attributes: bool,
+        /// Compare the varying named attributes of this English variation family.
+        #[serde(default)]
+        compare_attributes: bool,
         /// Include the selected item's pinned Pyfa Effects page.
         #[serde(default)]
         include_effects: bool,
@@ -899,6 +929,7 @@ impl BrowseIndex {
                     },
                     damage_weights: None,
                     attributes: None,
+                    attribute_comparison: None,
                     effects: None,
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {

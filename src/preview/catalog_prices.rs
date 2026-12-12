@@ -7,13 +7,14 @@ use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Issue, Preview, content_hash,
+    Issue, Preview,
+    catalog_browse::check_comparison_size,
+    content_hash,
     price::cache::{CacheSnapshot, PriceCache, PriceProviderSettings, observation_time},
     profiles::Attachment,
 };
 use crate::TypeId;
 
-const MAX_COMPARE_ITEMS: usize = 512;
 const PRICE_FIELD: &str = "compare_prices";
 
 #[derive(Deserialize, JsonSchema)]
@@ -75,22 +76,7 @@ impl Preview {
         request: CompareCatalogPrices,
         cancellation: CancellationToken,
     ) -> Result<CatalogPriceComparison, Issue> {
-        if family.len() < 2 {
-            return Err(Issue::new(
-                "no_item_comparison",
-                PRICE_FIELD,
-                "Pyfa Item Compare requires at least two variations.",
-                false,
-            ));
-        }
-        if family.len() > MAX_COMPARE_ITEMS {
-            return Err(Issue::new(
-                "resource_limit",
-                PRICE_FIELD,
-                format!("Item Compare supports up to {MAX_COMPARE_ITEMS} variations."),
-                false,
-            ));
-        }
+        check_comparison_size(family, PRICE_FIELD)?;
         let at = observation_time(request.as_of_unix_seconds)?;
         let attachment = self.profiles()?.get(request.profile)?;
         let ids = family.iter().copied().collect();
