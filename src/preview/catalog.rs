@@ -164,7 +164,7 @@ impl GameDataLanguage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseCatalog {
-    /// Raw lookup uses an English substring of at least three characters. Market and ship queries use their Pyfa syntax.
+    /// Raw lookup uses an English substring of at least three characters. Market, ship and skill queries use their Pyfa syntax.
     pub text: String,
     #[serde(default)]
     pub view: CatalogView,
@@ -189,6 +189,7 @@ pub enum CatalogView {
     Raw,
     Ships,
     Market,
+    Skills,
 }
 fn default_limit() -> usize {
     50
@@ -283,6 +284,7 @@ pub(super) struct BrowseIndex {
     traits: HashMap<u32, [Arc<str>; 6]>,
     ship_indices: Vec<usize>,
     skills_by_name: Box<[usize]>,
+    skills_by_group: Box<[usize]>,
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,
@@ -483,6 +485,10 @@ impl BrowseIndex {
             localized_names.push(ranges);
         }
         drop(unique_descriptions);
+        // The pinned Character Editor query scans skill groups, then type IDs, before LIMIT 100.
+        let mut skills_by_group = skills_by_name.clone();
+        skills_by_group
+            .sort_unstable_by_key(|&index| (items[index].group_id, items[index].type_id));
         skills_by_name.sort_unstable_by(|&left, &right| items[left].name.cmp(&items[right].name));
         let folded_names = items
             .iter()
@@ -567,6 +573,7 @@ impl BrowseIndex {
             traits,
             ship_indices,
             skills_by_name: skills_by_name.into_boxed_slice(),
+            skills_by_group: skills_by_group.into_boxed_slice(),
             ship_groups,
             market_tree,
             market_icon_ids: icon_ids.into_boxed_slice(),
@@ -606,11 +613,27 @@ impl BrowseIndex {
                 })?;
             return Ok(self.market_page(&request, &matches, language));
         }
-        if request.view == CatalogView::Ships {
-            // The pinned SQLite plan scans the Ship and Structure candidates in type ID order.
-            // Pyfa limits this set before applying its effective publication overrides.
+        if matches!(request.view, CatalogView::Ships | CatalogView::Skills) {
             let needle = request.text.to_ascii_lowercase();
             let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
+            if request.view == CatalogView::Skills {
+                let mut visible: Vec<_> = self
+                    .skills_by_group
+                    .iter()
+                    .filter(|&&index| {
+                        tokens
+                            .iter()
+                            .all(|token| catalog_token_matches(&self.folded_names[index], token))
+                    })
+                    .take(100)
+                    .map(|&index| &self.items[index])
+                    .filter(|item| item.published && request.matches_filters(item))
+                    .collect();
+                visible.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+                return Ok(request.page(visible.into_iter()));
+            }
+            // The pinned SQLite plan scans the Ship and Structure candidates in type ID order.
+            // Pyfa limits this set before applying its effective publication overrides.
             let language = request.game_data_language.unwrap_or_default();
             let visible = self
                 .ship_indices
@@ -631,7 +654,9 @@ impl BrowseIndex {
                             }
                         }
                     };
-                    tokens.iter().all(|token| ship_token_matches(&name, token))
+                    tokens
+                        .iter()
+                        .all(|token| catalog_token_matches(&name, token))
                 })
                 .take(100)
                 .map(|&index| &self.items[index])
@@ -734,11 +759,21 @@ impl BrowseIndex {
 
 impl BrowseCatalog {
     pub(super) fn validate(&self) -> Result<(), Issue> {
-        if self.view == CatalogView::Raw && self.game_data_language.is_some() {
+        if matches!(self.view, CatalogView::Raw | CatalogView::Skills)
+            && self.game_data_language.is_some()
+        {
             return Err(Issue::new(
                 "invalid_game_data_language",
                 "game_data_language",
                 "Select view=ships or view=market to search names in a game-data language.",
+                false,
+            ));
+        }
+        if self.view == CatalogView::Skills && self.text.is_empty() {
+            return Err(Issue::new(
+                "invalid_text",
+                "text",
+                "Enter a skill search term or * for the first 100 candidates. Clearing the editor search returns to grouped browsing.",
                 false,
             ));
         }
@@ -1241,7 +1276,7 @@ fn market_publication(item: &CatalogItem, debug: bool) -> bool {
 
 // Pyfa escapes SQL wildcards, translates '*' and surrounds each token with '%'.
 // SQLite stops reading a LIKE pattern at NUL, which can leave a literal suffix anchored.
-fn ship_token_matches(mut name: &str, token: &str) -> bool {
+fn catalog_token_matches(mut name: &str, token: &str) -> bool {
     let (pattern, anchored) = token
         .split_once('\0')
         .map_or((token, false), |(prefix, _)| (prefix, true));
