@@ -1264,31 +1264,14 @@ impl Preview {
             RevisionSource::Saved(saved) => Some(saved.as_ref()),
             _ => None,
         };
-        let native_xml = match (request.format, &revision.source) {
-            (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => {
-                Some((notes.as_ref(), None))
-            }
-            (ExportFormat::Xml, RevisionSource::Saved(saved)) => {
-                Some((saved.export_notes()?, Some(&saved.module_positions)))
-            }
+        let native_notes = match (request.format, &revision.source) {
+            (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => Some(notes.as_ref()),
+            (ExportFormat::Xml, RevisionSource::Saved(saved)) => Some(saved.export_notes()?),
             _ => None,
         };
-        if let Some((notes, saved_positions)) = native_xml {
+        if let Some(notes) = native_notes {
             let fit = &revision.fit;
-            let mut admitted: Vec<_> = fit
-                .modules
-                .iter()
-                .map(|module| (module_slot(module), module))
-                .collect();
-            // Pyfa compacts each rack while visiting the fit's physical slots in list order.
-            admitted.sort_unstable_by_key(|(slot, module)| {
-                let index = module
-                    .slot_index
-                    .expect("workspace module has a rack position");
-                saved_positions.map_or((0, ordinary_rack_order(*slot), index), |positions| {
-                    positions.export_order(*slot, index)
-                })
-            });
+            let admitted = revision.modules_in_export_order();
             return xml::export(
                 &self.catalog,
                 &admitted,
@@ -4101,6 +4084,38 @@ fn live_projected_targeting_scope(field: &str) -> Issue {
 }
 
 impl Revision {
+    fn modules_with_slots(&self) -> impl Iterator<Item = (Slot, &Module)> {
+        let slot = if matches!(self.source, RevisionSource::Purchase(_)) {
+            purchase_revision::purchase_module_slot
+        } else {
+            module_slot
+        };
+        self.fit
+            .modules
+            .iter()
+            .map(move |module| (slot(module), module))
+    }
+
+    fn modules_in_export_order(&self) -> Vec<(Slot, &Module)> {
+        let mut admitted: Vec<_> = self.modules_with_slots().collect();
+        let saved_positions = match &self.source {
+            // PurchaseDraft reads in saved position order and replaces modules in place.
+            RevisionSource::Purchase(_) => return admitted,
+            RevisionSource::Saved(saved) => Some(&saved.module_positions),
+            _ => None,
+        };
+        // Training plans and fitting XML visit physical positions in Pyfa list order.
+        admitted.sort_unstable_by_key(|(slot, module)| {
+            let index = module
+                .slot_index
+                .expect("workspace module has a rack position");
+            saved_positions.map_or((0, ordinary_rack_order(*slot), index), |positions| {
+                positions.export_order(*slot, index)
+            })
+        });
+        admitted
+    }
+
     fn is_nonstrict_saved_capture(&self) -> bool {
         matches!(&self.source, RevisionSource::Saved(source) if !source.provenance.settings.strict_skill_levels)
     }
@@ -4672,11 +4687,6 @@ impl Revision {
             },
             tengu::Racks::view,
         );
-        let slot = if matches!(self.source, RevisionSource::Purchase(_)) {
-            purchase_revision::purchase_module_slot
-        } else {
-            module_slot
-        };
         let structure_service = crate::refine_structure_service::applies(&self.fit);
         if structure_service {
             racks.insert(
@@ -4684,8 +4694,8 @@ impl Revision {
                 vec![None; crate::refine_structure_service::SERVICE_SLOTS],
             );
         }
-        for module in &self.fit.modules {
-            let rack = racks.get_mut(&slot(module)).expect("supported rack");
+        for (slot, module) in self.modules_with_slots() {
+            let rack = racks.get_mut(&slot).expect("supported rack");
             let mut fitted = module_view(module);
             if module.type_id == refine_data::rupture::REACTIVE_ARMOR_HARDENER {
                 fitted.reactive_armor_pattern = self.reactive_armor_pattern;

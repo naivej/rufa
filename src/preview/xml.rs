@@ -824,11 +824,11 @@ fn export_notes(value: &str) -> String {
     output
 }
 
-fn is_xml_char(c: char) -> bool {
+pub(super) fn is_xml_char(c: char) -> bool {
     matches!(c, '\t' | '\n' | '\r' | '\u{20}'..='\u{d7ff}' | '\u{e000}'..='\u{fffd}' | '\u{10000}'..='\u{10ffff}')
 }
 
-fn write_attribute(xml: &mut String, value: &str) {
+pub(super) fn write_attribute(xml: &mut String, value: &str) {
     for c in value.chars() {
         match c {
             '&' => xml.push_str("&amp;"),

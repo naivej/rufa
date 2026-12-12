@@ -9,9 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use super::{BrowseIndex, CatalogSkillRequirement, Issue, Pilot, SkillIndex, TypeId, current};
 use crate::{
-    ImplantSource,
-    preview::{PyfaCharacter, Revision, RevisionSource},
-    refine_data,
+    ImplantSource, Slot,
+    preview::{PyfaCharacter, Revision, RevisionSource, xml},
 };
 
 #[derive(Deserialize, JsonSchema)]
@@ -19,7 +18,7 @@ use crate::{
 pub struct FitTrainingRequest {
     pub workspace: u64,
     pub revision: u64,
-    /// Include one text export from Pyfa's fitting character selector.
+    /// Clipboard text or the UTF-8 contents of a Pyfa training file.
     pub export: Option<TrainingExport>,
 }
 
@@ -29,6 +28,8 @@ pub enum TrainingExport {
     Plain,
     SuperCondensed,
     Evemon,
+    PlanText,
+    PlanXml,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -103,15 +104,28 @@ impl SkillIndex {
         request: FitTrainingRequest,
     ) -> Result<FitTraining, Issue> {
         let fit = &revision.fit;
-        let mut types = BTreeSet::from([fit.ship_type_id]);
-        for module in &fit.modules {
-            if !refine_data::is_local_rig(module.type_id) {
-                types.insert(module.type_id);
+        let plan = matches!(
+            request.export,
+            Some(TrainingExport::PlanText | TrainingExport::PlanXml)
+        );
+        let mut types = Vec::with_capacity(1 + 2 * fit.modules.len());
+        let add_module = |(slot, module): (Slot, &crate::Module)| {
+            if slot != Slot::Rig {
+                types.push(module.type_id);
                 types.extend(module.charge_type_id);
             }
+        };
+        if plan {
+            revision
+                .modules_in_export_order()
+                .into_iter()
+                .for_each(add_module);
+        } else {
+            revision.modules_with_slots().for_each(add_module);
         }
         types.extend(fit.drones.iter().map(|row| row.type_id));
         types.extend(fit.fighters.iter().map(|row| row.type_id));
+        types.push(fit.ship_type_id);
         match implant_source {
             ImplantSource::Fit => {
                 // Propulsion captures store the physical rows separately, including disabled implants.
@@ -133,6 +147,14 @@ impl SkillIndex {
         }
         types.extend(fit.boosters.iter().map(|row| row.type_id));
 
+        if plan {
+            // Repeated modules and charges keep their first position in Character.checkRequirements.
+            let mut seen = BTreeSet::new();
+            types.retain(|id| seen.insert(*id));
+        } else {
+            types.sort_unstable();
+            types.dedup();
+        }
         let mut items = Vec::new();
         for type_id in types {
             let item = catalog.item(type_id).ok_or_else(|| unknown_type(type_id))?;
@@ -146,10 +168,18 @@ impl SkillIndex {
                 });
             }
         }
-        let export = request.export.map(|format| TrainingText {
-            format,
-            text: export_training(&items, format),
-        });
+        let export = if let Some(format) = request.export {
+            let text = if plan {
+                let text = export_plan(character, &items, format)?;
+                items.sort_unstable_by_key(|item| item.type_id);
+                text
+            } else {
+                export_training(&items, format)
+            };
+            Some(TrainingText { format, text })
+        } else {
+            None
+        };
         Ok(FitTraining {
             workspace: request.workspace,
             revision: request.revision,
@@ -235,6 +265,96 @@ fn unknown_type(id: TypeId) -> Issue {
         format!("Type {id} has no catalog entry."),
         false,
     )
+}
+
+fn export_plan(
+    character: &PyfaCharacter,
+    items: &[ItemTraining],
+    format: TrainingExport,
+) -> Result<String, Issue> {
+    let mut name = character.name.clone().ok_or_else(|| {
+        Issue::new(
+            "invalid_training_name",
+            "character_id",
+            "Pyfa training files require a pilot name of at most 1024 UTF-8 bytes. Request a clipboard format or omit export to read the requirements.",
+            false,
+        )
+    })?;
+    // Character.name decorates any nonzero clone ID, even an obsolete clone without caps.
+    if character
+        .character
+        .as_ref()
+        .and_then(|saved| saved.alpha_clone_id)
+        .is_some_and(|id| id != 0)
+    {
+        name.push_str(" (α)");
+    }
+    if matches!(format, TrainingExport::PlanText) {
+        return Ok(plan_text(&name, items));
+    }
+    if !name.chars().all(xml::is_xml_char) {
+        return Err(Issue::new(
+            "invalid_training_name",
+            "character_id",
+            "The pilot name contains a character forbidden by XML 1.0. Use plan_text or a clipboard format.",
+            false,
+        ));
+    }
+    Ok(plan_xml(&name, items))
+}
+
+fn plan_text(name: &str, items: &[ItemTraining]) -> String {
+    let mut text = format!("Pyfa exported plan for \"{name}\"\n{}\n\n", "=".repeat(79));
+    let separator = "-".repeat(79);
+    let mut depths = Vec::new();
+    for item in items {
+        writeln!(text, "{separator}\nSkills required for {}:", item.name).unwrap();
+        depths.clear();
+        for skill in &item.missing {
+            let row = &skill.requirement;
+            let depth = row.parent_index.map_or(1, |index| depths[index] + 1);
+            depths.push(depth);
+            writeln!(
+                text,
+                "{:width$}{}: {}",
+                "",
+                row.name,
+                row.level,
+                width = 4 * depth
+            )
+            .unwrap();
+        }
+    }
+    writeln!(text, "{separator}").unwrap();
+    text
+}
+
+fn plan_xml(name: &str, items: &[ItemTraining]) -> String {
+    let mut text = String::from("<?xml version=\"1.0\" ?>\n<plan name=\"Pyfa exported plan for ");
+    xml::write_attribute(&mut text, name);
+    text.push_str("\" revision=\"4081\">\n");
+    text.push_str("  <sorting criteria=\"None\" order=\"None\" groupByPriority=\"false\"/>\n");
+    // EVEMon accepts a skill at different levels, but not the same pair twice.
+    let mut seen = BTreeSet::new();
+    for skill in items.iter().flat_map(|item| &item.missing) {
+        let row = &skill.requirement;
+        if !seen.insert((row.type_id, row.level)) {
+            continue;
+        }
+        write!(text, "  <entry skillID=\"{}\" skill=\"", row.type_id).unwrap();
+        xml::write_attribute(&mut text, &row.name);
+        writeln!(
+            text,
+            "\" level=\"{}\" priority=\"3\" type=\"Prerequisite\">",
+            row.level
+        )
+        .unwrap();
+        text.push_str("    <notes>");
+        xml::write_attribute(&mut text, &row.name);
+        text.push_str("</notes>\n  </entry>\n");
+    }
+    text.push_str("</plan>\n");
+    text
 }
 
 fn export_training(items: &[ItemTraining], format: TrainingExport) -> String {
