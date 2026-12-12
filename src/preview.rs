@@ -194,7 +194,9 @@ pub use preferences::{
     PyfaPreferences, ReopenFitsPreferences, StatViewMode,
 };
 #[doc(hidden)]
-pub use preferences::{DamageStatsOptions, PyfaPreferencesInspection};
+pub use preferences::{
+    ApplicationProfileOptions, DamageStatsOptions, PreferenceGroups, PyfaPreferencesInspection,
+};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use price::market::{
@@ -923,13 +925,26 @@ impl Preview {
         include_network_access: bool,
         include_damage_stats_options: bool,
     ) -> Result<PyfaPreferencesInspection, Issue> {
+        self.inspect_pyfa_preference_groups(
+            request,
+            PreferenceGroups {
+                network_access: include_network_access,
+                damage_stats: include_damage_stats_options,
+                ..Default::default()
+            },
+        )
+        .map(|(snapshot, _)| snapshot)
+    }
+
+    #[doc(hidden)]
+    pub fn inspect_pyfa_preference_groups(
+        &self,
+        request: InspectPyfaPreferences,
+        groups: PreferenceGroups,
+    ) -> Result<(PyfaPreferencesInspection, Option<ApplicationProfileOptions>), Issue> {
         self.profiles()?
             .get(request.profile)?
-            .inspect_pyfa_preferences(
-                &request,
-                include_network_access,
-                include_damage_stats_options,
-            )
+            .inspect_pyfa_preferences(&request, groups)
     }
 
     #[cfg(windows)]

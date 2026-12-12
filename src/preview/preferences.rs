@@ -134,15 +134,19 @@ pub struct DamageStatsOptions {
     pub ignore_target_resists: Preference<bool>,
 }
 
-impl DamageStatsOptions {
-    fn read(directory: &Path, files: &mut BTreeMap<String, Option<String>>) -> Result<Self, Issue> {
-        let (hash, settings) = read_graph_settings(directory)?;
-        files.insert(GRAPH.to_owned(), hash);
-        Ok(Self {
-            apply_projected_items: value(&settings, GRAPH, "applyProjected", true, boolean)?,
-            ignore_target_resists: value(&settings, GRAPH, "ignoreResists", true, boolean)?,
-        })
-    }
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ApplicationProfileOptions {
+    /// Saved Apply Projected Effects choice in Application Profile.
+    pub apply_projected_effects: Preference<bool>,
+    /// Saved Ignore Target Resists choice in Application Profile.
+    pub ignore_target_resists: Preference<bool>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct PreferenceGroups {
+    pub network_access: bool,
+    pub damage_stats: bool,
+    pub application_profile: bool,
 }
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
@@ -468,9 +472,8 @@ fn spool_scale(raw: &Value) -> Option<f64> {
 fn read(
     request: &InspectPyfaPreferences,
     directory: &Path,
-    include_network_access: bool,
-    include_damage_stats_options: bool,
-) -> Result<PyfaPreferencesInspection, Issue> {
+    groups: PreferenceGroups,
+) -> Result<(PyfaPreferencesInspection, Option<ApplicationProfileOptions>), Issue> {
     let mut files = BTreeMap::new();
     let mut settings = BTreeMap::new();
     for name in [
@@ -556,12 +559,30 @@ fn read(
         .include_reopen_fits
         .then(|| ReopenFitsPreferences::read(directory, &mut files))
         .transpose()?;
-    let network_access = include_network_access
+    let network_access = groups
+        .network_access
         .then(|| NetworkAccessPreferences::read(directory, &mut files))
         .transpose()?;
-    let damage_stats_options = include_damage_stats_options
-        .then(|| DamageStatsOptions::read(directory, &mut files))
-        .transpose()?;
+    // Both views persist independent keys in one file. Read one snapshot per pass.
+    let mut damage_stats_options = None;
+    let mut application_profile_options = None;
+    if groups.damage_stats || groups.application_profile {
+        let (hash, graph) = read_graph_settings(directory)?;
+        files.insert(GRAPH.to_owned(), hash);
+        let checked = |key| value(&graph, GRAPH, key, true, boolean);
+        if groups.damage_stats {
+            damage_stats_options = Some(DamageStatsOptions {
+                apply_projected_items: checked("applyProjected")?,
+                ignore_target_resists: checked("ignoreResists")?,
+            });
+        }
+        if groups.application_profile {
+            application_profile_options = Some(ApplicationProfileOptions {
+                apply_projected_effects: checked("ammoOptimalApplyProjected")?,
+                ignore_target_resists: checked("ammoOptimalIgnoreResists")?,
+            });
+        }
+    }
     let preferences = PyfaPreferences {
         profile: request.profile,
         source_state: "persisted",
@@ -611,29 +632,24 @@ fn read(
         effective_eos_locale,
         pyfa_item_name_locale,
     };
-    Ok(PyfaPreferencesInspection {
-        preferences,
-        network_access,
-        damage_stats_options,
-    })
+    Ok((
+        PyfaPreferencesInspection {
+            preferences,
+            network_access,
+            damage_stats_options,
+        },
+        application_profile_options,
+    ))
 }
 
 impl Attachment {
     pub(super) fn inspect_pyfa_preferences(
         &self,
         request: &InspectPyfaPreferences,
-        include_network_access: bool,
-        include_damage_stats_options: bool,
-    ) -> Result<PyfaPreferencesInspection, Issue> {
+        groups: PreferenceGroups,
+    ) -> Result<(PyfaPreferencesInspection, Option<ApplicationProfileOptions>), Issue> {
         let directory = self.directory_checked()?;
-        let read = || {
-            read(
-                request,
-                directory,
-                include_network_access,
-                include_damage_stats_options,
-            )
-        };
+        let read = || read(request, directory, groups);
         let first = read()?;
         let second = read()?;
         self.directory_checked()?;
