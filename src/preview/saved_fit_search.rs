@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    catalog_browse::BrowseIndex,
+    catalog_browse::{BrowseIndex, GameDataLanguage},
     model::Issue,
     profiles::Attachment,
     saved_browser::{SavedFit, SavedFitTimeSource},
@@ -46,6 +46,7 @@ impl Attachment {
         &self,
         text: &str,
         catalog: &BrowseIndex,
+        language: GameDataLanguage,
     ) -> Result<SavedFitSearch, Issue> {
         if text.len() > 256 {
             return Err(Issue::new(
@@ -76,7 +77,7 @@ impl Attachment {
         for mut fit in matched {
             let ship = fit.ship_type_id.and_then(|id| u32::try_from(id).ok());
             let Some((name, ship_group, pyfa_published)) =
-                ship.and_then(|id| catalog.saved_search_ship(id))
+                ship.and_then(|id| catalog.saved_search_ship(id, language))
             else {
                 invalid_hull_fit_ids.push(fit.fit_id);
                 continue;
@@ -90,7 +91,7 @@ impl Attachment {
                 modified_source,
             });
         }
-        // A stable sort retains SQLite's full-title and ID order within each hull.
+        // A stable sort retains SQLite's full-title and ID order for equal group and hull names.
         items.sort_by(|left, right| {
             (&left.ship_group, &left.fit.ship_name).cmp(&(&right.ship_group, &right.fit.ship_name))
         });

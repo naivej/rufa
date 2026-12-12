@@ -760,7 +760,15 @@ Call `attach_profile` with the absolute `save_directory`. Its response includes 
 
 The saved-fit handoff is in development. Use a compatible profile with the default settings. Attach its absolute local save directory through `attach_profile`.
 
-Use `browse_saved_fits` with the returned `profile`. Omit `mode` to page by fit ID or filter by hull, words in the fit or hull name, or stored modules. Request `{"profile":1,"mode":"recent"}` for Pyfa's first 50 Recent Fits in saved modification and timestamp order. Request `{"profile":1,"mode":"title_pattern","text":"Patrol*Fleet"}` for Pyfa's title search. It takes up to 100 matches in fit ID order and sorts them by English ship group, hull and title. The title view reports invalid hull IDs and exposes `pyfa_published` for normal Ship Browser visibility. Both views identify the effective date field in `modified_source` and flag titles and notes over 4,096 UTF-8 bytes.
+Use `browse_saved_fits` with the returned `profile`. Omit `mode` to page by fit ID or filter by hull, words in the fit or hull name, or stored modules. Request `{"profile":1,"mode":"recent"}` for Pyfa's first 50 Recent Fits in saved modification and timestamp order.
+
+For Pyfa's title search, this call finds saved titles containing `Kestrel` and returns Japanese hull names.
+
+```json
+{"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"}
+```
+
+Use `*` as a wildcard in the title pattern. The search takes up to 100 matches in fit ID order and sorts them by English ship group, selected hull name and full saved title. Use the effective `pyfa_item_name_locale` from `inspect_pyfa_preferences` or select `en`, `fr`, `ja`, `ko`, `ru` or `zh`. Omitting `game_data_language` uses English. The title view reports invalid hull IDs and exposes `pyfa_published` for normal Ship Browser visibility. Both views identify the effective date field in `modified_source` and flag titles and notes over 4,096 UTF-8 bytes.
 
 ```json
 {"save_directory":"C:/path/to/disposable-profile"}

@@ -731,8 +731,16 @@ impl Preview {
     }
 
     pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {
+        self.search_saved_fits_in_language(request, GameDataLanguage::En)
+    }
+
+    pub fn search_saved_fits_in_language(
+        &self,
+        request: SearchSavedFits,
+        language: GameDataLanguage,
+    ) -> Result<SavedFitSearch, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
-        attachment.search_saved_fits(&request.text, &self.browse_index)
+        attachment.search_saved_fits(&request.text, &self.browse_index, language)
     }
 
     pub fn browse_saved_characters(

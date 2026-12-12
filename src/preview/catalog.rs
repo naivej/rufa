@@ -959,12 +959,22 @@ impl BrowseIndex {
         (level != MISSING_META_LEVEL).then_some(level)
     }
 
-    pub(super) fn saved_search_ship(&self, id: u32) -> Option<(Arc<str>, Arc<str>, bool)> {
-        let item = self
-            .item(id)
-            .filter(|item| matches!(item.category_id, 6 | 65))?;
+    pub(super) fn saved_search_ship(
+        &self,
+        id: u32,
+        language: GameDataLanguage,
+    ) -> Option<(&str, Arc<str>, bool)> {
+        let index = self.index_of(id)?;
+        let item = &self.items[index];
+        if !matches!(item.category_id, 6 | 65) {
+            return None;
+        }
         let group = self.ship_groups.raw_name(item.group_id)?;
-        Some((item.name.clone(), group, market_publication(item, false)))
+        let name = language
+            .translation_index()
+            .and_then(|language| self.translated_name(index, language))
+            .unwrap_or(item.name.as_ref());
+        Some((name, group, market_publication(item, false)))
     }
 
     fn variation_candidates(&self, parents: &[&CatalogItem]) -> Vec<u32> {

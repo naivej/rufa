@@ -14,8 +14,8 @@ use rufa::preview::{
     CatalogView, CombatProfilePage, DamageStatsOptions, DeriveFit, DeriveResult, Environment,
     EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
-    FitFilesImport, FleetEvaluation, ImportFitFiles, ImportSkillText, ImportedSkillText,
-    InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult,
+    FitFilesImport, FleetEvaluation, GameDataLanguage, ImportFitFiles, ImportSkillText,
+    ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult,
     NetworkAccessPreferences, PlanSavedFitPurchase, Preview, PriceEstimate, ProfileAccess,
     PyfaPreferences, RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
     RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedFitPage, SavedFitPurchase,
@@ -255,6 +255,8 @@ enum SavedFitsView {
         profile: u64,
         /// Saved title substring with Pyfa's * wildcard. At most 256 UTF-8 bytes.
         text: String,
+        /// Effective Eos language for hull names and their order. Defaults to en.
+        game_data_language: Option<GameDataLanguage>,
     },
 }
 
@@ -786,7 +788,7 @@ Ships and Market accept the effective game_data_language (defaults to en) for ma
     }
 
     #[tool(
-        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. Try {\"group_id\":25,\"races\":[]} for Pyfa race and name order, each hull's race (null if raceless), and available_races before hide_empty. Pass offered keys such as [\"caldari\"] to select those races and keep raceless hulls. If no requested race is offered, show all. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Omit either selector for English. From inspect_pyfa_preferences use pyfa_item_name_locale for game_data_language and a supported locale.value for ui_locale. Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
+        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. For Pyfa's root list, sort the returned groups by name using Unicode scalar order. Try {\"group_id\":25,\"races\":[]} for Pyfa race and name order, each hull's race (null if raceless), and available_races before hide_empty. Pass offered keys such as [\"caldari\"] to select those races and keep raceless hulls. If no requested race is offered, show all. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Omit either selector for English. From inspect_pyfa_preferences use pyfa_item_name_locale for game_data_language and a supported locale.value for ui_locale. Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
     )]
     async fn browse_ship_groups(
         &self,
@@ -995,7 +997,7 @@ Ships and Market accept the effective game_data_language (defaults to en) for ma
         input_schema = object_schema::<SavedFitsRequest>(),
         output_schema = object_schema::<SavedFitsResponse>(),
         description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names.
-Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Patrol*Fleet"} for Pyfa title search. It takes the first 100 title matches by ID and orders them by English ship group, hull and title. Only * acts as a wildcard. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag. Use capture_fit to open a supported result by fit_id."#
+Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"} for Pyfa title search with Japanese hull names. It takes the first 100 title matches by ID and orders them by English ship group, selected hull name and full saved title. Only * acts as a wildcard. Use pyfa_item_name_locale from inspect_pyfa_preferences for game_data_language, or omit the selector for English. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag. Use capture_fit to open a supported result by fit_id."#
     )]
     async fn browse_saved_fits(
         &self,
@@ -1008,9 +1010,16 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
                 .recent_saved_fits(RecentSavedFits { profile }, context.ct)
                 .await
                 .map(SavedFitsResponse::Recent),
-            SavedFitsRequest::View(SavedFitsView::TitlePattern { profile, text }) => self
+            SavedFitsRequest::View(SavedFitsView::TitlePattern {
+                profile,
+                text,
+                game_data_language,
+            }) => self
                 .preview
-                .search_saved_fits(SearchSavedFits { profile, text })
+                .search_saved_fits_in_language(
+                    SearchSavedFits { profile, text },
+                    game_data_language.unwrap_or_default(),
+                )
                 .map(SavedFitsResponse::TitlePattern),
             SavedFitsRequest::Paged(request) => {
                 let result = if request.module_filter.is_some() {
