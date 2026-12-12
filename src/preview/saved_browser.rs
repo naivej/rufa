@@ -1,7 +1,9 @@
 //! Bounded, read-only access to saved fit headers. Capture support is independent.
+use std::borrow::Cow;
+
 use super::{
     Preview,
-    catalog_browse::{BrowseIndex, CatalogItem},
+    catalog_browse::{BrowseIndex, CatalogItem, GameDataLanguage},
     model::Issue,
     profile_storage,
     profiles::Attachment,
@@ -118,6 +120,46 @@ pub struct SavedFitPage {
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub struct BrowseAddFits {
+    pub profile: u64,
+    /// Each whitespace-separated token must occur in the title, full hull name or short hull name. At most 256 UTF-8 bytes.
+    pub text: Option<String>,
+    /// Effective Eos language for full and short hull names. Defaults to English.
+    pub game_data_language: Option<GameDataLanguage>,
+    /// Resume after this fit ID.
+    pub after_id: Option<i64>,
+    /// Maximum choices and invalid hull IDs combined, from 1 to 100. Defaults to 50.
+    #[serde(default = "default_limit")]
+    pub limit: usize,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AddFitChoice {
+    pub fit_id: i64,
+    pub name: Option<String>,
+    pub name_oversize: bool,
+    pub ship_type_id: u32,
+    pub ship_name: String,
+    pub ship_name_short: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AddFitPage {
+    pub source_state: &'static str,
+    /// Choices in saved fit ID order.
+    pub items: Vec<AddFitChoice>,
+    /// Resume from this ID even if items is empty. Null at the end of the snapshot.
+    pub next_after_id: Option<i64>,
+    /// Committed rows inspected in this page, at most 1000.
+    pub scanned: usize,
+    /// Scanned rows that might match text in an omitted title over 4096 UTF-8 bytes.
+    pub unresolved_name_matches: usize,
+    /// Scanned saved fits omitted because the chooser could not resolve their stored type.
+    pub invalid_hull_fit_ids: Vec<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub struct RecentSavedFits {
     pub profile: u64,
 }
@@ -199,29 +241,162 @@ impl Preview {
     }
 }
 
+fn validate_saved_fit_page(limit: usize, text: Option<&str>) -> Result<(), Issue> {
+    if !(1..=100).contains(&limit) {
+        return Err(Issue::new(
+            "invalid_page",
+            "limit",
+            "Use a limit from 1 to 100.",
+            false,
+        ));
+    }
+    if text.is_some_and(|s| s.len() > 256) {
+        return Err(Issue::new(
+            "invalid_text",
+            "text",
+            "Search text must be at most 256 UTF-8 bytes.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn pyfa_whitespace(character: char) -> bool {
+    character.is_whitespace() || matches!(character, '\u{1c}'..='\u{1f}')
+}
+
+fn pyfa_short_name(name: &str) -> Cow<'_, str> {
+    let trimmed = name.trim_matches(pyfa_whitespace);
+    if name.chars().count() <= 12 || !trimmed.contains(' ') {
+        return Cow::Borrowed(name);
+    }
+
+    // In the pinned game data, each abbreviated initial capitalizes to its uppercase form.
+    Cow::Owned(
+        trimmed
+            .split(' ')
+            .filter_map(|word| word.chars().next())
+            .flat_map(char::to_uppercase)
+            .collect(),
+    )
+}
+
 impl Attachment {
+    fn read_saved_fit_page(
+        &self,
+        cancellation: Option<CancellationToken>,
+        scan: impl FnOnce(&rusqlite::Connection) -> Result<(), Issue>,
+    ) -> Result<(), Issue> {
+        let ensure_active = || {
+            if cancellation
+                .as_ref()
+                .is_some_and(CancellationToken::is_cancelled)
+            {
+                Err(Issue::new(
+                    "cancelled",
+                    "profile",
+                    "Reading saved fits was cancelled.",
+                    true,
+                ))
+            } else {
+                Ok(())
+            }
+        };
+        ensure_active()?;
+        let result = self.read_snapshot(|db| {
+            if let Some(token) = cancellation.clone() {
+                db.progress_handler(1000, Some(move || token.is_cancelled()))
+                    .map_err(profile_storage::db_error)?;
+            }
+            scan(db)
+        });
+        ensure_active()?;
+        result
+    }
+
+    pub(super) fn browse_add_fits(
+        &self,
+        request: BrowseAddFits,
+        catalog: &BrowseIndex,
+        cancellation: CancellationToken,
+    ) -> Result<AddFitPage, Issue> {
+        validate_saved_fit_page(request.limit, request.text.as_deref())?;
+        let language = request.game_data_language.unwrap_or_default();
+        let tokens: Vec<String> = request
+            .text
+            .as_deref()
+            .unwrap_or("")
+            .split(pyfa_whitespace)
+            .filter(|token| !token.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let mut page = AddFitPage {
+            source_state: "persisted",
+            items: Vec::new(),
+            next_after_id: None,
+            scanned: 0,
+            unresolved_name_matches: 0,
+            invalid_hull_fit_ids: Vec::new(),
+        };
+        let mut last = None;
+        self.read_saved_fit_page(Some(cancellation), |db| {
+            profile_storage::scan_saved_fit_labels(db, request.after_id, |row| {
+                if page.scanned == profile_storage::SAVED_FIT_SCAN_LIMIT
+                    || page.items.len() + page.invalid_hull_fit_ids.len() == request.limit
+                {
+                    page.next_after_id = last;
+                    return false;
+                }
+                page.scanned += 1;
+                last = Some(row.fit_id);
+
+                // The chooser resolves every known stored type, including unpublished and non-ship types.
+                let resolved = row
+                    .ship_type_id
+                    .and_then(|id| u32::try_from(id).ok())
+                    .and_then(|id| {
+                        catalog
+                            .saved_fit_type_name(id, language)
+                            .map(|name| (id, name))
+                    });
+                let Some((ship_type_id, ship_name)) = resolved else {
+                    page.invalid_hull_fit_ids.push(row.fit_id);
+                    return true;
+                };
+                let ship_name_short = pyfa_short_name(ship_name);
+
+                if !tokens.is_empty() {
+                    let title = row.name.as_deref().unwrap_or("").to_lowercase();
+                    let hull = ship_name.to_lowercase();
+                    let short = ship_name_short.to_lowercase();
+                    if !tokens.iter().all(|token| {
+                        title.contains(token) || hull.contains(token) || short.contains(token)
+                    }) {
+                        page.unresolved_name_matches += usize::from(row.name_oversize);
+                        return true;
+                    }
+                }
+                page.items.push(AddFitChoice {
+                    fit_id: row.fit_id,
+                    name: row.name,
+                    name_oversize: row.name_oversize,
+                    ship_type_id,
+                    ship_name: ship_name.to_owned(),
+                    ship_name_short: ship_name_short.into_owned(),
+                });
+                true
+            })
+        })?;
+        Ok(page)
+    }
+
     pub(super) fn browse_saved_fits(
         &self,
         request: BrowseSavedFits,
         catalog: &BrowseIndex,
         cancellation: Option<CancellationToken>,
     ) -> Result<SavedFitPage, Issue> {
-        if !(1..=100).contains(&request.limit) {
-            return Err(Issue::new(
-                "invalid_page",
-                "limit",
-                "Use a limit from 1 to 100.",
-                false,
-            ));
-        }
-        if request.text.as_ref().is_some_and(|s| s.len() > 256) {
-            return Err(Issue::new(
-                "invalid_text",
-                "text",
-                "Search text must be at most 256 UTF-8 bytes.",
-                false,
-            ));
-        }
+        validate_saved_fit_page(request.limit, request.text.as_deref())?;
         let module_ids = match request.module_filter {
             Some(SavedModuleFilter::AnyOf { ref type_ids }) if type_ids.len() > 32 => {
                 return Err(Issue::new(
@@ -241,22 +416,6 @@ impl Attachment {
             }
             None => None,
         };
-        let ensure_active = || {
-            if cancellation
-                .as_ref()
-                .is_some_and(CancellationToken::is_cancelled)
-            {
-                Err(Issue::new(
-                    "cancelled",
-                    "profile",
-                    "Reading saved fits was cancelled.",
-                    true,
-                ))
-            } else {
-                Ok(())
-            }
-        };
-        ensure_active()?;
         let tokens: Vec<String> = request
             .text
             .as_deref()
@@ -270,11 +429,7 @@ impl Attachment {
         let mut unresolved_name_matches = 0;
         let mut last = None;
         let mut more = false;
-        let result = self.read_snapshot(|db| {
-            if let Some(token) = cancellation.clone() {
-                db.progress_handler(1000, Some(move || token.is_cancelled()))
-                    .map_err(profile_storage::db_error)?;
-            }
+        self.read_saved_fit_page(cancellation, |db| {
             profile_storage::scan_saved_fit_headers(
                 db,
                 request.after_id,
@@ -318,9 +473,7 @@ impl Attachment {
                     true
                 },
             )
-        });
-        ensure_active()?;
-        result?;
+        })?;
         Ok(SavedFitPage {
             source_state: "persisted",
             items,
@@ -329,5 +482,23 @@ impl Attachment {
             unresolved_name_matches,
             invalid_hull_fit_ids,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::pyfa_short_name;
+
+    #[test]
+    fn chooser_shorten_type_name_uses_pyfa_character_and_space_rules() {
+        assert_eq!(pyfa_short_name("Imperial Navy Slicer"), "INS");
+        assert_eq!(pyfa_short_name("Slicer de la Navy imp\u{e9}riale"), "SDLNI");
+        assert_eq!(pyfa_short_name("  Imperial  Navy Slicer "), "INS");
+        assert_eq!(pyfa_short_name("Imperial\u{a0}Navy Slicer"), "IS");
+        assert_eq!(
+            pyfa_short_name("\u{732b} abcdefghij"),
+            "\u{732b} abcdefghij"
+        );
+        assert_eq!(pyfa_short_name("LongSingleWord"), "LongSingleWord");
     }
 }

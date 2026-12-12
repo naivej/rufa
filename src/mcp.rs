@@ -9,18 +9,18 @@ use rmcp::{
     transport::{async_rw::AsyncRwTransport, stdio},
 };
 use rufa::preview::{
-    AttachProfile, AttachResult, BackupSavedFits, BrowseCatalog, BrowseCombatProfiles,
-    BrowseSavedFits, BrowseShipGroups, CaptureFit, CaptureResult, CatalogItemDetails, CatalogPage,
-    CatalogView, CombatProfilePage, DamageStatsOptions, DeriveFit, DeriveResult, Environment,
-    EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
-    EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
-    FitFilesImport, FleetEvaluation, GameDataLanguage, ImportFitFiles, ImportSkillText,
-    ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult,
-    NetworkAccessPreferences, PlanSavedFitPurchase, Preview, PriceEstimate, ProfileAccess,
-    PyfaPreferences, RecentSavedFitList, RecentSavedFits, ReleaseResult, ReleaseWorkspace,
-    RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedFitPage, SavedFitPurchase,
-    SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle,
-    SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
+    AddFitPage, AttachProfile, AttachResult, BackupSavedFits, BrowseAddFits, BrowseCatalog,
+    BrowseCombatProfiles, BrowseSavedFits, BrowseShipGroups, CaptureFit, CaptureResult,
+    CatalogItemDetails, CatalogPage, CatalogView, CombatProfilePage, DamageStatsOptions, DeriveFit,
+    DeriveResult, Environment, EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits,
+    EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit,
+    ExportResult, ExportSavedHtml, FitFilesImport, FleetEvaluation, GameDataLanguage,
+    ImportFitFiles, ImportSkillText, ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences,
+    Issue, LocalEvaluationResult, NetworkAccessPreferences, PlanSavedFitPurchase, Preview,
+    PriceEstimate, ProfileAccess, PyfaPreferences, RecentSavedFitList, RecentSavedFits,
+    ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+    SavedFitPage, SavedFitPurchase, SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup,
+    SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
 use rufa::preview::{
     BrowseBuiltinImplantSets, BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters,
@@ -248,6 +248,7 @@ impl<'de> Deserialize<'de> for SavedFitsRequest {
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
 enum SavedFitsView {
+    AddFits(BrowseAddFits),
     Recent {
         profile: u64,
     },
@@ -264,6 +265,7 @@ enum SavedFitsView {
 #[serde(untagged)]
 enum SavedFitsResponse {
     Paged(SavedFitPage),
+    AddFits(AddFitPage),
     Recent(RecentSavedFitList),
     TitlePattern(SavedFitSearch),
 }
@@ -997,7 +999,8 @@ Ships and Market accept the effective game_data_language (defaults to en) for ma
         input_schema = object_schema::<SavedFitsRequest>(),
         output_schema = object_schema::<SavedFitsResponse>(),
         description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names.
-Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"} for Pyfa title search with Japanese hull names. It takes the first 100 title matches by ID and orders them by English ship group, selected hull name and full saved title. Only * acts as a wildcard. Use pyfa_item_name_locale from inspect_pyfa_preferences for game_data_language, or omit the selector for English. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag. Use capture_fit to open a supported result by fit_id."#
+Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"} for Pyfa title search with Japanese hull names. It takes the first 100 title matches by ID and orders them by English ship group, selected hull name and full saved title. Only * acts as a wildcard. Use pyfa_item_name_locale from inspect_pyfa_preferences for game_data_language, or omit the selector for English. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag.
+Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit chooser. Each whitespace-separated token must match the saved title, localized hull name or Pyfa short name, ignoring case. Page by next_after_id. Each call scans up to 1000 rows in a fresh committed snapshot. The page limit includes fit IDs for unresolved types in invalid_hull_fit_ids. Known unpublished and non-ship types remain eligible. Always omit excluded fit IDs. Omit staged IDs when the query is blank. A nonblank search can show staged fits again. Add removes rows from current choices and stages distinct IDs in displayed row order. Remove restores rows even if they miss the current query. After changes, stable-sort each list by ship_name and name in Unicode order, preserving insertion order for ties. name_oversize and unresolved_name_matches flag omitted titles that can affect ordering or matching. Use capture_fit to open a supported result by fit_id."#
     )]
     async fn browse_saved_fits(
         &self,
@@ -1005,6 +1008,20 @@ Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stor
         context: RequestContext<RoleServer>,
     ) -> Result<Json<SavedFitsResponse>, Json<Issue>> {
         match request {
+            SavedFitsRequest::View(SavedFitsView::AddFits(request)) => {
+                let preview = Arc::clone(&self.preview);
+                tokio::task::spawn_blocking(move || preview.browse_add_fits(request, context.ct))
+                    .await
+                    .map_err(|_| {
+                        Json(Issue::new(
+                            "read_failed",
+                            "profile",
+                            "The saved fit reader stopped.",
+                            true,
+                        ))
+                    })?
+                    .map(SavedFitsResponse::AddFits)
+            }
             SavedFitsRequest::View(SavedFitsView::Recent { profile }) => self
                 .preview
                 .recent_saved_fits(RecentSavedFits { profile }, context.ct)

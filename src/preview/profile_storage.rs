@@ -1708,6 +1708,55 @@ pub(super) fn saved_ship_counts(
 
 pub(super) const SAVED_FIT_SCAN_LIMIT: usize = 1000;
 
+fn saved_fit_window_sql(columns: &str, after_id: Option<i64>) -> String {
+    let op = if after_id.is_some() { ">" } else { ">=" };
+    let limit = SAVED_FIT_SCAN_LIMIT + 1;
+    format!("SELECT {columns} FROM fits WHERE fits.ID {op} ?1 ORDER BY fits.ID LIMIT {limit}")
+}
+
+pub(super) struct SavedFitLabel {
+    pub fit_id: i64,
+    pub name: Option<String>,
+    pub name_oversize: bool,
+    pub ship_type_id: Option<i64>,
+}
+
+pub(super) fn scan_saved_fit_labels(
+    db: &Connection,
+    after_id: Option<i64>,
+    mut visit: impl FnMut(SavedFitLabel) -> bool,
+) -> Result<(), Issue> {
+    let columns = "fits.ID,
+        CASE WHEN octet_length(fits.name) <= ?2 THEN fits.name END, octet_length(fits.name) > ?2,
+        fits.shipID";
+    let mut query = db
+        .prepare(&saved_fit_window_sql(columns, after_id))
+        .map_err(db_error)?;
+    // Allow any title that can fit after UTF-16 conversion, then enforce the UTF-8 cap.
+    let rows = query
+        .query_map(
+            (after_id.unwrap_or(i64::MIN), SAVED_FIT_TEXT_BYTES * 2),
+            |row| {
+                let mut name = row.get(1)?;
+                let mut name_oversize = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
+                enforce_saved_fit_utf8_limit(&mut name, &mut name_oversize);
+                Ok(SavedFitLabel {
+                    fit_id: row.get(0)?,
+                    name,
+                    name_oversize,
+                    ship_type_id: row.get(3)?,
+                })
+            },
+        )
+        .map_err(db_error)?;
+    for row in rows {
+        if !visit(row.map_err(db_error)?) {
+            break;
+        }
+    }
+    Ok(())
+}
+
 /// Scan one raw fit-ID window. Each fitted item filter can match a fit at most once.
 pub(super) fn scan_saved_fit_headers(
     db: &Connection,
@@ -1718,23 +1767,15 @@ pub(super) fn scan_saved_fit_headers(
     if module_ids == Some(&[]) {
         return Ok(());
     }
-    let predicate = if after_id.is_some() {
-        "fits.ID > ?1"
-    } else {
-        "fits.ID >= ?1"
-    };
     let matches = if module_ids.is_some() {
         "EXISTS (SELECT 1 FROM modules WHERE modules.fitID = fits.ID
             AND modules.itemID IN (SELECT value FROM json_each(?3)))"
     } else {
         "1"
     };
-    let limit = SAVED_FIT_SCAN_LIMIT + 1;
+    let columns = format!("{SAVED_FIT_HEADER_COLUMNS}, {matches}");
     let mut query = db
-        .prepare(&format!(
-            "SELECT {SAVED_FIT_HEADER_COLUMNS}, {matches}
-             FROM fits WHERE {predicate} ORDER BY fits.ID LIMIT {limit}"
-        ))
+        .prepare(&saved_fit_window_sql(&columns, after_id))
         .map_err(db_error)?;
     let start = after_id.unwrap_or(i64::MIN);
     let (rows, decode) = match module_ids {
@@ -1808,6 +1849,43 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn chooser_fit_labels_use_utf8_size_in_utf16_profiles() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "PRAGMA encoding = 'UTF-16le';
+             CREATE TABLE fits (ID INTEGER PRIMARY KEY, name TEXT, shipID INTEGER);",
+        )
+        .unwrap();
+        let allowed = "A".repeat(4096);
+        let oversized = "\u{732b}".repeat(1366);
+        db.execute(
+            "INSERT INTO fits VALUES (1, ?1, 602), (2, ?2, 602)",
+            (&allowed, &oversized),
+        )
+        .unwrap();
+
+        let mut labels = Vec::new();
+        scan_saved_fit_labels(&db, None, |label| {
+            labels.push(label);
+            true
+        })
+        .unwrap();
+        assert_eq!(labels.len(), 2);
+        assert_eq!(labels[0].name.as_deref(), Some(allowed.as_str()));
+        assert!(!labels[0].name_oversize);
+        assert!(labels[1].name.is_none());
+        assert!(labels[1].name_oversize);
+
+        let mut ids = Vec::new();
+        scan_saved_fit_labels(&db, Some(1), |label| {
+            ids.push(label.fit_id);
+            true
+        })
+        .unwrap();
+        assert_eq!(ids, [2]);
+    }
 
     #[test]
     fn saved_crystal_capture_accepts_omitted_rig_rows_without_widening_copy_layout() {

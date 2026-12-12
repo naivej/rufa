@@ -218,8 +218,8 @@ pub use purchase_revision::PurchaseProvenance;
 pub use replacements::MarketReplacements;
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
 pub use saved_browser::{
-    BrowseSavedFits, RecentSavedFit, RecentSavedFitList, RecentSavedFits, SavedFit, SavedFitPage,
-    SavedFitTimeSource,
+    AddFitChoice, AddFitPage, BrowseAddFits, BrowseSavedFits, RecentSavedFit, RecentSavedFitList,
+    RecentSavedFits, SavedFit, SavedFitPage, SavedFitTimeSource,
 };
 pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
@@ -728,6 +728,15 @@ impl Preview {
     ) -> Result<SavedFitPage, Issue> {
         let attachment = self.profiles()?.get(request.profile)?;
         attachment.browse_saved_fits(request, &self.browse_index, cancellation)
+    }
+
+    pub fn browse_add_fits(
+        &self,
+        request: BrowseAddFits,
+        cancellation: CancellationToken,
+    ) -> Result<AddFitPage, Issue> {
+        let attachment = self.profiles()?.get(request.profile)?;
+        attachment.browse_add_fits(request, &self.browse_index, cancellation)
     }
 
     pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {

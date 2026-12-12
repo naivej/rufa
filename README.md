@@ -770,6 +770,16 @@ For Pyfa's title search, this call finds saved titles containing `Kestrel` and r
 
 Use `*` as a wildcard in the title pattern. The search takes up to 100 matches in fit ID order and sorts them by English ship group, selected hull name and full saved title. Use the effective `pyfa_item_name_locale` from `inspect_pyfa_preferences` or select `en`, `fr`, `ja`, `ko`, `ru` or `zh`. Omitting `game_data_language` uses English. The title view reports invalid hull IDs and exposes `pyfa_published` for normal Ship Browser visibility. Both views identify the effective date field in `modified_source` and flag titles and notes over 4,096 UTF-8 bytes.
 
+For Pyfa's Add Fit chooser, this call finds fits with `Patrol` in their title that match `INS`, the English short name for Imperial Navy Slicer.
+
+```json
+{"profile":1,"mode":"add_fits","text":"Patrol INS","game_data_language":"en"}
+```
+
+Each token can match the title, full hull name or short hull name, ignoring case. Continue with `next_after_id` until it is null, even if a page has no choices. The limit includes IDs of fits with unresolved types reported in `invalid_hull_fit_ids`. Known unpublished and non-ship types can appear. Always omit excluded fit IDs. When the query is blank, also omit staged fits. A nonblank search can show staged fits again.
+
+Add removes rows from the current choices and stages their distinct fit IDs in displayed row order. Remove puts rows back even when they miss the current query. After changes, stable-sort each list by `ship_name` and `name` in Unicode order, preserving insertion order for ties. Titles flagged `name_oversize` are omitted, so the full title may be needed to reproduce their search match or order.
+
 ```json
 {"save_directory":"C:/path/to/disposable-profile"}
 ```

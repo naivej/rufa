@@ -959,6 +959,18 @@ impl BrowseIndex {
         (level != MISSING_META_LEVEL).then_some(level)
     }
 
+    pub(super) fn saved_fit_type_name(&self, id: u32, language: GameDataLanguage) -> Option<&str> {
+        self.index_of(id)
+            .map(|index| self.localized_name(index, language))
+    }
+
+    fn localized_name(&self, index: usize, language: GameDataLanguage) -> &str {
+        language
+            .translation_index()
+            .and_then(|language| self.translated_name(index, language))
+            .unwrap_or(self.items[index].name.as_ref())
+    }
+
     pub(super) fn saved_search_ship(
         &self,
         id: u32,
@@ -970,10 +982,7 @@ impl BrowseIndex {
             return None;
         }
         let group = self.ship_groups.raw_name(item.group_id)?;
-        let name = language
-            .translation_index()
-            .and_then(|language| self.translated_name(index, language))
-            .unwrap_or(item.name.as_ref());
+        let name = self.localized_name(index, language);
         Some((name, group, market_publication(item, false)))
     }
 
