@@ -778,6 +778,10 @@ The saved-fit handoff is in development. Use a compatible profile with the defau
 
 Use `browse_saved_fits` with the returned `profile`. Omit `mode` to page by fit ID or filter by hull, words in the fit or hull name, or stored modules. Request `{"profile":1,"mode":"recent"}` for Pyfa's first 50 Recent Fits in saved modification and timestamp order.
 
+To inspect a recipient's saved boosts, call `browse_saved_fits` with `{"profile":1,"mode":"command_sources","fit_id":1}`. Replace both IDs with your attachment and saved recipient. The result keeps disabled Command Fits and Generic Links in the same committed snapshot. Empty lists mean no links. A missing booster has `missing_fit: true`. Titles over 4096 UTF-8 bytes have `name_oversize: true`. More than 100 rows of either kind or a link type over 4096 UTF-8 bytes returns `resource_limit` without a partial list.
+
+For a fleet comparison, supply the known layouts separately. Map booster fit IDs to registered participants and keep each link's `active` flag. For the supported Kestrel, a `shield_harmonizing` link with strength 0 through 5 maps to `generic_command_boost` with the saved strength, mindlink and active flags. Other link types remain visible for inspection only.
+
 For Pyfa's title search, this call finds saved titles containing `Kestrel` and returns Japanese hull names.
 
 ```json

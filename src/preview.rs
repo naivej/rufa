@@ -221,7 +221,8 @@ pub use replacements::MarketReplacements;
 pub use report_html::{ExportSavedHtml, HtmlReportMode, SavedHtmlReport};
 pub use saved_browser::{
     AddFitChoice, AddFitPage, BrowseAddFits, BrowseSavedFits, RecentSavedFit, RecentSavedFitList,
-    RecentSavedFits, SavedFit, SavedFitPage, SavedFitTimeSource,
+    RecentSavedFits, SavedCommandFit, SavedCommandSources, SavedFit, SavedFitPage,
+    SavedFitTimeSource, SavedGenericLink,
 };
 pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SearchSavedFits};
 use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};

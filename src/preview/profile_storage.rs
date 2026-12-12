@@ -1721,6 +1721,123 @@ pub(super) struct SavedFitLabel {
     pub ship_type_id: Option<i64>,
 }
 
+fn saved_fit_label(row: &rusqlite::Row<'_>) -> rusqlite::Result<SavedFitLabel> {
+    let mut name = row.get(1)?;
+    let mut name_oversize = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
+    enforce_saved_fit_utf8_limit(&mut name, &mut name_oversize);
+    Ok(SavedFitLabel {
+        fit_id: row.get(0)?,
+        name,
+        name_oversize,
+        ship_type_id: row.get(3)?,
+    })
+}
+
+pub(super) fn saved_command_sources(
+    db: &Connection,
+    fit_id: i64,
+) -> Result<super::saved_browser::SavedCommandSources, Issue> {
+    use super::saved_browser::{SavedCommandFit, SavedCommandSources, SavedGenericLink};
+    const MAX_ROWS: usize = 100;
+
+    fn check_room(len: usize, field: &str) -> Result<(), Issue> {
+        if len == MAX_ROWS {
+            return Err(problem(
+                "resource_limit",
+                field,
+                format!("More than {MAX_ROWS} entries. No command sources returned."),
+            ));
+        }
+        Ok(())
+    }
+
+    fn flag(row: &rusqlite::Row<'_>, index: usize, field: &str) -> Result<bool, Issue> {
+        match row.get::<_, i64>(index).map_err(db_error)? {
+            0 => Ok(false),
+            1 => Ok(true),
+            _ => Err(problem(
+                "unsupported_profile_input",
+                field,
+                "Expected a stored command flag of 0 or 1.",
+            )),
+        }
+    }
+
+    let exists: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM fits WHERE ID=?1)",
+            [fit_id],
+            |row| row.get(0),
+        )
+        .map_err(db_error)?;
+    if !exists {
+        return Err(problem(
+            "fit_not_found",
+            "fit_id",
+            "The saved fit does not exist.",
+        ));
+    }
+    let mut command_fits = Vec::new();
+    let mut fitted = db.prepare(
+        "SELECT c.boosterID,
+            CASE WHEN octet_length(fits.name) <= ?2 THEN fits.name END, octet_length(fits.name) > ?2,
+            fits.shipID, fits.ID IS NULL, c.active
+         FROM commandFits c LEFT JOIN fits ON fits.ID=c.boosterID
+         WHERE c.boostedID=?1 ORDER BY c.boosterID LIMIT ?3"
+    ).map_err(db_error)?;
+    let mut rows = fitted
+        .query((fit_id, SAVED_FIT_TEXT_BYTES * 2, MAX_ROWS as i64 + 1))
+        .map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        check_room(command_fits.len(), "command_fits")?;
+        let label = saved_fit_label(row).map_err(db_error)?;
+        command_fits.push(SavedCommandFit {
+            fit_id: label.fit_id,
+            active: flag(row, 5, "command_fits.active")?,
+            missing_fit: row.get(4).map_err(db_error)?,
+            name: label.name,
+            name_oversize: label.name_oversize,
+            ship_type_id: label.ship_type_id,
+            ship_name: None,
+        });
+    }
+    let mut generic_links = Vec::new();
+    let mut generic = db.prepare(
+        "SELECT ID, CASE WHEN octet_length(linkType) <= ?2 THEN linkType END, strength, mindlink, active
+         FROM commandLinks WHERE fitID=?1 ORDER BY ID LIMIT ?3"
+    ).map_err(db_error)?;
+    let mut rows = generic
+        .query((fit_id, SAVED_FIT_TEXT_BYTES * 2, MAX_ROWS as i64 + 1))
+        .map_err(db_error)?;
+    while let Some(row) = rows.next().map_err(db_error)? {
+        check_room(generic_links.len(), "generic_links")?;
+        let link_type = row
+            .get::<_, Option<String>>(1)
+            .map_err(db_error)?
+            .filter(|key| key.len() <= SAVED_FIT_TEXT_BYTES as usize)
+            .ok_or_else(|| {
+                problem(
+                    "resource_limit",
+                    "generic_links.link_type",
+                    "The stored link type exceeds 4096 UTF-8 bytes. No command sources returned.",
+                )
+            })?;
+        generic_links.push(SavedGenericLink {
+            link_id: row.get(0).map_err(db_error)?,
+            link_type,
+            strength: row.get(2).map_err(db_error)?,
+            mindlink: flag(row, 3, "generic_links.mindlink")?,
+            active: flag(row, 4, "generic_links.active")?,
+        });
+    }
+    Ok(SavedCommandSources {
+        source_state: "persisted",
+        fit_id,
+        command_fits,
+        generic_links,
+    })
+}
+
 pub(super) fn scan_saved_fit_labels(
     db: &Connection,
     after_id: Option<i64>,
@@ -1736,17 +1853,7 @@ pub(super) fn scan_saved_fit_labels(
     let rows = query
         .query_map(
             (after_id.unwrap_or(i64::MIN), SAVED_FIT_TEXT_BYTES * 2),
-            |row| {
-                let mut name = row.get(1)?;
-                let mut name_oversize = row.get::<_, Option<bool>>(2)?.unwrap_or(false);
-                enforce_saved_fit_utf8_limit(&mut name, &mut name_oversize);
-                Ok(SavedFitLabel {
-                    fit_id: row.get(0)?,
-                    name,
-                    name_oversize,
-                    ship_type_id: row.get(3)?,
-                })
-            },
+            saved_fit_label,
         )
         .map_err(db_error)?;
     for row in rows {

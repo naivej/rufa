@@ -181,7 +181,59 @@ pub struct RecentSavedFitList {
     pub invalid_hull_fit_ids: Vec<i64>,
 }
 
+#[derive(Serialize, JsonSchema)]
+pub struct SavedCommandSources {
+    pub source_state: &'static str,
+    /// Recipient of these committed links.
+    pub fit_id: i64,
+    /// In booster fit ID order, including disabled and dangling associations.
+    pub command_fits: Vec<SavedCommandFit>,
+    /// In link ID order, including disabled and unrecognized presets.
+    pub generic_links: Vec<SavedGenericLink>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedCommandFit {
+    /// Saved booster ID, independent of any workspace revision.
+    pub fit_id: i64,
+    pub active: bool,
+    pub missing_fit: bool,
+    pub name: Option<String>,
+    pub name_oversize: bool,
+    pub ship_type_id: Option<i64>,
+    pub ship_name: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct SavedGenericLink {
+    pub link_id: i64,
+    pub link_type: String,
+    pub strength: i64,
+    pub mindlink: bool,
+    pub active: bool,
+}
+
 impl Preview {
+    pub fn saved_command_sources(
+        &self,
+        profile: u64,
+        fit_id: i64,
+        cancellation: CancellationToken,
+    ) -> Result<SavedCommandSources, Issue> {
+        let attachment = self.profiles()?.get(profile)?;
+        let mut sources = attachment.read_saved_fit_page(Some(cancellation), |db| {
+            profile_storage::saved_command_sources(db, fit_id)
+        })?;
+        for source in &mut sources.command_fits {
+            source.ship_name = source
+                .ship_type_id
+                .and_then(|id| u32::try_from(id).ok())
+                .and_then(|id| self.browse_index.item(id))
+                .filter(|item| matches!(item.category_id, 6 | 65))
+                .map(|item| item.name.to_string());
+        }
+        Ok(sources)
+    }
     pub async fn recent_saved_fits(
         &self,
         request: RecentSavedFits,
@@ -282,11 +334,11 @@ fn pyfa_short_name(name: &str) -> Cow<'_, str> {
 }
 
 impl Attachment {
-    fn read_saved_fit_page(
+    fn read_saved_fit_page<T>(
         &self,
         cancellation: Option<CancellationToken>,
-        scan: impl FnOnce(&rusqlite::Connection) -> Result<(), Issue>,
-    ) -> Result<(), Issue> {
+        scan: impl FnOnce(&rusqlite::Connection) -> Result<T, Issue>,
+    ) -> Result<T, Issue> {
         let ensure_active = || {
             if cancellation
                 .as_ref()
