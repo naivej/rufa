@@ -14,7 +14,7 @@ use crate::{
     Damage, DroneStack, EvaluationError, Fit, ModuleState, TypeId, catalog,
     refine_data::{self, PreparedLocal, item_id},
     refine_evaluation::paper_damage,
-    refine_missile_graph::MissileTarget,
+    refine_missile_graph::{MAX_TARGET_AXIS, MissileTarget},
     refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
 };
 
@@ -27,7 +27,7 @@ pub(crate) const VORTON_PROJECTOR_SUPPORT: refine_data::ModuleSupport =
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TargetDamageGraphRequest {
-    /// One of the recorded target geometries at a 90-degree angle.
+    /// One of the two target geometries at 90 degrees. Ishtar allows speeds from 0 to 10000 m/s.
     pub target: MissileTarget,
     /// From 1 to 201 strictly increasing ship-to-ship distances, 0 through 100000 m.
     pub distances_m: Vec<f64>,
@@ -54,26 +54,26 @@ pub enum DroneGraphMode {
 }
 
 impl TargetDamageGraphRequest {
-    pub(crate) fn target_kind(&self) -> Result<TargetKind, EvaluationError> {
+    pub(crate) fn target_kind(&self, ishtar: bool) -> Result<TargetKind, EvaluationError> {
         let target = &self.target;
-        match (
-            target.radius_m,
-            target.signature_m,
-            target.speed_m_per_s,
-            target.angle_deg,
-        ) {
-            (25.0, 38.0, 350.0, 90.0) => Ok(TargetKind::Small),
-            (250.0, 400.0, 60.0, 90.0) => Ok(TargetKind::Large),
+        let variable_speed = ishtar && (0.0..=MAX_TARGET_AXIS).contains(&target.speed_m_per_s);
+        match (target.radius_m, target.signature_m, target.angle_deg) {
+            (25.0, 38.0, 90.0) if variable_speed || target.speed_m_per_s == 350.0 => {
+                Ok(TargetKind::Small)
+            }
+            (250.0, 400.0, 90.0) if variable_speed || target.speed_m_per_s == 60.0 => {
+                Ok(TargetKind::Large)
+            }
             _ => Err(EvaluationError::new(
                 "unsupported_graph_target",
                 format!("{FIELD}.target"),
-                "Use a recorded target: radius/signature/speed 25 m/38 m/350 m/s or 250 m/400 m/60 m/s, both at 90 degrees.",
+                "Use radius/signature/speed 25 m/38 m/350 m/s or 250 m/400 m/60 m/s at 90 degrees. Only the Ishtar accepts other speeds from 0 through 10000 m/s.",
             )),
         }
     }
 
-    pub(crate) fn validate(&self) -> Result<(), EvaluationError> {
-        self.target_kind()?;
+    pub(crate) fn validate(&self, has_ishtar: bool) -> Result<(), EvaluationError> {
+        self.target_kind(has_ishtar)?;
         if self.distances_m.is_empty()
             || self.distances_m.len() > 201
             || self
@@ -349,34 +349,29 @@ pub(crate) fn calculate(
     } else {
         0.0
     };
-    let mut at_attacker = None;
+    let mut deployed = None;
     for index in 0..active_drones {
         let mut drone = fit.add_drone(item_id(OGRE_II), MinionState::Engaging, None, None);
         if index == 0 {
             let speed = attribute(&mut drone, 37)?;
-            if speed < request.target.speed_m_per_s {
-                return Err(EvaluationError::new(
-                    "unsupported_graph_target",
-                    FIELD,
-                    "The fitted drones cannot follow this target.",
-                ));
-            }
             // For Stick to Attacker, Pyfa puts the drone at the ship's centre.
             // Tracking uses centre distance and falloff uses drone surface distance.
             let radius_m = attribute(&mut drone, 162)?;
-            at_attacker = Some(FittedTurret {
-                gun: turret_attributes(&mut drone)?,
-                source: PyfaDamageGraphMotion {
-                    radius_m,
-                    speed_m_per_s: speed.min(120.0),
-                    angle_deg: 25.0,
+            deployed = Some(DeployedDrones {
+                max_speed_m_per_s: speed,
+                at_attacker: FittedTurret {
+                    gun: turret_attributes(&mut drone)?,
+                    source: PyfaDamageGraphMotion {
+                        radius_m,
+                        speed_m_per_s: speed.min(120.0),
+                        angle_deg: 25.0,
+                    },
+                    distance_offset_m: ship_radius - radius_m,
                 },
-                distance_offset_m: ship_radius - radius_m,
             });
         }
-        // In Pyfa automatic mode a mobile drone that can catch the target follows it.
-        // Collocating the projected drone with the target gives native zero transversal
-        // and zero weapon range. The source ship supplies the separate range cutoffs.
+        // A following drone has zero transversal and zero weapon range at any target speed.
+        // Decide whether it follows at sample time, after the shared fit has been prepared.
         drone.add_proj(&target).map_err(|e| engine_error(&e))?;
     }
     let mut stats = fit.stats();
@@ -449,7 +444,7 @@ pub(crate) fn calculate(
             },
             None => Application::Drones {
                 following: applied_dps,
-                at_attacker,
+                deployed,
             },
         },
     })
@@ -606,9 +601,15 @@ enum Application {
     },
     Drones {
         following: Damage,
-        at_attacker: Option<FittedTurret>,
+        deployed: Option<DeployedDrones>,
     },
     Turret(FittedTurret),
+}
+
+#[derive(Clone, Copy)]
+struct DeployedDrones {
+    max_speed_m_per_s: f64,
+    at_attacker: FittedTurret,
 }
 
 #[derive(Clone, Copy)]
@@ -686,7 +687,7 @@ impl PreparedDamage {
             ),
             Application::Drones {
                 following,
-                at_attacker,
+                deployed,
             } => {
                 let options = request.drone_options.unwrap_or_default();
                 let mut range_m = f64::INFINITY;
@@ -696,14 +697,17 @@ impl PreparedDamage {
                 if !options.ignore_drone_control_range {
                     range_m = range_m.min(self.drone_control_range_m);
                 }
-                let points = match (options.mode, at_attacker) {
-                    (DroneGraphMode::StickToAttacker, Some(turret)) => {
-                        turret.sample(request, range_m, self.paper_dps, cancelled)?
-                    }
-                    // Both qualified targets are slower than Ogre II. A stowed stack has zero DPS.
-                    _ => {
-                        sample_points(&request.distances_m, range_m, cancelled, |_| Ok(following))?
-                    }
+                let at_attacker = deployed.filter(|drones| match options.mode {
+                    DroneGraphMode::Auto => request.target.speed_m_per_s > drones.max_speed_m_per_s,
+                    DroneGraphMode::StickToAttacker => true,
+                    DroneGraphMode::StickToTarget => false,
+                });
+                let points = if let Some(drones) = at_attacker {
+                    drones
+                        .at_attacker
+                        .sample(request, range_m, self.paper_dps, cancelled)?
+                } else {
+                    sample_points(&request.distances_m, range_m, cancelled, |_| Ok(following))?
                 };
                 (points, None, None)
             }

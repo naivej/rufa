@@ -832,12 +832,12 @@ impl Scheduler {
                         ));
                     }
                     let graph_fit = graph::check_fit(fit)?;
-                    if target_damage_graph.drone_options.is_some()
-                        && !matches!(
-                            graph_fit,
-                            GraphFit::Projected(graph::ProjectedFit::Ishtar(_))
-                        )
-                    {
+                    let ishtar = matches!(
+                        graph_fit,
+                        GraphFit::Projected(graph::ProjectedFit::Ishtar(_))
+                    );
+                    let target_kind = target_damage_graph.target_kind(ishtar)?;
+                    if target_damage_graph.drone_options.is_some() && !ishtar {
                         return Err(EvaluationError::new(
                             "unsupported_drone_graph_options",
                             "metrics.target_damage_graph.drone_options",
@@ -848,7 +848,6 @@ impl Scheduler {
                         EvaluationError::new("local_engine_unavailable", "evaluation", error)
                     };
                     let cancelled = || cancellation.is_cancelled();
-                    let target_kind = target_damage_graph.target_kind()?;
                     let source = || {
                         target_damage
                             .get_or_try_init(|| graph::prepare(&db_path))

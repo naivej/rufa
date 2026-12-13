@@ -622,7 +622,9 @@ To reproduce saved Damage Stats choices, send `{"profile":1,"include_drone_graph
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"target_damage_graph","target_damage_graph":{"target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"distances_m":[1000,5000,75000,75001,85000,85001],"drone_options":{"mode":"auto","ignore_lock_range":true,"ignore_drone_control_range":false}}}}
 ```
 
-Check `requested_metrics.target_damage_graph.drone_options` for the explicit choices. The returned lock and control ranges are the fitted distances even when ignored. Both supported targets are slow enough for the drones to follow them, so `auto` and `stick_to_target` agree. Choose `stick_to_attacker` to keep them at the Ishtar, moving at 120 m/s and 25 degrees. Tracking and falloff then change applied DPS. The graph uses no incoming projections or target resistances. Drone choices apply only to the Ishtar.
+Check `requested_metrics.target_damage_graph.drone_options` for the explicit choices. The returned lock and control ranges are the fitted distances even when ignored. The graph uses no incoming projections or target resistances.
+
+For the Ishtar, set `speed_m_per_s` from 0 through 10,000 on either target. With `active_quantity: 5` and the small target above, try 2062.5 and 2063. At 5 km, Auto follows the target at the drones’ fitted speed of 2,062.5 m/s and deals 581.23 DPS. At 2,063 m/s it keeps the drones at the Ishtar and deals less than 0.000001 DPS. Choose `stick_to_target` to force pursuit or `stick_to_attacker` to use tracking and falloff from the Ishtar moving at 120 m/s and 25 degrees. Other ships retain their original target speeds and omit `drone_options`.
 
 The same graph accepts a registered All 5 Stormbringer (54732) with one active Medium Vorton Projector I (54745) in high slot 0 loaded with GalvaSurge Condenser Pack M (54773). Compare both recorded targets. `weapon_range_m` is 44,550 m, the inclusive cutoff for this fit. The Vorton readout covers damage applied to the selected target.
 
