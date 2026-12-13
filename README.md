@@ -73,7 +73,15 @@ For the Item Compare differences across a family, use `inspect_catalog_item` wit
 
 For raw Item Stats values, call `inspect_catalog_item` with `{"type_id":499,"include_attributes":true}`. Each entry in `attributes` gives the internal name, optional English display name, attribute ID, publication flag, unit ID and unit name, and raw catalog value. Use the internal name or ID to distinguish rows with the same label. For example, the Light Missile Launcher I has a base cycle of 16,000 milliseconds under `speed`. Fitted bonuses, mutations and overrides can change the effective value. Use the rack’s `charge_type_id` to inspect the loaded charge separately.
 
+For an ID reference, `value` keeps the original number. `value_name` gives the English type or group name for `typeID` and `groupID`, or the internal attribute name for `attributeID`. An unresolved reference has no `value_name`. For example, inspect Missile Launcher Operation (3319) to see that its primary and secondary attributes are `perception` (167) and `willpower` (168).
+
 For the pinned Pyfa Item Stats Effects page, add `"include_effects":true` to `inspect_catalog_item`. The `effects` array is sorted by name and each row contains `name`, `active_by_default` and `types` in Pyfa's display order. `active_by_default` expresses the default Active cell with `true` for Yes, `false` for No, and `null` for an unimplemented effect's blank cell. An item with an empty Effects page returns `[]`. For a fitted launcher or charge, use the selected physical rack slot's `type_id` or `charge_type_id` from `derive_fit`. An empty slot or an unloaded charge has no type to inspect.
+
+With `include_effects`, check `assistive` and `offensive` separately. Each is true if any effect carries that flag, even when the Active cell is blank. Both can be true. Use the following call to see the Stasis Webifier II's offensive flag and the name of its resistance attribute. The Light Missile Launcher I (499) has the same active and projected tags, but neither flag.
+
+```json
+{"type_id":527,"include_effects":true,"include_attributes":true}
+```
 
 Add `"skill_info":{}` to `inspect_catalog_item` to read Pyfa's Requirements tree and the selected skill's direct Dependents. Each requirement row names its parent by zero-based row index, with null for direct requirements. Dependents are ordered by required level and English name, and are null for other item types. Pass the returned `next_offset` as `skill_info.dependent_offset` to continue. Set `dependent_limit` to 1–100 or omit it for 50.
 

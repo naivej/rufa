@@ -26,6 +26,9 @@ pub struct CatalogAttribute {
     /// Internal unit name. Pyfa's formatted view may convert the raw value.
     pub unit_name: Option<Arc<str>>,
     pub value: f64,
+    /// English type or group name, or internal attribute name, for a resolved ID value.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_name: Option<Arc<str>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -133,6 +136,24 @@ impl AttributeIndex {
         &rest[..rest.partition_point(|row| row.0 == type_id)]
     }
 
+    fn value_name(
+        &self,
+        definition: &Definition,
+        value: f64,
+        type_name: impl FnOnce(TypeId) -> Option<Arc<str>>,
+    ) -> Option<Arc<str>> {
+        let key = value as u32;
+        match definition.unit_name.as_deref()? {
+            "typeID" => type_name(key),
+            "groupID" => self.groups.get(&key).cloned(),
+            "attributeID" => self
+                .definitions
+                .get(&u16::try_from(key).ok()?)
+                .map(|attr| attr.name.clone()),
+            _ => None,
+        }
+    }
+
     pub(super) fn compare(
         &self,
         catalog: &BrowseIndex,
@@ -180,20 +201,12 @@ impl AttributeIndex {
             let mut value_names = BTreeMap::new();
             for (row, value) in rows.iter_mut().zip(values) {
                 row.values.push(value);
-                if let Some(value) = value {
-                    let key = value as u32;
-                    let name = match definition.unit_name.as_deref() {
-                        Some("typeID") => catalog.item(key).map(|item| &item.name),
-                        Some("groupID") => self.groups.get(&key),
-                        Some("attributeID") => u16::try_from(key)
-                            .ok()
-                            .and_then(|attr| self.definitions.get(&attr))
-                            .map(|attr| &attr.name),
-                        _ => None,
-                    };
-                    if let Some(name) = name {
-                        value_names.insert(key, name.clone());
-                    }
+                if let Some(value) = value
+                    && let Some(name) = self.value_name(definition, value, |id| {
+                        catalog.item(id).map(|item| item.name.clone())
+                    })
+                {
+                    value_names.insert(value as u32, name);
                 }
             }
             columns.push(ComparisonColumn {
@@ -238,12 +251,17 @@ impl AttributeIndex {
         })
     }
 
-    pub(super) fn for_item(&self, type_id: TypeId) -> Vec<CatalogAttribute> {
+    pub(super) fn for_item(
+        &self,
+        type_id: TypeId,
+        type_name: impl Fn(TypeId) -> Option<Arc<str>>,
+    ) -> Vec<CatalogAttribute> {
         let mut rows: Vec<_> = self
             .entries_for(type_id)
             .iter()
             .map(|&(_, attribute_id, index)| {
                 let definition = &self.definitions[&attribute_id];
+                let value = self.values[usize::from(index)];
                 CatalogAttribute {
                     attribute_id: attribute_id.into(),
                     name: definition.name.clone(),
@@ -251,7 +269,8 @@ impl AttributeIndex {
                     published: definition.published,
                     unit_id: definition.unit_id,
                     unit_name: definition.unit_name.clone(),
-                    value: self.values[usize::from(index)],
+                    value,
+                    value_name: self.value_name(definition, value, &type_name),
                 }
             })
             .collect();
@@ -263,6 +282,45 @@ impl AttributeIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolve_the_same_numeric_id_by_its_unit_without_changing_raw_values() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE dgmattribs(attributeID, attributeName, displayName, published, unitID);
+             CREATE TABLE dgmunits(unitID, unitName, displayName);
+             CREATE TABLE invgroups(groupID, name);
+             CREATE TABLE dgmtypeattribs(typeID, attributeID, value);
+             INSERT INTO dgmunits VALUES (1, 'typeID', NULL), (2, 'groupID', NULL), (3, 'attributeID', NULL);
+             INSERT INTO invgroups VALUES (7, 'Group');
+             INSERT INTO dgmattribs VALUES (7, 'internalName', 'Display', 1, NULL),
+                                           (8, 'type', NULL, 1, 1), (9, 'group', NULL, 1, 2),
+                                           (10, 'attr', NULL, 1, 3), (11, 'missing', NULL, 1, 1);
+             INSERT INTO dgmtypeattribs VALUES (20, 7, 7.0), (20, 8, 7.0), (20, 9, 7.0),
+                                               (20, 10, 7.0), (20, 11, 8.0);",
+        ).unwrap();
+        let index = AttributeIndex::load(&db).unwrap();
+        let rows = index.for_item(20, |id| (id == 7).then(|| Arc::from("Type")));
+        assert_eq!(
+            rows.iter()
+                .map(|row| row.value_name.as_deref())
+                .collect::<Vec<_>>(),
+            [
+                None,
+                Some("Type"),
+                Some("Group"),
+                Some("internalName"),
+                None
+            ]
+        );
+        assert_eq!(rows[4].value, 8.0);
+        assert!(
+            serde_json::to_value(&rows[4])
+                .unwrap()
+                .get("value_name")
+                .is_none()
+        );
+    }
 
     #[test]
     fn catalog_rows_keep_their_ids_and_exact_values_across_adjacent_types() {
@@ -282,14 +340,14 @@ mod tests {
         assert_eq!(index.values.len(), 3);
         // Compare sees storage order. A plain attributes request still sees ID order.
         assert_eq!(index.entries_for(9)[0].1, 11);
-        assert_eq!(index.for_item(7)[0].value, -0.125);
-        assert!(index.for_item(8).is_empty());
-        let last = index.for_item(9);
+        assert_eq!(index.for_item(7, |_| None)[0].value, -0.125);
+        assert!(index.for_item(8, |_| None).is_empty());
+        let last = index.for_item(9, |_| None);
         assert_eq!(last.len(), 2);
         assert_eq!((last[0].attribute_id, last[0].value), (10, 0.0));
         assert_eq!((last[1].attribute_id, last[1].value), (11, -0.125));
         assert!(!last[1].published);
         assert!(last[1].unit_name.is_none());
-        assert!(index.for_item(10).is_empty());
+        assert!(index.for_item(10, |_| None).is_empty());
     }
 }

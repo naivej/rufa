@@ -104,6 +104,12 @@ pub struct CatalogItemDetails {
     /// Pinned Pyfa Item Stats Effects sorted by name. An empty array represents an empty page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effects: Option<Vec<&'static CatalogEffect>>,
+    /// Whether any effect is marked as assistance. Present with include_effects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub assistive: Option<bool>,
+    /// Whether any effect is marked as offensive. Independent of assistive.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offensive: Option<bool>,
     /// Slot Pyfa uses to order and fit this implant or booster, when available.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub slot: Option<i64>,
@@ -1007,6 +1013,8 @@ impl BrowseIndex {
                     attributes: None,
                     attribute_comparison: None,
                     effects: None,
+                    assistive: None,
+                    offensive: None,
                     replacements: fitted_sets.map(|sets| {
                         let mut result = MarketReplacements {
                             type_ids: Vec::new(),

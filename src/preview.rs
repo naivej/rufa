@@ -622,7 +622,9 @@ impl Preview {
             details.damage_weights = catalog_browse::item_damage_weights(type_id);
         }
         if include_attributes {
-            details.attributes = Some(self.attributes.for_item(type_id));
+            details.attributes = Some(self.attributes.for_item(type_id, |id| {
+                self.browse_index.item(id).map(|item| item.name.clone())
+            }));
         }
         if compare_attributes {
             details.attribute_comparison = Some(Box::new(
@@ -631,7 +633,10 @@ impl Preview {
             ));
         }
         if include_effects {
-            details.effects = Some(item_effects::for_item(type_id));
+            let effects = item_effects::for_item(type_id);
+            details.assistive = Some(effects.iter().any(|effect| effect.assistive));
+            details.offensive = Some(effects.iter().any(|effect| effect.offensive));
+            details.effects = Some(effects);
         }
         if let Some(request) = skill_info {
             details.skill_info = Some(self.skill_index.inspect(
