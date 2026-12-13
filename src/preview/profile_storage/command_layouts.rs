@@ -127,7 +127,7 @@ fn layout(db: &Connection, id: i64, hull: TypeId) -> Result<SavedCommandLayout, 
             "Use Pyfa's built-in All 5 pilot without an Alpha clone.",
         ));
     }
-    check_equipment_tables(db, id, hull, hull == KESTREL)?;
+    check_equipment_tables(db, id, hull, super::FitRead::Fit, hull == KESTREL)?;
     // Count the Vulture's entire rack, including empty highs beyond the saved export scope.
     let rows = read_module_rows(
         db,

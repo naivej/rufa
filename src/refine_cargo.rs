@@ -98,12 +98,19 @@ impl LocalTypeCatalog {
     }
 
     pub(crate) fn cargo_used(&self, cargo: &[CargoStack]) -> Result<f64, EvaluationError> {
-        Self::check_stack_count(cargo.len())?;
-        let mut used = 0.0;
-        for (index, stack) in cargo.iter().enumerate() {
-            // Preserve Pyfa's per-stack order; do not combine duplicate types.
-            used += self.stack_volume(index, stack.type_id)? * f64::from(stack.quantity);
-        }
-        Ok(used)
+        ordered_volume(cargo, |index, id| self.stack_volume(index, id))
     }
+}
+
+/// Preserve Pyfa's per-stack arithmetic, including repeated types.
+pub(crate) fn ordered_volume(
+    cargo: &[CargoStack],
+    volume: impl Fn(usize, TypeId) -> Result<f64, EvaluationError>,
+) -> Result<f64, EvaluationError> {
+    LocalTypeCatalog::check_stack_count(cargo.len())?;
+    let mut used = 0.0;
+    for (index, stack) in cargo.iter().enumerate() {
+        used += volume(index, stack.type_id)? * f64::from(stack.quantity);
+    }
+    Ok(used)
 }

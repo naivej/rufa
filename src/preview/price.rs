@@ -288,7 +288,19 @@ impl Preview {
         })?;
         let revision = revision?;
         revision.check_no_owned_targeting("revision")?;
+        let saved_positions = match &revision.source {
+            RevisionSource::Saved(source)
+                if revision.fit.ship_type_id == refine_data::KESTREL
+                    && source.provenance.combat_profiles.is_none()
+                    && source.crystal_implants.is_none()
+                    && source.propulsion.is_none() =>
+            {
+                Some(&source.module_positions)
+            }
+            _ => None,
+        };
         if !purchase
+            && saved_positions.is_none()
             && !matches!(
                 &revision.source,
                 RevisionSource::Created
@@ -304,7 +316,7 @@ impl Preview {
             return Err(issue(
                 "unsupported_price_origin",
                 "revision",
-                "Use a created or imported ordinary Kestrel revision, or its edit or fork. To price a committed saved fit supply profile and fit_id.",
+                "Use an ordinary created, imported or captured Kestrel revision, or its edit or fork. To price the current saved fit supply profile and fit_id.",
             ));
         }
         if !purchase {
@@ -312,7 +324,7 @@ impl Preview {
                 &revision.fit,
                 self.engine.dna_charges(),
                 super::ExportFormat::MultiBuy,
-                None,
+                saved_positions,
             )
             .map_err(|mut err| {
                 err.code = "unsupported_price_fit";

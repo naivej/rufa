@@ -11,15 +11,9 @@ pub(crate) fn is_over_capacity([used, available]: [f64; 2]) -> bool {
     used > available + 1e-8
 }
 
-/// Add the extra resource fields used by the native Kestrel comparison.
-pub(crate) fn add_local_resources(
-    fit: &mut Fit<'_>,
-    resources: &mut BTreeMap<Resource, [f64; 2]>,
-    cargo_used: f64,
-) -> Result<(), EvaluationError> {
-    // Refine has no cargo stack model. Capacity is a modified ship attribute;
-    // the caller supplies the volume of its explicitly supported cargo.
-    let cargo_capacity = fit
+/// Refine supplies modified hold capacity. The caller measures the loose stacks.
+pub(crate) fn cargo_capacity(fit: &mut Fit<'_>) -> Result<f64, EvaluationError> {
+    Ok(fit
         .get_ship()
         .ok_or_else(|| {
             EvaluationError::new(
@@ -37,7 +31,16 @@ pub(crate) fn add_local_resources(
             )
         })?
         .modified
-        .into_f64();
+        .into_f64())
+}
+
+/// Add the extra resource fields used by the native Kestrel comparison.
+pub(crate) fn add_local_resources(
+    fit: &mut Fit<'_>,
+    resources: &mut BTreeMap<Resource, [f64; 2]>,
+    cargo_used: f64,
+) -> Result<(), EvaluationError> {
+    let cargo_capacity = cargo_capacity(fit)?;
     let mut stats = fit.stats();
     resources.extend([
         (

@@ -166,6 +166,8 @@ pub struct RefineEvaluator {
     fleet_skills: Vec<TypeId>,
     #[cfg(feature = "mcp-preview")]
     dna_charges: HashMap<(TypeId, TypeId), u32>,
+    #[cfg(feature = "mcp-preview")]
+    saved_missile_volumes: HashMap<TypeId, f64>,
     local: bool,
     catalog_profile: bool,
     bare_skills: HashMap<TypeId, Vec<TypeId>>,
@@ -303,6 +305,8 @@ impl RefineEvaluator {
             fleet_skills: prepared.fleet_skills,
             #[cfg(feature = "mcp-preview")]
             dna_charges: prepared.dna_charges,
+            #[cfg(feature = "mcp-preview")]
+            saved_missile_volumes: prepared.saved_missile_volumes,
             local: false,
             catalog_profile: false,
             bare_skills: HashMap::new(),
@@ -354,6 +358,8 @@ impl RefineEvaluator {
                 fleet_skills: _,
             #[cfg(feature = "mcp-preview")]
                 dna_charges: _,
+            #[cfg(feature = "mcp-preview")]
+                saved_missile_volumes: _,
             bare_skills,
             drone_skills,
             fighter_skills,
@@ -373,6 +379,8 @@ impl RefineEvaluator {
             fleet_skills: Vec::new(),
             #[cfg(feature = "mcp-preview")]
             dna_charges: HashMap::new(),
+            #[cfg(feature = "mcp-preview")]
+            saved_missile_volumes: HashMap::new(),
             local: true,
             catalog_profile,
             bare_skills,
@@ -1519,6 +1527,31 @@ impl RefineEvaluator {
             }
             LocalTypeCatalog::check_stack_count(fit.fighters.len())?;
         }
+        // The compact saved-fit evaluator already checked the exact loadout
+        // and pilot. Reuse the charge volumes read for its magazine counts.
+        #[cfg(feature = "mcp-preview")]
+        let saved_cargo = if captured_fitting
+            && !self.local
+            && !fit.cargo.is_empty()
+            && fit.ship_type_id == refine_data::KESTREL
+        {
+            Some(crate::refine_cargo::ordered_volume(
+                &fit.cargo,
+                |index, id| {
+                    self.saved_missile_volumes.get(&id).copied().ok_or_else(|| {
+                    EvaluationError::new(
+                        "unsupported_cargo",
+                        format!("fit.cargo[{index}].type_id"),
+                        "Captured Kestrel fitting supports loose Scourge and Inferno Light Missiles.",
+                    )
+                })
+                },
+            )?)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "mcp-preview"))]
+        let saved_cargo: Option<f64> = None;
         if !booster_effects
             && let Some(field) =
                 if self.catalog_profile || qualified_fighter || shield_repair || propulsion_implants
@@ -1527,6 +1560,7 @@ impl RefineEvaluator {
                 } else {
                     fit.unsupported_equipment(self.local)
                 }
+            && !(field == "cargo" && saved_cargo.is_some())
         {
             return Err(EvaluationError::new(
                 "unsupported_equipment",
@@ -1693,7 +1727,10 @@ impl RefineEvaluator {
                 && fit.unsupported_equipment(false).is_none()
                 && scenario.system_security == SystemSecurity::Nullsec
                 && scenario.implant_source == ImplantSource::Character);
-        if (!kestrel || mixed || !fit.drones.is_empty() || !fit.cargo.is_empty())
+        if (!kestrel
+            || mixed
+            || !fit.drones.is_empty()
+            || (!fit.cargo.is_empty() && saved_cargo.is_none()))
             && (!(self.catalog_profile && matches!(scenario.pilot.default_skill_level, 0 | 3 | 5)
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
                 || (scenario.factor_reload && !fighter_reload && !golem && !cyclone_repair)
@@ -2520,6 +2557,16 @@ impl RefineEvaluator {
             },
             StatCritOptions::Exclude,
         );
+        if let Some(used) = saved_cargo {
+            let hold = [
+                used,
+                crate::refine_resources::cargo_capacity(&mut calculation)?,
+            ];
+            resources.insert(Resource::CargoM3, hold);
+            if crate::refine_resources::is_over_capacity(hold) {
+                fitting_issues.push(Resource::CargoM3.issue().to_owned());
+            }
+        }
         if self.local {
             crate::refine_resources::add_local_resources(
                 &mut calculation,

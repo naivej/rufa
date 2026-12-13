@@ -62,6 +62,9 @@ pub(super) enum SnapshotScope<'a> {
 
 #[derive(Clone, Copy)]
 enum FitRead<'a> {
+    // Ordinary workspace capture can retain loose ammunition. The writer and
+    // recovery paths still require an empty hold for a Kestrel.
+    Workspace,
     Fit,
     CombatProfiles,
     CrystalImplants,
@@ -189,7 +192,7 @@ impl ProfileStorage {
             SnapshotScope::Propulsion { skills, .. } => {
                 read_versioned_fit(&tx, fit_id, FitRead::Propulsion(skills), false)?
             }
-            SnapshotScope::Fit => read_fit_with_revisions(&tx, fit_id)?,
+            SnapshotScope::Fit => read_versioned_fit(&tx, fit_id, FitRead::Workspace, false)?,
             SnapshotScope::CombatProfiles => {
                 read_versioned_fit(&tx, fit_id, FitRead::CombatProfiles, false)?
             }
@@ -204,6 +207,7 @@ impl ProfileStorage {
     }
 }
 
+#[cfg(windows)]
 fn read_fit_with_revisions(db: &Connection, fit_id: i64) -> Result<PersistedFit, Issue> {
     read_versioned_fit(db, fit_id, FitRead::Fit, false)
 }
@@ -253,7 +257,7 @@ fn read_versioned_fit(
             "SELECT * FROM cargo WHERE fitID=?1 ORDER BY ID",
             "SELECT * FROM drones WHERE fitID=?1 ORDER BY groupID",
         ][..]
-    } else if fit.fit.ship_type_id == CARACAL {
+    } else if fit.fit.ship_type_id == CARACAL || !fit.fit.cargo.is_empty() {
         &[
             "SELECT * FROM fits WHERE ID=?1 ORDER BY ID",
             "SELECT * FROM modules WHERE fitID=?1 ORDER BY position, ID",
@@ -389,7 +393,7 @@ fn reject_rows(db: &Connection, sql: &str, id: i64, label: &str) -> Result<(), I
         return Err(problem(
             "unsupported_profile_input",
             label,
-            format!("The saved fit has {label}, which this preview cannot capture."),
+            format!("The saved fit has {label}, which this operation does not support."),
         ));
     }
     Ok(())
@@ -399,9 +403,10 @@ fn check_equipment_tables(
     db: &Connection,
     id: i64,
     hull: TypeId,
+    scope: FitRead<'_>,
     command_recipient: bool,
 ) -> Result<(), Issue> {
-    if !matches!(hull, CARACAL | VEXOR) {
+    if !matches!(hull, CARACAL | VEXOR) && !matches!(scope, FitRead::Workspace) {
         reject_rows(
             db,
             "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
@@ -600,7 +605,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
             "The fit does not reference a supported saved pilot.",
         )
     })?;
-    check_equipment_tables(db, id, ship as TypeId, false)?;
+    check_equipment_tables(db, id, ship as TypeId, scope, false)?;
     if !crystal_implants && !propulsion {
         reject_rows(
             db,
@@ -716,9 +721,10 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     if let (FitRead::Propulsion(index), Some(context)) = (scope, propulsion_context.as_ref()) {
         propulsion::check_prerequisites(index, &pilot, &fit, &context.applicable_implants)?;
     }
-    if caracal || vexor {
-        fit.cargo = if vexor {
-            read_bounded_cargo_rows(db, id).map_err(vexor_cargo_error)?
+    let workspace = matches!(scope, FitRead::Workspace);
+    if caracal || vexor || workspace {
+        fit.cargo = if vexor || workspace {
+            read_bounded_cargo_rows(db, id).map_err(saved_cargo_error)?
         } else {
             read_cargo_rows(db, id)?
         };
@@ -727,6 +733,18 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
                 "resource_limit",
                 "fit.cargo",
                 "The saved cargo contains too many stacks.",
+            ));
+        }
+        if workspace
+            && fit
+                .cargo
+                .iter()
+                .any(|stack| !crate::refine_data::SAVED_LIGHT_MISSILES.contains(&stack.type_id))
+        {
+            return Err(problem(
+                "unsupported_profile_input",
+                "cargo",
+                "Kestrel capture supports loose Scourge and Inferno Light Missiles.",
             ));
         }
     }
@@ -1391,7 +1409,7 @@ fn read_bounded_cargo_rows(db: &Connection, fit_id: i64) -> rusqlite::Result<Vec
         .collect()
 }
 
-fn vexor_cargo_error(error: rusqlite::Error) -> Issue {
+fn saved_cargo_error(error: rusqlite::Error) -> Issue {
     match error {
         rusqlite::Error::IntegralValueOutOfRange(0, type_id) => problem(
             "unsupported_cargo",
@@ -2036,6 +2054,30 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ids, [2]);
+    }
+
+    #[test]
+    fn saved_hold_keeps_duplicate_and_zero_stacks_in_row_id_order_only_for_workspace_reads() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE cargo (ID INTEGER, fitID INTEGER, itemID INTEGER, amount INTEGER);
+             INSERT INTO cargo VALUES (3,1,211,0), (2,1,210,4), (4,2,211,1), (1,1,210,3);",
+        )
+        .unwrap();
+        let cargo = read_bounded_cargo_rows(&db, 1).unwrap();
+        let rows: Vec<_> = cargo.iter().map(|s| (s.type_id, s.quantity)).collect();
+        assert_eq!(rows, [(210, 3), (210, 4), (211, 0)]);
+        for scope in [FitRead::Fit, FitRead::CombatProfiles] {
+            let issue = check_equipment_tables(&db, 1, KESTREL, scope, false).unwrap_err();
+            assert_eq!(
+                (issue.code, issue.field.as_str()),
+                ("unsupported_profile_input", "cargo")
+            );
+        }
+        db.execute("UPDATE cargo SET amount=-1 WHERE ID=2", [])
+            .unwrap();
+        let issue = saved_cargo_error(read_bounded_cargo_rows(&db, 1).unwrap_err());
+        assert_eq!(issue.code, "unsupported_cargo_quantity");
     }
 
     #[test]

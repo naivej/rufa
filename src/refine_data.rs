@@ -1721,8 +1721,10 @@ pub(crate) const PASSIVE_HULL_MODULES: &[ModuleSupport] = &[
 pub(crate) const COMPACT_LIGHT_LAUNCHER: ModuleSupport =
     ModuleSupport::new(8089, ModRack::High, true, &[210, 211]);
 
+pub(crate) const SAVED_LIGHT_MISSILES: &[TypeId] = &[210, 211];
+
 pub(crate) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(499, ModRack::High, true, &[210, 211]),
+    ModuleSupport::new(499, ModRack::High, true, SAVED_LIGHT_MISSILES),
     ModuleSupport::new(ROCKET_LAUNCHER_I, ModRack::High, true, &[SCOURGE_ROCKET]),
     ModuleSupport::new(399, ModRack::Mid, true, &[]),
     ModuleSupport::new(439, ModRack::Mid, true, &[]),
@@ -2120,6 +2122,8 @@ pub(crate) struct PreparedLocal {
     pub fleet_skills: Vec<TypeId>,
     #[cfg(feature = "mcp-preview")]
     pub dna_charges: HashMap<(TypeId, TypeId), u32>,
+    #[cfg(feature = "mcp-preview")]
+    pub saved_missile_volumes: HashMap<TypeId, f64>,
     pub bare_skills: HashMap<TypeId, Vec<TypeId>>,
     pub drone_skills: HashMap<TypeId, Vec<TypeId>>,
     pub fighter_skills: Vec<TypeId>,
@@ -2949,6 +2953,16 @@ fn prepare_slice_inner(
         fleet_skills: fleet_skills.into_iter().collect(),
         #[cfg(feature = "mcp-preview")]
         dna_charges,
+        #[cfg(feature = "mcp-preview")]
+        saved_missile_volumes: SAVED_LIGHT_MISSILES
+            .iter()
+            .filter_map(|&id| {
+                dna_attrs
+                    .get(&(id, 161))
+                    .copied()
+                    .map(|volume| (id, volume))
+            })
+            .collect(),
         bare_skills: bare,
         drone_skills: drones,
         fighter_skills: fighter_skills.into_iter().collect(),

@@ -160,7 +160,11 @@ For XML export use the following request.
 {"workspace":1,"revision":2,"format":"xml"}
 ```
 
-For a saved Kestrel, call `capture_fit` and pass its workspace and revision to `export_fit` with `format` set to `eft` or `multi_buy`. Both formats also accept edits and forks of that capture. EFT preserves positions within each rack. MultiBuy counts each loaded magazine and any supported ammunition you add to the workspace cargo. Use `loaded_charges` and `include_cargo` to choose which ammunition to include. Saved notes appear in XML.
+For a saved Kestrel, call `capture_fit` and pass its workspace and revision to `export_fit` with `format` set to `eft` or `multi_buy`. Both formats also accept edits and forks of that capture. EFT preserves positions within each rack. MultiBuy counts each loaded magazine and the supported ammunition in the hold. Use `loaded_charges` and `include_cargo` to choose which ammunition to include. Saved notes appear in XML.
+
+For an ordinary saved Kestrel, try `{"profile":1,"fit_id":1}` with `capture_fit`. Use your attached profile and saved fit IDs. Read `revision.cargo` in saved row order. Rufa preserves up to 128 loose Scourge and Inferno Light Missile stacks, including duplicates and zero quantities. Leave the special capture options off. With cargo present, keep edits in the workspace. Saving this Kestrel to Pyfa requires an empty hold.
+
+For the capacitor example with four loaded Scourge launchers, use the saved default level 3 pilot with Missile Launcher Operation IV. Pass the returned handles to `evaluate_fits`, for example `{"workspace":1,"revisions":[1],"pilots":["captured"]}`. With cargo, `metrics.resources.cargo_m3` gives used and available volume in m³. Check `metrics.fitting_issues` for `cargo_m3` on overload. Switching the first launcher to Inferno moves a quarter of the damage from kinetic to thermal. Total DPS, volley damage and loose stacks stay the same.
 
 For a saved Caracal fitted only with Rocket Launcher I and optional Mjolnir Rocket, call `capture_fit` with `combat_profiles: true`. Give its workspace and revision to `export_fit` for EFT or unoptimized MultiBuy. EFT preserves the title, empty rack slots, offline modules and separate cargo stacks. Paste that EFT into Pyfa to carry the fitting over. Pyfa merges duplicate cargo stacks and defaults online modules to active on import. MultiBuy groups the ammunition you include using `loaded_charges` and `include_cargo`. Both formats omit saved notes.
 
@@ -199,7 +203,7 @@ Use `export_saved_html` with an attached Pyfa profile to export its committed co
 {"profile":1,"mode":"full"}
 ```
 
-Use `estimate_fit_price` to price a created or imported ordinary Kestrel with your own ISK quotes. It accepts EFT, DNA, EFT Config, XML and offline ESI JSON revisions, including file imports, edits and forks. The estimate uses the effective imported fit. For example, XML can move a fitted magazine into cargo, where its ammunition contributes to the cargo subtotal.
+Use `estimate_fit_price` to price an ordinary created, imported or captured Kestrel with your own ISK quotes. For a captured revision, supply `workspace`, `revision` and `quotes` to price its frozen cargo. Use ordinary capture without special options. The tool also accepts EFT, DNA, EFT Config, XML and offline ESI JSON revisions, including file imports, edits and forks. The estimate uses the effective imported fit. For example, XML can move a fitted magazine into cargo, where its ammunition contributes to the cargo subtotal.
 
 On Windows, call `resolve_market_quotes` with an attached Pyfa profile and 1–32 distinct catalog type IDs. For example, use `{"profile":1,"type_ids":[602,499,210]}`. Use its `quotes` array for supported items in an estimate or purchase plan. The response includes the committed cache rows, each resolution, and the provider attempts. Positive retained quotes may still be available after a failed refresh. Zero provider prices and missing quotes return null. New quotes are returned in the response and the saved profile stays unchanged.
 
