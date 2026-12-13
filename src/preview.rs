@@ -54,6 +54,7 @@ mod mutated_module;
 mod offline_mcp;
 #[cfg(windows)]
 mod override_csv;
+mod pilot_security;
 mod powergrid_limits;
 mod preferences;
 mod price;
@@ -711,6 +712,7 @@ impl Preview {
                 coverage: concat!(
                     "For Vedmak Spoolup Cycles, register the Vedmak in capacitor.schedule_fits and use set_module_spool_cycles on high slot 0. Accepts 0 to 31 whole cycles or null to reset. Compare parent and child at All 5 with default fitting metrics, reload off and optional fit-wide spool. Use unforced spool_scale 0, 0.5 or 1, or cycles 2. Omit spool for full spool. Stored overrides take precedence. Read paper_dps and paper_volley_hp. ",
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
+                    "For Pacifier (44993) shield_repair use All 5, Uniform and one active Small Shield Booster I (399) in medium slot zero. Set pilot_security.character to the character status or omit pilot_security for 5. A registered set_pilot_security edit overrides the character. A candidate override supersedes that edit and null restores character inheritance. Compare the checked menu entry, effective status and effective_shield_repair_hp_per_s. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
                     "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I (2454) or Warrior II (2488), or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
@@ -1603,6 +1605,12 @@ impl Preview {
                         module.slot_index.get_or_insert(0);
                     }
                     fit
+                } else if fit.ship_type_id == refine_data::PACIFIER {
+                    crate::refine_tank::check_pacifier_repair(&fit)?;
+                    let mut fit = *fit;
+                    fit.modules[0].slot_index = Some(0);
+                    fit.modules[0].state = Some(ModuleState::Active);
+                    fit
                 } else if refine_data::golem::applies(&fit) {
                     let mut fit = *fit;
                     refine_data::golem::normalize(&mut fit)?;
@@ -2031,7 +2039,7 @@ impl Preview {
                 skill_levels: BTreeMap::new(),
             }),
             LocalFitMetrics::Fitting,
-            None,
+            Default::default(),
             cancellation,
         )
         .await
@@ -2043,10 +2051,10 @@ impl Preview {
         fit_hash: [u8; 32],
         scenario: crate::Scenario,
         metrics: LocalFitMetrics,
-        reactive_armor_pattern: Option<ReactiveArmorPattern>,
+        adjustments: scheduler::LocalAdjustments,
         cancellation: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        let pilot = ScheduledPilot::local(&fit, scenario, metrics, reactive_armor_pattern)?;
+        let pilot = ScheduledPilot::local(&fit, scenario, metrics, adjustments)?;
         self.scheduler
             .evaluate(
                 fit,
@@ -2138,6 +2146,7 @@ impl Preview {
         let bounded_fighter_fit = typed_thanatos || !original.fit.fighters.is_empty();
         let mut fit = original.fit.clone();
         let mut system_security = original.system_security;
+        let mut pilot_security = original.pilot_security;
         let mut reactive_armor_pattern = original.reactive_armor_pattern;
         let mut projected_modules = original.projected_modules.clone();
         let mut projected_drones = original.projected_drones;
@@ -2164,6 +2173,33 @@ impl Preview {
             .all(|edit| matches!(edit, FitEdit::SetModuleSpoolCycles { .. }));
         for (index, mut edit) in edits.into_iter().enumerate() {
             check_derive_cancellation(cancellation, "edits")?;
+            if let FitEdit::SetPilotSecurity { value } = edit {
+                if fit.ship_type_id != refine_data::PACIFIER
+                    || !matches!(source, RevisionSource::Typed)
+                {
+                    return Err(Issue::new(
+                        "unsupported_pilot_security_edit",
+                        format!("edits[{index}].edit"),
+                        "Register a Pacifier with one active Small Shield Booster I before changing pilot security.",
+                        false,
+                    ));
+                }
+                let before_pilot_security = pilot_security;
+                pilot_security = value.checked(format!("edits[{index}].value"))?;
+                changes.push(Change::PilotSecurity {
+                    before_pilot_security,
+                    after_pilot_security: pilot_security,
+                });
+                continue;
+            }
+            if fit.ship_type_id == refine_data::PACIFIER {
+                return Err(Issue::new(
+                    "unsupported_pacifier_edit",
+                    format!("edits[{index}].edit"),
+                    "Use set_pilot_security on the registered Pacifier.",
+                    false,
+                ));
+            }
             if thanatos_import && !matches!(edit, FitEdit::SetFighterActive { .. }) {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
@@ -2818,6 +2854,10 @@ impl Preview {
                     before_system_security,
                     after_system_security,
                 } => before_system_security.selected == after_system_security.selected,
+                Change::PilotSecurity {
+                    before_pilot_security,
+                    after_pilot_security,
+                } => before_pilot_security == after_pilot_security,
                 _ => false,
             })
         {
@@ -2867,6 +2907,7 @@ impl Preview {
             source,
             fit,
             system_security,
+            pilot_security,
             reactive_armor_pattern,
             projected_modules,
             projected_drones,
@@ -3483,7 +3524,7 @@ impl Preview {
             hash,
             scenario,
             LocalFitMetrics::ShieldRepair,
-            None,
+            Default::default(),
             cancellation,
         )
         .await
@@ -3531,14 +3572,16 @@ impl Preview {
                         pilot,
                         target_hp,
                         system_security,
+                        pilot_security,
                         incoming_damage_weights,
                     } => (
                         pilot,
                         target_hp,
                         system_security,
+                        pilot_security,
                         incoming_damage_weights,
                         None,
-                        Ok((Arc::<Fit>::from(fit), None, None, None)),
+                        Ok((Arc::<Fit>::from(fit), None, None, Default::default(), None)),
                     ),
                     LocalCandidate::Revision {
                         workspace,
@@ -3546,11 +3589,13 @@ impl Preview {
                         pilot,
                         target_hp,
                         system_security,
+                        pilot_security,
                         incoming_damage_weights,
                     } => (
                         pilot,
                         target_hp,
                         system_security,
+                        pilot_security,
                         incoming_damage_weights,
                         Some(LocalRevisionReference {
                             workspace,
@@ -3564,6 +3609,7 @@ impl Preview {
                                     revision.fit.clone(),
                                     Some(revision.content_hash),
                                     revision.system_security,
+                                    revision.pilot_security,
                                     revision.reactive_armor_pattern,
                                 ))
                             }),
@@ -3572,8 +3618,18 @@ impl Preview {
                 .collect::<Vec<_>>()
         };
         let mut variants = Vec::with_capacity(candidates.len());
-        for (index, (pilot, target_hp, system_security, incoming_damage_weights, source, input)) in
-            candidates.into_iter().enumerate()
+        for (
+            index,
+            (
+                pilot,
+                target_hp,
+                system_security,
+                pilot_security,
+                incoming_damage_weights,
+                source,
+                input,
+            ),
+        ) in candidates.into_iter().enumerate()
         {
             if cancellation.is_cancelled() {
                 return Err(Issue::new(
@@ -3583,18 +3639,19 @@ impl Preview {
                     true,
                 ));
             }
-            let (fit, known_hash, stored_security, reactive_armor_pattern) = match input {
-                Ok(input) => input,
-                Err(issue) => {
-                    variants.push(LocalVariant::Failed {
-                        index,
-                        pilot,
-                        source,
-                        issue,
-                    });
-                    continue;
-                }
-            };
+            let (fit, known_hash, stored_security, stored_pilot_security, reactive_armor_pattern) =
+                match input {
+                    Ok(input) => input,
+                    Err(issue) => {
+                        variants.push(LocalVariant::Failed {
+                            index,
+                            pilot,
+                            source,
+                            issue,
+                        });
+                        continue;
+                    }
+                };
             if request.spool.is_some()
                 && (!matches!(request.metrics, LocalFitMetrics::Fitting)
                     || !crate::refine_scenario::has_vedmak_disintegrator(&fit))
@@ -3613,6 +3670,23 @@ impl Preview {
                 continue;
             }
             let explicit_security = system_security.and_then(|security| security.0);
+            let pilot_security = match pilot_security::resolve(
+                fit.ship_type_id,
+                request.metrics,
+                stored_pilot_security,
+                pilot_security,
+            ) {
+                Ok(resolved) => resolved,
+                Err(issue) => {
+                    variants.push(LocalVariant::Failed {
+                        index,
+                        pilot,
+                        source,
+                        issue,
+                    });
+                    continue;
+                }
+            };
             let rupture_fitting = matches!(request.metrics, LocalFitMetrics::Fitting)
                 && refine_data::rupture::applies(&fit);
             let cyclone_repair = matches!(request.metrics, LocalFitMetrics::ShieldRepair)
@@ -3776,7 +3850,12 @@ impl Preview {
                     fit_hash,
                     scenario,
                     request.metrics,
-                    adaptation_override,
+                    scheduler::LocalAdjustments {
+                        reactive_armor_pattern: adaptation_override,
+                        pilot_security: pilot_security.as_ref().map(|status| {
+                            refine_core::FitSecStatus::from_f64_clamped(status.effective)
+                        }),
+                    },
                     cancellation,
                 )
                 .await;
@@ -3850,6 +3929,7 @@ impl Preview {
                         index,
                         pilot,
                         source,
+                        pilot_security,
                         incoming_damage_weights: match &metrics {
                             LocalMetrics::Fitting(metrics) if metrics.armor_resonance.is_some() => {
                                 Some(damage_pattern)
@@ -4011,6 +4091,7 @@ impl Workspaces {
             source: original.source.clone(),
             fit: original.fit.clone(),
             system_security: original.system_security,
+            pilot_security: original.pilot_security,
             reactive_armor_pattern: original.reactive_armor_pattern,
             projected_modules: original.projected_modules.clone(),
             projected_drones: original.projected_drones,
@@ -4081,6 +4162,7 @@ struct Revision {
     source: RevisionSource,
     fit: Arc<Fit>,
     system_security: Option<crate::SystemSecurity>,
+    pilot_security: pilot_security::FitSelection,
     reactive_armor_pattern: Option<ReactiveArmorPattern>,
     projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
     projected_drones: Option<model::ProjectedDrones>,
@@ -4781,6 +4863,7 @@ impl Revision {
             source,
             fit,
             system_security: None,
+            pilot_security: Default::default(),
             reactive_armor_pattern: None,
             projected_modules: Vec::new(),
             projected_drones: None,
@@ -4845,6 +4928,8 @@ impl Revision {
             system_security: (self.fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS
                 && !structure_service)
                 .then(|| StructureSecurity::new(self.system_security)),
+            pilot_security: (self.fit.ship_type_id == refine_data::PACIFIER)
+                .then_some(self.pilot_security),
             racks,
             implants: self.fit.implants.clone(),
             implant_context: self.crystal_implants().cloned(),
@@ -5046,7 +5131,7 @@ impl Revision {
                         scenario,
                         scenario_hash,
                         metrics: LocalFitMetrics::Fitting,
-                        reactive_armor_pattern: None,
+                        adjustments: Default::default(),
                     },
                     None,
                 ));
@@ -5073,7 +5158,7 @@ impl Revision {
                     scenario: source.scenario.clone(),
                     scenario_hash: source.scenario_hash,
                     metrics: LocalFitMetrics::Fitting,
-                    reactive_armor_pattern: None,
+                    adjustments: Default::default(),
                 },
                 Some(source.provenance.pilot_revision.clone()),
             ));
@@ -5439,6 +5524,7 @@ fn apply_edit(
     let (slot, slot_index) = match edit {
         FitEdit::SetTacticalMode { .. }
         | FitEdit::SetSystemSecurity { .. }
+        | FitEdit::SetPilotSecurity { .. }
         | FitEdit::SetReactiveArmorPattern { .. }
         | FitEdit::SetModuleSpoolCycles { .. } => {
             unreachable!("applied fit settings edit")
@@ -5742,6 +5828,7 @@ fn apply_edit(
         | FitEdit::ApplySavedImplantSet { .. }
         | FitEdit::SetTacticalMode { .. }
         | FitEdit::SetSystemSecurity { .. }
+        | FitEdit::SetPilotSecurity { .. }
         | FitEdit::SetReactiveArmorPattern { .. }
         | FitEdit::SetModuleSpoolCycles { .. }
         | FitEdit::AddImplant { .. }

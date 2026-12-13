@@ -31,6 +31,42 @@ pub(crate) const NAVY_CAP_BOOSTER_400: TypeId = 32006;
 pub(crate) const SHIELD_OPERATION: TypeId = 3416;
 const PEAK_SHIELD: UnitInterval = UnitInterval::from_f64_clamped(0.25);
 
+pub(crate) fn check_pacifier_repair(fit: &crate::Fit) -> Result<(), EvaluationError> {
+    let code = "unsupported_shield_repair_fit";
+    if fit.ship_type_id != crate::refine_data::PACIFIER {
+        return Err(EvaluationError::new(
+            code,
+            "fit.ship_type_id",
+            "Pilot security applies to the Pacifier (44993) shield repair comparison.",
+        ));
+    }
+    if let Some(field) = fit.unsupported_equipment(false) {
+        return Err(EvaluationError::new(
+            code,
+            format!("fit.{field}"),
+            "Use only the Pacifier's Small Shield Booster I.",
+        ));
+    }
+    match fit.modules.as_slice() {
+        [module]
+            if module.type_id == 399
+                && matches!(module.state, None | Some(ModuleState::Active))
+                && matches!(module.slot_index, None | Some(0))
+                && module.charge_type_id.is_none()
+                && module.range_m.is_none()
+                && module.spool.is_none()
+                && module.mutation.is_none() =>
+        {
+            Ok(())
+        }
+        _ => Err(EvaluationError::new(
+            code,
+            "fit.modules",
+            "Use one active Small Shield Booster I (399) in medium slot 0 without a charge, range, spool or mutation.",
+        )),
+    }
+}
+
 pub(crate) fn check_cyclone_repair(fit: &crate::Fit) -> Result<(), EvaluationError> {
     let issue =
         |field, detail| EvaluationError::new("unsupported_shield_repair_fit", field, detail);

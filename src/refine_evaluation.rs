@@ -4,7 +4,7 @@ use std::{
 };
 
 use refine_core::{
-    AddMode, CountNz, Fit as RefineFit, ItemCommon, ItemTypeId, ModRack,
+    AddMode, CountNz, Fit as RefineFit, FitSecStatus, ItemCommon, ItemTypeId, ModRack,
     ModuleState as RefineState,
     OptionExt::Enabled,
     RackPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
@@ -40,6 +40,7 @@ enum CalculationRequest<'a> {
     Tank,
     ShieldRepair {
         include_tank: bool,
+        pacifier_security: Option<FitSecStatus>,
     },
     #[cfg(feature = "mcp-preview")]
     Report(crate::refine_report::ReportOptions),
@@ -530,6 +531,16 @@ impl RefineEvaluator {
         scenario: &Scenario,
         include_tank: bool,
     ) -> Result<(Evaluation, Option<crate::TankEvaluation>), EvaluationError> {
+        self.evaluate_shield_repair_with_security(fit, scenario, include_tank, None)
+    }
+
+    pub(crate) fn evaluate_shield_repair_with_security(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        include_tank: bool,
+        pilot_security: Option<FitSecStatus>,
+    ) -> Result<(Evaluation, Option<crate::TankEvaluation>), EvaluationError> {
         if !self.local {
             return Err(EvaluationError::new(
                 "unsupported_metric",
@@ -537,6 +548,14 @@ impl RefineEvaluator {
                 "Use the local or catalog evaluator for this shield repair metric.",
             ));
         }
+        let pacifier_security =
+            if fit.ship_type_id == refine_data::PACIFIER || pilot_security.is_some() {
+                crate::refine_tank::check_pacifier_repair(fit)?;
+                // Pyfa's built-in All 5 pilot has security status 5.0.
+                Some(pilot_security.unwrap_or(FitSecStatus::MAX))
+            } else {
+                None
+            };
         let cyclone = fit.ship_type_id == crate::refine_tank::CYCLONE;
         if scenario.pilot.default_skill_level != 5
             || !scenario.pilot.skill_levels.is_empty()
@@ -552,7 +571,7 @@ impl RefineEvaluator {
             return Err(EvaluationError::new(
                 "unsupported_shield_repair_scenario",
                 "scenario",
-                "Use All 5, high security and fit implants. Uniform incoming damage is required for the Kestrel and Golem. Reload factoring supports the qualified Golem and Cyclone.",
+                "Use All 5, high security and fit implants. Uniform incoming damage is required for the Kestrel, Pacifier and Golem. Reload factoring supports the qualified Golem and Cyclone.",
             ));
         }
         if cyclone && scenario.damage_pattern == [0.0; 4] {
@@ -566,7 +585,10 @@ impl RefineEvaluator {
             fit,
             scenario,
             false,
-            CalculationRequest::ShieldRepair { include_tank },
+            CalculationRequest::ShieldRepair {
+                include_tank,
+                pacifier_security,
+            },
         )
         .map(CalculatedResults::fitting)
     }
@@ -1444,6 +1466,12 @@ impl RefineEvaluator {
             ));
         }
         let shield_repair = matches!(request, CalculationRequest::ShieldRepair { .. });
+        let pacifier_security = match request {
+            CalculationRequest::ShieldRepair {
+                pacifier_security, ..
+            } => pacifier_security,
+            _ => None,
+        };
         let cyclone_repair = shield_repair && fit.ship_type_id == crate::refine_tank::CYCLONE;
         #[cfg(feature = "mcp-preview")]
         let propulsion = matches!(request, CalculationRequest::Propulsion { .. });
@@ -1498,7 +1526,7 @@ impl RefineEvaluator {
             refine_data::golem::check_fit(fit)?;
         } else if cyclone_repair {
             crate::refine_tank::check_cyclone_repair(fit)?;
-        } else if shield_repair {
+        } else if shield_repair && pacifier_security.is_none() {
             crate::refine_tank::check_crystal_repair(fit)?;
         }
         if self.local && !qualified_fighter && !fit.fighters.is_empty() {
@@ -1640,6 +1668,7 @@ impl RefineEvaluator {
             && !tengu_assembly
             && !golem
             && !cyclone_repair
+            && pacifier_security.is_none()
             && !breacher
             && !vedmak_fitting
             && fit.modules.iter().any(|module| {
@@ -1765,7 +1794,7 @@ impl RefineEvaluator {
         if propulsion {
             extra_skills.insert(crate::refine_propulsion::CLOAKING);
         }
-        if cyclone_repair {
+        if cyclone_repair || pacifier_security.is_some() {
             extra_skills.insert(crate::refine_tank::SHIELD_OPERATION);
         }
         if rack_heat || fitted_modifiers {
@@ -1972,6 +2001,9 @@ impl RefineEvaluator {
             .map(|hp| refine_breacher::add_target(&mut sol, hp))
             .transpose()?;
         let mut calculation = sol.add_fit();
+        if let Some(security) = pacifier_security {
+            calculation.set_sec_status(security);
+        }
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         if let CalculationRequest::Fitting(Some(profile)) = request {
             calculation.set_rah_incoming_dps(Some(profile));
@@ -2676,7 +2708,11 @@ impl RefineEvaluator {
         };
         let tank = if matches!(
             request,
-            CalculationRequest::Tank | CalculationRequest::ShieldRepair { include_tank: true }
+            CalculationRequest::Tank
+                | CalculationRequest::ShieldRepair {
+                    include_tank: true,
+                    ..
+                }
         ) {
             Some(Box::new(crate::refine_tank::measure(
                 &mut calculation,

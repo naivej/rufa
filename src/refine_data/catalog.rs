@@ -89,6 +89,9 @@ impl CatalogDogma {
             .expect("valid pinned Golem catalog metadata");
         local.effects.extend(golem.effects);
         local.defaults.extend(golem.defaults);
+        let pacifier: Self = serde_json::from_str(include_str!("../catalog_pacifier_dogma.json"))
+            .expect("valid pinned Pacifier tank metadata");
+        local.effects.extend(pacifier.effects);
         let confessor: Self = serde_json::from_str(include_str!("../catalog_confessor_dogma.json"))
             .expect("valid pinned Confessor stance metadata");
         local.effects.extend(confessor.effects);

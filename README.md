@@ -802,6 +802,19 @@ Set `metrics` to `shield_repair` to add `effective_shield_repair_hp_per_s` for a
 ]}
 ```
 
+For a Pacifier (44993), compare one active Small Shield Booster I (399) in medium slot zero. The first candidate inherits the pilot’s 4.25 security status. The second uses an explicit zero.
+
+```json
+{"metrics":"shield_repair","candidates":[
+  {"fit":{"ship_type_id":44993,"modules":[{"type_id":399}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"pilot_security":{"character":4.25}},
+  {"fit":{"ship_type_id":44993,"modules":[{"type_id":399}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"pilot_security":{"character":4.25,"override":0}}
+]}
+```
+
+Compare each variant’s `pilot_security.checked`, `pilot_security.effective` and `metrics.effective_shield_repair_hp_per_s`. With All 5 skills, pass the unrounded `security_status.effective_value` from `inspect_pyfa_character` as `character`. Omitting `pilot_security` uses the built-in All 5 pilot’s status of 5.
+
+To keep a choice on a registered Pacifier, use `derive_fit` with the edit `{"edit":"set_pilot_security","value":2}`. Use a number from −10 to 5 or `null` to restore inheritance. When comparing revisions, omit `override` to keep that revision’s choice. A candidate’s explicit `override` supersedes the revision for one comparison, and `null` uses the character’s status. The parent keeps its original selection.
+
 For an inline or registered All 5 Golem (28710), fit Bastion Module I (33400), Cruise Missile Launcher II (19739) with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). You can add one Damage Control I (2046). Use unheated modules and keep the rest of the fit empty. Register or supply variants with Bastion online and active. Use `metrics: "shield_repair"` for effective burst shield repair against uniform incoming damage. Set `factor_reload: true` to include the missile reload in paper DPS. Volley stays the same when reload factoring changes.
 
 For an inline All 5 Cyclone (16231), use `metrics: "shield_repair"` with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. The three shield recovery readouts each have a raw rate in HP/s and an effective rate in EHP/s.

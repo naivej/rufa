@@ -1559,6 +1559,7 @@ const FIRBOLG_EFFECTS: &[EffectTiming] = &[
         .falloff(2237),
 ];
 pub(crate) const KESTREL: TypeId = 602;
+pub(crate) const PACIFIER: TypeId = 44993;
 pub(crate) const DRAKE: TypeId = 24698;
 pub(crate) const MAGNATE: TypeId = 29248;
 pub(crate) const TEMPEST: TypeId = 639;
@@ -2733,6 +2734,9 @@ fn prepare_slice_inner(
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
             if catalog_effects
+                // The CONCORD chain caps the fit's pilot security bonus before
+                // applying it to modules requiring Shield Operation (Pyfa Effect6871).
+                || local_catalog_effects && id == PACIFIER && matches!(effect, 6869..=6871)
                 || local_mcp_effects
                     && matches!(
                         (id, effect),

@@ -4,6 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::combat_profiles::{CapturedCombatProfiles, CombatProfileRequest, ResolvedProfiles};
+use super::pilot_security;
 
 use crate::{
     Build, CapacitorEvaluation, CapacitorTrace, CargoStack, Evaluation, EvaluationError, Fit,
@@ -373,6 +374,12 @@ pub enum FitEdit {
     SetSystemSecurity {
         #[serde(deserialize_with = "SystemSecuritySelection::deserialize")]
         system_security: SystemSecuritySelection,
+    },
+    /// Override a registered Pacifier's pilot security from -10 to 5. Null restores character inheritance.
+    #[schemars(extend("required" = ["edit", "value"]))]
+    SetPilotSecurity {
+        #[serde(deserialize_with = "pilot_security::Selection::deserialize")]
+        value: pilot_security::Selection,
     },
     SetCharge {
         slot: Slot,
@@ -797,6 +804,8 @@ pub enum LocalCandidate {
         target_hp: Option<u32>,
         /// For activation, use hisec (the default) or nullsec. For targeting, omit or use null for unset, or select a security zone.
         system_security: Option<SystemSecuritySelection>,
+        /// Pacifier shield repair only. Omit for the All 5 preset's security status.
+        pilot_security: Option<pilot_security::Input>,
         /// For qualified Cyclone shield repair, Rupture fitting or bay_survival. Use EM, thermal, kinetic and explosive order.
         incoming_damage_weights: Option<[f64; 4]>,
     },
@@ -809,6 +818,8 @@ pub enum LocalCandidate {
         target_hp: Option<u32>,
         /// For activation, use hisec (the default) or nullsec. For targeting, omit to use the revision setting or use null for unset.
         system_security: Option<SystemSecuritySelection>,
+        /// Pacifier shield repair only. Omit for the All 5 preset's security status.
+        pilot_security: Option<pilot_security::Input>,
         /// For qualified Rupture fitting or bay_survival. Use EM, thermal, kinetic and explosive order.
         incoming_damage_weights: Option<[f64; 4]>,
     },
@@ -836,6 +847,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             target_hp: Option<u32>,
             #[serde(default, deserialize_with = "present")]
             system_security: Option<SystemSecuritySelection>,
+            pilot_security: Option<pilot_security::Input>,
             incoming_damage_weights: Option<[f64; 4]>,
         }
 
@@ -847,6 +859,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             pilot,
             target_hp,
             system_security,
+            pilot_security,
             incoming_damage_weights,
         } = input;
         match (fit, workspace, revision) {
@@ -855,6 +868,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
                 pilot,
                 target_hp,
                 system_security,
+                pilot_security,
                 incoming_damage_weights,
             }),
             (None, Some(workspace), Some(revision)) => Ok(Self::Revision {
@@ -863,6 +877,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
                 pilot,
                 target_hp,
                 system_security,
+                pilot_security,
                 incoming_damage_weights,
             }),
             _ => Err(serde::de::Error::custom(
@@ -894,6 +909,8 @@ pub enum LocalVariant {
         pilot: Pilot,
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pilot_security: Option<pilot_security::Resolved>,
         #[serde(skip_serializing_if = "Option::is_none")]
         incoming_damage_weights: Option<[f64; 4]>,
         /// Hardener selection on the qualified Rupture, including Fit Pattern when no override is stored.
@@ -1361,6 +1378,8 @@ pub struct RevisionView {
     /// Selected and effective security for the registered targeting Astrahus.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_security: Option<StructureSecurity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pilot_security: Option<pilot_security::FitSelection>,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1621,6 +1640,10 @@ pub enum Change {
     SystemSecurity {
         before_system_security: StructureSecurity,
         after_system_security: StructureSecurity,
+    },
+    PilotSecurity {
+        before_pilot_security: pilot_security::FitSelection,
+        after_pilot_security: pilot_security::FitSelection,
     },
     Slot {
         slot: Slot,

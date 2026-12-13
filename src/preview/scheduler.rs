@@ -25,7 +25,13 @@ pub(super) const MAX_CACHED_RESULTS: usize = 64;
 enum ScenarioKey {
     Preset(PilotPreset),
     Saved([u8; 32]),
-    Local([u8; 32], Option<ReactiveArmorPattern>),
+    Local([u8; 32], Option<ReactiveArmorPattern>, Option<u64>),
+}
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct LocalAdjustments {
+    pub reactive_armor_pattern: Option<ReactiveArmorPattern>,
+    pub pilot_security: Option<refine_core::FitSecStatus>,
 }
 
 #[derive(Clone)]
@@ -35,7 +41,7 @@ pub(super) enum ScheduledPilot {
         scenario: Arc<Scenario>,
         scenario_hash: [u8; 32],
         metrics: LocalFitMetrics,
-        reactive_armor_pattern: Option<ReactiveArmorPattern>,
+        adjustments: LocalAdjustments,
     },
     Saved {
         scenario: Arc<Scenario>,
@@ -48,7 +54,7 @@ impl ScheduledPilot {
         fit: &Fit,
         mut scenario: Scenario,
         metrics: LocalFitMetrics,
-        reactive_armor_pattern: Option<ReactiveArmorPattern>,
+        adjustments: LocalAdjustments,
     ) -> Result<Self, Issue> {
         // Retain invalid inputs for the evaluator's normal validation order and errors.
         if matches!(metrics, LocalFitMetrics::ShieldRepair)
@@ -63,7 +69,7 @@ impl ScheduledPilot {
             scenario: Arc::new(scenario),
             scenario_hash,
             metrics,
-            reactive_armor_pattern,
+            adjustments,
         })
     }
 
@@ -73,9 +79,16 @@ impl ScheduledPilot {
             Self::Saved { scenario_hash, .. } => ScenarioKey::Saved(*scenario_hash),
             Self::Local {
                 scenario_hash,
-                reactive_armor_pattern,
+                adjustments,
                 ..
-            } => ScenarioKey::Local(*scenario_hash, *reactive_armor_pattern),
+            } => ScenarioKey::Local(
+                *scenario_hash,
+                adjustments.reactive_armor_pattern,
+                // Character and fit selections can share work when their effective values agree.
+                adjustments
+                    .pilot_security
+                    .map(|value| (value.into_f64() + 0.0).to_bits()),
+            ),
         }
     }
 }
@@ -1163,12 +1176,13 @@ impl Scheduler {
                     ScheduledPilot::Local {
                         scenario,
                         metrics,
-                        reactive_armor_pattern,
+                        adjustments,
                         ..
                     } => match metrics {
                         LocalFitMetrics::Fitting => {
                             let evaluator = local_evaluator()?;
-                            match reactive_armor_pattern
+                            match adjustments
+                                .reactive_armor_pattern
                                 .and_then(ReactiveArmorPattern::adaptation_weights)
                             {
                                 Some(weights) => evaluator
@@ -1177,7 +1191,12 @@ impl Scheduler {
                             }
                         }
                         LocalFitMetrics::ShieldRepair => local_evaluator()?
-                            .evaluate_shield_repair(fit, &scenario, false)
+                            .evaluate_shield_repair_with_security(
+                                fit,
+                                &scenario,
+                                false,
+                                adjustments.pilot_security,
+                            )
                             .map(|(evaluation, _)| evaluation),
                         LocalFitMetrics::Propulsion => {
                             local_evaluator()?.evaluate_propulsion(fit, &scenario, false)
@@ -2496,6 +2515,28 @@ mod tests {
     }
 
     #[test]
+    fn pacifier_security_key_preserves_the_effective_value_beyond_menu_precision() {
+        let fit = Fit::from_modules(crate::refine_data::PACIFIER, Vec::new());
+        let key = |value| {
+            ScheduledPilot::local(
+                &fit,
+                PilotPreset::All5.known_scenario(LOCAL_SETTINGS).unwrap(),
+                LocalFitMetrics::ShieldRepair,
+                LocalAdjustments {
+                    pilot_security: Some(
+                        refine_core::FitSecStatus::from_f64_checked(value).unwrap(),
+                    ),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .key()
+        };
+        assert!(key(0.0) == key(-0.0));
+        assert!(key(4.25) != key(4.251));
+    }
+
+    #[test]
     fn cyclone_damage_proportions_share_cached_work_and_distinct_ratios_do_not() {
         use crate::refine_tank::{ANCILLARY_SHIELD_BOOSTER, CYCLONE, NAVY_CAP_BOOSTER_400};
 
@@ -2524,9 +2565,13 @@ mod tests {
                 if let Some(weights) = weights {
                     scenario.damage_pattern = weights;
                 }
-                let pilot =
-                    ScheduledPilot::local(&fit, scenario, LocalFitMetrics::ShieldRepair, None)
-                        .unwrap();
+                let pilot = ScheduledPilot::local(
+                    &fit,
+                    scenario,
+                    LocalFitMetrics::ShieldRepair,
+                    Default::default(),
+                )
+                .unwrap();
                 scheduler.evaluate(
                     fit.clone(),
                     [1; 32],
