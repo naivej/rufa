@@ -1097,7 +1097,9 @@ impl LiveDesktop {
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
         let capture = preview.resolve_save(request)?;
-        capture.command.check_live_cargo()?;
+        capture
+            .command
+            .check_live_cargo(!capture.cargo_edits.is_empty())?;
         if capture.crystal_implant_source.is_some() {
             return Err(crystal_copy_offline_only());
         }

@@ -367,6 +367,7 @@ impl SaveResult<ScopedSaveReceipt> {
 
 pub(super) struct CapturedSave {
     pub(super) command: OfflineSaveCommand,
+    pub(super) cargo_edits: Vec<super::profiles::SavedCargoEdit>,
     pub(super) source_revision: String,
     pub(super) pilot_revision: String,
     pub(super) effective_revisions: Option<(String, String)>,
@@ -853,6 +854,10 @@ impl Preview {
             ));
         }
         Ok(CapturedSave {
+            cargo_edits: match &revision.source {
+                RevisionSource::Saved(source) => source.kestrel_cargo_edits.clone(),
+                _ => Vec::new(),
+            },
             command: OfflineSaveCommand {
                 operation_id: request.operation_id,
                 profile_generation: request.profile_generation,
@@ -918,6 +923,7 @@ impl Preview {
                     source_revision: &capture.source_revision,
                     pilot_revision: &capture.pilot_revision,
                     crystal_implant_source: capture.crystal_implant_source,
+                    cargo_edits: &capture.cargo_edits,
                 },
                 &cancellation,
             )?;

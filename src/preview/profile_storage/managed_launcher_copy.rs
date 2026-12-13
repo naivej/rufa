@@ -9,7 +9,10 @@ use super::{
 };
 use crate::{
     ModuleState, Slot, TypeId,
-    preview::{profile_settings::ProfileSettings, profiles::CARACAL_HIGH_ORDER},
+    preview::{
+        profile_settings::ProfileSettings,
+        profiles::{CARACAL_HIGH_ORDER, MAX_CARGO_EDITS, SavedCargoEdit},
+    },
     refine_data::{CARACAL, KESTREL, ROCKET_LAUNCHER_I},
     refine_fitted_ammunition,
 };
@@ -119,17 +122,61 @@ struct SlotEdit {
     state: i64,
 }
 
-fn kestrel_charge(loaded: &PersistedFit, candidate: &Fit) -> Result<SlotEdit, Issue> {
+pub(super) fn check_cargo_edits(
+    edits: &[SavedCargoEdit],
+    hull: TypeId,
+    other_scope: bool,
+) -> Result<(), Issue> {
+    if edits.len() > MAX_CARGO_EDITS {
+        return Err(problem(
+            "resource_limit",
+            "candidate.cargo",
+            format!(
+                "Save supports up to {MAX_CARGO_EDITS} cargo changes since capture. Recapture the Kestrel and apply the desired changes."
+            ),
+        ));
+    }
+    if other_scope
+        || hull != KESTREL
+        || edits
+            .iter()
+            .any(|edit| !crate::refine_data::SAVED_LIGHT_MISSILES.contains(&edit.type_id))
+    {
+        return Err(problem(
+            "unsupported_save",
+            "candidate.cargo",
+            "Edit only Scourge and Inferno Light Missile stacks on an ordinary offline Kestrel copy.",
+        ));
+    }
+    Ok(())
+}
+
+fn kestrel_charges(
+    loaded: &PersistedFit,
+    candidate: &Fit,
+    cargo_edited: bool,
+) -> Result<Vec<SlotEdit>, Issue> {
     check_kestrel_save_pilot(loaded)?;
-    // Compare the entire candidate, including the ordered hold, after the one permitted edit.
-    let (_, after) = verify_candidate(&loaded.fit, candidate, false)?;
+    // The separately replayed cargo changes must match the complete saved hold on readback.
+    let mut edited;
+    let source = if cargo_edited {
+        edited = loaded.fit.clone();
+        edited.cargo.clone_from(&candidate.cargo);
+        if content_hash(&edited, "candidate")? == content_hash(candidate, "candidate")? {
+            return Ok(Vec::new());
+        }
+        &edited
+    } else {
+        &loaded.fit
+    };
+    let (_, after) = verify_candidate(source, candidate, false)?;
     let (position, _, _) = loaded.module_positions.export_order(Slot::High, 0);
-    Ok(SlotEdit {
+    Ok(vec![SlotEdit {
         position,
         launcher: 499,
         charge: Some(after),
         state: 1,
-    })
+    }])
 }
 
 fn charge_and_states(
@@ -282,14 +329,87 @@ pub(super) fn insert_cargo(
     Ok(())
 }
 
+/// Pyfa removes or changes the first matching stack. Apply edits to the
+/// copied rows so later duplicates keep their own IDs and timestamps.
+fn edit_cargo(
+    tx: &Connection,
+    saved: i64,
+    copied: usize,
+    edits: &[SavedCargoEdit],
+    modified: &str,
+    cancellation: &CancellationToken,
+) -> Result<(), Issue> {
+    if edits.is_empty() {
+        return Ok(());
+    }
+    // Read the new IDs once, then use primary keys even without a fitID
+    // index. One extra row detects orphaned cargo at the newly allocated ID.
+    let mut stacks = tx
+        .prepare("SELECT ID,itemID FROM cargo WHERE fitID=?1 ORDER BY ID LIMIT ?2")
+        .and_then(|mut query| {
+            query
+                .query_map([saved, copied as i64 + 1], |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, TypeId>(1)?))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()
+        })
+        .map_err(storage_error)?;
+    if stacks.len() != copied {
+        return Err(problem(
+            "save_failed",
+            "candidate.cargo",
+            "The new fit ID already owns cargo rows. The copy was rolled back.",
+        ));
+    }
+    for edit in edits {
+        check_cancel(cancellation)?;
+        let index = stacks.iter().position(|&(_, item)| item == edit.type_id);
+        let rows = match (index, edit.before, edit.after) {
+            (None, None, Some(amount)) => {
+                let count = tx
+                    .execute(
+                        "INSERT OR ABORT INTO cargo (fitID,itemID,amount,created,modified)
+                     VALUES (?1,?2,?3,?4,NULL)",
+                        params![saved, edit.type_id, amount, modified],
+                    )
+                    .map_err(storage_error)?;
+                stacks.push((tx.last_insert_rowid(), edit.type_id));
+                count
+            }
+            (Some(i), Some(before), Some(after)) => tx
+                .execute(
+                    "UPDATE OR ABORT cargo SET amount=?4,modified=?5
+                 WHERE ID=?1 AND fitID=?2 AND amount=?3",
+                    params![stacks[i].0, saved, before, after, modified],
+                )
+                .map_err(storage_error)?,
+            (Some(i), Some(before), None) => tx
+                .execute(
+                    "DELETE FROM cargo WHERE ID=?1 AND fitID=?2 AND amount=?3",
+                    params![stacks.remove(i).0, saved, before],
+                )
+                .map_err(storage_error)?,
+            _ => 0,
+        };
+        if rows != 1 {
+            return Err(problem(
+                "save_failed",
+                "candidate.cargo",
+                "The copied stack did not match the captured edit.",
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl CoordinatedOfflineProfile {
     pub(super) fn stage_launcher_copy(
         &self,
         tx: &Connection,
         command: &OfflineSaveCommand,
         source_id: i64,
-        key: &str,
-        request_hash: String,
+        (key, request_hash): (&str, String),
+        cargo_edits: &[SavedCargoEdit],
         cancellation: &CancellationToken,
     ) -> Result<(OfflineSaveReceipt, ManagedBackup), Issue> {
         let settings = ProfileSettings::read(self.storage.directory())?;
@@ -326,7 +446,7 @@ impl CoordinatedOfflineProfile {
             ),
             None => (
                 KESTREL_MODULE_ROWS,
-                vec![kestrel_charge(&loaded, &command.candidate)?],
+                kestrel_charges(&loaded, &command.candidate, !cargo_edits.is_empty())?,
             ),
         };
         saved_fit::reject_standalone_triggers(tx, "unsupported_save")?;
@@ -353,6 +473,7 @@ impl CoordinatedOfflineProfile {
         };
         let cargo = loaded.fit.cargo.len();
         insert_cargo(tx, source_id, saved, &created, cargo)?;
+        edit_cargo(tx, saved, cargo, cargo_edits, &created, cancellation)?;
         for edit in &edits {
             check_cancel(cancellation)?;
             let changed = tx
@@ -414,7 +535,7 @@ impl CoordinatedOfflineProfile {
             new_fit: None,
         };
         self.stage_fit_receipt(tx, key, &receipt, &settings, cancellation)?;
-        let expected_changes = 2 + module_rows + moved + cargo + edits.len();
+        let expected_changes = 2 + module_rows + moved + cargo + cargo_edits.len() + edits.len();
         if tx.total_changes().checked_sub(before) != Some(expected_changes as u64) {
             return Err(problem(
                 "unexpected_fit_changes",

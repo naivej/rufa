@@ -77,12 +77,24 @@ pub(super) struct Captured {
 
 pub(super) const CARACAL_HIGH_ORDER: [u8; 5] = [0, 1, 2, 3, 4];
 
+// Carry the physical changes across forks. Two equal final stacks need not
+// come from the same copied rows. Retain one extra entry to flag overflow.
+pub(super) const MAX_CARGO_EDITS: usize = super::MAX_REVISIONS * super::MAX_EDITS;
+
+#[derive(Clone, Copy, serde::Serialize)]
+pub(super) struct SavedCargoEdit {
+    pub type_id: crate::TypeId,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+}
+
 #[derive(Clone)]
 pub(super) struct SavedSource {
     pub crystal_implants: Option<super::model::CrystalImplantContext>,
     pub propulsion: Option<CapturedPropulsionContext>,
     pub module_positions: SavedModulePositions,
     pub caracal_high_order: Option<[u8; 5]>,
+    pub kestrel_cargo_edits: Vec<SavedCargoEdit>,
     pub all_five: bool,
     pub kestrel_local_settings: bool,
     pub kestrel_ammunition_pilot: bool,
@@ -269,6 +281,7 @@ impl Attachment {
                 propulsion: loaded.propulsion,
                 module_positions: loaded.module_positions,
                 caracal_high_order,
+                kestrel_cargo_edits: Vec::new(),
                 all_five: loaded.pilot.default_skill_level == 5
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),
                 kestrel_local_settings,

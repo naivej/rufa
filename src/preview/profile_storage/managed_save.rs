@@ -251,7 +251,7 @@ impl ManagedLiveProfile {
         replacement: Option<ReplacementGuard<'_>>,
         cancellation: &CancellationToken,
     ) -> Result<ManagedWrite, Issue> {
-        command.check_live_cargo()?;
+        command.check_live_cargo(false)?;
         if command.candidate.ship_type_id == VEXOR {
             return Err(problem(
                 "unsupported_capture_scope",
@@ -273,6 +273,7 @@ impl ManagedLiveProfile {
                 source_revision: captured_source_revision,
                 pilot_revision: captured_pilot_revision,
                 crystal_implant_source: None,
+                cargo_edits: &[],
             }),
             replacement,
             cancellation,
@@ -299,7 +300,7 @@ impl ManagedLiveProfile {
         command: &OfflineSaveCommand,
         effective_revision: Option<&str>,
     ) -> Result<Option<OfflineSaveReceipt>, Issue> {
-        command.check_live_cargo()?;
+        command.check_live_cargo(false)?;
         self.generation()?;
         if command.profile_generation != self.expected_generation {
             return Err(problem(
@@ -366,12 +367,12 @@ impl OfflineSaveCommand {
         self.candidate.ship_type_id == KESTREL && !self.candidate.cargo.is_empty()
     }
 
-    pub(in crate::preview) fn check_live_cargo(&self) -> Result<(), Issue> {
-        if self.kestrel_cargo() {
+    pub(in crate::preview) fn check_live_cargo(&self, edited: bool) -> Result<(), Issue> {
+        if edited || self.kestrel_cargo() {
             return Err(problem(
                 "unsupported_save",
                 "candidate",
-                "Create the Kestrel copy with its unchanged cargo in a registered offline profile.",
+                "Use a registered offline profile to create the Kestrel copy with loose missiles or cargo edits.",
             ));
         }
         Ok(())
@@ -408,6 +409,7 @@ pub(in crate::preview) struct CapturedSaveBase<'a> {
     pub source_revision: &'a str,
     pub pilot_revision: &'a str,
     pub crystal_implant_source: Option<ImplantSource>,
+    pub cargo_edits: &'a [crate::preview::profiles::SavedCargoEdit],
 }
 
 fn write_request_hash(
@@ -952,6 +954,7 @@ impl CoordinatedOfflineProfile {
                 source_revision: captured_source_revision,
                 pilot_revision: captured_pilot_revision,
                 crystal_implant_source: None,
+                cargo_edits: &[],
             },
             cancellation,
         )
@@ -980,8 +983,17 @@ impl CoordinatedOfflineProfile {
         let crystal = captured.and_then(|base| base.crystal_implant_source);
         let source_fit_id = validate_command(command, replacement.is_some(), crystal)?;
         let hull = command.candidate.ship_type_id;
-        let scoped_copy =
-            crystal.is_some() || matches!(hull, CARACAL | VEXOR) || command.kestrel_cargo();
+        let cargo_edits = captured.map_or(&[][..], |base| base.cargo_edits);
+        if !cargo_edits.is_empty() {
+            launcher_copy::check_cargo_edits(
+                cargo_edits,
+                hull,
+                crystal.is_some() || replacement.is_some(),
+            )?;
+        }
+        // Removing the last stack still requires a cargo-aware source and preimage.
+        let launcher = hull == CARACAL || command.kestrel_cargo() || !cargo_edits.is_empty();
+        let scoped_copy = crystal.is_some() || hull == VEXOR || launcher;
         if scoped_copy && captured.is_none() {
             return Err(problem(
                 "unsupported_save",
@@ -993,6 +1005,11 @@ impl CoordinatedOfflineProfile {
             format!(
                 "{:x}",
                 content_hash(&("crystal_copy", command, source), "save")?
+            )
+        } else if !cargo_edits.is_empty() {
+            format!(
+                "{:x}",
+                content_hash(&("cargo_edits", command, cargo_edits), "save")?
             )
         } else {
             write_request_hash(command, replacement.map(|guard| guard.expected))?
@@ -1057,13 +1074,13 @@ impl CoordinatedOfflineProfile {
                     (&key, request_hash),
                     cancellation,
                 )?
-            } else if hull == CARACAL || command.kestrel_cargo() {
+            } else if launcher {
                 self.stage_launcher_copy(
                     &tx,
                     command,
                     source_fit_id,
-                    &key,
-                    request_hash,
+                    (&key, request_hash),
+                    cargo_edits,
                     cancellation,
                 )?
             } else {

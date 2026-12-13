@@ -2613,6 +2613,24 @@ impl Preview {
                 // Workspace edits keep the identity of the source row at every physical slot.
                 order.swap(*slot_index as usize, *to_slot_index as usize);
             }
+            if let Change::Cargo { before, after, .. } = &change
+                && fit.ship_type_id == refine_data::KESTREL
+                && let RevisionSource::Saved(saved) = &mut source
+                && saved.kestrel_cargo_edits.len() <= profiles::MAX_CARGO_EDITS
+                && let Some(stack) = before.as_ref().or(after.as_ref())
+            {
+                let before = before.as_ref().map(|s| s.quantity);
+                let after = after.as_ref().map(|s| s.quantity);
+                if before != after {
+                    Arc::make_mut(saved)
+                        .kestrel_cargo_edits
+                        .push(profiles::SavedCargoEdit {
+                            type_id: stack.type_id,
+                            before,
+                            after,
+                        });
+                }
+            }
             if let Change::DroneStow { stack, .. } = &change {
                 drones_in_bay += u64::from(stack.quantity);
                 drone_stacks::check_total(drones_in_bay, || format!("edits[{index}].quantity"))?;
