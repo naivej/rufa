@@ -527,7 +527,14 @@ pub enum FitEdit {
         effect_id: u32,
         active: bool,
     },
-    /// Add stowed Hobgoblin I or Warrior II to a drone-only Dominix.
+    /// Apply a Dominix Variations menu choice. Preserve stack size and deployment.
+    SetDroneVariation {
+        /// Distinct zero-based positions. Put the clicked stack first to choose the family.
+        stack_indices: Vec<usize>,
+        /// Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488).
+        type_id: TypeId,
+    },
+    /// Add a stowed Hobgoblin or Warrior (I or II) to a drone-only Dominix.
     AddDrone {
         type_id: TypeId,
         /// Use 1 for a normal addition. Omit to use the Dominix's five-drone Market stack.
@@ -1696,6 +1703,14 @@ pub enum Change {
         stack: crate::DroneStack,
     },
     DroneStack(DroneStackChange),
+    DroneVariation {
+        /// Changed stacks, in Pyfa's descending source order.
+        replacements: Vec<DroneReplacement>,
+        /// Original positions excluded by the clicked stack's variation family.
+        other_family_indices: Vec<usize>,
+        /// Original positions already using the chosen type.
+        already_selected_indices: Vec<usize>,
+    },
     DroneStackRemoval {
         updates: Vec<DroneStackChange>,
     },
@@ -1719,6 +1734,16 @@ pub enum Change {
         /// Null when the squadron was removed.
         after: Option<crate::FighterStack>,
     },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DroneReplacement {
+    /// Original position before this edit.
+    pub stack_index: usize,
+    /// Position after all replacements in this edit.
+    pub result_index: usize,
+    pub before: crate::DroneStack,
+    pub after: crate::DroneStack,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

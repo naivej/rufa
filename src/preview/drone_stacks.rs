@@ -6,11 +6,11 @@ use crate::{DroneStack, Evaluation, Fit, Resource, TypeId, refine_drones};
 
 use super::{
     Change, Issue,
-    model::{DroneStackChange, FittingLimit},
+    model::{DroneReplacement, DroneStackChange, FittingLimit},
 };
 
 pub(super) use refine_drones::DOMINIX;
-const DRONES: [TypeId; 2] = [refine_drones::HOBGOBLIN_I, 2488];
+const VARIATIONS: [[TypeId; 2]; 2] = [[refine_drones::HOBGOBLIN_I, 2456], [2486, 2488]];
 const MARKET_STACK_SIZE: u32 = 5;
 pub(super) const MAX_STACKS: usize = 64;
 const MAX_DRONES: u64 = 256;
@@ -57,12 +57,7 @@ fn validate_dominix(fit: &Fit, allow_empty: bool) -> Result<u64, Issue> {
     }
     let mut total = 0;
     for (index, stack) in fit.drones.iter().enumerate() {
-        if !DRONES.contains(&stack.type_id) {
-            return Err(unsupported(
-                format!("fit.drones.{index}.type_id"),
-                "Use Hobgoblin I (2454) or Warrior II (2488).",
-            ));
-        }
+        check_type(stack.type_id, || format!("fit.drones.{index}.type_id"))?;
         if stack.active_quantity > stack.quantity {
             return Err(unsupported(
                 format!("fit.drones.{index}.active_quantity"),
@@ -82,14 +77,11 @@ pub(super) fn check_total(total: u64, field: impl FnOnce() -> String) -> Result<
     Ok(())
 }
 
-fn check_type(type_id: TypeId, field: impl FnOnce() -> String) -> Result<(), Issue> {
-    if !DRONES.contains(&type_id) {
-        return Err(unsupported(
-            field(),
-            "Use Hobgoblin I (2454) or Warrior II (2488) in the Dominix drone bay.",
-        ));
-    }
-    Ok(())
+fn check_type(type_id: TypeId, field: impl FnOnce() -> String) -> Result<[TypeId; 2], Issue> {
+    VARIATIONS.into_iter().find(|family| family.contains(&type_id)).ok_or_else(|| unsupported(
+        field(),
+        "Use Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488) in the Dominix drone bay.",
+    ))
 }
 
 pub(super) fn add(
@@ -163,6 +155,81 @@ pub(super) fn clone_stack(
     append(fit, stack)
 }
 
+// Pyfa visits selected stacks in descending position order. Validate even
+// selections that the Variations menu will later skip.
+fn order_selection(
+    stacks: &[DroneStack],
+    indices: &mut [usize],
+    field: String,
+) -> Result<(), Issue> {
+    indices.sort_unstable_by(|left, right| right.cmp(left));
+    if indices.windows(2).any(|pair| pair[0] == pair[1]) {
+        return Err(Issue::new(
+            "duplicate_drone_stack",
+            field,
+            "Select each drone stack only once per edit.",
+            false,
+        ));
+    }
+    get(stacks, indices[0], field)?;
+    Ok(())
+}
+
+pub(super) fn set_variation(
+    fit: &mut Fit,
+    mut stack_indices: Vec<usize>,
+    type_id: TypeId,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    validate_bay(fit)?;
+    super::check_length(&field("stack_indices"), stack_indices.len(), MAX_STACKS)?;
+    let clicked = stack_indices[0];
+    order_selection(&fit.drones, &mut stack_indices, field("stack_indices"))?;
+    let family = check_type(type_id, || field("type_id"))?;
+    if !family.contains(&fit.drones[clicked].type_id) {
+        return Err(Issue::new(
+            "unsupported_drone_variation",
+            field("type_id"),
+            "Choose a variation of the first selected drone stack.",
+            false,
+        ));
+    }
+
+    let mut other_family_indices = Vec::new();
+    let mut already_selected_indices = Vec::new();
+    stack_indices.retain(|&index| {
+        let current = fit.drones[index].type_id;
+        if !family.contains(&current) {
+            other_family_indices.push(index);
+        } else if current == type_id {
+            already_selected_indices.push(index);
+        } else {
+            return true;
+        }
+        false
+    });
+    // Each removal shifts earlier appends one position to the left.
+    // Pyfa forces a new stack, even if a stowed stack could accept the drones.
+    let first_result = fit.drones.len() - stack_indices.len();
+    let mut replacements = Vec::with_capacity(stack_indices.len());
+    for (offset, stack_index) in stack_indices.into_iter().enumerate() {
+        let before = fit.drones.remove(stack_index);
+        let after = DroneStack { type_id, ..before };
+        fit.drones.push(after.clone());
+        replacements.push(DroneReplacement {
+            stack_index,
+            result_index: first_result + offset,
+            before,
+            after,
+        });
+    }
+    Ok(Change::DroneVariation {
+        replacements,
+        other_family_indices,
+        already_selected_indices,
+    })
+}
+
 pub(super) fn remove(
     fit: &mut Fit,
     mut stack_indices: Vec<usize>,
@@ -173,18 +240,10 @@ pub(super) fn remove(
     super::check_length(&field("stack_indices"), stack_indices.len(), MAX_STACKS)?;
     let quantity = quantity.unwrap_or(u32::MAX);
     check_positive(quantity, &field)?;
-    stack_indices.sort_unstable_by(|left, right| right.cmp(left));
-    if stack_indices.windows(2).any(|pair| pair[0] == pair[1]) {
-        return Err(Issue::new(
-            "duplicate_drone_stack",
-            field("stack_indices"),
-            "Select each drone stack only once per removal.",
-            false,
-        ));
-    }
+    order_selection(&fit.drones, &mut stack_indices, field("stack_indices"))?;
     let mut updates = Vec::with_capacity(stack_indices.len());
     for stack_index in stack_indices {
-        let before = get(&fit.drones, stack_index, field("stack_indices"))?.clone();
+        let before = fit.drones[stack_index].clone();
         let remaining = before.quantity.saturating_sub(quantity);
         let active_quantity = before.active_quantity.min(remaining);
         updates.push(resize(
@@ -493,4 +552,49 @@ pub(super) fn growth_issues(
         None
     };
     [bay, active].into_iter().flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn drone_variations_append_distinct_stacks_in_reverse_position_order() {
+        let mut fit = Fit::from_modules(DOMINIX, Vec::new());
+        let stack = |type_id, quantity, active_quantity| DroneStack {
+            type_id,
+            quantity,
+            active_quantity,
+        };
+        fit.drones = vec![
+            stack(2454, 3, 2),
+            stack(2488, 2, 1),
+            stack(2454, 2, 0),
+            stack(2456, 1, 0),
+        ];
+        let Change::DroneVariation {
+            replacements,
+            other_family_indices,
+            already_selected_indices,
+        } = set_variation(&mut fit, vec![2, 1, 3, 0], 2456, str::to_owned).unwrap()
+        else {
+            panic!("expected a drone variation")
+        };
+        assert_eq!(
+            fit.drones
+                .iter()
+                .map(|d| (d.type_id, d.quantity, d.active_quantity))
+                .collect::<Vec<_>>(),
+            [(2488, 2, 1), (2456, 1, 0), (2456, 2, 0), (2456, 3, 2)]
+        );
+        assert_eq!(other_family_indices, [1]);
+        assert_eq!(already_selected_indices, [3]);
+        assert_eq!(
+            replacements
+                .iter()
+                .map(|r| (r.stack_index, r.result_index))
+                .collect::<Vec<_>>(),
+            [(2, 2), (0, 3)]
+        );
+    }
 }

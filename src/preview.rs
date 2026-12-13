@@ -721,7 +721,7 @@ impl Preview {
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
                     "For Pacifier (44993) shield_repair use All 5, Uniform and one active Small Shield Booster I (399) in medium slot zero. Set pilot_security.character to the character status or omit pilot_security for 5. A registered set_pilot_security edit overrides the character. A candidate override supersedes that edit and null restores character inheritance. Compare the checked menu entry, effective status and effective_shield_repair_hp_per_s. For a committed Pacifier, use capture_fit with combat_profiles=true and compare shield_repair with evaluate_fits and captured. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
-                    "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I (2454) or Warrior II (2488), or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
+                    "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488), or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
@@ -2859,6 +2859,7 @@ impl Preview {
                 {
                     before == after
                 }
+                Change::DroneVariation { replacements, .. } => replacements.is_empty(),
                 Change::DroneStack(change) => matches!((&change.before, &change.after),
                     (Some(before), Some(after)) if before.quantity == after.quantity),
                 Change::SystemSecurity {
@@ -5642,6 +5643,10 @@ fn apply_edit(
         | FitEdit::AddImplant { .. }
         | FitEdit::RemoveImplants { .. }
         | FitEdit::ToggleImplantStates { .. } => unreachable!("applied an implant edit"),
+        FitEdit::SetDroneVariation {
+            stack_indices,
+            type_id,
+        } => return drone_stacks::set_variation(fit, stack_indices, type_id, field),
         FitEdit::AddDrone { type_id, quantity } => {
             return drone_stacks::add(fit, type_id, quantity, field);
         }
@@ -5693,7 +5698,7 @@ fn apply_edit(
                 _ => Err(Issue::new(
                     "unsupported_bay_fit",
                     field("edit"),
-                    "Paste Hobgoblin I or Warrior II into a drone-only Dominix, or Firbolg I into a qualified Thanatos.",
+                    "Paste Hobgoblin or Warrior (I or II) into a drone-only Dominix, or Firbolg I into a qualified Thanatos.",
                     false,
                 )),
             };
@@ -5905,6 +5910,7 @@ fn apply_edit(
         | FitEdit::AddImplant { .. }
         | FitEdit::RemoveImplants { .. }
         | FitEdit::ToggleImplantStates { .. }
+        | FitEdit::SetDroneVariation { .. }
         | FitEdit::AddDrone { .. }
         | FitEdit::SetDroneQuantity { .. }
         | FitEdit::CloneDroneStack { .. }

@@ -790,7 +790,15 @@ For ancillary shield repair over time, register `describe_environment.fleet.anci
 
 To paste directly into a registered fit's bay, use `derive_fit` with `operation: "edit"` and `edits: {"bay_text":"Hobgoblin I x2\nWarrior II x1"}` for a drone-only Dominix (645). A qualified Thanatos (23911) accepts Firbolg I. Each recognized line appends a separate stowed row. Unknown item lines are reported as omissions. Drone rows preserve zero, and positive Firbolg quantities above six become six. Zero-quantity fighter rows reject the paste. Use at most 64 lines and 4,096 UTF-8 bytes.
 
-Compare fitted Dominix drones with `evaluate_local_fits` under All 5. Use a bare hull with Hobgoblin I (2454) or Warrior II (2488). Match each `metrics.bay_survival` row to its input by zero-based `stack_index`. Pyfa may sort the rows differently. Max Range shows `optimal_m` plus `falloff_m`. Miscellanea shows `normalized_tracking`. These are per-drone values even for stowed and partially deployed stacks.
+Compare fitted Dominix drones with `evaluate_local_fits` under All 5. Use a bare hull with Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488). Match each `metrics.bay_survival` row to its input by zero-based `stack_index`. Pyfa may sort the rows differently. Max Range shows `optimal_m` plus `falloff_m`. Miscellanea shows `normalized_tracking`. These are per-drone values even for stowed and partially deployed stacks.
+
+To apply Pyfa’s Variations menu, put the clicked stack first in `stack_indices`. Use the zero-based positions in `revision.drones` at the start of this edit. For example, register a Dominix with three partially deployed Hobgoblin I, two Warrior II and two stowed Hobgoblin I in that order. To change both Hobgoblin stacks to Tech II, call `derive_fit` with your workspace and revision.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_drone_variation","stack_indices":[0,1,2],"type_id":2456}]}
+```
+
+The Warrior stack moves to position 0. Pyfa appends the stowed Hobgoblins at 1 and the partially deployed stack at 2. Each replacement preserves the quantity and active count, even if another stack could hold the drones. Check `replacements` for each old `stack_index` and new `result_index`. `other_family_indices` and `already_selected_indices` explain skipped positions. If every selected stack is skipped, the edit returns the original revision. Use the new positions for later edits.
 
 ```json
 {"metrics":"bay_survival","candidates":[{"fit":{"ship_type_id":645,"modules":[],"drones":[{"type_id":2488,"quantity":3,"active_quantity":0},{"type_id":2454,"quantity":5,"active_quantity":0},{"type_id":2454,"quantity":2,"active_quantity":1}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
