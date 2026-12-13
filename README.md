@@ -41,6 +41,16 @@ Add `"include_item_columns":true` to `browse_market_items` or `inspect_catalog_i
 
 To inspect saved Attribute Editor entries, call `browse_market_items` with `{"attribute_overrides":{"profile":1},"include_item_columns":true}` using the handle from `attach_profile`. Each item's `overrides` pairs the saved value with its base and the grid's `modified` flag. Both comparison fields are null when the item lacks that attribute. Check `attribute_overrides.unresolved` for unknown IDs. Entries are read in type ID order from one committed snapshot per call, regardless of Pyfa's process-local switch. The limit counts stored types before filtering. Follow a non-null cursor even on an empty page. Pages hold up to 4096 records and keep each type together. Inspection leaves unresolved rows in place. `capture_fit` still rejects profiles containing overrides.
 
+On Windows, use `edit_attribute_overrides` for a protected offline change. For example, preview changing Light Missile Launcher I CPU usage to 16 tf.
+
+```json
+{"operation":"preview","profile":1,"edit":{"action":"change","type_id":499,"attribute_id":50,"value":16}}
+```
+
+Use `inspect_catalog_item` with `include_attributes` for valid item and attribute IDs. Entering the base value removes that override. Use `{"action":"remove_item","type_id":499}` as the edit to remove that item's grid entries. Use `{"action":"clear"}` to remove every item's grid entries and unresolved IDs. Both actions preserve known attributes absent from the item's grid. Review `removed`, `unresolved_removed` and `rows_after`. Editing supports up to 4,096 saved rows per profile.
+
+To confirm, repeat the edit with `operation` set to `commit`, the managed offline attachment's `profile_generation`, a unique `operation_id` and the preview's `override_revision` as `expected_override_revision`. Retry the identical request to recover its backup receipt. Check `current_rows` and inspect again before capturing a fit. A desktop's override switch and unsaved changes are outside this operation.
+
 For a container in an ESI fitting, inspect its type ID with `include_item_columns` enabled. The optional `cargo_container_capacity_m3` field gives the capacity of one container. For example, two Large Standard Containers each hold 780 m³.
 
 Use `browse_recent_market_items` with `{"profile":1}` to read a saved Pyfa Market history in stored order. Unknown IDs have a null catalog record. The Pyfa position arrays show which entries the pinned service would visit and retain on a fresh read, including entries skipped during its in-memory removal of unknown IDs. Positions are zero-based indices into `entries`.

@@ -64,6 +64,9 @@ pub(in crate::preview) use combat_selections::OfflineCombatSelections;
 #[path = "managed_pilot_selection.rs"]
 mod pilot_selection;
 pub(in crate::preview) use pilot_selection::{OfflinePilotSelection, SelectedPilot};
+#[path = "managed_attribute_override_edit.rs"]
+mod attribute_override_edit;
+pub(in crate::preview) use attribute_override_edit::preview_overrides;
 #[path = "managed_price_cache.rs"]
 mod price_cache;
 pub(in crate::preview) use price_cache::preview_cache_clear;
@@ -2604,6 +2607,13 @@ fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issu
             "This operation ID belongs to a character roster edit. To recover its result, retry the original edit commit with the same inputs.",
         ));
     }
+    if has_receipt_key(db, &attribute_override_edit::receipt_key(operation_id))? {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to an Attribute Editor change. Retry the original edit_attribute_overrides commit to recover its receipt.",
+        ));
+    }
     if has_receipt_key(db, &price_cache::receipt_key(operation_id))? {
         return Err(problem(
             "operation_id_conflict",
@@ -2627,6 +2637,7 @@ fn check_library_operation_id(
         combat_profile_edit::receipt_key(operation_id),
         character_skill_edit::receipt_key(operation_id),
         character_roster_edit::receipt_key(operation_id),
+        attribute_override_edit::receipt_key(operation_id),
         price_cache::receipt_key(operation_id),
     ] {
         if key != own_key && has_receipt_key(db, &key)? {

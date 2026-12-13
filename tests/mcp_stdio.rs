@@ -234,6 +234,14 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     }
     #[cfg(windows)]
     {
+        let overrides = tools
+            .iter()
+            .find(|tool| tool["name"] == "edit_attribute_overrides")
+            .unwrap();
+        assert_eq!(overrides["inputSchema"]["type"], "object");
+        assert_eq!(overrides["outputSchema"]["type"], "object");
+        assert!(overrides["outputSchema"]["properties"]["override_revision"].is_object());
+
         let combat_edit = tools
             .iter()
             .find(|tool| tool["name"] == "edit_combat_profiles")
@@ -600,6 +608,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "copy_saved_fit",
                     "delete_saved_fit",
                     "clear_price_cache",
+                    "edit_attribute_overrides",
                     "edit_saved_character_roster",
                     "edit_saved_character_skills",
                     "edit_saved_fit_notes",

@@ -33,12 +33,13 @@ use rufa::preview::{
 #[cfg(windows)]
 use rufa::preview::{
     CaptureLiveFit, ClearPriceCache, CombatProfileEditResult, CopySavedFit, DeleteSavedFit,
-    EditCombatProfiles, EditSavedCharacterRoster, EditSavedCharacterSkills, EditSavedImplantSet,
-    EditedCharacterRoster, EditedCharacterSkills, EditedSavedImplantSet, ImportCombatProfiles,
-    ImportSavedImplantSets, ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory,
-    InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, PriceCacheClear,
-    RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest, SaveResult,
-    SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    EditAttributeOverrides, EditCombatProfiles, EditSavedCharacterRoster, EditSavedCharacterSkills,
+    EditSavedImplantSet, EditedAttributeOverrides, EditedCharacterRoster, EditedCharacterSkills,
+    EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets, ImportedCombatProfiles,
+    ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory,
+    LiveTabs, NewFitDefaults, PriceCacheClear, RecoverDeletedFit, RecoverSaveReceipt,
+    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
+    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -887,6 +888,22 @@ Optional category_id, group_id and published filters select raw fields within th
     ) -> Result<Json<ImportedCombatProfiles>, Json<Issue>> {
         self.preview
             .import_combat_profiles(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[cfg(windows)]
+    #[tool(
+        description = r#"Edit saved Attribute Editor entries. First inspect browse_market_items with attribute_overrides: {profile}. Preview {"operation":"preview","profile":1,"edit":{"action":"change","type_id":499,"attribute_id":50,"value":16}}. Setting the base value removes that override. Use remove_item with type_id to remove an item's grid entries or clear with no ID for all items, including unresolved IDs. Both leave known attributes absent from an item's grid. Check removed, unresolved_removed and rows_after before confirming. Commit the same edit on a managed offline attachment with profile_generation, override_revision as expected_override_revision and a unique operation_id. Retry unchanged to recover the receipt and current_rows. Capture still refuses any remaining overrides. Does not change the desktop switch."#
+    )]
+    async fn edit_attribute_overrides(
+        &self,
+        Parameters(request): Parameters<EditAttributeOverrides>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<EditedAttributeOverrides>, Json<Issue>> {
+        self.preview
+            .edit_attribute_overrides(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

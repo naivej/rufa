@@ -1,6 +1,8 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
 mod addition_paste;
+#[cfg(windows)]
+mod attribute_override_edit;
 mod builtin_implant_sets;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
@@ -89,6 +91,11 @@ use crate::{
     RefineEvaluator, Slot, Spool, SpoolKind, TypeId, VERSION, catalog, refine_data, refine_drones,
     refine_fighters,
     refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
+};
+#[cfg(windows)]
+pub use attribute_override_edit::{
+    EditAttributeOverrides, EditedAttributeOverrides, OverrideEdit, OverrideEditOutcome,
+    OverrideEditReceipt, OverrideValueChange,
 };
 pub use builtin_implant_sets::{BrowseBuiltinImplantSets, BuiltinImplantSet, BuiltinImplantSets};
 pub use catalog_browse::{

@@ -224,6 +224,20 @@ impl AttributeIndex {
         Some((definition.name.clone(), base))
     }
 
+    // Pyfa keys an item's overrides by internal name, although the database
+    // key uses the attribute ID. Never target a different same-name entry.
+    #[cfg(windows)]
+    pub(super) fn override_name_collision(
+        &self,
+        type_id: TypeId,
+        attribute_id: u32,
+        name: &str,
+    ) -> bool {
+        self.entries_for(type_id).iter().any(|row| {
+            u32::from(row.1) != attribute_id && self.definitions[&row.1].name.as_ref() == name
+        })
+    }
+
     pub(super) fn for_item(&self, type_id: TypeId) -> Vec<CatalogAttribute> {
         let mut rows: Vec<_> = self
             .entries_for(type_id)
