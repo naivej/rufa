@@ -30,6 +30,12 @@ use super::{
 };
 use crate::{Pilot, TypeId};
 
+mod evemon;
+pub use evemon::{
+    ImportSummary as EvemonImportSummary, SkipReason as EvemonSkipReason,
+    SkippedSkill as EvemonSkippedSkill,
+};
+
 const MAX_NAME_BYTES: usize = 128;
 const MAX_FIT_DEPENDENCIES: usize = 64;
 pub(super) const UNSUPPORTED: &str = "unsupported_character_roster_edit";
@@ -57,6 +63,11 @@ pub enum CharacterRosterEdit {
     Create {
         /// Defaults to New Character.
         name: Option<String>,
+    },
+    /// Import one EVEMon character sheet as a new local Omega pilot.
+    ImportEvemon {
+        /// Decoded XML text, up to 192 KiB with at most 1,024 skill elements.
+        xml: String,
     },
     Copy {
         source: CharacterRosterSource,
@@ -121,6 +132,9 @@ pub struct EditedCharacterRoster {
     pub strict_skill_levels: bool,
     /// Effective skill levels. The local evaluator restricts supported skill overrides.
     pub pilot: Pilot,
+    /// Accepted training, skipped sheet rows and character status on an EVEMon import.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub evemon_import: Option<EvemonImportSummary>,
     /// Raw saved and proposed clone IDs for a clone switch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clone_change: Option<CharacterCloneChange>,
@@ -219,7 +233,9 @@ pub(super) struct RosterPlan {
 
 impl RosterPlan {
     pub(super) fn target_name_taken(&self, db: &Connection) -> Result<bool, Issue> {
-        if self.result.deletion.is_some()
+        // Import Character File always creates a new ID, even for the same sheet name.
+        if self.result.evemon_import.is_some()
+            || self.result.deletion.is_some()
             || self.result.clone_change.is_some()
             || self.result.security_change.is_some()
             || self.result.implant_change.is_some()
@@ -394,6 +410,7 @@ pub(super) fn plan_roster(
     if matches!(
         edit,
         CharacterRosterEdit::Delete { .. }
+            | CharacterRosterEdit::ImportEvemon { .. }
             | CharacterRosterEdit::SetClone { .. }
             | CharacterRosterEdit::SetSecurityStatus { .. }
             | CharacterRosterEdit::AddImplant { .. }
@@ -530,12 +547,27 @@ fn plan_roster_edit(
     let mut security_change = None;
     let mut implant_change = None;
     let mut retained_clone = None;
+    let mut evemon_import = None;
     let (name, default, stored) = match edit {
         CharacterRosterEdit::Create { name } => (
             explicit_name(name.as_deref().unwrap_or("New Character"))?,
             None,
             index.all_skills().map(|id| (id, None)).collect(),
         ),
+        CharacterRosterEdit::ImportEvemon { xml } => {
+            let sheet = evemon::parse(xml, index, cancellation)?;
+            // The sheet supplies saved levels directly. Editor training would add
+            // prerequisites and collapse learned zero into an omitted skill.
+            let name = checked_name(sheet.name, MAX_NAME_BYTES).map_err(|mut issue| {
+                issue.field = "edit.xml".to_owned();
+                issue.detail = format!(
+                    "The name including the EVEMon suffix must fit in {MAX_NAME_BYTES} UTF-8 bytes."
+                );
+                issue
+            })?;
+            evemon_import = Some(sheet.summary);
+            (name, None, sheet.levels)
+        }
         CharacterRosterEdit::Copy {
             source: selected,
             name,
@@ -700,6 +732,7 @@ fn plan_roster_edit(
             roster_revision,
             strict_skill_levels: strict,
             pilot,
+            evemon_import,
             clone_change,
             security_change,
             implant_change,

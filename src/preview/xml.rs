@@ -600,7 +600,7 @@ fn is_leaf(node: Node<'_, '_>) -> bool {
     !node.children().any(|child| child.is_element()) && !has_nonblank_text(node)
 }
 
-fn invalid_reference(suffix: &str) -> bool {
+pub(super) fn invalid_reference(suffix: &str) -> bool {
     let Some((digits, _)) = suffix.split_once(';') else {
         return true;
     };

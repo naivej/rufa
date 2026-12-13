@@ -601,22 +601,33 @@ fn insert_character(
             "The profile has no fresh character ID above its existing IDs and references.",
         )
     })?;
+    // Pyfa creates an untrained character and then updates it from the sheet.
+    // Publish the same sparse final rows and modification flags in one transaction.
+    let import = plan.result.evemon_import.as_ref();
+    let security = import.map_or(0.0, |sheet| sheet.security_status);
+    let modified = (plan.copied_then_renamed || security != 0.0).then_some(timestamp);
     if db.execute(
-        "INSERT OR ABORT INTO characters (ID, name, secStatus, created, modified) VALUES (?1, ?2, 0.0, ?3, ?4)",
-        params![id, plan.result.name, timestamp, plan.copied_then_renamed.then_some(timestamp)],
+        "INSERT OR ABORT INTO characters (ID, name, secStatus, created, modified) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, plan.result.name, security, timestamp, modified],
     ).map_err(storage_error)? != 1 {
         return Err(unexpected_rows());
     }
     let mut insert = db
         .prepare_cached(
-            "INSERT OR ABORT INTO characterSkills (characterID, itemID, \"_Skill__level\", created)
-         VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR ABORT INTO characterSkills (characterID, itemID, \"_Skill__level\", created, modified)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )
         .map_err(storage_error)?;
     for (&skill, &level) in &plan.stored {
         check_cancel(cancellation)?;
         if insert
-            .execute(params![id, skill, level, timestamp])
+            .execute(params![
+                id,
+                skill,
+                level,
+                timestamp,
+                import.map(|_| timestamp)
+            ])
             .map_err(storage_error)?
             != 1
         {

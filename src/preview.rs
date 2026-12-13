@@ -113,7 +113,8 @@ pub use catalog_prices::{
 pub use character_roster_edit::{
     CharacterClone, CharacterCloneChange, CharacterImplantChange, CharacterRosterEdit,
     CharacterRosterImplant, CharacterRosterSource, CharacterSecurityChange,
-    EditSavedCharacterRoster, EditedCharacterRoster, SavedCharacterState,
+    EditSavedCharacterRoster, EditedCharacterRoster, EvemonImportSummary, EvemonSkipReason,
+    EvemonSkippedSkill, SavedCharacterState,
 };
 #[cfg(windows)]
 pub use character_skill_edit::{
