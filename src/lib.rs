@@ -129,8 +129,8 @@ pub use refine_spool_graph::{
 pub use refine_tank::{LayerValues, Resonance, ResonanceLayers, TankEvaluation};
 #[cfg(feature = "mcp-preview")]
 pub use refine_target_damage_graph::{
-    DroneGraphMode, DroneGraphOptions, TargetDamageGraphEvaluation, TargetDamageGraphRequest,
-    TargetDamagePoint, TargetDamageTurret,
+    AttackerVector, DroneGraphMode, DroneGraphOptions, TargetDamageGraphEvaluation,
+    TargetDamageGraphRequest, TargetDamagePoint, TargetDamageTurret,
 };
 
 /// Rufa's Cargo package version.

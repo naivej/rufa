@@ -837,6 +837,13 @@ impl Scheduler {
                         GraphFit::Projected(graph::ProjectedFit::Ishtar(_))
                     );
                     let target_kind = target_damage_graph.target_kind(ishtar)?;
+                    if target_damage_graph.attacker.is_some() && !ishtar {
+                        return Err(EvaluationError::new(
+                            "unsupported_graph_attacker",
+                            "metrics.target_damage_graph.attacker",
+                            "Set the attacker vector only for an Ishtar with Ogre II drones.",
+                        ));
+                    }
                     if target_damage_graph.drone_options.is_some() && !ishtar {
                         return Err(EvaluationError::new(
                             "unsupported_drone_graph_options",
@@ -875,7 +882,6 @@ impl Scheduler {
                                             source()?,
                                             projected_fit,
                                             target_kind,
-                                            target_damage_graph,
                                             &cancelled,
                                         )
                                     },

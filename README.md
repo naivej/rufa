@@ -624,7 +624,15 @@ To reproduce saved Damage Stats choices, send `{"profile":1,"include_drone_graph
 
 Check `requested_metrics.target_damage_graph.drone_options` for the explicit choices. The returned lock and control ranges are the fitted distances even when ignored. The graph uses no incoming projections or target resistances.
 
-For the Ishtar, set `speed_m_per_s` from 0 through 10,000 on either target. With `active_quantity: 5` and the small target above, try 2062.5 and 2063. At 5 km, Auto follows the target at the drones’ fitted speed of 2,062.5 m/s and deals 581.23 DPS. At 2,063 m/s it keeps the drones at the Ishtar and deals less than 0.000001 DPS. Choose `stick_to_target` to force pursuit or `stick_to_attacker` to use tracking and falloff from the Ishtar moving at 120 m/s and 25 degrees. Other ships retain their original target speeds and omit `drone_options`.
+For the Ishtar, set `speed_m_per_s` from 0 through 10,000 on either target. With `active_quantity: 5` and the small target above, try 2062.5 and 2063. At 5 km, Auto follows the target at the drones’ fitted speed of 2,062.5 m/s and deals 581.23 DPS. At 2,063 m/s it keeps the drones at the Ishtar and deals less than 0.000001 DPS. Choose `stick_to_target` to force pursuit or `stick_to_attacker` to use tracking and falloff from the Ishtar.
+
+Both Ishtar graph angles accept −180° through 180° relative to the line from ship to target. The target speed is in m/s. The optional `attacker` takes a percentage of the Ishtar’s fitted maximum speed. Omitting it keeps the Ishtar moving at 120 m/s at 25°. To reproduce Pyfa’s initial stationary attacker, supply `{"speed_percent":0,"angle_deg":90}`. Other ships retain their original targets at 90° and omit both `attacker` and `drone_options`.
+
+Try half speed against the fast large target. Check that `metrics.attacker_speed_m_per_s` is 109.375. With five drones, changing only the attacker’s angle from 90° to −90° reduces 5 km DPS from 346.78 to 320.96.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"target_damage_graph","target_damage_graph":{"target":{"radius_m":250,"signature_m":400,"speed_m_per_s":3000,"angle_deg":90},"attacker":{"speed_percent":50,"angle_deg":90},"distances_m":[5000]}}}
+```
 
 The same graph accepts a registered All 5 Stormbringer (54732) with one active Medium Vorton Projector I (54745) in high slot 0 loaded with GalvaSurge Condenser Pack M (54773). Compare both recorded targets. `weapon_range_m` is 44,550 m, the inclusive cutoff for this fit. The Vorton readout covers damage applied to the selected target.
 
