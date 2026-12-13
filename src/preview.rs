@@ -148,7 +148,8 @@ pub use fit_files::{FitFilesImport, ImportFitFiles};
 pub(crate) use fleet::RemoteRepairTimeSeries;
 pub use fleet::{
     EvaluateFleet, EvaluateRemoteRepairGraph, EvaluateRemoteRepairTimeGraph, FleetEvaluation,
-    FleetPilot, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+    FleetPilot, ProjectionAdjustment, ProjectionAdjustmentReason, RemoteRepairGraphEvaluation,
+    RemoteRepairTimeEvaluation,
 };
 pub use implant_library::{
     BrowseSavedImplantSets, ExportSavedImplantSets, ExportedSavedImplantSets,

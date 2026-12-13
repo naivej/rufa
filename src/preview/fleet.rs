@@ -39,6 +39,7 @@ use crate::{
 pub(super) const MAX_SHIPS: usize = 6;
 pub(super) const MAX_LINKS: usize = 8;
 const MAX_SWAPS: usize = 4;
+const MAX_PROJECTED_FITS: u32 = 20;
 const MAX_RANGE_M: f64 = 300_000.0;
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -205,6 +206,14 @@ pub enum FleetLink {
         recipient: String,
         range_m: f64,
         active: bool,
+        /// Total projected Zarmazds. Omit for one. Zero removes the projection and Pyfa caps it at 20.
+        #[serde(
+            default,
+            deserialize_with = "supplied_amount",
+            skip_serializing_if = "Option::is_none"
+        )]
+        #[schemars(with = "u32")]
+        amount: Option<u32>,
     },
     /// Project one Small Remote Hull Repairer I between qualified All 5 Kestrels at 5,000 or 12,000 m.
     HullRepair {
@@ -253,6 +262,14 @@ pub enum FleetLink {
     },
 }
 
+fn supplied_amount<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<u32>, D::Error> {
+    u32::deserialize(d).map(Some)
+}
+
+fn projected_fit_amount(amount: Option<u32>) -> u32 {
+    amount.unwrap_or(1).min(MAX_PROJECTED_FITS)
+}
+
 impl FleetLink {
     fn endpoints(&self) -> (Option<&str>, &str) {
         match self {
@@ -298,7 +315,52 @@ pub struct FleetEvaluation {
     pub implementation: Implementation,
     pub settings: Settings,
     pub links: Vec<FleetLink>,
+    /// Requested amounts that Pyfa removes or caps, indexed into links.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projection_adjustments: Vec<ProjectionAdjustment>,
     pub variants: Vec<FleetVariant>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProjectionAdjustment {
+    pub link_index: usize,
+    pub requested_amount: u32,
+    pub effective_amount: u32,
+    pub reason: ProjectionAdjustmentReason,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectionAdjustmentReason {
+    Removed,
+    Capped,
+}
+
+fn projection_adjustments(links: &[FleetLink]) -> Vec<ProjectionAdjustment> {
+    links
+        .iter()
+        .enumerate()
+        .filter_map(|(link_index, link)| {
+            let FleetLink::ArmorRepair {
+                amount: Some(requested_amount),
+                ..
+            } = *link
+            else {
+                return None;
+            };
+            let reason = match requested_amount {
+                0 => ProjectionAdjustmentReason::Removed,
+                1..=MAX_PROJECTED_FITS => return None,
+                _ => ProjectionAdjustmentReason::Capped,
+            };
+            Some(ProjectionAdjustment {
+                link_index,
+                requested_amount,
+                effective_amount: projected_fit_amount(Some(requested_amount)),
+                reason,
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -413,7 +475,7 @@ pub(super) fn environment() -> FleetEnvironment {
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
         shield_repair_range_m_max: MAX_RANGE_M,
-        incoming_repair_coverage: "At All 5, register a Zarmazd (49713) with only a Heavy Mutadaptive Remote Armor Repairer I (49770) and use the fitted Kestrel example. Set the repairer's spool to kind spool_scale, amount 0 or 1. Use one armor_repair link at 7500 m. For the fitted Basilisk example and a Moros (19724) with Siege Module I (20280) online or active, optionally fit one active Capital Armor Repairer I (20701) on the Moros. Use shield_repair and capacitor_transfer links at 5000 m. For hull repair, register a Kestrel (602) with only one active or online Small Remote Hull Repairer I (27932) in the first high slot. Use All 5 for the source and one or two fitted Kestrel examples. Supply at most one hull_repair link at 5000 or 12000 m. For these comparisons, remote_incoming_per_s shows Pyfa's displayed HP/s before recipient HP capacity and repair impedance. The Moros capacitor result includes its exact capacitor impedance. The siege result exposes all three fitted impedance values.",
+        incoming_repair_coverage: "At All 5, register a Zarmazd (49713) with only a Heavy Mutadaptive Remote Armor Repairer I (49770) and use the fitted Kestrel example. Set the repairer's spool to kind spool_scale, amount 0 or 1. Use one armor_repair link at 7500 m. For the fitted Basilisk example and a Moros (19724) with Siege Module I (20280) online or active, optionally fit one active Capital Armor Repairer I (20701) on the Moros. Use shield_repair and capacitor_transfer links at 5000 m. For hull repair, register a Kestrel (602) with only one active or online Small Remote Hull Repairer I (27932) in the first high slot. Use All 5 for the source and one or two fitted Kestrel examples. Supply at most one hull_repair link at 5000 or 12000 m. For these comparisons, remote_incoming_per_s shows Pyfa's displayed HP/s before recipient HP capacity and repair impedance. The Moros capacitor result includes its exact capacitor impedance. The siege result exposes all three fitted impedance values. Set armor_repair.amount to the total projected fit count. Omit for one. Set active=false to disable the projection, or amount=0 to remove it. The maximum is 20. See projection_adjustments for removals and capped amounts.",
         remote_repair_graph_coverage: "Active Basilisk example with All 0 or All 5. Average shield HP/s from 0 to 300000 m with an explicit lock range option.",
         remote_repair_graph_max_samples: 201,
         remote_repair_time_graph_coverage: "Use the ordinary Basilisk example or register fleet.ancillary_repair_fit. Use All 0 or All 5 and set the repairer active or online. Supply up to 201 marker times, a step plot, or both, from 0 through 2500 seconds. Optional distance is 0 through 300000 metres. Ancillary reload defaults on.",
@@ -734,6 +796,7 @@ enum Link {
         source: usize,
         recipient: usize,
         range_m: f64,
+        amount: u32,
     },
     Transfer {
         source: usize,
@@ -971,7 +1034,10 @@ fn resolve_links(
                 }
             }
             FleetLink::ArmorRepair {
-                range_m, active, ..
+                range_m,
+                active,
+                amount,
+                ..
             } => {
                 if from != ZARMAZD
                     || !is_fitted_kestrel(&fits[recipient])
@@ -983,11 +1049,13 @@ fn resolve_links(
                         "Use one Zarmazd-to-Kestrel armor repair link at 7500 metres.",
                     ));
                 }
-                if active {
+                let amount = projected_fit_amount(amount);
+                if active && amount > 0 {
                     resolved.push(Link::Repair {
                         source,
                         recipient,
                         range_m,
+                        amount,
                     });
                 }
             }
@@ -1009,6 +1077,7 @@ fn resolve_links(
                         source,
                         recipient,
                         range_m,
+                        amount: 1,
                     });
                 }
             }
@@ -1034,6 +1103,7 @@ fn resolve_links(
                         source,
                         recipient,
                         range_m,
+                        amount: 1,
                     });
                 }
             }
@@ -1440,7 +1510,7 @@ impl Preview {
                 self.scheduler
                     .evaluate_fleet(
                         key,
-                        move |cancel| calculate(&engine, &fits, &levels, &links, measure_web_speed, measure_capacitor_drain, cancel),
+                        move |cancel| calculate(&engine, fits, levels, links, measure_web_speed, measure_capacitor_drain, cancel),
                         cancellation,
                     )
                     .await
@@ -1476,6 +1546,15 @@ impl Preview {
                     coverage: "Directed Thanatos Firbolg I damage against a bare or qualified fitted Kestrel",
                     ..implementation()
                 }
+            } else if fleet
+                .links
+                .iter()
+                .any(|link| matches!(link, FleetLink::ArmorRepair { .. }))
+            {
+                Implementation {
+                    coverage: "Projected Zarmazd armor repair on the fitted Kestrel, including the projected fit count",
+                    ..implementation()
+                }
             } else if measure_capacitor_drain {
                 Implementation {
                     coverage: "Directed Kestrel energy neutralization and qualified fleet projections",
@@ -1496,6 +1575,7 @@ impl Preview {
                 factor_reload: fighter_reload.unwrap_or_default(),
                 ..LOCAL_SETTINGS
             },
+            projection_adjustments: projection_adjustments(&fleet.links),
             links: fleet.links,
             variants,
         })
@@ -1832,9 +1912,9 @@ fn install_fleet(
 
 fn calculate(
     engine: &crate::RefineEvaluator,
-    fits: &[Arc<Fit>],
-    levels: &[u8],
-    links: &[Link],
+    mut fits: Vec<Arc<Fit>>,
+    mut levels: Vec<u8>,
+    mut links: Vec<Link>,
     measure_web_speed: bool,
     measure_capacitor_drain: bool,
     cancellation: &CancellationToken,
@@ -1852,7 +1932,33 @@ fn calculate(
             Ok(())
         }
     };
-    let (mut sol, ships) = install_fleet(engine, fits, levels, cancellation)?;
+    // Each copy needs a distinct native projector for diminishing returns.
+    // Expand only on a cache miss. Public metrics still describe one source ship.
+    let participants = fits.len();
+    for index in 0..links.len() {
+        if let Link::Repair {
+            source,
+            recipient,
+            range_m,
+            amount,
+        } = links[index]
+        {
+            for _ in 1..amount {
+                check_cancel()?;
+                let copy = fits.len();
+                fits.push(Arc::clone(&fits[source]));
+                levels.push(levels[source]);
+                links.push(Link::Repair {
+                    source: copy,
+                    recipient,
+                    range_m,
+                    amount: 1,
+                });
+            }
+        }
+    }
+    let (mut sol, ships) = install_fleet(engine, &fits, &levels, cancellation)?;
+    let fits = &fits[..participants];
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
     let mut generic_boosts = vec![None; fits.len()];
     let mut fighter_damage = None;
@@ -1860,7 +1966,7 @@ fn calculate(
         .iter()
         .any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS) || is_hull_repair_source(fit));
     for link in links {
-        let (projector, recipient, range_m) = match *link {
+        let (projector, recipient, range_m) = match link {
             Link::Fighter {
                 source,
                 recipient,
@@ -1908,6 +2014,7 @@ fn calculate(
                 source,
                 recipient,
                 range_m,
+                ..
             } => (ships[source].repair, recipient, range_m),
             Link::Transfer {
                 source,
@@ -1957,7 +2064,7 @@ fn calculate(
             .or_default()
             .push(index);
     }
-    let mut results = vec![None; ships.len()];
+    let mut results = vec![None; participants];
     let mut generic_sources = BTreeMap::new();
     for ((sources, _, generic), recipients) in groups {
         check_cancel()?;
@@ -2517,8 +2624,16 @@ mod tests {
             (&[fitted, weak][..], 0.435328125, 1367.578125),
             (&[fitted, strong][..], 0.424921875, 1367.578125),
         ] {
-            let metrics =
-                calculate(&refine, &fits, &[5, 5, 5], links, false, false, &cancel).unwrap();
+            let metrics = calculate(
+                &refine,
+                fits.to_vec(),
+                vec![5, 5, 5],
+                links.to_vec(),
+                false,
+                false,
+                &cancel,
+            )
+            .unwrap();
             assert!((metrics[0].resonance.shield.kinetic - kinetic).abs() < 1e-8);
             assert!((metrics[0].hp.shield - hp).abs() < 1e-8);
             assert!((metrics[1].resonance.shield.kinetic - 0.555).abs() < 1e-8);

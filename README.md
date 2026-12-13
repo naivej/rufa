@@ -734,7 +734,15 @@ Set `operation` to `register` and supply the example's `title` and full `fit`. A
 
 The result gives per-ship HP, resonance, paper DPS and incoming and outgoing remote effects. The first variant uses the base scenario. Each subsequent variant applies one swap independently to that base. A failed variant reports its cause and other variants can complete. See `describe_environment.fleet` for the current fit scope and limits.
 
-For an All 5 Zarmazd (49713), register a single active Heavy Mutadaptive Remote Armor Repairer I (49770). Set the module's `spool` to `{"kind":"spool_scale","amount":0}` for pre-spool or use amount `1` for full spool. Pair it with the fitted All 5 Kestrel example. Use one `armor_repair` link at 7,500 m. Read armor HP/s in the source's `remote_outgoing_per_s.armor` and the recipient's `remote_incoming_per_s.armor`.
+For an All 5 Zarmazd (49713), register a single active Heavy Mutadaptive Remote Armor Repairer I (49770). Set the module's `spool` to `{"kind":"spool_scale","amount":0}` for pre-spool or use amount `1` for full spool. Pair it with the fitted All 5 Kestrel example. Use one `armor_repair` link at 7,500 m. Read armor HP/s in each source ship's `remote_outgoing_per_s.armor` and the recipient's `remote_incoming_per_s.armor`.
+
+To project the same fit twice, use a single link with `amount` set to the total number of Zarmazds. With full spool the Kestrel receives about 652.987 HP/s after diminishing returns. Each source still shows 326.667 HP/s.
+
+```json
+{"workspace":1,"fleet":{"ships":[{"id":"source","revision":1,"pilot":"all_5"},{"id":"target","revision":2,"pilot":"all_5"}],"links":[{"kind":"armor_repair","source":"source","recipient":"target","range_m":7500,"active":true,"amount":2}]}}
+```
+
+Omitting `amount` projects one ship. Set `active` to `false` to keep the count but disable assistance. Set `amount` to zero to compare removal. Rufa echoes your links and reports removals and counts capped at 20 in `projection_adjustments`, indexed from zero. These comparisons leave the revisions and Pyfa profile unchanged.
 
 For hull repair, register a Kestrel (602) with one Small Remote Hull Repairer I (27932) in its high slot and no other equipment. Set the repairer `active` or `online`, and pair it with the fitted Kestrel example. Use `all_5` for both ships and one active `hull_repair` link at 5,000 or 12,000 m. Read HP/s from the source's `remote_outgoing_per_s.hull` and the recipient's `remote_incoming_per_s.hull`. Omit the link to compare the unlinked fleet.
 
