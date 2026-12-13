@@ -990,6 +990,22 @@ fn verify_live_replacement(journal: &str) {
         apply(&changed_settings).unwrap_err().code,
         "unsupported_save"
     );
+    // A live coordinator cannot dispatch or resolve an offline-only cargo copy.
+    let cargo = &changed_settings.command;
+    assert_eq!(live.resolve(cargo).unwrap_err().code, "unsupported_save");
+    assert_eq!(
+        live.create_captured(
+            cargo,
+            &base.source_revision,
+            &base.pilot_revision,
+            &cancellation
+        )
+        .unwrap_err()
+        .code,
+        "unsupported_save"
+    );
+    assert_eq!(backups(), 0);
+    assert_eq!(receipt_count(&db), original_receipts);
     let notes: Option<String> = db
         .query_row("SELECT notes FROM fits WHERE ID=1", [], |r| r.get(0))
         .unwrap();

@@ -29,14 +29,14 @@ use super::{
 use crate::{
     ImplantSource,
     preview::{content_hash, profile_settings::ProfileSettings, profiles::saved_revisions, vexor},
-    refine_data::{CARACAL, VEXOR},
+    refine_data::{CARACAL, KESTREL, VEXOR},
     refine_evaluation::{check_captured_fit, supported_captured_pilot},
 };
 
-#[path = "managed_caracal_copy.rs"]
-mod caracal_copy;
 #[path = "managed_character_implant_edit.rs"]
 mod character_implant_edit;
+#[path = "managed_launcher_copy.rs"]
+mod launcher_copy;
 pub(in crate::preview) use character_implant_edit::{
     check_character_implant_edit_schema, next_character_implant_id, plan_character_implant_change,
 };
@@ -251,6 +251,7 @@ impl ManagedLiveProfile {
         replacement: Option<ReplacementGuard<'_>>,
         cancellation: &CancellationToken,
     ) -> Result<ManagedWrite, Issue> {
+        command.check_live_cargo()?;
         if command.candidate.ship_type_id == VEXOR {
             return Err(problem(
                 "unsupported_capture_scope",
@@ -298,6 +299,7 @@ impl ManagedLiveProfile {
         command: &OfflineSaveCommand,
         effective_revision: Option<&str>,
     ) -> Result<Option<OfflineSaveReceipt>, Issue> {
+        command.check_live_cargo()?;
         self.generation()?;
         if command.profile_generation != self.expected_generation {
             return Err(problem(
@@ -357,6 +359,23 @@ pub struct OfflineSaveCommand {
     /// Presentation intent is part of durable idempotency identity.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub open_after_save: bool,
+}
+
+impl OfflineSaveCommand {
+    pub(in crate::preview) fn kestrel_cargo(&self) -> bool {
+        self.candidate.ship_type_id == KESTREL && !self.candidate.cargo.is_empty()
+    }
+
+    pub(in crate::preview) fn check_live_cargo(&self) -> Result<(), Issue> {
+        if self.kestrel_cargo() {
+            return Err(problem(
+                "unsupported_save",
+                "candidate",
+                "Create the Kestrel copy with its unchanged cargo in a registered offline profile.",
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Only the live coordinator can replace a fit. Bind the operation ID to both
@@ -961,7 +980,8 @@ impl CoordinatedOfflineProfile {
         let crystal = captured.and_then(|base| base.crystal_implant_source);
         let source_fit_id = validate_command(command, replacement.is_some(), crystal)?;
         let hull = command.candidate.ship_type_id;
-        let scoped_copy = crystal.is_some() || matches!(hull, CARACAL | VEXOR);
+        let scoped_copy =
+            crystal.is_some() || matches!(hull, CARACAL | VEXOR) || command.kestrel_cargo();
         if scoped_copy && captured.is_none() {
             return Err(problem(
                 "unsupported_save",
@@ -1037,8 +1057,8 @@ impl CoordinatedOfflineProfile {
                     (&key, request_hash),
                     cancellation,
                 )?
-            } else if hull == CARACAL {
-                self.stage_caracal_copy(
+            } else if hull == CARACAL || command.kestrel_cargo() {
+                self.stage_launcher_copy(
                     &tx,
                     command,
                     source_fit_id,
@@ -1056,15 +1076,8 @@ impl CoordinatedOfflineProfile {
                     cancellation,
                 )?
             };
-            check_cancel(cancellation)?;
-            let backup = backup.publish_for_commit().map_err(backup_error)?;
-            if let Err(issue) = check_commit(tx.commit(), &db) {
-                if issue.code == "profile_busy" {
-                    backup.remove_after_rollback().map_err(backup_error)?;
-                }
-                return Err(issue);
-            }
-            drop(backup);
+            let (tx, backup) = recovery_graph::publish_backup(tx, Some(backup), cancellation)?;
+            recovery_graph::finish_backup(backup, check_commit(tx.commit(), &db))?;
             let observed = verify_offline_save_scoped(profile, &command.operation_id)
                 .map_err(unknown_outcome_issue)?;
             if observed.receipt != receipt || observed.crystal_implant_source != crystal {
@@ -1138,17 +1151,7 @@ impl CoordinatedOfflineProfile {
                 Some((&fit_revision, &pilot_revision)),
             ));
         }
-        if !supported_captured_pilot(
-            &loaded.pilot,
-            loaded.pilot.skill_levels.keys().copied(),
-            &[4],
-        ) {
-            return Err(problem(
-                "unsupported_pilot",
-                "expected_pilot_revision",
-                "Use the qualified custom pilot with default level 3 and Missile Launcher Operation at level 4.",
-            ));
-        }
+        check_kestrel_save_pilot(&loaded)?;
         let (before, after) =
             verify_candidate(&loaded.fit, &command.candidate, replacement.is_some())?;
         let charge = if replacement.is_some() {
@@ -1477,10 +1480,11 @@ impl CoordinatedOfflineProfile {
                 fit_revision,
                 pilot_revision,
             }
-            | BackupGuard::Caracal {
+            | BackupGuard::LauncherCopy {
                 source,
                 fit_revision,
                 pilot_revision,
+                ..
             }
             | BackupGuard::Vexor {
                 source,
@@ -1504,7 +1508,9 @@ impl CoordinatedOfflineProfile {
                 ..
             } => {
                 let loaded = match guard {
-                    BackupGuard::Caracal { .. } => caracal_copy::read(&backup_db, source)?,
+                    BackupGuard::LauncherCopy { hull, .. } => {
+                        launcher_copy::read(&backup_db, source, hull)?
+                    }
                     BackupGuard::Vexor { .. } => vexor_copy::read(&backup_db, source)?,
                     BackupGuard::Crystal { .. } => crystal_copy::read(&backup_db, source)?,
                     BackupGuard::CombatSelections { .. } => {
@@ -1586,7 +1592,8 @@ enum BackupGuard<'a> {
         fit_revision: &'a str,
         pilot_revision: &'a str,
     },
-    Caracal {
+    LauncherCopy {
+        hull: crate::TypeId,
         source: i64,
         fit_revision: &'a str,
         pilot_revision: &'a str,
@@ -1953,6 +1960,7 @@ pub(in crate::preview) enum ReceiptScope {
     #[default]
     Ordinary,
     Copy(crate::TypeId),
+    KestrelCargoCopy,
     CrystalCopy,
     RestoredVexor,
     NewCaracal,
@@ -1962,7 +1970,11 @@ impl ReceiptScope {
     pub(in crate::preview) fn copy_hull(self) -> Option<crate::TypeId> {
         match self {
             Self::Copy(hull) => Some(hull),
-            Self::Ordinary | Self::CrystalCopy | Self::RestoredVexor | Self::NewCaracal => None,
+            Self::Ordinary
+            | Self::KestrelCargoCopy
+            | Self::CrystalCopy
+            | Self::RestoredVexor
+            | Self::NewCaracal => None,
         }
     }
 }
@@ -2048,7 +2060,18 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         && RecoveryShape::for_saved_fit(&snapshot, id)? == RecoveryShape::Vexor;
     let scoped_read = match copy_hull {
         _ if crystal.is_some() => Some(crystal_copy::read(&snapshot, id)),
-        Some(CARACAL) => Some(caracal_copy::read(&snapshot, id)),
+        Some(CARACAL) => Some(launcher_copy::read(&snapshot, id, CARACAL)),
+        Some(KESTREL)
+            if snapshot
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
+                    [id],
+                    |row| row.get(0),
+                )
+                .map_err(storage_error)? =>
+        {
+            Some(launcher_copy::read(&snapshot, id, KESTREL))
+        }
         Some(VEXOR) => Some(vexor_copy::read(&snapshot, id)),
         _ if receipt.combat_profiles_selected => Some(
             metadata::check_independent_local_fit(&snapshot, id)
@@ -2109,6 +2132,8 @@ pub(in crate::preview) fn verify_receipt_and_scope(
     }
     let scope = if crystal.is_some() {
         ReceiptScope::CrystalCopy
+    } else if copy_hull == Some(KESTREL) && !loaded.fit.cargo.is_empty() {
+        ReceiptScope::KestrelCargoCopy
     } else if receipt.new_fit.is_some() {
         ReceiptScope::NewCaracal
     } else if restored_vexor {
@@ -2155,7 +2180,7 @@ fn validate_command(
                 "Caracal saves create named committed copies.",
             ));
         }
-        caracal_copy::check_candidate(command)?;
+        launcher_copy::check_caracal_candidate(command)?;
     } else {
         if command.caracal_high_order.is_some() {
             return Err(problem(
@@ -2186,6 +2211,21 @@ fn validate_save_title(name: &str) -> Result<(), Issue> {
             "invalid_title",
             "name",
             "Use a fit name of 1 to 128 bytes.",
+        ));
+    }
+    Ok(())
+}
+
+fn check_kestrel_save_pilot(loaded: &PersistedFit) -> Result<(), Issue> {
+    if !supported_captured_pilot(
+        &loaded.pilot,
+        loaded.pilot.skill_levels.keys().copied(),
+        &[4],
+    ) {
+        return Err(problem(
+            "unsupported_pilot",
+            "expected_pilot_revision",
+            "Use the qualified custom pilot with default level 3 and Missile Launcher Operation at level 4.",
         ));
     }
     Ok(())

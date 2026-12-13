@@ -19,8 +19,8 @@ use super::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
     offline_mcp::{
-        DesktopVisibility, OPEN_NEW_CARACAL, OPEN_RESTORED_VEXOR, OpenAction, SaveFit, SaveOutcome,
-        SavedRevisionStatus, join_error,
+        DesktopVisibility, OPEN_CARGO_COPY, OPEN_NEW_CARACAL, OPEN_RESTORED_VEXOR, OpenAction,
+        SaveFit, SaveOutcome, SavedRevisionStatus, join_error,
     },
     profile_storage::managed_save::{
         OPEN_SAVED_CRYSTAL, ReceiptScope, ScopedSaveReceipt, crystal_copy_offline_only,
@@ -1097,6 +1097,7 @@ impl LiveDesktop {
         let attachment = preview.profiles()?.get(request.profile)?;
         self.check(&attachment, &request.profile_generation)?;
         let capture = preview.resolve_save(request)?;
+        capture.command.check_live_cargo()?;
         if capture.crystal_implant_source.is_some() {
             return Err(crystal_copy_offline_only());
         }
@@ -1186,6 +1187,7 @@ impl LiveDesktop {
                 || matches!(
                     scope,
                     ReceiptScope::RestoredVexor
+                        | ReceiptScope::KestrelCargoCopy
                         | ReceiptScope::NewCaracal
                         | ReceiptScope::CrystalCopy
                 ))
@@ -1203,6 +1205,8 @@ impl LiveDesktop {
                 OPEN_RESTORED_VEXOR
             } else if scope == ReceiptScope::NewCaracal {
                 OPEN_NEW_CARACAL
+            } else if scope == ReceiptScope::KestrelCargoCopy {
+                OPEN_CARGO_COPY
             } else if scope == ReceiptScope::CrystalCopy {
                 OPEN_SAVED_CRYSTAL
             } else {

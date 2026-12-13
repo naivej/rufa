@@ -62,9 +62,8 @@ pub(super) enum SnapshotScope<'a> {
 
 #[derive(Clone, Copy)]
 enum FitRead<'a> {
-    // Ordinary workspace capture can retain loose ammunition. The writer and
-    // recovery paths still require an empty hold for a Kestrel.
-    Workspace,
+    // Ordinary capture and its protected copy can retain loose ammunition.
+    KestrelWithCargo,
     Fit,
     CombatProfiles,
     CrystalImplants,
@@ -192,7 +191,9 @@ impl ProfileStorage {
             SnapshotScope::Propulsion { skills, .. } => {
                 read_versioned_fit(&tx, fit_id, FitRead::Propulsion(skills), false)?
             }
-            SnapshotScope::Fit => read_versioned_fit(&tx, fit_id, FitRead::Workspace, false)?,
+            SnapshotScope::Fit => {
+                read_versioned_fit(&tx, fit_id, FitRead::KestrelWithCargo, false)?
+            }
             SnapshotScope::CombatProfiles => {
                 read_versioned_fit(&tx, fit_id, FitRead::CombatProfiles, false)?
             }
@@ -406,7 +407,7 @@ fn check_equipment_tables(
     scope: FitRead<'_>,
     command_recipient: bool,
 ) -> Result<(), Issue> {
-    if !matches!(hull, CARACAL | VEXOR) && !matches!(scope, FitRead::Workspace) {
+    if !matches!(hull, CARACAL | VEXOR) && !matches!(scope, FitRead::KestrelWithCargo) {
         reject_rows(
             db,
             "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
@@ -721,9 +722,9 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     if let (FitRead::Propulsion(index), Some(context)) = (scope, propulsion_context.as_ref()) {
         propulsion::check_prerequisites(index, &pilot, &fit, &context.applicable_implants)?;
     }
-    let workspace = matches!(scope, FitRead::Workspace);
-    if caracal || vexor || workspace {
-        fit.cargo = if vexor || workspace {
+    let kestrel_cargo = matches!(scope, FitRead::KestrelWithCargo);
+    if caracal || vexor || kestrel_cargo {
+        fit.cargo = if vexor || kestrel_cargo {
             read_bounded_cargo_rows(db, id).map_err(saved_cargo_error)?
         } else {
             read_cargo_rows(db, id)?
@@ -735,7 +736,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
                 "The saved cargo contains too many stacks.",
             ));
         }
-        if workspace
+        if kestrel_cargo
             && fit
                 .cargo
                 .iter()
@@ -2057,7 +2058,7 @@ mod tests {
     }
 
     #[test]
-    fn saved_hold_keeps_duplicate_and_zero_stacks_in_row_id_order_only_for_workspace_reads() {
+    fn saved_hold_keeps_duplicate_and_zero_stacks_but_strict_reads_still_refuse_cargo() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE cargo (ID INTEGER, fitID INTEGER, itemID INTEGER, amount INTEGER);

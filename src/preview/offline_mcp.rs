@@ -25,6 +25,8 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) const OPEN_RESTORED_VEXOR: &str = "Open the restored Vexor from Pyfa's Ship Browser.";
+pub(super) const OPEN_CARGO_COPY: &str =
+    "Open the saved Kestrel with its loose missiles from Pyfa's Ship Browser.";
 pub(super) const OPEN_NEW_CARACAL: &str = "Open the saved Caracal from Pyfa's Ship Browser.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -312,8 +314,12 @@ impl SaveResult {
         verification: Result<(), Issue>,
         copy_hull: Option<TypeId>,
     ) -> Self {
-        SaveResult::from_scoped_disk(receipt.into(), verification, copy_hull)
-            .map_receipt(|scoped| scoped.receipt)
+        SaveResult::from_scoped_disk(
+            receipt.into(),
+            verification,
+            copy_hull.map_or(ReceiptScope::Ordinary, ReceiptScope::Copy),
+        )
+        .map_receipt(|scoped| scoped.receipt)
     }
 }
 
@@ -321,7 +327,7 @@ impl SaveResult<ScopedSaveReceipt> {
     fn from_scoped_disk(
         receipt: ScopedSaveReceipt,
         verification: Result<(), Issue>,
-        copy_hull: Option<TypeId>,
+        scope: ReceiptScope,
     ) -> Self {
         let verified = verification.is_ok();
         let mut issues: Vec<_> = verification.err().into_iter().collect();
@@ -332,7 +338,9 @@ impl SaveResult<ScopedSaveReceipt> {
                 OPEN_NEW_CARACAL
             } else if receipt.crystal_implant_source.is_some() {
                 OPEN_SAVED_CRYSTAL
-            } else if copy_hull == Some(VEXOR) {
+            } else if scope == ReceiptScope::KestrelCargoCopy {
+                OPEN_CARGO_COPY
+            } else if scope.copy_hull() == Some(VEXOR) {
                 "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
             } else {
                 "The save committed. Use the managed desktop to complete the open request."
@@ -341,7 +349,7 @@ impl SaveResult<ScopedSaveReceipt> {
                 "desktop_open_pending",
                 "open_after_save",
                 detail,
-                true,
+                !verified || scope != ReceiptScope::KestrelCargoCopy,
             ));
             OpenAction::Pending
         } else {
@@ -595,7 +603,11 @@ impl Preview {
                             attachment.directory_checked().map(|_| ())
                         });
                     Ok(VerifiedMetadataWrite::Committed(Box::new(
-                        SaveResult::from_scoped_disk(*receipt, verification, None),
+                        SaveResult::from_scoped_disk(
+                            *receipt,
+                            verification,
+                            ReceiptScope::Ordinary,
+                        ),
                     )))
                 }
             }
@@ -920,7 +932,11 @@ impl Preview {
             Ok(SaveResult::from_scoped_disk(
                 receipt,
                 verification,
-                Some(capture.command.candidate.ship_type_id),
+                if capture.command.kestrel_cargo() {
+                    ReceiptScope::KestrelCargoCopy
+                } else {
+                    ReceiptScope::Copy(capture.command.candidate.ship_type_id)
+                },
             ))
         })
         .await
@@ -1045,6 +1061,8 @@ impl Preview {
                 )
             } else if scope == ReceiptScope::NewCaracal {
                 ("desktop_presentation_unsupported", OPEN_NEW_CARACAL, false)
+            } else if scope == ReceiptScope::KestrelCargoCopy {
+                ("desktop_presentation_unsupported", OPEN_CARGO_COPY, false)
             } else if scope == ReceiptScope::CrystalCopy {
                 (
                     "desktop_presentation_unsupported",
@@ -1108,7 +1126,7 @@ impl Preview {
             );
             let scope = verification.as_ref().ok().copied().unwrap_or_default();
             Ok((
-                SaveResult::from_scoped_disk(receipt, verification.map(|_| ()), scope.copy_hull()),
+                SaveResult::from_scoped_disk(receipt, verification.map(|_| ()), scope),
                 scope,
             ))
         })

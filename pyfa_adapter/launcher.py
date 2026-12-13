@@ -1763,11 +1763,15 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 return
             fit_id = receipt["saved_fit_id"]
             with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
-                row = db.execute("SELECT shipID FROM fits WHERE ID=?", (fit_id,)).fetchone()
-            if row not in ((602,), (621,), (626,)):
+                row = db.execute("SELECT shipID, EXISTS(SELECT 1 FROM cargo WHERE fitID=fits.ID) "
+                                 "FROM fits WHERE ID=?", (fit_id,)).fetchone()
+            if row is None or row[0] not in (602, 621, 626):
                 fail("desktop_mismatch", "The verified fit hull is outside the managed copy scope.")
                 return
-            ship_id, = row
+            ship_id, has_cargo = row
+            if ship_id == 602 and has_cargo:
+                fail("desktop_presentation_unsupported", "Open the saved Kestrel with cargo from Pyfa's Ship Browser.")
+                return
             caracal = ship_id == 621
             vexor = ship_id == 626
             if caracal and (receipt.get("copied_from") is None

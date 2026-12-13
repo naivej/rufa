@@ -1,26 +1,75 @@
+//! Named launcher copies with ordered cargo and new row lifetimes.
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Fit, Issue, ManagedBackup,
-    OfflineSaveCommand, OfflineSaveReceipt, PersistedFit, check_cancel, content_hash, metadata,
-    params, problem, saved_fit, saved_revisions, storage_error,
+    OfflineSaveCommand, OfflineSaveReceipt, PersistedFit, check_cancel, check_kestrel_save_pilot,
+    combat_profile_import::{RECEIPT_SCHEMA, check_table},
+    content_hash, metadata, params, problem,
+    recovery_graph::KESTREL_MODULE_ROWS,
+    saved_fit, saved_revisions, storage_error, verify_candidate,
 };
 use crate::{
     ModuleState, Slot, TypeId,
     preview::{profile_settings::ProfileSettings, profiles::CARACAL_HIGH_ORDER},
-    refine_data::CARACAL,
+    refine_data::{CARACAL, KESTREL, ROCKET_LAUNCHER_I},
     refine_fitted_ammunition,
 };
 use tokio_util::sync::CancellationToken;
 
-const MODULE_ROWS: usize = 17;
+const CARACAL_MODULE_ROWS: usize = 17;
 
-pub(super) fn read(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
-    let loaded =
-        super::super::read_versioned_fit(db, id, super::super::FitRead::CaracalCopy, false)?;
-    if loaded.fit.ship_type_id != CARACAL {
+// Check every table reconstructed from explicit columns. A profile extension
+// must not disappear from an otherwise verified Kestrel copy.
+const FITS: &str = "CREATE TABLE fits (
+    ID INTEGER NOT NULL, ownerID INTEGER, shipID INTEGER NOT NULL, name VARCHAR NOT NULL,
+    timestamp INTEGER NOT NULL, characterID INTEGER, damagePatternID INTEGER,
+    builtinDamagePatternID INTEGER, booster BOOLEAN NOT NULL, targetResistsID INTEGER,
+    builtinTargetResistsID INTEGER, modeID INTEGER, implantLocation INTEGER NOT NULL,
+    notes VARCHAR, ignoreRestrictions BOOLEAN, created DATETIME, modified DATETIME,
+    systemSecurity INTEGER, pilotSecurity FLOAT, PRIMARY KEY (ID),
+    FOREIGN KEY(ownerID) REFERENCES users (ID), FOREIGN KEY(characterID) REFERENCES characters (ID),
+    FOREIGN KEY(damagePatternID) REFERENCES damagePatterns (ID),
+    FOREIGN KEY(targetResistsID) REFERENCES targetResists (ID))";
+const MODULES: &str = "CREATE TABLE modules (
+    ID INTEGER NOT NULL, fitID INTEGER NOT NULL, itemID INTEGER, baseItemID INTEGER,
+    mutaplasmidID INTEGER, dummySlot INTEGER, chargeID INTEGER, state INTEGER CHECK (state >= -1)
+    CHECK (state <= 2), projected BOOLEAN NOT NULL, position INTEGER, created DATETIME,
+    modified DATETIME, spoolType INTEGER, spoolAmount FLOAT, projectionRange FLOAT,
+    PRIMARY KEY (ID), CHECK ((dummySlot = NULL OR itemID = NULL) AND dummySlot != itemID),
+    FOREIGN KEY(fitID) REFERENCES fits (ID))";
+const CARGO: &str = "CREATE TABLE cargo (
+    ID INTEGER NOT NULL, fitID INTEGER NOT NULL, itemID INTEGER NOT NULL,
+    amount INTEGER NOT NULL, created DATETIME, modified DATETIME,
+    PRIMARY KEY (ID), FOREIGN KEY(fitID) REFERENCES fits (ID))";
+
+pub(super) fn read(db: &Connection, id: i64, hull: TypeId) -> Result<PersistedFit, Issue> {
+    use super::super::{FitRead, read_versioned_fit};
+    let (scope, count, name) = match hull {
+        CARACAL => (FitRead::CaracalCopy, CARACAL_MODULE_ROWS, "Caracal"),
+        KESTREL => {
+            for (name, schema) in [
+                ("fits", FITS),
+                ("modules", MODULES),
+                ("cargo", CARGO),
+                ("miscdata", RECEIPT_SCHEMA),
+            ] {
+                check_table(db, name, schema, "unsupported_save")?;
+            }
+            (FitRead::KestrelWithCargo, KESTREL_MODULE_ROWS, "Kestrel")
+        }
+        _ => {
+            return Err(problem(
+                "unsupported_save",
+                "candidate",
+                "Unsupported launcher copy.",
+            ));
+        }
+    };
+    let loaded = read_versioned_fit(db, id, scope, false)?;
+    if loaded.fit.ship_type_id != hull {
         return Err(problem(
             "source_conflict",
             "source_fit_id",
-            "The committed source is no longer a Caracal.",
+            format!("The committed source is no longer a {name}."),
         ));
     }
     metadata::check_independent_local_fit(db, id)?;
@@ -28,7 +77,7 @@ pub(super) fn read(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
         .query_row(
             "SELECT count(*)=?2 AND count(DISTINCT position)=?2
                     AND min(position)=0 AND max(position)=?2-1 FROM modules WHERE fitID=?1",
-            params![id, MODULE_ROWS as i64],
+            params![id, count as i64],
             |row| row.get(0),
         )
         .map_err(storage_error)?;
@@ -36,7 +85,9 @@ pub(super) fn read(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
         return Err(problem(
             "unsupported_save",
             "fit.modules",
-            "The committed Caracal must have all 17 positioned module and empty-slot rows.",
+            format!(
+                "The committed {name} must have all {count} positioned module and empty-slot rows."
+            ),
         ));
     }
     Ok(loaded)
@@ -44,8 +95,22 @@ pub(super) fn read(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
 
 struct SlotEdit {
     position: u8,
+    launcher: TypeId,
     charge: Option<TypeId>,
     state: i64,
+}
+
+fn kestrel_charge(loaded: &PersistedFit, candidate: &Fit) -> Result<SlotEdit, Issue> {
+    check_kestrel_save_pilot(loaded)?;
+    // Compare the entire candidate, including the ordered hold, after the one permitted edit.
+    let (_, after) = verify_candidate(&loaded.fit, candidate, false)?;
+    let (position, _, _) = loaded.module_positions.export_order(Slot::High, 0);
+    Ok(SlotEdit {
+        position,
+        launcher: 499,
+        charge: Some(after),
+        state: 1,
+    })
 }
 
 fn charge_and_states(
@@ -91,6 +156,7 @@ fn charge_and_states(
         };
         edits.push(SlotEdit {
             position,
+            launcher: ROCKET_LAUNCHER_I,
             charge: proposed.charge_type_id,
             state,
         });
@@ -159,7 +225,7 @@ fn move_rows(
 }
 
 impl CoordinatedOfflineProfile {
-    pub(super) fn stage_caracal_copy(
+    pub(super) fn stage_launcher_copy(
         &self,
         tx: &Connection,
         command: &OfflineSaveCommand,
@@ -169,7 +235,8 @@ impl CoordinatedOfflineProfile {
         cancellation: &CancellationToken,
     ) -> Result<(OfflineSaveReceipt, ManagedBackup), Issue> {
         let settings = ProfileSettings::read(self.storage.directory())?;
-        let loaded = read(tx, source_id)?;
+        let hull = command.candidate.ship_type_id;
+        let loaded = read(tx, source_id, hull)?;
         let (fit_revision, pilot_revision) =
             saved_revisions(command.source_fit_id, &loaded, &settings)?;
         if pilot_revision != command.expected_pilot_revision {
@@ -193,11 +260,17 @@ impl CoordinatedOfflineProfile {
                 "The committed notes cannot be copied within the supported saved-note scope.",
             ));
         }
-        let order = command
-            .caracal_high_order
-            .as_ref()
-            .expect("validated Caracal high-slot order");
-        let edits = charge_and_states(&loaded, &command.candidate, order)?;
+        let order = command.caracal_high_order.as_ref();
+        let (module_rows, edits) = match order {
+            Some(order) => (
+                CARACAL_MODULE_ROWS,
+                charge_and_states(&loaded, &command.candidate, order)?,
+            ),
+            None => (
+                KESTREL_MODULE_ROWS,
+                vec![kestrel_charge(&loaded, &command.candidate)?],
+            ),
+        };
         saved_fit::reject_standalone_triggers(tx, "unsupported_save")?;
         let cargo_trigger: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='cargo' COLLATE NOCASE)",
@@ -212,7 +285,8 @@ impl CoordinatedOfflineProfile {
         }
         let (backup_id, backup_attestation, backup) = self.prepare_backup(
             tx,
-            BackupGuard::Caracal {
+            BackupGuard::LauncherCopy {
+                hull,
                 source: source_id,
                 fit_revision: &fit_revision,
                 pilot_revision: &pilot_revision,
@@ -223,9 +297,12 @@ impl CoordinatedOfflineProfile {
         check_cancel(cancellation)?;
 
         let before = tx.total_changes();
-        let saved = saved_fit::insert_copy(tx, source_id, &command.name, MODULE_ROWS, None)?;
+        let saved = saved_fit::insert_copy(tx, source_id, &command.name, module_rows, None)?;
         let created = super::pyfa_modified_now(tx)?;
-        let moved = move_rows(tx, &loaded, saved, order, &created)?;
+        let moved = match order {
+            Some(order) => move_rows(tx, &loaded, saved, order, &created)?,
+            None => 0,
+        };
         let cargo = tx
             .execute(
                 "INSERT OR ABORT INTO cargo (fitID,itemID,amount,created,modified)
@@ -252,7 +329,7 @@ impl CoordinatedOfflineProfile {
                         created,
                         saved,
                         edit.position,
-                        crate::refine_data::ROCKET_LAUNCHER_I
+                        edit.launcher
                     ],
                 )
                 .map_err(storage_error)?;
@@ -265,7 +342,7 @@ impl CoordinatedOfflineProfile {
             }
         }
 
-        let written = read(tx, saved)?;
+        let written = read(tx, saved, hull)?;
         let saved_fit_id = u64::try_from(saved).map_err(storage_error)?;
         let (saved_revision, written_pilot_revision) =
             saved_revisions(saved_fit_id, &written, &settings)?;
@@ -278,7 +355,7 @@ impl CoordinatedOfflineProfile {
             return Err(problem(
                 "save_failed",
                 "candidate",
-                "The copied Caracal graph differs from the candidate.",
+                "The copied fit differs from the candidate.",
             ));
         }
         let receipt = OfflineSaveReceipt {
@@ -301,7 +378,7 @@ impl CoordinatedOfflineProfile {
             new_fit: None,
         };
         self.stage_fit_receipt(tx, key, &receipt, &settings, cancellation)?;
-        let expected_changes = 2 + MODULE_ROWS + moved + cargo + edits.len();
+        let expected_changes = 2 + module_rows + moved + cargo + edits.len();
         if tx.total_changes().checked_sub(before) != Some(expected_changes as u64) {
             return Err(problem(
                 "unexpected_fit_changes",
@@ -313,7 +390,7 @@ impl CoordinatedOfflineProfile {
     }
 }
 
-pub(super) fn check_candidate(command: &OfflineSaveCommand) -> Result<(), Issue> {
+pub(super) fn check_caracal_candidate(command: &OfflineSaveCommand) -> Result<(), Issue> {
     refine_fitted_ammunition::check_caracal(&command.candidate, false).map_err(Issue::from)?;
     if command.caracal_high_order.is_none_or(|mut order| {
         order.sort_unstable();
