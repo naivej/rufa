@@ -50,6 +50,9 @@ mod character_skill_edit;
 pub(in crate::preview) use character_skill_edit::{
     character_skill_raw_revision, check_character_skill_schema,
 };
+#[path = "managed_combat_clear.rs"]
+mod combat_clear;
+pub(in crate::preview) use combat_clear::plan_combat_clear;
 #[path = "managed_combat_profile_edit.rs"]
 mod combat_profile_edit;
 pub(in crate::preview) use combat_profile_edit::{check_edit_schema, check_edit_table};

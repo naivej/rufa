@@ -22,7 +22,7 @@ const CARACAL_MODULE_ROWS: usize = 17;
 
 // Check every table reconstructed from explicit columns. A profile extension
 // must not disappear from an otherwise verified Kestrel copy.
-const FITS: &str = "CREATE TABLE fits (
+pub(super) const FITS: &str = "CREATE TABLE fits (
     ID INTEGER NOT NULL, ownerID INTEGER, shipID INTEGER NOT NULL, name VARCHAR NOT NULL,
     timestamp INTEGER NOT NULL, characterID INTEGER, damagePatternID INTEGER,
     builtinDamagePatternID INTEGER, booster BOOLEAN NOT NULL, targetResistsID INTEGER,

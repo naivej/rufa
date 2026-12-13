@@ -116,9 +116,10 @@ pub use characters::{
 };
 #[cfg(windows)]
 pub use combat_profile_edit::{
-    CombatGeometryInfinity, CombatGeometryValue, CombatProfileEdit, CombatProfileEditOutcome,
-    CombatProfileEditResult, CombatProfileEditRow, CombatProfileEditValues, EditCombatProfiles,
-    EditedCombatProfiles, EditedTargetValues, StoredCombatGeometry,
+    CombatClearCounts, CombatGeometryInfinity, CombatGeometryValue, CombatProfileEdit,
+    CombatProfileEditOutcome, CombatProfileEditResult, CombatProfileEditRow,
+    CombatProfileEditValues, EditCombatProfiles, EditedCombatProfiles, EditedTargetValues,
+    StoredCombatGeometry,
 };
 pub use combat_profile_export::{ExportCombatProfiles, ExportedCombatProfiles};
 #[cfg(windows)]

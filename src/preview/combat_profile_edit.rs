@@ -1,4 +1,4 @@
-//! Preview individual edits against the committed Pyfa library.
+//! Preview edits against the committed Pyfa library.
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension, params};
@@ -16,7 +16,8 @@ use super::{
     profile_storage::{
         combat_target_values, db_error,
         managed_save::{
-            check_edit_schema, check_edit_table, inspect_profile_generation, validate_operation_id,
+            check_edit_schema, check_edit_table, inspect_profile_generation, plan_combat_clear,
+            validate_operation_id,
         },
     },
 };
@@ -70,12 +71,14 @@ pub enum CombatProfileEdit {
     Delete {
         id: i64,
     },
+    /// Apply the Database preference for the selected library. Takes no ID.
+    Clear {},
 }
 
 impl CombatProfileEdit {
     fn id(&self) -> Option<i64> {
         match *self {
-            Self::Create { .. } => None,
+            Self::Create { .. } | Self::Clear {} => None,
             Self::Copy { id, .. }
             | Self::Rename { id, .. }
             | Self::Update { id, .. }
@@ -88,7 +91,7 @@ impl CombatProfileEdit {
             Self::Create { name } | Self::Copy { name, .. } | Self::Rename { name, .. } => {
                 Some(name)
             }
-            Self::Update { .. } | Self::Delete { .. } => None,
+            Self::Update { .. } | Self::Delete { .. } | Self::Clear {} => None,
         }
     }
 }
@@ -167,11 +170,21 @@ pub struct StoredCombatGeometry {
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
+pub struct CombatClearCounts {
+    /// Saved rows selected by Pyfa's Database action.
+    pub remove: u64,
+    /// Current saved row count, refreshed even on receipt recovery.
+    pub current_rows: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
 pub struct EditedCombatProfiles {
     pub kind: CombatProfileKind,
     pub outcome: CombatProfileEditOutcome,
     /// Binds the edit to this offline profile generation and the affected saved state.
     pub library_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clear: Option<CombatClearCounts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<CombatProfileEditRow>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -410,6 +423,9 @@ pub(super) fn plan_edit(
     cancellation: &CancellationToken,
 ) -> Result<CombatEditPlan, Issue> {
     check_cancelled(cancellation)?;
+    if matches!(request.edit, CombatProfileEdit::Clear {}) {
+        return plan_combat_clear(db, request, expected, cancellation);
+    }
     let CombatEditRequest {
         generation,
         kind,
@@ -549,6 +565,7 @@ pub(super) fn plan_edit(
                 CombatProfileEditOutcome::Preview
             },
             library_revision,
+            clear: None,
             before: before.as_ref().map(|row| row.view(kind)),
             after: after.as_ref().map(|row| row.view(kind)),
             receipt: None,

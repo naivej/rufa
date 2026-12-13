@@ -1,10 +1,11 @@
-//! Atomic edits to a selected row in a registered offline combat library.
+//! Atomic edits to a registered offline combat library.
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     Connection, CoordinatedOfflineProfile, Issue, TransactionBehavior, acquire_lease, backup_error,
     begin_error, check_cancel, check_commit, check_library_operation_id, check_schema,
+    combat_clear,
     combat_profile_import::{
         RECEIPT_SCHEMA, check_combat_table, check_table, read_receipt, reject_side_effects,
     },
@@ -93,13 +94,32 @@ impl CoordinatedOfflineProfile {
         check_table(&tx, "miscdata", RECEIPT_SCHEMA, UNSUPPORTED)?;
         check_cancel(cancellation)?;
         if let Some(value) = read_receipt(&tx, &key)? {
-            let recorded: RecordedEdit = serde_json::from_str(&value).map_err(storage_error)?;
+            let mut recorded: RecordedEdit = serde_json::from_str(&value).map_err(storage_error)?;
             if recorded.request_hash == request_hash
                 && recorded.result.receipt.as_ref().is_some_and(|receipt| {
                     receipt.operation_id == operation_id
                         && receipt.profile_generation == self.generation
                 })
             {
+                if matches!(request.edit, CombatProfileEdit::Clear {}) {
+                    let result = &mut recorded.result;
+                    if result.kind != request.kind
+                        || result.library_revision != expected_revision
+                        || result.outcome != CombatProfileEditOutcome::Committed
+                        || result.before.is_some()
+                        || result.after.is_some()
+                    {
+                        return Err(operation_id_conflict());
+                    }
+                    let clear = result
+                        .clear
+                        .as_mut()
+                        .filter(|counts| counts.remove > 0 && counts.current_rows == 0)
+                        .ok_or_else(operation_id_conflict)?;
+                    check_edit_table(&tx, request.kind)?;
+                    clear.current_rows = combat_clear::row_count(&tx, request.kind)?;
+                    check_cancel(cancellation)?;
+                }
                 self.check_identity()?;
                 return Ok(recorded.result);
             }
@@ -140,22 +160,32 @@ impl CoordinatedOfflineProfile {
         check_cancel(cancellation)?;
 
         let before = tx.total_changes();
-        let timestamp = pyfa_modified_now(&tx)?;
-        let id = apply_edit(
-            &tx,
-            request.kind,
-            request.edit,
-            plan.after.as_mut(),
-            &timestamp,
-        )?;
-        if matches!(
-            request.edit,
-            CombatProfileEdit::Create { .. } | CombatProfileEdit::Copy { .. }
-        ) && plan.allocated_id != Some(id)
-            && let Some(fit_id) = fit_uses_row(&tx, request.kind, id, cancellation)?
-        {
-            return Err(dangling_fit_reference(id, fit_id));
-        }
+        let (id, changed) = if let Some(clear) = &mut plan.result.clear {
+            let removed = combat_clear::apply(&tx, request.kind, cancellation)?;
+            if removed != clear.remove {
+                return Err(unexpected_rows());
+            }
+            clear.current_rows = 0;
+            (None, removed)
+        } else {
+            let timestamp = pyfa_modified_now(&tx)?;
+            let id = apply_edit(
+                &tx,
+                request.kind,
+                request.edit,
+                plan.after.as_mut(),
+                &timestamp,
+            )?;
+            if matches!(
+                request.edit,
+                CombatProfileEdit::Create { .. } | CombatProfileEdit::Copy { .. }
+            ) && plan.allocated_id != Some(id)
+                && let Some(fit_id) = fit_uses_row(&tx, request.kind, id, cancellation)?
+            {
+                return Err(dangling_fit_reference(id, fit_id));
+            }
+            (Some(id), 1)
+        };
         plan.result.outcome = CombatProfileEditOutcome::Committed;
         plan.result.after = plan.after.as_ref().map(|row| row.view(request.kind));
         plan.result.receipt = Some(CombatImportReceipt {
@@ -174,7 +204,7 @@ impl CoordinatedOfflineProfile {
             params![key, value],
         )
         .map_err(storage_error)?;
-        if tx.total_changes().checked_sub(before) != Some(2) {
+        if tx.total_changes().checked_sub(before) != Some(changed + 1) {
             return Err(unexpected_rows());
         }
         verify_edit(&tx, request.kind, id, plan.after.as_ref())?;
@@ -298,10 +328,14 @@ fn apply_edit(
 fn verify_edit(
     db: &Connection,
     kind: CombatProfileKind,
-    id: i64,
+    id: Option<i64>,
     expected: Option<&StoredCombatProfile>,
 ) -> Result<(), Issue> {
-    if read_row(db, kind, id)?.as_ref() != expected {
+    let verified = match id {
+        Some(id) => read_row(db, kind, id)?.as_ref() == expected,
+        None => expected.is_none() && combat_clear::row_count(db, kind)? == 0,
+    };
+    if !verified {
         return Err(unexpected_rows());
     }
     Ok(())
