@@ -363,7 +363,7 @@ pub struct GeneralFittingControls {
     pub expand_mutated_item_names: Preference<bool>,
 }
 
-#[derive(Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, PartialEq, Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum AdditionsTabLabels {
     None,

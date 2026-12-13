@@ -592,7 +592,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from the attach_profile access result when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. The full private response fits within 16 KiB."
+        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from the attach_profile access result when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. When access.live_tab_notes_label is true, also set include_notes_label:true to compare notes_label.extra_text for the current draft with displayed_extra_text on the Notes tab. They can differ until Pyfa saves. character_count counts Unicode code points. A blank tab omits notes_label. The full private response fits within 16 KiB."
     )]
     async fn inspect_live_tabs(
         &self,

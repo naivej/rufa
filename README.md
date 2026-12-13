@@ -1061,6 +1061,14 @@ When attachment reports `access.live_vexor_drone_capture`, select the archived V
 
 When attachment reports `access.live_fit_selection`, call `inspect_live_tabs` for the current notebook and its `selection_token`. Pass the token, profile, generation and saved fit ID to `select_live_fit`. Pyfa selects the existing page or opens a new one alongside the existing pages, including any blank tab.
 
+When `access.live_tab_notes` is true, add `include_notes: true` to read the active Notes editor, its committed value and whether Pyfa has scheduled a save. When `access.live_tab_notes_label` is also true, request both fields together.
+
+```json
+{"profile":1,"profile_generation":"<attached generation>","include_notes":true,"include_notes_label":true}
+```
+
+Use `notes_label.character_count` for the number of Unicode code points in the current draft. The live General setting `mode` can be `none`, `active` or `all`. The latter two show a count for nonempty Notes. While Pyfa waits to save, the current suffix `extra_text` can read `" (28)"` while `displayed_extra_text` on the tab still reads `" (12)"`. Check `notes.differs_from_committed` and `notes.save_scheduled` before changing tabs. A blank page has no `notes_label`. If the launcher lacks label support, request just the Notes editor. Both reads share a 16 KiB private reply limit.
+
 The first scope covers the filled four-Scourge Kestrel loadout and the bare Herald with a saved default-level-3 pilot. Finish pending editors and disable global pilot and damage-pattern overrides before switching. The action checks the stored slots and module states and requires committed UTF-8 notes of up to 64 KiB with LF line breaks. Selecting the already active supported fit acknowledges its visible page without dispatch.
 
 Retry with the same token and fit ID if the reply is lost. The launcher keeps the most recent consumed outcome in memory. A replay returns the notebook observed during that action. Call `inspect_live_tabs` to see the current selection or recover from an unconfirmed presentation. On reopen, Pyfa selects the last fitted tab it restores from the saved notebook order.

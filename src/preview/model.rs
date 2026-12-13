@@ -1021,6 +1021,7 @@ pub enum ProfileAccess {
         live_tab_inventory: bool,
         live_fit_selection: bool,
         live_tab_notes: bool,
+        live_tab_notes_label: bool,
         live_fit_history: bool,
         step_replacement_history: bool,
     },

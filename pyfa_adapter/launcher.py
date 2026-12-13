@@ -627,6 +627,29 @@ def notes_reply_limit():
     return CaptureIssue("resource_limit", "notes", "The Notes observation exceeds the 16 KiB managed reply limit.")
 
 
+def inspect_notes_label(app, notes):
+    from gui.utils.numberFormatter import formatAmount
+    from service.fit import Fit
+
+    pane = app.GetTopWindow().additionsPane
+    notebook = pane.notebook
+    index = notebook.GetPageIndex(pane.notes)
+    tabs = notebook.tabs_container.tabs
+    if (index is None or not 0 <= index < len(tabs) or notebook.GetPage(index) is not pane.notes
+            or pane.notes.lastFitId != notes["fit_id"]):
+        raise CaptureIssue("desktop_busy", "notes", "The Notes tab is changing. Retry inspection.", True)
+    mode = Fit.getInstance().serviceFittingOptions["additionsLabels"]
+    if type(mode) not in (bool, int) or mode not in (0, 1, 2):
+        raise CaptureIssue("unsupported_profile_settings", "notes", "Unrecognized Additions tab label setting.")
+
+    # Calling NotesView.getTabExtraText can initialize a fit through Fit.getFit.
+    # Use its formatter on the text already observed, without refreshing the tab.
+    count = len(notes["text"])
+    extra = " ({})".format(formatAmount(count, 2, 0, 3)) if count and mode else ""
+    return dict(mode=("none", "active", "all")[mode], character_count=count,
+                extra_text=extra, displayed_extra_text=tabs[index].extraText)
+
+
 def inspect_tab_notes(app, profile, tabs):
     fit_id = tabs["active_fit_id"]
     if fit_id is None:
@@ -1037,7 +1060,8 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                                                            "capture_vexor_drones", "capture_kestrel_heat", "capture_crystal_implants",
                                                            "capture_crystal_fit_order", "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
-                                                           "inspect_tab_selection", "select_live_fit", "inspect_tab_notes"])
+                                                           "inspect_tab_selection", "select_live_fit", "inspect_tab_notes",
+                                                           "inspect_tab_notes_label"])
                     if history_steps:
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                     if caracal_copy:
@@ -1048,9 +1072,11 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                     result["tabs"] = inspect_live_tabs(app)
                 elif request["method"] == "inspect_tab_selection":
                     result.update(fit_selection.inspect(app))
-                elif request["method"] == "inspect_tab_notes":
+                elif request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label"):
                     observation = fit_selection.inspect(app)
                     observation["notes"] = inspect_tab_notes(app, profile, observation["tabs"])
+                    if request["method"] == "inspect_tab_notes_label" and observation["notes"]["state"] == "active":
+                        observation["notes_label"] = inspect_notes_label(app, observation["notes"])
                     result.update(observation)
                 elif request["method"] == "select_live_fit":
                     result["selection"] = fit_selection.select(request["command"], app, wx, profile, cancelled)
@@ -1132,7 +1158,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
         try:
             encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
             if len(encoded) > MAX_REPLY_LINE:
-                error = (notes_reply_limit().issue if request["method"] == "inspect_tab_notes" else {
+                error = (notes_reply_limit().issue if request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label") else {
                     "code": "resource_limit", "field": "fit", "detail": "The desktop response exceeds its frame limit."})
                 reply = {"version": 1, "id": request["id"], "error": error}
                 encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"

@@ -118,6 +118,7 @@ pub struct LiveClient {
     live_tab_inventory: bool,
     fit_selection_enabled: bool,
     live_tab_notes: bool,
+    live_tab_notes_label: bool,
     live_fit_history: bool,
     history_step_enabled: bool,
 }
@@ -126,6 +127,7 @@ pub struct LiveClient {
 pub(super) enum DesktopObservation {
     Tabs,
     TabNotes,
+    TabNotesLabel,
     History,
 }
 
@@ -133,7 +135,7 @@ impl DesktopObservation {
     pub(super) fn field(self) -> &'static str {
         match self {
             Self::Tabs => "tabs",
-            Self::TabNotes => "notes",
+            Self::TabNotes | Self::TabNotesLabel => "notes",
             Self::History => "history",
         }
     }
@@ -142,6 +144,7 @@ impl DesktopObservation {
         match self {
             Self::Tabs => "inspect_live_tabs",
             Self::TabNotes => "inspect_tab_notes",
+            Self::TabNotesLabel => "inspect_tab_notes_label",
             Self::History => "inspect_live_history",
         }
     }
@@ -327,6 +330,7 @@ impl LiveClient {
             live_tab_inventory: false,
             fit_selection_enabled: false,
             live_tab_notes: false,
+            live_tab_notes_label: false,
             live_fit_history: false,
             history_step_enabled: false,
         };
@@ -373,6 +377,7 @@ impl LiveClient {
             && supports("inspect_tab_selection")
             && supports("select_live_fit");
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
+        client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
         client.live_fit_history = supports("inspect_live_history");
         client.history_step_enabled =
             supports("step_replacement_history") && supports("inspect_history_targets");
@@ -461,6 +466,10 @@ impl LiveClient {
         self.live_tab_notes
     }
 
+    pub(super) fn live_tab_notes_label(&self) -> bool {
+        self.live_tab_notes_label
+    }
+
     pub(super) fn live_fit_history(&self) -> bool {
         self.live_fit_history
     }
@@ -498,6 +507,7 @@ impl LiveClient {
         let (available, name) = match observation {
             DesktopObservation::Tabs => (self.live_tab_inventory, "tab"),
             DesktopObservation::TabNotes => (self.live_tab_notes, "Notes"),
+            DesktopObservation::TabNotesLabel => (self.live_tab_notes_label, "Notes label"),
             DesktopObservation::History => (self.live_fit_history, "history"),
         };
         if !available {
@@ -645,7 +655,7 @@ impl LiveClient {
                 "Tab inspection was cancelled.",
                 "The desktop did not finish tab inspection before the deadline.",
             )),
-            Some("inspect_tab_notes") => Some((
+            Some("inspect_tab_notes" | "inspect_tab_notes_label") => Some((
                 "Notes inspection was cancelled.",
                 "The desktop did not finish Notes inspection before the deadline.",
             )),
@@ -883,6 +893,7 @@ mod tests {
             live_tab_inventory: false,
             fit_selection_enabled: false,
             live_tab_notes: false,
+            live_tab_notes_label: false,
             live_fit_history: false,
             history_step_enabled: false,
         };
@@ -963,6 +974,7 @@ for line in sys.stdin.buffer:
             live_tab_inventory: true,
             fit_selection_enabled: false,
             live_tab_notes: false,
+            live_tab_notes_label: false,
             live_fit_history: true,
             history_step_enabled: false,
         };
@@ -1044,6 +1056,7 @@ for line in sys.stdin.buffer:
             live_tab_inventory: false,
             fit_selection_enabled: false,
             live_tab_notes: false,
+            live_tab_notes_label: false,
             live_fit_history: false,
             history_step_enabled: false,
         };

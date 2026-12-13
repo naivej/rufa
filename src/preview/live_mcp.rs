@@ -140,6 +140,7 @@ pub struct LiveDesktop {
     live_tab_inventory: bool,
     fit_selection_enabled: bool,
     live_tab_notes: bool,
+    live_tab_notes_label: bool,
     live_fit_history: bool,
     history_step_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
@@ -152,6 +153,9 @@ pub struct InspectLiveTabs {
     pub profile_generation: String,
     #[serde(default)]
     pub include_notes: bool,
+    /// Also report the live Notes tab suffix and the editor's current count. Requires include_notes.
+    #[serde(default)]
+    pub include_notes_label: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -187,6 +191,9 @@ pub struct LiveTabs {
     selection_token: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     notes: Option<LiveTabNotes>,
+    /// Present for a requested Notes label when a fit is active.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    notes_label: Option<LiveNotesLabel>,
     #[serde(flatten)]
     tabs: TabSnapshot,
 }
@@ -227,11 +234,55 @@ impl LiveTabNotes {
     }
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LiveNotesLabel {
+    /// Live General preference for extra text on Additions tabs.
+    mode: super::AdditionsTabLabels,
+    /// Unicode code points in the editor, including any unsaved draft.
+    character_count: usize,
+    /// Suffix for the current editor contents, empty if disabled or blank.
+    extra_text: String,
+    /// Current Notes tab suffix. Pyfa can leave it unchanged until the delayed save.
+    displayed_extra_text: String,
+}
+
+impl LiveNotesLabel {
+    fn agrees_with(&self, notes: Option<&LiveTabNotes>) -> bool {
+        let Some(LiveTabNotes::Active { text, .. }) = notes else {
+            return false;
+        };
+        let hidden = self.mode == super::AdditionsTabLabels::None || text.is_empty();
+        self.character_count == text.chars().count()
+            && self.extra_text.is_empty() == hidden
+            && valid_notes_suffix(&self.extra_text)
+            && valid_notes_suffix(&self.displayed_extra_text)
+    }
+}
+
+// The displayed suffix may still describe a previous edit. Validate its
+// shape independently of the current text or committed database row.
+fn valid_notes_suffix(value: &str) -> bool {
+    if value.is_empty() {
+        return true;
+    }
+    let Some(body) = value.strip_prefix(" (").and_then(|s| s.strip_suffix(')')) else {
+        return false;
+    };
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|c| c.is_ascii_digit());
+    let number = body.strip_suffix('k').unwrap_or(body);
+    value.len() <= 32
+        && number
+            .split_once('.')
+            .map_or_else(|| digits(number), |(a, b)| digits(a) && digits(b))
+}
+
 #[derive(Deserialize)]
 struct TabsReply {
     tabs: Option<TabSnapshot>,
     selection_token: Option<String>,
     notes: Option<LiveTabNotes>,
+    notes_label: Option<LiveNotesLabel>,
     error: Option<DesktopIssue>,
 }
 
@@ -459,6 +510,7 @@ impl LiveDesktop {
             live_tab_inventory: client.live_tab_inventory(),
             fit_selection_enabled: client.fit_selection_enabled(),
             live_tab_notes: client.live_tab_notes(),
+            live_tab_notes_label: client.live_tab_notes_label(),
             live_fit_history: client.live_fit_history(),
             history_step_enabled: client.history_step_enabled(),
             client: Arc::new(Mutex::new(client)),
@@ -501,6 +553,7 @@ impl LiveDesktop {
                 live_tab_inventory: self.live_tab_inventory,
                 live_fit_selection: self.fit_selection_enabled,
                 live_tab_notes: self.live_tab_notes,
+                live_tab_notes_label: self.live_tab_notes_label,
                 live_fit_history: self.live_fit_history,
                 step_replacement_history: self.history_step_enabled,
             })
@@ -541,7 +594,7 @@ impl LiveDesktop {
         let field = observation.field();
         let subject = match observation {
             DesktopObservation::Tabs => "tab",
-            DesktopObservation::TabNotes => "Notes",
+            DesktopObservation::TabNotes | DesktopObservation::TabNotesLabel => "Notes",
             DesktopObservation::History => "history",
         };
         run_desktop_request(
@@ -591,7 +644,17 @@ impl LiveDesktop {
         request: InspectLiveTabs,
         cancellation: &CancellationToken,
     ) -> Result<LiveTabs, Issue> {
-        let observation = if request.include_notes {
+        let observation = if request.include_notes_label {
+            if !request.include_notes {
+                return Err(Issue::new(
+                    "invalid_notes_request",
+                    "include_notes_label",
+                    "Set include_notes to true when requesting the Notes tab label.",
+                    false,
+                ));
+            }
+            DesktopObservation::TabNotesLabel
+        } else if request.include_notes {
             DesktopObservation::TabNotes
         } else {
             DesktopObservation::Tabs
@@ -625,6 +688,12 @@ impl LiveDesktop {
         };
         if !tabs.valid()
             || reply.notes.is_some() != request.include_notes
+            || reply.notes_label.is_some()
+                != (request.include_notes_label && tabs.active_fit_id.is_some())
+            || reply
+                .notes_label
+                .as_ref()
+                .is_some_and(|label| !label.agrees_with(reply.notes.as_ref()))
             || reply
                 .notes
                 .as_ref()
@@ -643,6 +712,7 @@ impl LiveDesktop {
             source_state: "effective",
             selection_token: reply.selection_token,
             notes: reply.notes,
+            notes_label: reply.notes_label,
             tabs,
         })
     }
@@ -2119,8 +2189,31 @@ impl DesktopIssue {
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureReply, SaveReply};
+    use super::{CaptureReply, LiveNotesLabel, LiveTabNotes, SaveReply};
     use serde_json::json;
+
+    #[test]
+    fn notes_label_checks_unicode_count_but_allows_the_previous_displayed_suffix() {
+        let notes: LiveTabNotes = serde_json::from_value(json!({
+            "state": "active", "fit_id": 1, "visible": true, "text": "Ω\n🚀",
+            "committed_text": "Kestrel note", "save_scheduled": true, "differs_from_committed": true
+        }))
+        .unwrap();
+        let mut label: LiveNotesLabel = serde_json::from_value(json!({
+            "mode": "active", "character_count": 3,
+            "extra_text": " (3)", "displayed_extra_text": " (12)"
+        }))
+        .unwrap();
+        assert!(label.agrees_with(Some(&notes)));
+        assert!(!label.agrees_with(Some(&LiveTabNotes::NoActiveFit)));
+        label.character_count = 4;
+        assert!(!label.agrees_with(Some(&notes)));
+        label.character_count = 3;
+        label.displayed_extra_text = " (1.5k)".into();
+        assert!(label.agrees_with(Some(&notes)));
+        label.displayed_extra_text = " (1..5k)".into();
+        assert!(!label.agrees_with(Some(&notes)));
+    }
 
     #[test]
     fn only_receipt_presentation_defaults_unmarked_desktop_busy_to_retryable() {

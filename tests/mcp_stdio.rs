@@ -88,6 +88,7 @@ fn managed_live_profile_access_retains_public_constructor() {
         live_tab_inventory: false,
         live_fit_selection: false,
         live_tab_notes: false,
+        live_tab_notes_label: false,
         live_fit_history: false,
         step_replacement_history: false,
     };
