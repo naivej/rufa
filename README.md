@@ -598,7 +598,9 @@ To use the ECM controls in this example, register the example Kestrel with one a
 {"operation":"register","title":"Kestrel scan damp","fit":{"ship_type_id":602,"modules":[{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":499,"charge_type_id":210},{"type_id":439},{"type_id":399},{"type_id":1969,"charge_type_id":29013,"slot_index":2,"state":"active"},{"type_id":377},{"type_id":12274},{"type_id":2046}]}}
 ```
 
-Use the returned revision with the ECM graph. `apply_damps` defaults to true. Enemy DPS is 1–600, scan resolution is 1–1,000 mm, uptime adjustment is 0–30 seconds and the cycle limit is 1–64. The result reports the effective multiplier and controls.
+Use the returned revision with the ECM graph. `apply_damps` defaults to true. Enemy DPS is 1–600, scan resolution is 1–1,000 mm, uptime adjustment is 0–30 seconds and the cycle limit is 1–64.
+
+Read `source_scan_resolution_multiplier` for the fitted Damp ScanRes column. Pyfa rounds the factor to seven significant digits, leaves the cell blank at 1 and otherwise displays `100 × (factor − 1)` percent to three significant digits. On the All 5 example the factor is 0.6175 and the cell reads `-38.2%`. Set `apply_damps` to false to keep this value and use `effective_scan_resolution_multiplier` of 1 for the curve.
 
 ```json
 {"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"ecm_burst_graph","ecm_burst_graph":{"series":"damage_by_scan_resolution","samples":[100,700,1000],"apply_damps":true,"enemy_dps":450,"uptime_adjustment_s":5,"max_cycles":7}}}

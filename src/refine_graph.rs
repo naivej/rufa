@@ -477,7 +477,7 @@ pub(crate) fn measure_ewar(
     })
 }
 
-/// Registered ECM Burst + Scanres Damps axes for the no-damp, no-drone Kestrel.
+/// Registered ECM Burst + Scanres Damps axes for the no-drone Kestrel.
 #[cfg(feature = "mcp-preview")]
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
@@ -495,7 +495,7 @@ pub struct EcmBurstGraphRequest {
     pub series: EcmBurstGraphSeries,
     /// 1–201 increasing enemy scan resolutions (1–1000 mm), or enemy damage rates (1–600 HP/s).
     pub samples: Vec<f64>,
-    /// Apply fitted scan-resolution dampeners. Defaults to true.
+    /// Apply fitted dampeners to the curve (default true). source_scan_resolution_multiplier always reports the fitted strength.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub apply_damps: Option<bool>,
     /// Enemy DPS for scan-resolution series. Defaults to 200.
@@ -581,6 +581,9 @@ pub struct EcmBurstGraphEvaluation {
     pub source_signature_m: f64,
     pub source_ehp: f64,
     pub source_weapon_dps: f64,
+    /// Multiplier from active scripted dampeners, independent of the graph toggle.
+    pub source_scan_resolution_multiplier: f64,
+    /// Multiplier used for the curve, 1 when Apply Damps is off.
     pub effective_scan_resolution_multiplier: f64,
     pub apply_damps: bool,
     pub enemy_dps: f64,
@@ -616,12 +619,10 @@ pub(crate) fn measure_ecm_burst(
             }
         }
     }
-    let multiplier = if request.apply_damps.unwrap_or(true) {
-        refine_core::pyfa_graph::pyfa_ewar_multiplier(&strengths)
-            .ok_or_else(|| graph_error("Invalid dampener strength"))?
-    } else {
-        1.0
-    };
+    let source_multiplier = refine_core::pyfa_graph::pyfa_ewar_multiplier(&strengths)
+        .ok_or_else(|| graph_error("Invalid dampener strength"))?;
+    let apply_damps = request.apply_damps.unwrap_or(true);
+    let multiplier = if apply_damps { source_multiplier } else { 1.0 };
     let mut stats = fit.stats();
     let signature = stats.get_stat_sig_radius().map_err(graph_error)?.into_f64();
     let damage = stats.get_stat_dmg(
@@ -677,8 +678,9 @@ pub(crate) fn measure_ecm_burst(
         source_signature_m: signature,
         source_ehp: ehp,
         source_weapon_dps: weapon_dps,
+        source_scan_resolution_multiplier: source_multiplier,
         effective_scan_resolution_multiplier: multiplier,
-        apply_damps: request.apply_damps.unwrap_or(true),
+        apply_damps,
         enemy_dps: request.enemy_dps.unwrap_or(200.0),
         enemy_scan_resolution_mm: request.enemy_scan_resolution_mm.unwrap_or(700.0),
         uptime_adjustment_s: request.uptime_adjustment_s.unwrap_or(1.0),
