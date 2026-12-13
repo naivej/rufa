@@ -177,7 +177,7 @@ pub struct SavedCharacterImplant {
     pub active: Option<bool>,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 pub struct CharacterSecurityStatus {
     /// Raw SQL value. Null for a saved NULL or a profile-free preset.
     pub stored_value: Option<f64>,
@@ -188,7 +188,7 @@ pub struct CharacterSecurityStatus {
     pub source: CharacterSecurityStatusSource,
 }
 
-#[derive(Serialize, JsonSchema)]
+#[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CharacterSecurityStatusSource {
     Saved,
@@ -197,6 +197,20 @@ pub enum CharacterSecurityStatusSource {
 }
 
 impl CharacterSecurityStatus {
+    pub(super) fn stored(value: rusqlite::Result<Option<f64>>) -> Result<Option<f64>, Issue> {
+        value
+            .ok()
+            .filter(|value| value.is_none_or(f64::is_finite))
+            .ok_or_else(|| {
+                Issue::new(
+                    "invalid_security_status",
+                    "character.secStatus",
+                    "The saved security status must be a finite number or NULL.",
+                    false,
+                )
+            })
+    }
+
     pub(super) fn for_character(
         stored_value: Option<f64>,
         preset: Option<CharacterPreset>,
@@ -449,17 +463,7 @@ impl Attachment {
                         false,
                     )
                 })?;
-            let stored_security = stored_security
-                .ok()
-                .filter(|value| value.is_none_or(f64::is_finite))
-                .ok_or_else(|| {
-                    Issue::new(
-                        "invalid_security_status",
-                        "character.secStatus",
-                        "The saved security status must be a finite number or NULL.",
-                        false,
-                    )
-                })?;
+            let stored_security = CharacterSecurityStatus::stored(stored_security)?;
             let mut saved_levels = BTreeMap::new();
             let mut unresolved = Vec::new();
             if character.preset.is_none() {

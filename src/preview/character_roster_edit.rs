@@ -4,6 +4,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use rusqlite::{Connection, OptionalExtension};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -12,7 +13,9 @@ use super::{
         CharacterSkillEdit, CharacterSkillEditOutcome, CharacterSkillEditReceipt, apply_choice,
         check_changes, check_strict_levels, read_levels, strict_levels,
     },
-    characters::{CharacterPreset, check_inspection_cancelled, effective_saved_pilot},
+    characters::{
+        CharacterPreset, CharacterSecurityStatus, check_inspection_cancelled, effective_saved_pilot,
+    },
     content_hash,
     profile_storage::{
         db_error, level,
@@ -72,6 +75,13 @@ pub enum CharacterRosterEdit {
         character_id: i64,
         clone: CharacterClone,
     },
+    SetSecurityStatus {
+        /// The saved ID of a local pilot without an owner or account link.
+        character_id: i64,
+        /// Character Editor value, from -10 through 5. Only the display is rounded.
+        #[schemars(range(min = -10, max = 5))]
+        value: f64,
+    },
     AddImplant {
         character_id: i64,
         /// Rogue Navigation NN-603 (13237) or High-grade Crystal Alpha (20121).
@@ -114,6 +124,9 @@ pub struct EditedCharacterRoster {
     /// Raw saved and proposed clone IDs for a clone switch.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clone_change: Option<CharacterCloneChange>,
+    /// The stored and proposed security status and the fits that inherit it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub security_change: Option<CharacterSecurityChange>,
     /// The saved and proposed physical rows for a character implant edit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implant_change: Option<CharacterImplantChange>,
@@ -133,6 +146,16 @@ pub struct CharacterCloneChange {
     pub before_alpha_clone_id: Option<i64>,
     /// The proposed clone ID. Null selects Omega.
     pub after_alpha_clone_id: Option<i64>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+pub struct CharacterSecurityChange {
+    pub before: CharacterSecurityStatus,
+    pub after: CharacterSecurityStatus,
+    /// Up to 64 assigned fits without an override, in ID order at preview or original commit.
+    pub inheriting_fit_ids: Vec<i64>,
+    /// Additional saved fits inherit this status beyond the listed IDs.
+    pub more_inheriting_fit_ids: bool,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -188,6 +211,7 @@ pub(super) struct RosterPlan {
     pub source: Option<(i64, String)>,
     pub preset: Option<CharacterPreset>,
     pub implant_insert_id: Option<i64>,
+    pub security_fit_revision: Option<[u8; 32]>,
     dirty_source: Option<(i64, String)>,
     /// The Character Editor makes a clean copy before renaming it.
     pub copied_then_renamed: bool,
@@ -197,6 +221,7 @@ impl RosterPlan {
     pub(super) fn target_name_taken(&self, db: &Connection) -> Result<bool, Issue> {
         if self.result.deletion.is_some()
             || self.result.clone_change.is_some()
+            || self.result.security_change.is_some()
             || self.result.implant_change.is_some()
         {
             return Ok(false);
@@ -370,6 +395,7 @@ pub(super) fn plan_roster(
         edit,
         CharacterRosterEdit::Delete { .. }
             | CharacterRosterEdit::SetClone { .. }
+            | CharacterRosterEdit::SetSecurityStatus { .. }
             | CharacterRosterEdit::AddImplant { .. }
             | CharacterRosterEdit::RemoveImplant { .. }
     ) {
@@ -397,6 +423,7 @@ fn plan_roster_edit(
         }
         | CharacterRosterEdit::Rename { character_id, .. }
         | CharacterRosterEdit::SetClone { character_id, .. }
+        | CharacterRosterEdit::SetSecurityStatus { character_id, .. }
         | CharacterRosterEdit::AddImplant { character_id, .. }
         | CharacterRosterEdit::RemoveImplant { character_id, .. }
         | CharacterRosterEdit::Delete { character_id } => (Some(*character_id), None),
@@ -424,6 +451,23 @@ fn plan_roster_edit(
             saved_fit_dependencies(db, *character_id)?,
         )),
         _ => None,
+    };
+    let security_fits = if let CharacterRosterEdit::SetSecurityStatus {
+        character_id,
+        value,
+    } = edit
+    {
+        if !(-10.0..=5.0).contains(value) {
+            return Err(Issue::new(
+                "invalid_security_status",
+                "edit.value",
+                "Use a Character Editor security status from -10 through 5.",
+                false,
+            ));
+        }
+        Some(inheriting_fits(db, *character_id)?)
+    } else {
+        None
     };
     let source = source_id
         .map(|id| character_roster_raw_revision(db, id).map(|revision| (id, revision)))
@@ -453,21 +497,25 @@ fn plan_roster_edit(
         strict,
         &source,
     );
+    let security_fit_revision = security_fits.as_ref().map(|fits| fits.revision);
     let revision = match &delete_dependencies {
         Some((_, fit_ids)) => content_hash(&(preimage, fit_ids), "roster_revision")?,
         None if matches!(edit, CharacterRosterEdit::SetClone { .. }) => {
             content_hash(&(preimage, proposed_clone_id), "roster_revision")?
+        }
+        None if security_fit_revision.is_some() => {
+            content_hash(&(preimage, security_fit_revision), "roster_revision")?
         }
         None if implant_edit => content_hash(&(preimage, implant_insert_id), "roster_revision")?,
         None => content_hash(&preimage, "roster_revision")?,
     };
     let roster_revision = format!("{revision:x}");
     if expected_revision.is_some_and(|expected| roster_revision != expected) {
-        if delete_dependencies.is_some() {
+        if delete_dependencies.is_some() || security_fits.is_some() {
             return Err(Issue::new(
                 "character_conflict",
                 "expected_roster_revision",
-                "The profile generation, selected pilot, saved fit references or strict preference changed. Preview the deletion again.",
+                "The profile generation, selected pilot, saved fit references, edit or strict preference changed. Preview the roster edit again.",
                 false,
             ));
         }
@@ -479,8 +527,9 @@ fn plan_roster_edit(
     let mut dirty_source = None;
     let mut deletion = None;
     let mut clone_change = None;
+    let mut security_change = None;
     let mut implant_change = None;
-    let mut implant_clone = None;
+    let mut retained_clone = None;
     let (name, default, stored) = match edit {
         CharacterRosterEdit::Create { name } => (
             explicit_name(name.as_deref().unwrap_or("New Character"))?,
@@ -568,15 +617,18 @@ fn plan_roster_edit(
             });
             (saved.name, saved.default, read_levels(db, *id)?)
         }
-        CharacterRosterEdit::AddImplant {
+        CharacterRosterEdit::SetSecurityStatus {
+            character_id: id, ..
+        }
+        | CharacterRosterEdit::AddImplant {
             character_id: id, ..
         }
         | CharacterRosterEdit::RemoveImplant {
             character_id: id, ..
         } => {
             let saved = read_local(db, *id, true)?;
-            implant_clone = saved.alpha_clone_id.filter(|&id| id != 0);
-            if implant_clone.is_some_and(|id| index.alpha_clone(id).is_none()) {
+            retained_clone = saved.alpha_clone_id.filter(|&id| id != 0);
+            if retained_clone.is_some_and(|id| index.alpha_clone(id).is_none()) {
                 return Err(Issue::new(
                     UNSUPPORTED,
                     "edit.character_id",
@@ -585,13 +637,34 @@ fn plan_roster_edit(
                 ));
             }
             character_id = Some(*id);
-            implant_change = Some(plan_character_implant_change(
-                db,
-                edit,
-                *id,
-                implant_insert_id,
-                &preview.browse_index,
-            )?);
+            if let CharacterRosterEdit::SetSecurityStatus { value, .. } = edit {
+                let raw = db
+                    .query_row(
+                        "SELECT secStatus FROM characters WHERE ID=?1",
+                        [id],
+                        |row| Ok(row.get(0)),
+                    )
+                    .map_err(db_error)?;
+                let before = CharacterSecurityStatus::stored(raw)?;
+                if before == Some(*value) {
+                    outcome = CharacterSkillEditOutcome::Unchanged;
+                }
+                let fits = security_fits.expect("security edit checked fit references");
+                security_change = Some(CharacterSecurityChange {
+                    before: CharacterSecurityStatus::for_character(before, None),
+                    after: CharacterSecurityStatus::for_character(Some(*value), None),
+                    inheriting_fit_ids: fits.ids,
+                    more_inheriting_fit_ids: fits.more,
+                });
+            } else {
+                implant_change = Some(plan_character_implant_change(
+                    db,
+                    edit,
+                    *id,
+                    implant_insert_id,
+                    &preview.browse_index,
+                )?);
+            }
             (saved.name, saved.default, read_levels(db, *id)?)
         }
         CharacterRosterEdit::Delete { character_id: id } => {
@@ -614,7 +687,7 @@ fn plan_roster_edit(
         .as_ref()
         .and_then(|change| change.after_alpha_clone_id)
         .or_else(|| deletion.as_ref().and_then(|value| value.alpha_clone_id))
-        .or(implant_clone)
+        .or(retained_clone)
         .filter(|&id| id != 0)
         .and_then(|id| index.alpha_clone(id));
     let pilot = effective_saved_pilot(index, &stored, default, caps);
@@ -628,6 +701,7 @@ fn plan_roster_edit(
             strict_skill_levels: strict,
             pilot,
             clone_change,
+            security_change,
             implant_change,
             deletion,
             saved_character_state: None,
@@ -637,6 +711,7 @@ fn plan_roster_edit(
         source,
         preset,
         implant_insert_id,
+        security_fit_revision,
         dirty_source,
         copied_then_renamed,
     };
@@ -665,6 +740,39 @@ pub(super) fn with_roster_cancellation<T>(
         .map_err(db_error)?;
     check_inspection_cancelled(Some(cancellation))?;
     result
+}
+
+pub(super) struct InheritingFits {
+    ids: Vec<i64>,
+    more: bool,
+    pub revision: [u8; 32],
+}
+
+pub(super) fn inheriting_fits(db: &Connection, id: i64) -> Result<InheritingFits, Issue> {
+    let mut query = db
+        .prepare_cached(
+            "SELECT ID FROM fits WHERE characterID=?1 AND pilotSecurity IS NULL ORDER BY ID",
+        )
+        .map_err(db_error)?;
+    let mut rows = query.query([id]).map_err(db_error)?;
+    let mut ids = Vec::new();
+    let mut more = false;
+    // Only bound the reply. An override or reassignment beyond it must also invalidate preview.
+    let mut hash = Sha256::new();
+    while let Some(row) = rows.next().map_err(db_error)? {
+        let fit = row.get::<_, i64>(0).map_err(db_error)?;
+        hash.update(fit.to_le_bytes());
+        if ids.len() < MAX_FIT_DEPENDENCIES {
+            ids.push(fit);
+        } else {
+            more = true;
+        }
+    }
+    Ok(InheritingFits {
+        ids,
+        more,
+        revision: hash.finalize().into(),
+    })
 }
 
 pub(super) fn saved_fit_dependencies(db: &Connection, id: i64) -> Result<Vec<i64>, Issue> {
@@ -836,7 +944,7 @@ fn unsupported_source() -> Issue {
     Issue::new(
         UNSUPPORTED,
         "edit",
-        "Select a local pilot outside the built-in presets with no account owner or link. Training and rename require Omega. A clean copy can use a built-in preset through source.preset.",
+        "Select a local pilot outside the built-in presets with no account owner or link. A training branch and rename require Omega. A clean copy can use a built-in preset through source.preset.",
         false,
     )
 }

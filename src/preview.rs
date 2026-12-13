@@ -98,8 +98,8 @@ pub use catalog_prices::{
 #[cfg(windows)]
 pub use character_roster_edit::{
     CharacterClone, CharacterCloneChange, CharacterImplantChange, CharacterRosterEdit,
-    CharacterRosterImplant, CharacterRosterSource, EditSavedCharacterRoster, EditedCharacterRoster,
-    SavedCharacterState,
+    CharacterRosterImplant, CharacterRosterSource, CharacterSecurityChange,
+    EditSavedCharacterRoster, EditedCharacterRoster, SavedCharacterState,
 };
 #[cfg(windows)]
 pub use character_skill_edit::{

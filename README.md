@@ -1034,6 +1034,20 @@ Send the profile generation, saved fit revision and pilot revision to `select_sa
 
 Use `{"source":"built_in","id":-1}` in `incoming_damage_pattern` to select Uniform. Omit either field to keep that side. A changed selection returns the protected backup and durable receipt. Retry identical requests with the same operation ID or recover the receipt with `recover_save_receipt`. An exact match returns `unchanged` without a write, backup or receipt. Recapture with `combat_profiles: true` to check both saved selections. This write covers the capacitor example Kestrel with four active launchers loaded with Scourge Light Missiles, an active afterburner and an active shield booster. Use a saved custom local character whose effective skills are all level 5, with nullsec, character implants and no installed implants. Turn off Use global damage pattern and Factor Reload before comparing and saving.
 
+### Change a saved pilot’s security status
+
+Close Pyfa and attach the registered offline profile. Choose an unlinked local Omega or Alpha pilot by ID with `browse_saved_characters`. Preview the change with `edit_saved_character_roster`.
+
+```json
+{"operation":"preview","profile":1,"edit":{"kind":"set_security_status","character_id":3,"value":4.25}}
+```
+
+Supply the Character Editor value from −10 through 5. Compare `security_change.before` and `after` using `stored_value`. The two-decimal `editor_display` can hide a difference. A saved null displays as zero and remains distinct from a stored zero. An exact match returns `unchanged` without a backup or receipt.
+
+`inheriting_fit_ids` lists up to 64 saved fits assigned to this pilot that have no pilot security override. If `more_inheriting_fit_ids` is true, the change also applies to unlisted inheriting fits. The preview checks the complete set for changes at commit. Fit rows, overrides and pilot training stay intact. Turn off Use global character in Pyfa to use the saved assignments.
+
+To save, repeat the edit with `operation` set to `commit`. Include the attachment’s `profile_generation`, the preview’s `roster_revision` as `expected_roster_revision` and a unique `operation_id`. Retry that exact request to recover the original backup receipt and original fit list. On retry, `saved_character_state` verifies the character only. Preview again to refresh the list. Read the current value with `inspect_pyfa_character` and `include_security_status: true`.
+
 ### Preview an Alpha or Omega clone switch
 
 Attach the registered offline profile and use `browse_saved_characters` to choose a local pilot by ID. Preview the switch with `edit_saved_character_roster`.

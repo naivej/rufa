@@ -19,8 +19,8 @@ use crate::preview::{
     Preview,
     character_roster_edit::{
         CharacterDeletion, CharacterRosterEdit, EditedCharacterRoster, RosterEditCommit,
-        RosterPlan, SavedCharacterState, UNSUPPORTED, plan_roster, preset_source_id,
-        roster_conflict, saved_fit_dependencies, with_roster_cancellation,
+        RosterPlan, SavedCharacterState, UNSUPPORTED, inheriting_fits, plan_roster,
+        preset_source_id, roster_conflict, saved_fit_dependencies, with_roster_cancellation,
     },
     character_skill_edit::{
         CharacterSkillEditOutcome, CharacterSkillEditReceipt, check_strict_levels, read_levels,
@@ -344,6 +344,17 @@ impl CoordinatedOfflineProfile {
                         change.before_alpha_clone_id
                     ],
                 )
+            } else if let Some(change) = &plan.result.security_change {
+                tx.execute(
+                    "UPDATE OR ABORT characters SET secStatus=?2, modified=?3
+                     WHERE ID=?1 AND secStatus IS ?4",
+                    params![
+                        id,
+                        change.after.stored_value,
+                        timestamp,
+                        change.before.stored_value
+                    ],
+                )
             } else {
                 tx.execute(
                     "UPDATE OR ABORT characters SET name=?2, modified=?3 WHERE ID=?1",
@@ -454,6 +465,12 @@ fn preimage_matches(
             Ok(read_deletion_implant_ids(db, id)? == deletion.implant_ids
                 && saved_fit_dependencies(db, id)?.is_empty()
                 && source_matches(db, plan)?)
+        } else if let Some(revision) = plan.security_fit_revision {
+            let id = plan
+                .result
+                .character_id
+                .expect("security edit has a saved ID");
+            Ok(inheriting_fits(db, id)?.revision == revision && source_matches(db, plan)?)
         } else if let Some(change) = &plan.result.implant_change {
             Ok(source_matches(db, plan)?
                 && implant_preimage_matches(db, change, plan.implant_insert_id)?)
