@@ -23,23 +23,23 @@ use rufa::preview::{
     SavedFitPage, SavedFitPurchase, SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup,
     SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
 };
+#[cfg(windows)]
+use rufa::preview::{
+    AttributeOverrideResult, CaptureLiveFit, ClearPriceCache, CombatProfileEditResult,
+    CopySavedFit, DeleteSavedFit, EditAttributeOverrides, EditCombatProfiles,
+    EditSavedCharacterRoster, EditSavedCharacterSkills, EditSavedImplantSet, EditedCharacterRoster,
+    EditedCharacterSkills, EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets,
+    ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
+    LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, PriceCacheClear, RecoverDeletedFit,
+    RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit,
+    SelectedLiveFit, StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+};
 use rufa::preview::{
     BrowseBuiltinImplantSets, BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters,
     BrowseSavedImplantSets, BuiltinImplantSets, CharacterSecurityStatus, ExportCombatProfiles,
     ExportSavedImplantSets, ExportedCombatProfiles, ExportedSavedImplantSets, InspectPyfaCharacter,
     InspectSavedImplantSet, MarketGroupPage, MarketItemPage, PyfaCharacter, SavedCharacterPage,
     SavedImplantSetDetail, SavedImplantSetPage,
-};
-#[cfg(windows)]
-use rufa::preview::{
-    CaptureLiveFit, ClearPriceCache, CombatProfileEditResult, CopySavedFit, DeleteSavedFit,
-    EditAttributeOverrides, EditCombatProfiles, EditSavedCharacterRoster, EditSavedCharacterSkills,
-    EditSavedImplantSet, EditedAttributeOverrides, EditedCharacterRoster, EditedCharacterSkills,
-    EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets, ImportedCombatProfiles,
-    ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory,
-    LiveTabs, NewFitDefaults, PriceCacheClear, RecoverDeletedFit, RecoverSaveReceipt,
-    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
-    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -895,13 +895,13 @@ Optional category_id, group_id and published filters select raw fields within th
 
     #[cfg(windows)]
     #[tool(
-        description = r#"Edit saved Attribute Editor entries. First inspect browse_market_items with attribute_overrides: {profile}. Preview {"operation":"preview","profile":1,"edit":{"action":"change","type_id":499,"attribute_id":50,"value":16}}. Setting the base value removes that override. Use remove_item with type_id to remove an item's grid entries or clear with no ID for all items, including unresolved IDs. Both leave known attributes absent from an item's grid. Check removed, unresolved_removed and rows_after before confirming. Commit the same edit on a managed offline attachment with profile_generation, override_revision as expected_override_revision and a unique operation_id. Retry unchanged to recover the receipt and current_rows. Capture still refuses any remaining overrides. Does not change the desktop switch."#
+        description = r#"Edit saved Attribute Editor entries. First inspect browse_market_items with attribute_overrides: {profile}. Preview {"operation":"preview","profile":1,"edit":{"action":"change","type_id":499,"attribute_id":50,"value":16}}. Setting the base value removes that override. Use remove_item with type_id to remove an item's grid entries or clear with no ID for all items, including unresolved IDs. Both leave known attributes absent from an item's grid. Check removed, unresolved_removed and rows_after before confirming. Commit the same edit on a managed offline attachment with profile_generation, override_revision as expected_override_revision and a unique operation_id. Retry unchanged to recover the receipt and current_rows. Capture still refuses any remaining overrides. Does not change the desktop switch. Export committed grid rows with {"operation":"export","profile":1}. Check skipped_hidden and skipped_unresolved. Copy text as UTF-8 bytes without newline conversion. To merge Pyfa CSV use {"operation":"preview","profile":1,"edit":{"action":"import","text":"499,50,21\r\n"}}. Use up to 192 KiB of printable ASCII, tabs and line endings within the 256 KiB stdio request limit, 4096 nonempty numeric records, 131072 characters per field and 4096 total saved rows. No header. CSV stores explicit base values. The last value for each key wins. Only unambiguous grid entries are accepted. If a record fails no rows are written. Review inserted, updated, import.records and import.distinct_rows. Confirm with the original text."#
     )]
     async fn edit_attribute_overrides(
         &self,
         Parameters(request): Parameters<EditAttributeOverrides>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedAttributeOverrides>, Json<Issue>> {
+    ) -> Result<Json<AttributeOverrideResult>, Json<Issue>> {
         self.preview
             .edit_attribute_overrides(request, &context.ct)
             .await

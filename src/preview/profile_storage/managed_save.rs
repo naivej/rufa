@@ -66,7 +66,7 @@ mod pilot_selection;
 pub(in crate::preview) use pilot_selection::{OfflinePilotSelection, SelectedPilot};
 #[path = "managed_attribute_override_edit.rs"]
 mod attribute_override_edit;
-pub(in crate::preview) use attribute_override_edit::preview_overrides;
+pub(in crate::preview) use attribute_override_edit::{export_overrides, preview_overrides};
 #[path = "managed_price_cache.rs"]
 mod price_cache;
 pub(in crate::preview) use price_cache::preview_cache_clear;

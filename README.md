@@ -51,6 +51,16 @@ Use `inspect_catalog_item` with `include_attributes` for valid item and attribut
 
 To confirm, repeat the edit with `operation` set to `commit`, the managed offline attachment's `profile_generation`, a unique `operation_id` and the preview's `override_revision` as `expected_override_revision`. Retry the identical request to recover its backup receipt. Check `current_rows` and inspect again before capturing a fit. A desktop's override switch and unsaved changes are outside this operation.
 
+Use `{"operation":"export","profile":1}` with `edit_attribute_overrides` to read Pyfa CSV. Check `skipped_hidden` and `skipped_unresolved`. Export leaves those rows in the profile. Write `text` as UTF-8 bytes without newline translation. Records use Windows Pyfa's line endings and sort by item ID, then attribute ID.
+
+To merge CSV, preview the following edit and commit it with the same text and revision guards as a grid change.
+
+```json
+{"operation":"preview","profile":1,"edit":{"action":"import","text":"499,50,21\r\n"}}
+```
+
+CSV stores explicit base values and zeros. It uses the last value for each repeated key and preserves unrelated entries. Compare `import.records`, `import.distinct_rows`, `inserted`, and `updated`. The updated count includes an existing row changed and then restored within the file. Supply up to 192 KiB of printable ASCII, tabs and line endings. The complete escaped JSON request must fit the 256 KiB stdio limit. Each nonempty line contains an item ID, attribute ID and finite value, without a header. Numeric fields may be quoted and can contain up to 131,072 characters each. Up to 4,096 records and 4,096 resulting rows are supported. Invalid input or an attribute outside the item's unambiguous grid rejects the entire import.
+
 For a container in an ESI fitting, inspect its type ID with `include_item_columns` enabled. The optional `cargo_container_capacity_m3` field gives the capacity of one container. For example, two Large Standard Containers each hold 780 m³.
 
 Use `browse_recent_market_items` with `{"profile":1}` to read a saved Pyfa Market history in stored order. Unknown IDs have a null catalog record. The Pyfa position arrays show which entries the pinned service would visit and retain on a fresh read, including entries skipped during its in-memory removal of unknown IDs. Positions are zero-based indices into `entries`.

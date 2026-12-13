@@ -52,6 +52,8 @@ mod multi_buy;
 mod mutated_module;
 #[cfg(windows)]
 mod offline_mcp;
+#[cfg(windows)]
+mod override_csv;
 mod powergrid_limits;
 mod preferences;
 mod price;
@@ -94,8 +96,9 @@ use crate::{
 };
 #[cfg(windows)]
 pub use attribute_override_edit::{
-    EditAttributeOverrides, EditedAttributeOverrides, OverrideEdit, OverrideEditOutcome,
-    OverrideEditReceipt, OverrideValueChange,
+    AttributeOverrideResult, EditAttributeOverrides, EditedAttributeOverrides,
+    ExportedAttributeOverrides, OverrideEdit, OverrideEditOutcome, OverrideEditReceipt,
+    OverrideImport, OverrideValueChange,
 };
 pub use builtin_implant_sets::{BrowseBuiltinImplantSets, BuiltinImplantSet, BuiltinImplantSets};
 pub use catalog_browse::{

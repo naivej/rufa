@@ -240,7 +240,15 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
             .unwrap();
         assert_eq!(overrides["inputSchema"]["type"], "object");
         assert_eq!(overrides["outputSchema"]["type"], "object");
-        assert!(overrides["outputSchema"]["properties"]["override_revision"].is_object());
+        let schema = &overrides["outputSchema"];
+        let variants = schema["anyOf"].as_array().unwrap();
+        assert_eq!(variants.len(), 2);
+        for field in ["override_revision", "text"] {
+            assert!(variants.iter().any(|variant| {
+                let pointer = variant["$ref"].as_str().unwrap().strip_prefix('#').unwrap();
+                schema.pointer(pointer).unwrap()["properties"][field].is_object()
+            }));
+        }
 
         let combat_edit = tools
             .iter()
