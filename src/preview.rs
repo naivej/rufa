@@ -40,6 +40,7 @@ pub mod live_client;
 #[cfg(windows)]
 mod live_mcp;
 mod market_jargon;
+mod market_overrides;
 #[cfg(windows)]
 mod market_recent;
 mod market_search;
@@ -159,6 +160,7 @@ pub use live_mcp::{
     InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, SelectLiveFit,
     SelectedLiveFit, StepLiveHistory, SteppedLiveHistory,
 };
+pub use market_overrides::{AttributeOverrides, OverridePage, SavedOverride, UnresolvedOverride};
 #[cfg(windows)]
 pub use market_recent::{BrowseRecentMarketItems, RecentMarketItems};
 pub use market_tree::{
@@ -442,9 +444,27 @@ impl Preview {
     }
 
     pub fn browse_market_items(&self, request: BrowseMarketItems) -> Result<MarketItemPage, Issue> {
+        self.browse_market_items_cancellable(request, CancellationToken::new())
+    }
+
+    pub fn browse_market_items_cancellable(
+        &self,
+        request: BrowseMarketItems,
+        cancellation: CancellationToken,
+    ) -> Result<MarketItemPage, Issue> {
         request.validate()?;
         if let Some(group) = request.market_group_id {
             return self.browse_index.browse_market_items(&request, group);
+        }
+        if let Some(selection) = request.attribute_overrides {
+            let profile = self.profiles()?.get(selection.profile)?;
+            return selection.browse(
+                &profile,
+                &request,
+                &self.browse_index,
+                &self.attributes,
+                cancellation,
+            );
         }
         let selection = request.fit_charges.expect("validated Market selector");
         let revision = self

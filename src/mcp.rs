@@ -278,11 +278,11 @@ enum SavedFitsView {
     },
 }
 
-fn saved_fit_reader_stopped(_: tokio::task::JoinError) -> Json<Issue> {
+fn profile_reader_stopped(_: tokio::task::JoinError) -> Json<Issue> {
     Json(Issue::new(
         "read_failed",
         "profile",
-        "The saved fit reader stopped.",
+        "The profile reader stopped.",
         true,
     ))
 }
@@ -976,12 +976,23 @@ Optional category_id, group_id and published filters select raw fields within th
     }
 
     #[tool(
-        description = "Select exactly one of market_group_id and fit_charges. A visible English Pyfa Market group includes eligible variations by default. Set include_variations false for direct and forced members, or debug true for Pyfa's debug publication. For the Market Charges list on an ordinary Kestrel or Caracal, pass fit_charges: {workspace, revision} from derive_fit. The qualified fitted launchers are Light Missile Launcher I (499) and Rocket Launcher I (10629). The list uses base charge groups and sizes to return distinct published compatible charges from the physical fitting slots, including unloaded and offline modules. It excludes mutated and projected fits. Check describe_environment.modules for charge_type_ids on listed Kestrel modules and use derive_fit to load a supported charge into the selected slot. Pass meta_group_ids to keep only those effective meta IDs, including 0 for no meta group and [3,4,52] for the Faction button. The filter is explicit and an empty selection yields no items. Items are ordered by type ID. Pass next_after_type_id back with the same selector and filters to continue. Set include_item_columns=true for each row's Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf. The numeric columns preserve zero and use null for absent values. Use inspect_catalog_item for item details."
+        description = "Select exactly one of market_group_id, fit_charges or attribute_overrides. For the Attribute Editor, pass attribute_overrides: {profile} from attach_profile. Read committed overrides alongside base values. A null base_value and modified mean the attribute is absent from that item's grid. Check attribute_overrides.unresolved for unknown IDs. This neither cleans up rows nor checks the desktop application switch. Fit capture still refuses overrides. The limit counts stored types before filtering, with at most 4096 rows per page and no split items. Follow next_after_type_id even on empty filtered pages. A visible English Pyfa Market group includes eligible variations by default. Set include_variations false for direct and forced members, or debug true for Pyfa's debug publication. For the Market Charges list on an ordinary Kestrel or Caracal, pass fit_charges: {workspace, revision} from derive_fit. The qualified fitted launchers are Light Missile Launcher I (499) and Rocket Launcher I (10629). The list uses base charge groups and sizes to return distinct published compatible charges from the physical fitting slots, including unloaded and offline modules. It excludes mutated and projected fits. Check describe_environment.modules for charge_type_ids on listed Kestrel modules and use derive_fit to load a supported charge into the selected slot. Pass meta_group_ids to keep only those effective meta IDs, including 0 for no meta group and [3,4,52] for the Faction button. The filter is explicit and an empty selection yields no items. Items are ordered by type ID. Pass next_after_type_id as after_type_id with the same selector and filters to continue. Set include_item_columns=true for each row's Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf. The numeric columns preserve zero and use null for absent values. Use inspect_catalog_item for item details."
     )]
-    fn browse_market_items(
+    async fn browse_market_items(
         &self,
         Parameters(request): Parameters<BrowseMarketItems>,
+        context: RequestContext<RoleServer>,
     ) -> Result<Json<MarketItemPage>, Json<Issue>> {
+        if request.attribute_overrides.is_some() {
+            let preview = Arc::clone(&self.preview);
+            return tokio::task::spawn_blocking(move || {
+                preview.browse_market_items_cancellable(request, context.ct)
+            })
+            .await
+            .map_err(profile_reader_stopped)?
+            .map(Json)
+            .map_err(Json);
+        }
         self.preview
             .browse_market_items(request)
             .map(Json)
@@ -1057,7 +1068,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 let preview = Arc::clone(&self.preview);
                 tokio::task::spawn_blocking(move || preview.browse_add_fits(request, context.ct))
                     .await
-                    .map_err(saved_fit_reader_stopped)?
+                    .map_err(profile_reader_stopped)?
                     .map(SavedFitsResponse::AddFits)
             }
             SavedFitsRequest::View(SavedFitsView::CommandSources {
@@ -1070,7 +1081,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                     preview.browse_command_sources(profile, fit_id, include_layouts, context.ct)
                 })
                 .await
-                .map_err(saved_fit_reader_stopped)?
+                .map_err(profile_reader_stopped)?
                 .map(SavedFitsResponse::CommandSources)
             }
             SavedFitsRequest::View(SavedFitsView::Recent { profile }) => self
@@ -1096,7 +1107,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                         preview.browse_saved_fits(request, Some(context.ct))
                     })
                     .await
-                    .map_err(saved_fit_reader_stopped)?
+                    .map_err(profile_reader_stopped)?
                 } else {
                     self.preview.browse_saved_fits(request, None)
                 };

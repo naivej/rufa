@@ -912,22 +912,37 @@ impl BrowseIndex {
                 next_after_type_id = items.last().map(|member: &MarketMember| member.type_id);
                 break;
             }
-            items.push(MarketMember {
-                type_id,
-                name: item.name.clone(),
-                meta_group_id,
-                direct_member: direct_members
-                    .map(|members| members.binary_search(&type_id).is_ok()),
-                item_columns: request
-                    .include_item_columns
-                    .then(|| market_item_columns(type_id, self.market_icon_ids[index])),
-            });
+            let mut member = self.market_member(index, meta_group_id, request.include_item_columns);
+            member.direct_member =
+                direct_members.map(|members| members.binary_search(&type_id).is_ok());
+            items.push(member);
         }
         MarketItemPage {
             items,
             next_after_type_id,
             fit_charges: request.fit_charges,
+            attribute_overrides: None,
         }
+    }
+
+    fn market_member(&self, index: usize, meta_group_id: u32, columns: bool) -> MarketMember {
+        let item = &self.items[index];
+        MarketMember {
+            type_id: item.type_id,
+            name: item.name.clone(),
+            meta_group_id,
+            direct_member: None,
+            item_columns: columns
+                .then(|| market_item_columns(item.type_id, self.market_icon_ids[index])),
+            overrides: None,
+        }
+    }
+
+    // The editor resolves stored items directly, without Market publication or variation filters.
+    pub(super) fn override_item(&self, id: TypeId, columns: bool) -> Option<MarketMember> {
+        let index = self.index_of(id)?;
+        let meta = effective_meta_group(&self.items[index]).unwrap_or(0);
+        Some(self.market_member(index, meta, columns))
     }
 
     pub(super) fn inspect(

@@ -208,6 +208,22 @@ impl AttributeIndex {
         Ok(AttributeComparison { columns, rows })
     }
 
+    /// An existing definition can be absent from this item's Attribute Editor grid.
+    pub(super) fn override_base(
+        &self,
+        type_id: TypeId,
+        attribute_id: u32,
+    ) -> Option<(Arc<str>, Option<f64>)> {
+        let id = u16::try_from(attribute_id).ok()?;
+        let definition = self.definitions.get(&id)?;
+        let base = self
+            .entries_for(type_id)
+            .iter()
+            .find(|row| row.1 == id)
+            .map(|row| self.values[usize::from(row.2)]);
+        Some((definition.name.clone(), base))
+    }
+
     pub(super) fn for_item(&self, type_id: TypeId) -> Vec<CatalogAttribute> {
         let mut rows: Vec<_> = self
             .entries_for(type_id)

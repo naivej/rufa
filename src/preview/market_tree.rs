@@ -8,7 +8,9 @@ use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{catalog_browse::CatalogItem, model::Issue};
+use super::{
+    AttributeOverrides, OverridePage, SavedOverride, catalog_browse::CatalogItem, model::Issue,
+};
 use crate::{TypeId, catalog::CatalogError};
 
 #[derive(Deserialize, JsonSchema)]
@@ -39,10 +41,12 @@ pub struct MarketGroupPage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseMarketItems {
-    /// Select a visible Pyfa Market group. Supply this or fit_charges.
+    /// Select a visible Pyfa Market group.
     pub market_group_id: Option<u32>,
     /// Select published charges compatible with the fitted modules on this revision.
     pub fit_charges: Option<FitMarketCharges>,
+    /// List the attached profile's saved Attribute Editor overrides.
+    pub attribute_overrides: Option<AttributeOverrides>,
     /// Expand eligible Market group variations. Defaults to true for a group.
     #[serde(default = "with_variations")]
     pub include_variations: bool,
@@ -70,18 +74,30 @@ pub struct FitMarketCharges {
 
 impl BrowseMarketItems {
     pub(super) fn validate(&self) -> Result<(), Issue> {
-        if self.market_group_id.is_some() == self.fit_charges.is_some() {
+        let field = if self.attribute_overrides.is_some() {
+            "attribute_overrides"
+        } else {
+            "fit_charges"
+        };
+        if !matches!(
+            (
+                self.market_group_id,
+                self.fit_charges,
+                self.attribute_overrides
+            ),
+            (Some(_), None, None) | (None, Some(_), None) | (None, None, Some(_))
+        ) {
             return Err(Issue::new(
                 "invalid_market_selection",
-                "fit_charges",
-                "Supply exactly one of market_group_id and fit_charges.",
+                field,
+                "Supply exactly one of market_group_id, fit_charges or attribute_overrides.",
                 false,
             ));
         }
-        if self.fit_charges.is_some() && (self.debug || !self.include_variations) {
+        if self.market_group_id.is_none() && (self.debug || !self.include_variations) {
             return Err(Issue::new(
                 "invalid_market_selection",
-                "fit_charges",
+                field,
                 "Use debug and include_variations only with market_group_id.",
                 false,
             ));
@@ -131,6 +147,8 @@ pub struct MarketItemPage {
     /// The revision used for a fit charge list.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fit_charges: Option<FitMarketCharges>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attribute_overrides: Option<OverridePage>,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -144,6 +162,9 @@ pub struct MarketMember {
     /// Present when include_item_columns was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub item_columns: Option<MarketItemColumns>,
+    /// Committed rows in internal attribute name order, only for attribute_overrides.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub overrides: Option<Vec<SavedOverride>>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
