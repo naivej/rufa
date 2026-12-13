@@ -32,13 +32,13 @@ use rufa::preview::{
 };
 #[cfg(windows)]
 use rufa::preview::{
-    CaptureLiveFit, CombatProfileEditResult, CopySavedFit, DeleteSavedFit, EditCombatProfiles,
-    EditSavedCharacterRoster, EditSavedCharacterSkills, EditSavedImplantSet, EditedCharacterRoster,
-    EditedCharacterSkills, EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets,
-    ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
-    LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, RecoverDeletedFit, RecoverSaveReceipt,
-    ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit, SelectedLiveFit,
-    StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    CaptureLiveFit, ClearPriceCache, CombatProfileEditResult, CopySavedFit, DeleteSavedFit,
+    EditCombatProfiles, EditSavedCharacterRoster, EditSavedCharacterSkills, EditSavedImplantSet,
+    EditedCharacterRoster, EditedCharacterSkills, EditedSavedImplantSet, ImportCombatProfiles,
+    ImportSavedImplantSets, ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory,
+    InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, PriceCacheClear,
+    RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest, SaveResult,
+    SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -789,6 +789,21 @@ impl Server {
     ) -> Result<Json<market::MarketQuotes>, Json<Issue>> {
         self.market
             .resolve(self.preview.clone(), request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Clear every cached market price in one Pyfa profile, including items outside the selected fit. Preview with {"operation":"preview","profile":1}. Check rows_before. Stop here to cancel. To confirm deletion in a managed offline profile, use operation commit with profile, profile_generation from attach_profile, cache_revision as expected_cache_revision and a unique operation_id. Empty caches return unchanged without a backup. Retry an identical commit to recover the protected backup receipt. current_rows includes prices added since that commit, which survive retry. Verify a saved fit with estimate_fit_price using quote_source pyfa_cache. No provider is contacted."#
+    )]
+    async fn clear_price_cache(
+        &self,
+        Parameters(request): Parameters<ClearPriceCache>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<PriceCacheClear>, Json<Issue>> {
+        self.preview
+            .clear_price_cache(request, &context.ct)
             .await
             .map(Json)
             .map_err(Json)

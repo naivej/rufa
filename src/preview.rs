@@ -52,6 +52,8 @@ mod offline_mcp;
 mod powergrid_limits;
 mod preferences;
 mod price;
+#[cfg(windows)]
+mod price_cache_clear;
 mod profile_settings;
 mod profile_storage;
 mod profiles;
@@ -208,6 +210,10 @@ pub use price::market::{
     ResolveMarketQuotes, StoredPrice,
 };
 pub use price::{EstimateFitPrice, PriceEstimate};
+#[cfg(windows)]
+pub use price_cache_clear::{
+    ClearPriceCache, PriceCacheClear, PriceCacheClearOutcome, PriceCacheClearReceipt,
+};
 #[cfg(windows)]
 #[doc(hidden)]
 pub use profile_storage::managed_save::NewFitDefaults;

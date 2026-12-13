@@ -61,6 +61,9 @@ pub(in crate::preview) use combat_selections::OfflineCombatSelections;
 #[path = "managed_pilot_selection.rs"]
 mod pilot_selection;
 pub(in crate::preview) use pilot_selection::{OfflinePilotSelection, SelectedPilot};
+#[path = "managed_price_cache.rs"]
+mod price_cache;
+pub(in crate::preview) use price_cache::preview_cache_clear;
 #[path = "managed_crystal_copy.rs"]
 mod crystal_copy;
 #[path = "managed_implant_set_edit.rs"]
@@ -2520,6 +2523,13 @@ fn reject_import_operation_id(db: &Connection, fit_key: &str) -> Result<(), Issu
             "This operation ID belongs to a character roster edit. To recover its result, retry the original edit commit with the same inputs.",
         ));
     }
+    if has_receipt_key(db, &price_cache::receipt_key(operation_id))? {
+        return Err(problem(
+            "operation_id_conflict",
+            "operation_id",
+            "This operation ID belongs to a price cache clear. Retry the original clear_price_cache commit to recover its receipt.",
+        ));
+    }
     Ok(())
 }
 
@@ -2536,6 +2546,7 @@ fn check_library_operation_id(
         combat_profile_edit::receipt_key(operation_id),
         character_skill_edit::receipt_key(operation_id),
         character_roster_edit::receipt_key(operation_id),
+        price_cache::receipt_key(operation_id),
     ] {
         if key != own_key && has_receipt_key(db, &key)? {
             return Err(problem(

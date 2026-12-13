@@ -281,7 +281,8 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
                         | "itemid" | "_skill__level" | "characters" | "defaultlevel"
                         | "alphacloneid" | "secstatus" | "charimplants" | "charid"
                         | "implantid" | "implants" | "active" | "fitimplants" | "fitid"
-                        | "fits" | "implantsetmap" | "implantsets" | "setid"),
+                        | "fits" | "implantsetmap" | "implantsets" | "setid" | "prices"
+                        | "typeid" | "price" | "time" | "status"),
                     ) => name.to_owned(),
                     _ => lower,
                 }
@@ -329,7 +330,9 @@ pub(super) fn reject_side_effects(
         return Err(problem(
             issue,
             "profile.schema",
-            "A trigger or an added index on the combat profile or receipt table can change the planned write.",
+            format!(
+                "A trigger or an added index on {table} or miscdata can change the planned write."
+            ),
         ));
     }
     Ok(())

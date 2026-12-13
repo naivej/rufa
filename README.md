@@ -207,6 +207,12 @@ An explicit resolve call may send item IDs to Fuzzwork at `market.fuzzwork.co.uk
 
 The default `purpose: "ordinary"` uses Pyfa's 24-hour success freshness and 30-second fetch deadline. Select `purpose: "replacement"` to resolve quotes for MultiBuy's two-hour freshness and 10-second deadline. A provider value outside the supported ISK range is reported as unrepresentable and yields a null quote for its item. For saved-only estimates, `quote_source: "pyfa_cache"` reads committed prices offline.
 
+On Windows, preview `clear_price_cache` with `{"operation":"preview","profile":1}`. Check `rows_before`. This affects **every cached price in that profile**, including items outside the fit. Stop after preview to cancel. To confirm, use `operation: "commit"` with the same `profile`, the managed offline attachment’s `profile_generation`, the preview’s `cache_revision` as `expected_cache_revision` and a new `operation_id`. A changed cache requires a new preview. An empty cache returns `unchanged` without a backup.
+
+Retry the identical commit to recover its protected backup receipt. Prices added since the clear survive the retry and appear in `current_rows`. Verify a Kestrel with `estimate_fit_price` and `{"profile":1,"fit_id":1,"quote_source":"pyfa_cache"}`. Clearing prices leaves the fit, provider settings and caller-supplied quotes alone.
+
+To price a workspace revision using caller-supplied quotes, try this request.
+
 ```json
 {"workspace":1,"revision":1,"quotes":[{"type_id":602,"unit_isk":1000000},{"type_id":499,"unit_isk":null}]}
 ```

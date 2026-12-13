@@ -599,6 +599,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "capture_live_fit",
                     "copy_saved_fit",
                     "delete_saved_fit",
+                    "clear_price_cache",
                     "edit_saved_character_roster",
                     "edit_saved_character_skills",
                     "edit_saved_fit_notes",

@@ -303,6 +303,19 @@ fn revision_rows(
     queries: &[&str],
     include_history: bool,
 ) -> Result<(String, Option<String>), Issue> {
+    let (revision, history, _) = hash_rows(db, [id], queries, include_history)?;
+    Ok((revision, history))
+}
+
+// Count the exact rows bound by the revision in the same pass, including
+// entire tables such as the price cache that have no fit or pilot selector.
+fn hash_rows(
+    db: &Connection,
+    parameters: impl rusqlite::Params + Copy,
+    queries: &[&str],
+    include_history: bool,
+) -> Result<(String, Option<String>, u64), Issue> {
+    let mut count = 0;
     let mut hash = Sha256::new();
     hash.update(b"rufa.profile.raw-rows.v1\0");
     let mut history = include_history.then(|| {
@@ -321,8 +334,9 @@ fn revision_rows(
         let mut statement = db.prepare(sql).map_err(db_error)?;
         let modified = statement.column_index("modified").ok();
         let columns = statement.column_count();
-        let mut rows = statement.query([id]).map_err(db_error)?;
+        let mut rows = statement.query(parameters).map_err(db_error)?;
         while let Some(row) = rows.next().map_err(db_error)? {
+            count += 1;
             hash.update(b"row\0");
             if let Some(history) = &mut history {
                 history.update(b"row\0");
@@ -339,7 +353,7 @@ fn revision_rows(
                     return Err(problem(
                         "resource_limit",
                         "profile",
-                        "The saved fit or pilot exceeds the 4 MiB revision limit.",
+                        "The selected saved data exceeds the 4 MiB revision limit.",
                     ));
                 }
                 let (tag, payload): (u8, Vec<u8>) = match value {
@@ -365,6 +379,7 @@ fn revision_rows(
     Ok((
         format!("{:x}", hash.finalize()),
         history.map(|h| format!("{:x}", h.finalize())),
+        count,
     ))
 }
 
