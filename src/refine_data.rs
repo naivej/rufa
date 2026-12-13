@@ -164,6 +164,7 @@ fn owner_skill(source: i32, target: i32, operation: i32, skill: i32) -> Mod {
 const FIGHTER_DAMAGE_MULTIPLIERS: [i32; 3] = [2130, 2178, 2226];
 pub(crate) const DRONE_NAVIGATION_SKILL: TypeId = 12305;
 pub(crate) const DRONE_DURABILITY_SKILL: TypeId = 23618;
+pub(crate) const DRONE_SHARPSHOOTING: TypeId = 23606;
 const LIGHT_FIGHTERS_SKILL: TypeId = 40572;
 
 fn fighter_damage(source: i32, operation: i32) -> impl Iterator<Item = Mod> {
@@ -2340,7 +2341,11 @@ fn prepare_slice_inner(
 
         ids.insert(refine_drones::DRONE_INTERFACING);
         if local_mcp_effects {
-            ids.extend([DRONE_DURABILITY_SKILL, DRONE_NAVIGATION_SKILL]);
+            ids.extend([
+                DRONE_DURABILITY_SKILL,
+                DRONE_NAVIGATION_SKILL,
+                DRONE_SHARPSHOOTING,
+            ]);
         }
         // The pinned schema makes resultingTypeID non-null. SQLite can build
         // the exclusion set once instead of rescanning it for each type.
@@ -2716,7 +2721,9 @@ fn prepare_slice_inner(
                 || local_mcp_effects
                     && matches!(
                         (id, effect),
-                        (refine_drones::DOMINIX, 2186)
+                        (refine_drones::DOMINIX, 2186 | 5427 | 5428)
+                            | (3336, 611) // Gallente Battleship scales the Dominix range and tracking bonus.
+                            | (DRONE_SHARPSHOOTING, 167 | 6664)
                             | (refine_fighters::THANATOS, 6662)
                             | (DRONE_DURABILITY_SKILL, 251 | 270 | 280 | 6665)
                             | (24313, 6585)

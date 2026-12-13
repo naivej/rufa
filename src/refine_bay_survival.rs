@@ -22,6 +22,11 @@ pub enum BaySurvivalRow {
         type_id: TypeId,
         quantity: u32,
         active_quantity: u32,
+        /// Fitted optimal range in metres, before falloff.
+        optimal_m: f64,
+        falloff_m: f64,
+        /// Pyfa's Miscellanea score, normalized to 40,000 m signature resolution.
+        normalized_tracking: f64,
         #[serde(flatten)]
         stats: BaySurvivalStats,
     },
@@ -67,11 +72,27 @@ pub(crate) fn measure(
         let mut drone = sol
             .get_drone(id)
             .map_err(|error| engine_error(&field, error))?;
+        let mut attribute = |id| {
+            drone
+                .get_attr(&aid(id))
+                .map(|attr| attr.modified.into_f64())
+                .map_err(|error| engine_error(&field, error))
+        };
+        let resolution = attribute(620)?;
+        if resolution <= 0.0 {
+            return Err(engine_error(
+                &field,
+                "Drone signature resolution must be positive",
+            ));
+        }
         bay_survival.push(BaySurvivalRow::Drone {
             stack_index,
             type_id: stack.type_id,
             quantity: stack.quantity,
             active_quantity: stack.active_quantity,
+            optimal_m: attribute(54)?,
+            falloff_m: attribute(158)?,
+            normalized_tracking: attribute(160)? * 40_000.0 / resolution,
             stats: measure_unit(&mut drone, damage, &field)?,
         });
     }

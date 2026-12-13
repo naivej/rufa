@@ -1764,6 +1764,9 @@ impl RefineEvaluator {
                 refine_data::DRONE_DURABILITY_SKILL,
                 refine_data::DRONE_NAVIGATION_SKILL,
             ]);
+            if !fit.drones.is_empty() {
+                extra_skills.insert(refine_data::DRONE_SHARPSHOOTING);
+            }
         }
         if fighter_range_graph {
             extra_skills.insert(3428);
