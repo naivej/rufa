@@ -5,7 +5,7 @@ use super::{
     TransactionBehavior, acquire_lease, begin_error, check_cancel, check_captured_fit,
     check_commit, check_schema,
     combat_selections::{self, OfflineCombatSelections, SelectionUpdate},
-    content_hash, lookup_scoped_receipt, params,
+    content_hash, launcher_copy, lookup_scoped_receipt, params,
     pilot_selection::{self, OfflinePilotSelection, SelectedPilot},
     problem, pyfa_modified_now, read_fit_with_revisions,
     recovery_graph::{finish_backup, publish_backup},
@@ -400,10 +400,10 @@ impl CoordinatedOfflineProfile {
             ProfileSettings::read
         };
         let settings = read_settings(profile)?;
-        let read_fit = if selecting_combat {
-            combat_selections::read_fit
-        } else {
-            read_fit_with_revisions
+        let read_fit = match edit {
+            MetadataChange::CombatSelections(_) => combat_selections::read_fit,
+            MetadataChange::PilotSelection(_) => read_fit_with_revisions,
+            MetadataChange::Rename(_) | MetadataChange::Notes(_) => launcher_copy::read_browser_fit,
         };
         let loaded = read_fit(&tx, id)?;
         let supported_pilot = match edit {
@@ -526,6 +526,7 @@ impl CoordinatedOfflineProfile {
         if selecting_combat || selecting_pilot {
             check_write_columns(&tx, unsupported, action)?;
         }
+        let cargo = !loaded.fit.cargo.is_empty();
         let guard = if let Some(selected) = update.selected_pilot() {
             BackupGuard::PilotSelection {
                 source: id,
@@ -539,6 +540,13 @@ impl CoordinatedOfflineProfile {
                 fit_revision: &fit_revision,
                 pilot_revision: &pilot_revision,
             }
+        } else if cargo {
+            BackupGuard::LauncherCopy {
+                hull: crate::refine_data::KESTREL,
+                source: id,
+                fit_revision: &fit_revision,
+                pilot_revision: &pilot_revision,
+            }
         } else {
             BackupGuard::Existing {
                 source: id,
@@ -546,7 +554,7 @@ impl CoordinatedOfflineProfile {
                 pilot_revision: &pilot_revision,
             }
         };
-        let (backup_id, backup_attestation, staged_backup) = if selecting_pilot {
+        let (backup_id, backup_attestation, staged_backup) = if selecting_pilot || cargo {
             let (id, attestation, file) =
                 self.prepare_backup(&tx, guard, &settings, cancellation)?;
             (id, attestation, Some(file))

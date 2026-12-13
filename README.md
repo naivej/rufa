@@ -162,7 +162,7 @@ For XML export use the following request.
 
 For a saved Kestrel, call `capture_fit` and pass its workspace and revision to `export_fit` with `format` set to `eft` or `multi_buy`. Both formats also accept edits and forks of that capture. EFT preserves positions within each rack. MultiBuy counts each loaded magazine and the supported ammunition in the hold. Use `loaded_charges` and `include_cargo` to choose which ammunition to include. Saved notes appear in XML.
 
-For an ordinary saved Kestrel, try `{"profile":1,"fit_id":1}` with `capture_fit`. Use your attached profile and saved fit IDs. Read `revision.cargo` in saved row order. Rufa preserves up to 128 loose Scourge and Inferno Light Missile stacks, including duplicates and zero quantities. Leave the special capture options off. To [save a copy](#saving-a-fit), keep the loose stacks unchanged and switch the first launcher from Scourge to Inferno.
+For an ordinary saved Kestrel, try `{"profile":1,"fit_id":1}` with `capture_fit`. Use your attached profile and saved fit IDs. Read `revision.cargo` in saved row order. Rufa preserves up to 128 loose Scourge and Inferno Light Missile stacks, including duplicates and zero quantities. Leave the special capture options off. Use `copy_saved_fit` to [duplicate the saved fit](#duplicate-a-saved-fit) with its original charges. To [save a launcher edit](#saving-a-fit), keep the loose stacks unchanged and switch the first launcher from Scourge to Inferno.
 
 For the capacitor example with four loaded Scourge launchers, use the saved default level 3 pilot with Missile Launcher Operation IV. Pass the returned handles to `evaluate_fits`, for example `{"workspace":1,"revisions":[1],"pilots":["captured"]}`. With cargo, `metrics.resources.cargo_m3` gives used and available volume in m³. Check `metrics.fitting_issues` for `cargo_m3` on overload. Switching the first launcher to Inferno moves a quarter of the damage from kinetic to thermal. Total DPS, volley damage and loose stacks stay the same.
 
@@ -1022,6 +1022,8 @@ On the registered offline profile, use `copy_saved_fit` to duplicate the qualifi
 
 Each operation creates an independent fit named after the source with ` copy` appended, while allowing duplicate names. It preserves the saved notes, modules, fitted charges, empty slots and local pilot. The copy uses Pyfa's Uniform damage default. The supported fit has 13 module rows and a local pilot with default skill level 3 and Missile Launcher Operation at level 4. The receipt identifies the source, new saved fit and protected preimage. Retry identical inputs with the same operation ID or use `recover_save_receipt` to check a lost reply.
 
+To organize a Kestrel carrying Scourge or Inferno Light Missiles, use `rename_saved_fit`, `edit_saved_fit_notes` and `copy_saved_fit`. Recapture after each change and pass the fresh revisions to the next action. Rename and notes leave the cargo rows in place. Duplication assigns new row IDs and preserves the separate stacks, including zero quantities. Call `capture_fit` with the new `saved_fit_id` to check the name, notes, fitted charges and ordered hold. Open the fit from Pyfa’s Ship Browser.
+
 Copy accepts source names up to 128 UTF-8 bytes and preserves the full suffix, so the copied name can reach 133 bytes. To duplicate a longer copy, first use `rename_saved_fit` to shorten its name to 128 bytes or fewer. Rename and delete accept existing names through 133 bytes.
 
 ### Edit notes on a saved fit
@@ -1130,7 +1132,7 @@ To inspect the pre-delete roster, verify `backup_sha256` against the `backup_id`
 
 ### Delete and restore a saved fit
 
-Use `delete_saved_fit` with the same selection and revision fields as `copy_saved_fit` and a unique operation ID. The qualified fit and its 13 module rows are removed after Rufa verifies a protected backup. The receipt records the deleted fit ID, name and saved revision. Recover the receipt after a lost reply. Its current verification reports whether the deleted graph is still absent.
+Use `delete_saved_fit` with the same selection and revision fields as `copy_saved_fit` and a unique operation ID. For a Kestrel this requires an empty hold. The qualified fit and its 13 module rows are removed after Rufa verifies a protected backup. The receipt records the deleted fit ID, name and saved revision. Recover the receipt after a lost reply. Its current verification reports whether the deleted graph is still absent.
 
 To restore the original graph, pass the delete operation ID as `original_operation_id` to `recover_deleted_fit`, together with the profile, its generation, a fresh operation ID and `open_after_save`. The request rejects a reused fit or module ID and checks the backed-up pilot and profile settings before writing.
 

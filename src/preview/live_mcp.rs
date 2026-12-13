@@ -19,7 +19,7 @@ use super::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
     offline_mcp::{
-        DesktopVisibility, OPEN_CARGO_COPY, OPEN_NEW_CARACAL, OPEN_RESTORED_VEXOR, OpenAction,
+        DesktopVisibility, OPEN_KESTREL_CARGO, OPEN_NEW_CARACAL, OPEN_RESTORED_VEXOR, OpenAction,
         SaveFit, SaveOutcome, SavedRevisionStatus, join_error,
     },
     profile_storage::managed_save::{
@@ -1187,7 +1187,7 @@ impl LiveDesktop {
                 || matches!(
                     scope,
                     ReceiptScope::RestoredVexor
-                        | ReceiptScope::KestrelCargoCopy
+                        | ReceiptScope::KestrelCargo
                         | ReceiptScope::NewCaracal
                         | ReceiptScope::CrystalCopy
                 ))
@@ -1205,8 +1205,8 @@ impl LiveDesktop {
                 OPEN_RESTORED_VEXOR
             } else if scope == ReceiptScope::NewCaracal {
                 OPEN_NEW_CARACAL
-            } else if scope == ReceiptScope::KestrelCargoCopy {
-                OPEN_CARGO_COPY
+            } else if scope == ReceiptScope::KestrelCargo {
+                OPEN_KESTREL_CARGO
             } else if scope == ReceiptScope::CrystalCopy {
                 OPEN_SAVED_CRYSTAL
             } else {

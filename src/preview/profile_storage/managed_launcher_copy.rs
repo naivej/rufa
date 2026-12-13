@@ -1,4 +1,4 @@
-//! Named launcher copies with ordered cargo and new row lifetimes.
+//! Launcher copies and saved Kestrel browser edits that preserve ordered cargo.
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Fit, Issue, ManagedBackup,
     OfflineSaveCommand, OfflineSaveReceipt, PersistedFit, check_cancel, check_kestrel_save_pilot,
@@ -40,6 +40,25 @@ const CARGO: &str = "CREATE TABLE cargo (
     ID INTEGER NOT NULL, fitID INTEGER NOT NULL, itemID INTEGER NOT NULL,
     amount INTEGER NOT NULL, created DATETIME, modified DATETIME,
     PRIMARY KEY (ID), FOREIGN KEY(fitID) REFERENCES fits (ID))";
+
+pub(super) fn has_cargo(db: &Connection, id: i64) -> Result<bool, Issue> {
+    db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
+        [id],
+        |row| row.get(0),
+    )
+    .map_err(storage_error)
+}
+
+/// Rename, notes and duplication may preserve loose missiles. Deletion and
+/// recovery still require the original empty Kestrel hold.
+pub(super) fn read_browser_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
+    if has_cargo(db, id)? {
+        read(db, id, KESTREL)
+    } else {
+        super::read_fit_with_revisions(db, id)
+    }
+}
 
 pub(super) fn read(db: &Connection, id: i64, hull: TypeId) -> Result<PersistedFit, Issue> {
     use super::super::{FitRead, read_versioned_fit};
@@ -224,6 +243,45 @@ fn move_rows(
     Ok(changed)
 }
 
+pub(super) fn reject_cargo_triggers(tx: &Connection, code: &'static str) -> Result<(), Issue> {
+    let cargo_trigger: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='cargo' COLLATE NOCASE)",
+        [], |row| row.get(0),
+    ).map_err(storage_error)?;
+    if cargo_trigger {
+        return Err(problem(
+            code,
+            "profile.schema",
+            "A trigger on cargo can change other profile data.",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn insert_cargo(
+    tx: &Connection,
+    source: i64,
+    saved: i64,
+    created: &str,
+    expected: usize,
+) -> Result<(), Issue> {
+    let cargo = tx
+        .execute(
+            "INSERT OR ABORT INTO cargo (fitID,itemID,amount,created,modified)
+             SELECT ?1,itemID,amount,?2,NULL FROM cargo WHERE fitID=?3 ORDER BY ID",
+            params![saved, created, source],
+        )
+        .map_err(storage_error)?;
+    if cargo != expected {
+        return Err(problem(
+            "source_conflict",
+            "fit.cargo",
+            "The source cargo changed during copy.",
+        ));
+    }
+    Ok(())
+}
+
 impl CoordinatedOfflineProfile {
     pub(super) fn stage_launcher_copy(
         &self,
@@ -272,17 +330,7 @@ impl CoordinatedOfflineProfile {
             ),
         };
         saved_fit::reject_standalone_triggers(tx, "unsupported_save")?;
-        let cargo_trigger: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema WHERE type='trigger' AND tbl_name='cargo' COLLATE NOCASE)",
-            [], |row| row.get(0),
-        ).map_err(storage_error)?;
-        if cargo_trigger {
-            return Err(problem(
-                "unsupported_save",
-                "profile.schema",
-                "A trigger on cargo can change other profile data.",
-            ));
-        }
+        reject_cargo_triggers(tx, "unsupported_save")?;
         let (backup_id, backup_attestation, backup) = self.prepare_backup(
             tx,
             BackupGuard::LauncherCopy {
@@ -303,20 +351,8 @@ impl CoordinatedOfflineProfile {
             Some(order) => move_rows(tx, &loaded, saved, order, &created)?,
             None => 0,
         };
-        let cargo = tx
-            .execute(
-                "INSERT OR ABORT INTO cargo (fitID,itemID,amount,created,modified)
-             SELECT ?1,itemID,amount,?2,NULL FROM cargo WHERE fitID=?3 ORDER BY ID",
-                params![saved, created, source_id],
-            )
-            .map_err(storage_error)?;
-        if cargo != loaded.fit.cargo.len() {
-            return Err(problem(
-                "source_conflict",
-                "fit.cargo",
-                "The source cargo changed during copy.",
-            ));
-        }
+        let cargo = loaded.fit.cargo.len();
+        insert_cargo(tx, source_id, saved, &created, cargo)?;
         for edit in &edits {
             check_cancel(cancellation)?;
             let changed = tx
@@ -403,4 +439,32 @@ pub(super) fn check_caracal_candidate(command: &OfflineSaveCommand) -> Result<()
         ));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn both_pyfa_module_check_orders_require_both_state_bounds() {
+        let schema = MODULES
+            .split_ascii_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let bounds = "CHECK (state >= -1) CHECK (state <= 2)";
+        for (checks, valid) in [
+            (bounds, true),
+            ("CHECK (state <= 2) CHECK (state >= -1)", true),
+            ("CHECK (state <= 2) CHECK (state >= -2)", false),
+            ("CHECK (state >= -1)", false),
+        ] {
+            let db = Connection::open_in_memory().unwrap();
+            db.execute(&schema.replace(bounds, checks), []).unwrap();
+            assert_eq!(
+                check_table(&db, "modules", MODULES, "unsupported_save").is_ok(),
+                valid,
+                "{checks}"
+            );
+        }
+    }
 }

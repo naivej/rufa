@@ -25,7 +25,7 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) const OPEN_RESTORED_VEXOR: &str = "Open the restored Vexor from Pyfa's Ship Browser.";
-pub(super) const OPEN_CARGO_COPY: &str =
+pub(super) const OPEN_KESTREL_CARGO: &str =
     "Open the saved Kestrel with its loose missiles from Pyfa's Ship Browser.";
 pub(super) const OPEN_NEW_CARACAL: &str = "Open the saved Caracal from Pyfa's Ship Browser.";
 
@@ -338,8 +338,8 @@ impl SaveResult<ScopedSaveReceipt> {
                 OPEN_NEW_CARACAL
             } else if receipt.crystal_implant_source.is_some() {
                 OPEN_SAVED_CRYSTAL
-            } else if scope == ReceiptScope::KestrelCargoCopy {
-                OPEN_CARGO_COPY
+            } else if scope == ReceiptScope::KestrelCargo {
+                OPEN_KESTREL_CARGO
             } else if scope.copy_hull() == Some(VEXOR) {
                 "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
             } else {
@@ -349,7 +349,7 @@ impl SaveResult<ScopedSaveReceipt> {
                 "desktop_open_pending",
                 "open_after_save",
                 detail,
-                !verified || scope != ReceiptScope::KestrelCargoCopy,
+                !verified || scope != ReceiptScope::KestrelCargo,
             ));
             OpenAction::Pending
         } else {
@@ -933,7 +933,7 @@ impl Preview {
                 receipt,
                 verification,
                 if capture.command.kestrel_cargo() {
-                    ReceiptScope::KestrelCargoCopy
+                    ReceiptScope::KestrelCargo
                 } else {
                     ReceiptScope::Copy(capture.command.candidate.ship_type_id)
                 },
@@ -1061,8 +1061,12 @@ impl Preview {
                 )
             } else if scope == ReceiptScope::NewCaracal {
                 ("desktop_presentation_unsupported", OPEN_NEW_CARACAL, false)
-            } else if scope == ReceiptScope::KestrelCargoCopy {
-                ("desktop_presentation_unsupported", OPEN_CARGO_COPY, false)
+            } else if scope == ReceiptScope::KestrelCargo {
+                (
+                    "desktop_presentation_unsupported",
+                    OPEN_KESTREL_CARGO,
+                    false,
+                )
             } else if scope == ReceiptScope::CrystalCopy {
                 (
                     "desktop_presentation_unsupported",

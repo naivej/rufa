@@ -4,9 +4,9 @@ use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, DeletedFit, Issue, MAX_MANAGED_TITLE_BYTES,
     MAX_NEW_TITLE_BYTES, OfflineSaveReceipt, PYFA_COPY_SUFFIX, PersistedFit, ProfileSettings,
     SystemTime, TransactionBehavior, UNIX_EPOCH, acquire_lease, begin_error, check_cancel,
-    check_captured_fit, check_commit, check_schema, content_hash, lookup_receipt,
+    check_captured_fit, check_commit, check_schema, content_hash, launcher_copy, lookup_receipt,
     metadata::check_independent_local_fit,
-    params, problem, pyfa_modified_now, read_fit_with_revisions,
+    params, problem, pyfa_modified_now,
     recovery_graph::{self, KESTREL_MODULE_ROWS, RecoveryShape},
     saved_revisions, storage_error, supported_captured_pilot, validate_operation_id,
     write_connection,
@@ -107,7 +107,10 @@ impl CoordinatedOfflineProfile {
             SavedFitWrite::Copy => RecoveryShape::Kestrel,
             SavedFitWrite::Delete => RecoveryShape::for_saved_fit(&tx, source)?,
         };
-        let loaded = graph.read(&tx, source, action.unsupported())?;
+        let loaded = match action {
+            SavedFitWrite::Copy => launcher_copy::read_browser_fit(&tx, source)?,
+            SavedFitWrite::Delete => graph.read(&tx, source, action.unsupported())?,
+        };
         if graph == RecoveryShape::Kestrel {
             check_captured_fit(&loaded.fit).map_err(Issue::from)?;
             if !supported_captured_pilot(
@@ -155,7 +158,7 @@ impl CoordinatedOfflineProfile {
                 None
             }
         };
-        if graph == RecoveryShape::Kestrel {
+        if graph == RecoveryShape::Kestrel && loaded.fit.cargo.is_empty() {
             let count: i64 = tx
                 .query_row(
                     "SELECT count(*) FROM modules WHERE fitID=?1",
@@ -187,7 +190,28 @@ impl CoordinatedOfflineProfile {
             ));
         }
         graph.reject_triggers(&tx, action.unsupported())?;
+        let copied_stacks = if copy_title.is_some() {
+            loaded.fit.cargo.len()
+        } else {
+            0
+        };
+        if copied_stacks > 0 {
+            if loaded.notes.is_err() {
+                return Err(problem(
+                    "unsupported_copy",
+                    "fit.notes",
+                    "The committed notes are outside the supported saved-note scope.",
+                ));
+            }
+            launcher_copy::reject_cargo_triggers(&tx, action.unsupported())?;
+        }
         let guard = match graph {
+            RecoveryShape::Kestrel if copied_stacks > 0 => BackupGuard::LauncherCopy {
+                hull: crate::refine_data::KESTREL,
+                source,
+                fit_revision: &fit_revision,
+                pilot_revision: &pilot_revision,
+            },
             RecoveryShape::Kestrel => BackupGuard::Existing {
                 source,
                 fit_revision: &fit_revision,
@@ -199,8 +223,13 @@ impl CoordinatedOfflineProfile {
                 pilot_revision: &pilot_revision,
             },
         };
-        let (backup_id, backup_attestation, staged_backup) =
-            graph.stage_backup(self, &tx, guard, &settings, cancellation)?;
+        let (backup_id, backup_attestation, staged_backup) = if copied_stacks > 0 {
+            let (id, attestation, file) =
+                self.prepare_backup(&tx, guard, &settings, cancellation)?;
+            (id, attestation, Some(file))
+        } else {
+            graph.stage_backup(self, &tx, guard, &settings, cancellation)?
+        };
         check_cancel(cancellation)?;
         let before_write = tx.total_changes();
         let (saved_fit_id, saved_revision, copied_from, deleted) = match copy_title {
@@ -220,7 +249,7 @@ impl CoordinatedOfflineProfile {
             }
         };
         let after_write = tx.total_changes();
-        if after_write.checked_sub(before_write) != Some(graph.row_count()) {
+        if after_write.checked_sub(before_write) != Some(graph.row_count() + copied_stacks as u64) {
             return Err(problem(
                 "unexpected_fit_changes",
                 "fit",
@@ -289,10 +318,20 @@ fn verified_copy(
 ) -> Result<(u64, String), Issue> {
     let copied = insert_copy(tx, source, title, KESTREL_MODULE_ROWS, None)?;
     let saved_fit_id = u64::try_from(copied).map_err(storage_error)?;
-    let written = read_fit_with_revisions(tx, copied)?;
+    if !loaded.fit.cargo.is_empty() {
+        launcher_copy::insert_cargo(
+            tx,
+            source,
+            copied,
+            &pyfa_modified_now(tx)?,
+            loaded.fit.cargo.len(),
+        )?;
+    }
+    let written = launcher_copy::read_browser_fit(tx, copied)?;
     let (saved_revision, written_pilot_revision) =
         saved_revisions(saved_fit_id, &written, settings)?;
     if written.title != title
+        || written.notes.as_ref().ok() != loaded.notes.as_ref().ok()
         || written.pilot_id != loaded.pilot_id
         || written_pilot_revision != pilot_revision
         || content_hash(&written.fit, "fit")? != content_hash(&loaded.fit, "fit")?

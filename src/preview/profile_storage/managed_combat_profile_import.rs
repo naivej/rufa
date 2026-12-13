@@ -360,6 +360,15 @@ fn table_definition(sql: &str) -> Option<(Vec<String>, Vec<Vec<String>>)> {
         return None;
     }
     declarations.push(tokens(&body[start..]));
+    // Pyfa's ORM emits both orders of these two inline module constraints.
+    // Match the whole column so a missing or altered bound still fails.
+    if let Some(state) = declarations
+        .iter_mut()
+        .find(|column| column.first().is_some_and(|name| name == "state"))
+        && *state == tokens("state INTEGER CHECK (state <= 2) CHECK (state >= -1)")
+    {
+        *state = tokens("state INTEGER CHECK (state >= -1) CHECK (state <= 2)");
+    }
     declarations.sort_unstable();
     Some((tokens(header), declarations))
 }

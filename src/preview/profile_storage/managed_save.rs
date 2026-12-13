@@ -597,7 +597,7 @@ impl CoordinatedOfflineProfile {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
         check_schema(&tx)?;
-        let previous: Option<String> = tx.query_row("SELECT fieldValue FROM miscdata WHERE fieldName=?1 AND length(CAST(fieldValue AS BLOB)) <= 4096", [&key], |r| r.get(0)).optional().map_err(storage_error)?;
+        let previous = fit_receipt_text(&tx, &key)?;
         if let Some(previous) = previous {
             let prior: OfflineSaveReceipt = serde_json::from_str(&previous).map_err(|_| {
                 problem(
@@ -1285,6 +1285,7 @@ impl CoordinatedOfflineProfile {
         cancellation: &CancellationToken,
     ) -> Result<(), Issue> {
         let record = serde_json::to_string(&scoped).map_err(storage_error)?;
+        check_receipt_size(&record)?;
         let receipt = scoped.receipt;
         // A custom REPLACE policy could otherwise displace unrelated data;
         // SQLite excludes such implicit deletions from total_changes().
@@ -1960,7 +1961,7 @@ pub(in crate::preview) enum ReceiptScope {
     #[default]
     Ordinary,
     Copy(crate::TypeId),
-    KestrelCargoCopy,
+    KestrelCargo,
     CrystalCopy,
     RestoredVexor,
     NewCaracal,
@@ -1971,7 +1972,7 @@ impl ReceiptScope {
         match self {
             Self::Copy(hull) => Some(hull),
             Self::Ordinary
-            | Self::KestrelCargoCopy
+            | Self::KestrelCargo
             | Self::CrystalCopy
             | Self::RestoredVexor
             | Self::NewCaracal => None,
@@ -2061,14 +2062,8 @@ pub(in crate::preview) fn verify_receipt_and_scope(
     let scoped_read = match copy_hull {
         _ if crystal.is_some() => Some(crystal_copy::read(&snapshot, id)),
         Some(CARACAL) => Some(launcher_copy::read(&snapshot, id, CARACAL)),
-        Some(KESTREL)
-            if snapshot
-                .query_row(
-                    "SELECT EXISTS(SELECT 1 FROM cargo WHERE fitID=?1)",
-                    [id],
-                    |row| row.get(0),
-                )
-                .map_err(storage_error)? =>
+        _ if (copy_hull == Some(KESTREL) || receipt.renamed.is_some() || receipt.notes_edited)
+            && launcher_copy::has_cargo(&snapshot, id)? =>
         {
             Some(launcher_copy::read(&snapshot, id, KESTREL))
         }
@@ -2132,8 +2127,8 @@ pub(in crate::preview) fn verify_receipt_and_scope(
     }
     let scope = if crystal.is_some() {
         ReceiptScope::CrystalCopy
-    } else if copy_hull == Some(KESTREL) && !loaded.fit.cargo.is_empty() {
-        ReceiptScope::KestrelCargoCopy
+    } else if loaded.fit.ship_type_id == KESTREL && !loaded.fit.cargo.is_empty() {
+        ReceiptScope::KestrelCargo
     } else if receipt.new_fit.is_some() {
         ReceiptScope::NewCaracal
     } else if restored_vexor {
@@ -2504,11 +2499,37 @@ fn lookup_receipt(db: &Connection, key: &str) -> Result<Option<OfflineSaveReceip
     lookup_scoped_receipt(db, key).map(|receipt| receipt.map(|scoped| scoped.receipt))
 }
 
+const MAX_FIT_RECEIPT_BYTES: usize = 4096;
+
+fn check_receipt_size(record: &str) -> Result<(), Issue> {
+    if record.len() > MAX_FIT_RECEIPT_BYTES {
+        return Err(storage_error(
+            "The saved fit receipt exceeds 4096 UTF-8 bytes.",
+        ));
+    }
+    Ok(())
+}
+
+fn fit_receipt_text(db: &Connection, key: &str) -> Result<Option<String>, Issue> {
+    // JSON escapes can take twice as many bytes in a UTF-16 profile. Bound the
+    // SQLite read first, then enforce the same UTF-8 limit as the writer.
+    let value: Option<String> = db
+        .query_row(
+            "SELECT CASE WHEN octet_length(fieldValue) <= ?2 THEN fieldValue END
+         FROM miscdata WHERE fieldName=?1",
+            params![key, (2 * MAX_FIT_RECEIPT_BYTES) as i64],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(storage_error)?;
+    if let Some(record) = &value {
+        check_receipt_size(record)?;
+    }
+    Ok(value)
+}
+
 fn lookup_scoped_receipt(db: &Connection, key: &str) -> Result<Option<ScopedSaveReceipt>, Issue> {
-    let value: Option<String> = db.query_row(
-        "SELECT CASE WHEN length(CAST(fieldValue AS BLOB)) <= 4096 THEN fieldValue ELSE NULL END
-         FROM miscdata WHERE fieldName=?1", [key], |row| row.get(0),
-    ).optional().map_err(storage_error)?;
+    let value = fit_receipt_text(db, key)?;
     if value.is_none() {
         reject_import_operation_id(db, key)?;
     }
@@ -2667,4 +2688,33 @@ fn unknown_outcome(error: impl std::fmt::Display) -> Issue {
 
 fn unknown_outcome_issue(issue: Issue) -> Issue {
     unknown_outcome(issue.detail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escaped_fit_receipts_have_the_same_utf8_limit_in_both_database_encodings() {
+        for encoding in ["UTF-8", "UTF-16le"] {
+            let db = Connection::open_in_memory().unwrap();
+            db.pragma_update(None, "encoding", encoding).unwrap();
+            db.execute("CREATE TABLE miscdata(fieldName TEXT, fieldValue TEXT)", [])
+                .unwrap();
+            for size in [4096, 4097] {
+                let record = "a".repeat(size - 2) + "é";
+                db.execute(
+                    "INSERT INTO miscdata VALUES (?1, ?2)",
+                    params![size.to_string(), record],
+                )
+                .unwrap();
+                let read = fit_receipt_text(&db, &size.to_string());
+                if size == 4096 {
+                    assert_eq!(read.unwrap().unwrap(), record);
+                } else {
+                    assert!(read.is_err());
+                }
+            }
+        }
+    }
 }
