@@ -124,6 +124,14 @@ pub struct PyfaPreferencesInspection {
     pub preferences: PyfaPreferences,
     pub network_access: Option<NetworkAccessPreferences>,
     pub damage_stats_options: Option<DamageStatsOptions>,
+    pub drone_graph_options: Option<DroneGraphPreferences>,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct DroneGraphPreferences {
+    pub mode: Preference<crate::DroneGraphMode>,
+    pub ignore_lock_range: Preference<bool>,
+    pub ignore_drone_control_range: Preference<bool>,
 }
 
 #[derive(Clone, PartialEq, Serialize, JsonSchema)]
@@ -146,6 +154,7 @@ pub struct ApplicationProfileOptions {
 pub struct PreferenceGroups {
     pub network_access: bool,
     pub damage_stats: bool,
+    pub drone_graph: bool,
     pub application_profile: bool,
 }
 
@@ -563,10 +572,11 @@ fn read(
         .network_access
         .then(|| NetworkAccessPreferences::read(directory, &mut files))
         .transpose()?;
-    // Both views persist independent keys in one file. Read one snapshot per pass.
+    // The graph options share one file. Read one snapshot per pass.
     let mut damage_stats_options = None;
     let mut application_profile_options = None;
-    if groups.damage_stats || groups.application_profile {
+    let mut drone_graph_options = None;
+    if groups.damage_stats || groups.application_profile || groups.drone_graph {
         let (hash, graph) = read_graph_settings(directory)?;
         files.insert(GRAPH.to_owned(), hash);
         let checked = |key| value(&graph, GRAPH, key, true, boolean);
@@ -574,6 +584,25 @@ fn read(
             damage_stats_options = Some(DamageStatsOptions {
                 apply_projected_items: checked("applyProjected")?,
                 ignore_target_resists: checked("ignoreResists")?,
+            });
+        }
+        if groups.drone_graph {
+            use crate::DroneGraphMode;
+            drone_graph_options = Some(DroneGraphPreferences {
+                mode: value(
+                    &graph,
+                    GRAPH,
+                    "mobileDroneMode",
+                    DroneGraphMode::Auto,
+                    |raw| match raw {
+                        Value::Int(1) => Some(DroneGraphMode::Auto),
+                        Value::Int(2) => Some(DroneGraphMode::StickToAttacker),
+                        Value::Int(3) => Some(DroneGraphMode::StickToTarget),
+                        _ => None,
+                    },
+                )?,
+                ignore_lock_range: checked("ignoreLockRange")?,
+                ignore_drone_control_range: value(&graph, GRAPH, "ignoreDCR", false, boolean)?,
             });
         }
         if groups.application_profile {
@@ -637,6 +666,7 @@ fn read(
             preferences,
             network_access,
             damage_stats_options,
+            drone_graph_options,
         },
         application_profile_options,
     ))

@@ -832,6 +832,18 @@ impl Scheduler {
                         ));
                     }
                     let graph_fit = graph::check_fit(fit)?;
+                    if target_damage_graph.drone_options.is_some()
+                        && !matches!(
+                            graph_fit,
+                            GraphFit::Projected(graph::ProjectedFit::Ishtar(_))
+                        )
+                    {
+                        return Err(EvaluationError::new(
+                            "unsupported_drone_graph_options",
+                            "metrics.target_damage_graph.drone_options",
+                            "Use drone_options only with the registered Ishtar and its Ogre II stack.",
+                        ));
+                    }
                     let graph_error = |error| {
                         EvaluationError::new("local_engine_unavailable", "evaluation", error)
                     };

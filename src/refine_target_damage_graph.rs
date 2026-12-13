@@ -31,6 +31,26 @@ pub struct TargetDamageGraphRequest {
     pub target: MissileTarget,
     /// From 1 to 201 strictly increasing ship-to-ship distances, 0 through 100000 m.
     pub distances_m: Vec<f64>,
+    /// Ishtar only. Omit for Auto with both the lock and control ranges enforced.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub drone_options: Option<DroneGraphOptions>,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DroneGraphOptions {
+    pub mode: DroneGraphMode,
+    pub ignore_lock_range: bool,
+    pub ignore_drone_control_range: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DroneGraphMode {
+    #[default]
+    Auto,
+    StickToAttacker,
+    StickToTarget,
 }
 
 impl TargetDamageGraphRequest {
@@ -320,21 +340,39 @@ pub(crate) fn calculate(
             )
         }
     };
-    for _ in 0..active_drones {
+    // Prepare both trajectories once. The same cached fit serves every mode and range choice.
+    let ship_radius = if active_drones > 0 {
+        let mut ship = fit
+            .get_ship()
+            .ok_or_else(|| engine_error(&"Ishtar hull is missing"))?;
+        attribute(&mut ship, 162)?
+    } else {
+        0.0
+    };
+    let mut at_attacker = None;
+    for index in 0..active_drones {
         let mut drone = fit.add_drone(item_id(OGRE_II), MinionState::Engaging, None, None);
-        let speed = drone
-            .get_attr(&refine_core::AttrId::Eve(refine_core::EveAttrId::from_i32(
-                37,
-            )))
-            .map_err(|e| engine_error(&e))?
-            .modified
-            .into_f64();
-        if speed < request.target.speed_m_per_s {
-            return Err(EvaluationError::new(
-                "unsupported_graph_target",
-                FIELD,
-                "The fitted drones cannot follow this target.",
-            ));
+        if index == 0 {
+            let speed = attribute(&mut drone, 37)?;
+            if speed < request.target.speed_m_per_s {
+                return Err(EvaluationError::new(
+                    "unsupported_graph_target",
+                    FIELD,
+                    "The fitted drones cannot follow this target.",
+                ));
+            }
+            // For Stick to Attacker, Pyfa puts the drone at the ship's centre.
+            // Tracking uses centre distance and falloff uses drone surface distance.
+            let radius_m = attribute(&mut drone, 162)?;
+            at_attacker = Some(FittedTurret {
+                gun: turret_attributes(&mut drone)?,
+                source: PyfaDamageGraphMotion {
+                    radius_m,
+                    speed_m_per_s: speed.min(120.0),
+                    angle_deg: 25.0,
+                },
+                distance_offset_m: ship_radius - radius_m,
+            });
         }
         // In Pyfa automatic mode a mobile drone that can catch the target follows it.
         // Collocating the projected drone with the target gives native zero transversal
@@ -404,9 +442,15 @@ pub(crate) fn calculate(
         lock_range_m,
         drone_control_range_m,
         paper_dps,
-        application: Application::Projected {
-            weapon_range_m,
-            applied_dps,
+        application: match weapon_range_m {
+            Some(range_m) => Application::Vorton {
+                range_m,
+                applied_dps,
+            },
+            None => Application::Drones {
+                following: applied_dps,
+                at_attacker,
+            },
         },
     })
 }
@@ -439,21 +483,7 @@ pub(crate) fn prepare_vedmak(
             .map(|spool| spool.current.into_u32())
             .filter(|&cycles| cycles <= DISINTEGRATOR_MAX_CYCLES)
             .ok_or_else(|| engine_error(&"Full spool is outside the fitted Vedmak cycle range"))?;
-        let mut attribute = |id| {
-            module
-                .get_attr(&refine_data::aid(id))
-                .map(|attr| attr.modified.into_f64())
-                .map_err(|e| engine_error(&e))
-        };
-        (
-            default_cycles,
-            PyfaDisintegrator {
-                optimal_m: attribute(54)?,
-                falloff_m: attribute(158)?,
-                tracking: attribute(160)?,
-                signature_resolution_m: attribute(620)?,
-            },
-        )
+        (default_cycles, turret_attributes(&mut module)?)
     };
     let mut stats = fit.stats();
     let lock_range_m = stats
@@ -519,10 +549,11 @@ impl PreparedVedmak {
             lock_range_m: self.lock_range_m,
             drone_control_range_m: self.drone_control_range_m,
             paper_dps: self.paper_dps_by_cycles[cycles as usize],
-            application: Application::Turret {
+            application: Application::Turret(FittedTurret {
                 gun: self.gun,
                 source: self.source,
-            },
+                distance_offset_m: 0.0,
+            }),
         }
         .sample(request, cancelled)
     }
@@ -553,15 +584,84 @@ pub(crate) struct PreparedDamage {
     application: Application,
 }
 
+fn attribute(item: &mut impl ItemCommon, id: i32) -> Result<f64, EvaluationError> {
+    item.get_attr(&refine_data::aid(id))
+        .map(|attr| attr.modified.into_f64())
+        .map_err(|error| engine_error(&error))
+}
+
+fn turret_attributes(item: &mut impl ItemCommon) -> Result<PyfaDisintegrator, EvaluationError> {
+    Ok(PyfaDisintegrator {
+        optimal_m: attribute(item, 54)?,
+        falloff_m: attribute(item, 158)?,
+        tracking: attribute(item, 160)?,
+        signature_resolution_m: attribute(item, 620)?,
+    })
+}
+
 enum Application {
-    Projected {
-        weapon_range_m: Option<f64>,
+    Vorton {
+        range_m: f64,
         applied_dps: Damage,
     },
-    Turret {
-        gun: PyfaDisintegrator,
-        source: PyfaDamageGraphMotion,
+    Drones {
+        following: Damage,
+        at_attacker: Option<FittedTurret>,
     },
+    Turret(FittedTurret),
+}
+
+#[derive(Clone, Copy)]
+struct FittedTurret {
+    gun: PyfaDisintegrator,
+    source: PyfaDamageGraphMotion,
+    distance_offset_m: f64,
+}
+
+impl FittedTurret {
+    fn sample(
+        self,
+        request: &TargetDamageGraphRequest,
+        range_m: f64,
+        paper: Damage,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<Vec<TargetDamagePoint>, EvaluationError> {
+        let target = &request.target;
+        // Both the disintegrator and a drone following its attacker use Pyfa's
+        // turret chance-to-hit, wrecking hits and final multiplier rounding.
+        let graph = PyfaDisintegratorGraph::new(
+            self.gun,
+            self.source,
+            PyfaDamageGraphMotion {
+                radius_m: target.radius_m,
+                speed_m_per_s: target.speed_m_per_s,
+                angle_deg: target.angle_deg,
+            },
+            target.signature_m,
+        )
+        .ok_or_else(|| engine_error(&"Invalid fitted turret or target geometry"))?;
+        sample_points(&request.distances_m, range_m, cancelled, |distance_m| {
+            let factor = graph
+                .application_at(distance_m + self.distance_offset_m)
+                .ok_or_else(|| engine_error(&"Invalid turret sample"))?;
+            let [em, thermal, kinetic, explosive, pure] = [
+                paper.em,
+                paper.thermal,
+                paper.kinetic,
+                paper.explosive,
+                paper.pure,
+            ]
+            .map(|component| component * factor);
+            Ok(Damage {
+                em,
+                thermal,
+                kinetic,
+                explosive,
+                pure,
+                total: em + thermal + kinetic + explosive + pure,
+            })
+        })
+    }
 }
 
 impl PreparedDamage {
@@ -571,69 +671,51 @@ impl PreparedDamage {
         cancelled: &dyn Fn() -> bool,
     ) -> Result<TargetDamageGraphEvaluation, EvaluationError> {
         let (points, weapon_range_m, turret) = match self.application {
-            Application::Projected {
-                weapon_range_m,
+            Application::Vorton {
+                range_m,
                 applied_dps,
             } => (
                 sample_points(
                     &request.distances_m,
-                    self.lock_range_m
-                        .min(weapon_range_m.unwrap_or(self.drone_control_range_m)),
+                    self.lock_range_m.min(range_m),
                     cancelled,
                     |_| Ok(applied_dps),
                 )?,
-                weapon_range_m,
+                Some(range_m),
                 None,
             ),
-            Application::Turret { gun, source } => {
-                let target = &request.target;
-                let graph = PyfaDisintegratorGraph::new(
-                    gun,
-                    source,
-                    PyfaDamageGraphMotion {
-                        radius_m: target.radius_m,
-                        speed_m_per_s: target.speed_m_per_s,
-                        angle_deg: target.angle_deg,
-                    },
-                    target.signature_m,
-                )
-                .ok_or_else(|| engine_error(&"Invalid fitted disintegrator or target geometry"))?;
-                (
-                    sample_points(
-                        &request.distances_m,
-                        self.lock_range_m,
-                        cancelled,
-                        |distance_m| {
-                            let factor = graph
-                                .application_at(distance_m)
-                                .ok_or_else(|| engine_error(&"Invalid disintegrator sample"))?;
-                            let paper = self.paper_dps;
-                            let [em, thermal, kinetic, explosive, pure] = [
-                                paper.em,
-                                paper.thermal,
-                                paper.kinetic,
-                                paper.explosive,
-                                paper.pure,
-                            ]
-                            .map(|component| component * factor);
-                            Ok(Damage {
-                                em,
-                                thermal,
-                                kinetic,
-                                explosive,
-                                pure,
-                                total: em + thermal + kinetic + explosive + pure,
-                            })
-                        },
-                    )?,
-                    None,
-                    Some(TargetDamageTurret {
-                        optimal_m: gun.optimal_m,
-                        falloff_m: gun.falloff_m,
-                        tracking: gun.tracking,
-                    }),
-                )
+            Application::Drones {
+                following,
+                at_attacker,
+            } => {
+                let options = request.drone_options.unwrap_or_default();
+                let mut range_m = f64::INFINITY;
+                if !options.ignore_lock_range {
+                    range_m = self.lock_range_m;
+                }
+                if !options.ignore_drone_control_range {
+                    range_m = range_m.min(self.drone_control_range_m);
+                }
+                let points = match (options.mode, at_attacker) {
+                    (DroneGraphMode::StickToAttacker, Some(turret)) => {
+                        turret.sample(request, range_m, self.paper_dps, cancelled)?
+                    }
+                    // Both qualified targets are slower than Ogre II. A stowed stack has zero DPS.
+                    _ => {
+                        sample_points(&request.distances_m, range_m, cancelled, |_| Ok(following))?
+                    }
+                };
+                (points, None, None)
             }
+            Application::Turret(turret) => (
+                turret.sample(request, self.lock_range_m, self.paper_dps, cancelled)?,
+                None,
+                Some(TargetDamageTurret {
+                    optimal_m: turret.gun.optimal_m,
+                    falloff_m: turret.gun.falloff_m,
+                    tracking: turret.gun.tracking,
+                }),
+            ),
         };
         Ok(TargetDamageGraphEvaluation {
             x_unit: "m",

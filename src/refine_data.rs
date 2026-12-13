@@ -2214,7 +2214,18 @@ pub(crate) fn prepare_vedmak_damage_graph(db: &Connection) -> Result<PreparedLoc
 
 const ISHTAR_GRAPH_ITEMS: &[TypeId] = &[12005, 2446, DRONE_DAMAGE_AMPLIFIER_II];
 const ISHTAR_GRAPH_SKILLS: &[TypeId] = &[
-    3332, 16591, 3428, 3436, 3437, 3441, 3442, 3449, 12305, 12486, 23566,
+    3332,
+    16591,
+    3428,
+    3436,
+    3437,
+    3441,
+    3442,
+    3449,
+    12305,
+    12486,
+    23566,
+    DRONE_SHARPSHOOTING,
 ];
 pub(crate) const STORMBRINGER: TypeId = 54732;
 pub(crate) const VORTON_PROJECTOR: TypeId = 54745;

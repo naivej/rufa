@@ -614,7 +614,15 @@ The missile time graph uses the example Kestrel to show damage, volley and DPS t
 
 For a saved Kestrel without a web, capture the same high-security fit as for `missile_graph` with `combat_profiles: true`, fit implants, Factor Reload off and no incoming projections. Keep the revision and use `all_5` or an equivalent `captured` pilot. Copy `profiles.target` and `profiles.target_resistances` from the range result into `missile_time_graph`. Both fields are required even for a saved target.
 
-For an Ishtar drone application graph, register an All 5 Ishtar (12005) with one online Drone Damage Amplifier II (4405) in low slot 0 and a stack of five Ogre II (2446). Set `active_quantity` from zero through five and request `target_damage_graph` for either supported target in `describe_environment`. The result includes paper and applied DPS at the requested distances, plus the 75 km lock and 85 km drone control ranges. Applied DPS is zero beyond the shorter range.
+For an Ishtar drone application graph, register an All 5 Ishtar (12005) with one online Drone Damage Amplifier II (4405) in low slot 0 and a stack of five Ogre II (2446). Set `active_quantity` from zero through five and request `target_damage_graph` for either supported target in `describe_environment`. The result includes paper and applied DPS at the requested distances, plus the 75 km lock and 85 km drone control ranges. Omitting `drone_options` uses Auto and enforces both range limits, so applied DPS is zero beyond 75 km.
+
+To reproduce saved Damage Stats choices, send `{"profile":1,"include_drone_graph_options":true}` to `inspect_pyfa_preferences` with your attached profile handle. Copy each `drone_graph_options` field’s `value` into `drone_options`. Supply all three together. Pyfa defaults to `auto` with lock range ignored and drone control range enforced. At 75,001 m this still gives damage. At 85,001 m it gives zero unless both limits are ignored.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"target_damage_graph","target_damage_graph":{"target":{"radius_m":25,"signature_m":38,"speed_m_per_s":350,"angle_deg":90},"distances_m":[1000,5000,75000,75001,85000,85001],"drone_options":{"mode":"auto","ignore_lock_range":true,"ignore_drone_control_range":false}}}}
+```
+
+Check `requested_metrics.target_damage_graph.drone_options` for the explicit choices. The returned lock and control ranges are the fitted distances even when ignored. Both supported targets are slow enough for the drones to follow them, so `auto` and `stick_to_target` agree. Choose `stick_to_attacker` to keep them at the Ishtar, moving at 120 m/s and 25 degrees. Tracking and falloff then change applied DPS. The graph uses no incoming projections or target resistances. Drone choices apply only to the Ishtar.
 
 The same graph accepts a registered All 5 Stormbringer (54732) with one active Medium Vorton Projector I (54745) in high slot 0 loaded with GalvaSurge Condenser Pack M (54773). Compare both recorded targets. `weapon_range_m` is 44,550 m, the inclusive cutoff for this fit. The Vorton readout covers damage applied to the selected target.
 
