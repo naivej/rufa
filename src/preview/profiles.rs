@@ -90,6 +90,7 @@ pub(super) struct SavedCargoEdit {
 
 #[derive(Clone)]
 pub(super) struct SavedSource {
+    pub pacifier: Option<super::pilot_security::Captured>,
     pub crystal_implants: Option<super::model::CrystalImplantContext>,
     pub propulsion: Option<CapturedPropulsionContext>,
     pub module_positions: SavedModulePositions,
@@ -191,13 +192,13 @@ impl Attachment {
         let hull = loaded.fit.ship_type_id;
         if matches!(
             hull,
-            crate::refine_data::CARACAL | crate::refine_data::VEXOR
+            crate::refine_data::CARACAL | crate::refine_data::VEXOR | crate::refine_data::PACIFIER
         ) && before.global_incoming_damage
         {
-            let hull_name = if hull == crate::refine_data::VEXOR {
-                "Vexor"
-            } else {
-                "Caracal"
+            let hull_name = match hull {
+                crate::refine_data::VEXOR => "Vexor",
+                crate::refine_data::PACIFIER => "Pacifier",
+                _ => "Caracal",
             };
             return Err(Issue::new(
                 "unsupported_fit_settings",
@@ -265,9 +266,10 @@ impl Attachment {
         }
         if matches!(
             hull,
-            crate::refine_data::CARACAL | crate::refine_data::VEXOR
+            crate::refine_data::CARACAL | crate::refine_data::VEXOR | crate::refine_data::PACIFIER
         ) {
-            // Every effective skill of Pyfa's built-in All 5 pilot uses the default.
+            // The admitted pilots have only level-five skills. Keep the original
+            // rows in provenance while sharing work with an inline All 5 pilot.
             scenario.pilot.skill_levels.clear();
         }
         let scenario_hash = content_hash(&scenario, "scenario")?.into();
@@ -277,6 +279,7 @@ impl Attachment {
             title: loaded.title,
             fit: loaded.fit,
             origin: Arc::new(SavedSource {
+                pacifier: loaded.pacifier,
                 crystal_implants: loaded.crystal_implants,
                 propulsion: loaded.propulsion,
                 module_positions: loaded.module_positions,

@@ -815,6 +815,24 @@ Compare each variant’s `pilot_security.checked`, `pilot_security.effective` an
 
 To keep a choice on a registered Pacifier, use `derive_fit` with the edit `{"edit":"set_pilot_security","value":2}`. Use a number from −10 to 5 or `null` to restore inheritance. When comparing revisions, omit `override` to keep that revision’s choice. A candidate’s explicit `override` supersedes the revision for one comparison, and `null` uses the character’s status. The parent keeps its original selection.
 
+To compare a committed Pacifier, attach its profile and use the saved fit ID. Keep the same booster, high security, Fit as the implant source with no fit implants, Uniform damage and no target. Use Strict Skill Levels with reload and global overrides off. Choose Pyfa’s All 5 pilot or an unlinked local pilot with a saved security status and all skills and the default level at 5.
+
+Run `capture_fit`, `derive_fit` and `evaluate_fits` in order, substituting the returned IDs.
+
+```json
+{"profile":1,"fit_id":1,"combat_profiles":true}
+```
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_pilot_security","value":2}]}
+```
+
+```json
+{"workspace":1,"revisions":[1,2],"pilots":["captured"],"metrics":{"kind":"shield_repair"}}
+```
+
+Each revision and successful variant shows the captured character status, fit override, effective value and checked menu entry in `pilot_security`. To see the effect of a saved character change, capture again with the same `workspace` and compare all three revisions. These edits stay in the workspace.
+
 For an inline or registered All 5 Golem (28710), fit Bastion Module I (33400), Cruise Missile Launcher II (19739) with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). You can add one Damage Control I (2046). Use unheated modules and keep the rest of the fit empty. Register or supply variants with Bastion online and active. Use `metrics: "shield_repair"` for effective burst shield repair against uniform incoming damage. Set `factor_reload: true` to include the missile reload in paper DPS. Volley stays the same when reload factoring changes.
 
 For an inline All 5 Cyclone (16231), use `metrics: "shield_repair"` with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. The three shield recovery readouts each have a raw rate in HP/s and an effective rate in EHP/s.

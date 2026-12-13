@@ -712,7 +712,7 @@ impl Preview {
                 coverage: concat!(
                     "For Vedmak Spoolup Cycles, register the Vedmak in capacitor.schedule_fits and use set_module_spool_cycles on high slot 0. Accepts 0 to 31 whole cycles or null to reset. Compare parent and child at All 5 with default fitting metrics, reload off and optional fit-wide spool. Use unforced spool_scale 0, 0.5 or 1, or cycles 2. Omit spool for full spool. Stored overrides take precedence. Read paper_dps and paper_volley_hp. ",
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
-                    "For Pacifier (44993) shield_repair use All 5, Uniform and one active Small Shield Booster I (399) in medium slot zero. Set pilot_security.character to the character status or omit pilot_security for 5. A registered set_pilot_security edit overrides the character. A candidate override supersedes that edit and null restores character inheritance. Compare the checked menu entry, effective status and effective_shield_repair_hp_per_s. ",
+                    "For Pacifier (44993) shield_repair use All 5, Uniform and one active Small Shield Booster I (399) in medium slot zero. Set pilot_security.character to the character status or omit pilot_security for 5. A registered set_pilot_security edit overrides the character. A candidate override supersedes that edit and null restores character inheritance. Compare the checked menu entry, effective status and effective_shield_repair_hp_per_s. For a committed Pacifier, use capture_fit with combat_profiles=true and compare shield_repair with evaluate_fits and captured. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
                     "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I (2454) or Warrior II (2488), or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
@@ -1267,6 +1267,9 @@ impl Preview {
         }
         if revision.is_live_crystal() {
             return Err(live_crystal_scope("revision"));
+        }
+        if revision.captured_pacifier().is_some() {
+            return Err(pilot_security::capture_scope("revision"));
         }
         if revision.crystal_implants().is_some() {
             return Err(Issue::new(
@@ -2175,12 +2178,13 @@ impl Preview {
             check_derive_cancellation(cancellation, "edits")?;
             if let FitEdit::SetPilotSecurity { value } = edit {
                 if fit.ship_type_id != refine_data::PACIFIER
-                    || !matches!(source, RevisionSource::Typed)
+                    || !(matches!(source, RevisionSource::Typed)
+                        || original.captured_pacifier().is_some())
                 {
                     return Err(Issue::new(
                         "unsupported_pilot_security_edit",
                         format!("edits[{index}].edit"),
-                        "Register a Pacifier with one active Small Shield Booster I before changing pilot security.",
+                        "Register or capture a Pacifier with one active Small Shield Booster I before changing pilot security.",
                         false,
                     ));
                 }
@@ -2196,7 +2200,7 @@ impl Preview {
                 return Err(Issue::new(
                     "unsupported_pacifier_edit",
                     format!("edits[{index}].edit"),
-                    "Use set_pilot_security on the registered Pacifier.",
+                    "Use set_pilot_security on the registered or captured Pacifier.",
                     false,
                 ));
             }
@@ -3136,7 +3140,7 @@ impl Preview {
                                 Ok((requested, profiles)) => {
                                     let outcome = match (&fighter_target, &requested) {
                                         (_, ComparisonRequest::ShieldRepair) => {
-                                            self.evaluate_crystal_repair(
+                                            self.evaluate_saved_shield_repair(
                                                 input,
                                                 scheduled,
                                                 cancellation,
@@ -3249,6 +3253,9 @@ impl Preview {
                             revision,
                             pilot,
                             metrics,
+                            pilot_security: input
+                                .as_ref()
+                                .and_then(|revision| revision.pacifier_status()),
                             settings,
                             saved_pilot_revision,
                             profiles: profiles.map(Box::new),
@@ -3276,7 +3283,7 @@ impl Preview {
                     ..implementation()
                 },
                 ComparisonRequest::ShieldRepair => Implementation {
-                    coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants, including workspace revisions after applying a saved set to a Fit-source capture",
+                    coverage: "Saved All 5 Crystal Kestrel shield repair with character or fit implants, including workspace revisions after applying a saved set to a Fit-source capture. Saved Pacifier shield repair with inherited or overridden pilot security",
                     ..implementation()
                 },
                 ComparisonRequest::Propulsion => Implementation {
@@ -3489,23 +3496,44 @@ impl Preview {
             .await
     }
 
-    async fn evaluate_crystal_repair(
+    async fn evaluate_saved_shield_repair(
         &self,
         revision: &Revision,
         pilot: ScheduledPilot,
         cancellation: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        let context = revision
-            .crystal_implants()
-            .expect("qualified Crystal capture");
         let ScheduledPilot::Saved { scenario, .. } = pilot else {
             return Err(Issue::new(
                 "unsupported_pilot",
                 "pilots",
-                "Use captured for the Crystal Kestrel.",
+                "Use captured for saved shield repair.",
                 false,
             ));
         };
+        if let Some(captured) = revision.captured_pacifier() {
+            let effective = revision
+                .pilot_security
+                .r#override
+                .unwrap_or(captured.character);
+            return self
+                .local_fitting(
+                    revision.fit.clone(),
+                    revision.content_hash,
+                    (*scenario).clone(),
+                    LocalFitMetrics::ShieldRepair,
+                    scheduler::LocalAdjustments {
+                        pilot_security: Some(refine_core::FitSecStatus::from_f64_clamped(
+                            effective,
+                        )),
+                        ..Default::default()
+                    },
+                    cancellation,
+                )
+                .await;
+        }
+        let context = revision
+            .crystal_implants()
+            .expect("qualified Crystal capture");
         let mut scenario = (*scenario).clone();
         // The private evaluator accepts an effective fit-local list. Preserve the
         // original lists and selected source on the workspace revision.
@@ -4343,6 +4371,9 @@ impl Revision {
 
     fn check_calculation_origin(&self) -> Result<(), Issue> {
         self.check_no_owned_targeting("revision")?;
+        if self.captured_pacifier().is_some() {
+            return Err(pilot_security::capture_scope("revision"));
+        }
         if self.propulsion_context().is_some() {
             return Err(captured_propulsion_scope("revision"));
         }
@@ -4427,7 +4458,7 @@ impl Revision {
     }
 
     fn check_local_source(&self) -> Result<(), Issue> {
-        if self.propulsion_context().is_none() {
+        if self.propulsion_context().is_none() && self.captured_pacifier().is_none() {
             self.check_calculation_origin()?;
         }
         if !self.has_captured_context() {
@@ -4439,6 +4470,18 @@ impl Revision {
             "Use evaluate_fits for a captured revision and its Pyfa settings.",
             false,
         ))
+    }
+
+    fn captured_pacifier(&self) -> Option<pilot_security::Captured> {
+        match &self.source {
+            RevisionSource::Saved(source) => source.pacifier,
+            _ => None,
+        }
+    }
+
+    fn pacifier_status(&self) -> Option<pilot_security::Resolved> {
+        self.captured_pacifier()
+            .map(|c| pilot_security::resolved(c.character, self.pilot_security))
     }
 
     fn crystal_implants(&self) -> Option<&CrystalImplantContext> {
@@ -4638,13 +4681,13 @@ impl Revision {
             ));
         }
         if matches!(&metrics, ComparisonRequest::ShieldRepair) {
-            return if self.crystal_implants().is_some() {
+            return if self.crystal_implants().is_some() || self.captured_pacifier().is_some() {
                 Ok((metrics, None))
             } else {
                 Err(Issue::new(
                     "unsupported_capture_scope",
                     "metrics",
-                    "Capture a saved Crystal Kestrel with crystal_implants=true.",
+                    "Capture a saved Crystal Kestrel with crystal_implants=true or a Pacifier with combat_profiles=true.",
                     false,
                 ))
             };
@@ -4857,13 +4900,17 @@ impl Revision {
         fit: Arc<Fit>,
     ) -> Result<Self, Issue> {
         let content_hash = content_hash(fit.as_ref(), "fit")?.into();
+        let pilot_security = match &source {
+            RevisionSource::Saved(saved) => saved.pacifier.map(|c| c.selection).unwrap_or_default(),
+            _ => Default::default(),
+        };
         Ok(Self {
             parent,
             title,
             source,
             fit,
             system_security: None,
-            pilot_security: Default::default(),
+            pilot_security,
             reactive_armor_pattern: None,
             projected_modules: Vec::new(),
             projected_drones: None,
@@ -4928,8 +4975,12 @@ impl Revision {
             system_security: (self.fit.ship_type_id == crate::refine_structure_targeting::ASTRAHUS
                 && !structure_service)
                 .then(|| StructureSecurity::new(self.system_security)),
-            pilot_security: (self.fit.ship_type_id == refine_data::PACIFIER)
-                .then_some(self.pilot_security),
+            pilot_security: (self.fit.ship_type_id == refine_data::PACIFIER).then(|| {
+                self.pacifier_status().map_or(
+                    pilot_security::View::Typed(self.pilot_security),
+                    pilot_security::View::Captured,
+                )
+            }),
             racks,
             implants: self.fit.implants.clone(),
             implant_context: self.crystal_implants().cloned(),
@@ -5044,6 +5095,19 @@ impl Revision {
                     "unsupported_rack_heat_pilot",
                     "pilots",
                     "Use captured to compare live Kestrel Heat with Pyfa's effective pilot and settings.",
+                    false,
+                ));
+            }
+        }
+        if self.captured_pacifier().is_some() {
+            if !matches!(comparison, Some(ComparisonRequest::ShieldRepair)) {
+                return Err(pilot_security::capture_scope("metrics"));
+            }
+            if pilot != PilotPreset::Captured {
+                return Err(Issue::new(
+                    "unsupported_captured_pilot",
+                    "pilots",
+                    "Use captured for a saved Pacifier and its pilot security selection.",
                     false,
                 ));
             }

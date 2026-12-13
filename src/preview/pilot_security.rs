@@ -1,4 +1,4 @@
-//! Pilot security on a registered Pacifier is separate from the system's security.
+//! Pilot security on a Pacifier is separate from the system's security.
 use refine_core::FitSecStatus;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,20 @@ pub struct FitSelection {
     pub r#override: Option<f64>,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Copy)]
+pub(super) struct Captured {
+    pub character: f64,
+    pub selection: FitSelection,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[serde(untagged)]
+pub enum View {
+    Captured(Resolved),
+    Typed(FitSelection),
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct Resolved {
     character: f64,
     r#override: Option<f64>,
@@ -96,6 +109,10 @@ pub(super) fn resolve(
         Some(selection) => selection.checked("pilot_security.override")?,
         None => stored,
     };
+    Ok(Some(resolved(character, choice)))
+}
+
+pub(super) fn resolved(character: f64, choice: FitSelection) -> Resolved {
     let character_label = format!("Character ({})", rounded(character));
     let checked = match choice.r#override {
         None => character_label.clone(),
@@ -107,11 +124,20 @@ pub(super) fn resolve(
             None => format!("Custom ({})", rounded(value)),
         },
     };
-    Ok(Some(Resolved {
+    Resolved {
         character,
         r#override: choice.r#override,
         effective: choice.r#override.unwrap_or(character),
         character_label,
         checked,
-    }))
+    }
+}
+
+pub(super) fn capture_scope(field: &'static str) -> Issue {
+    Issue::new(
+        "unsupported_capture_scope",
+        field,
+        "Use evaluate_fits with captured and shield_repair for a saved Pacifier. To compare an override, use set_pilot_security on a child revision.",
+        false,
+    )
 }

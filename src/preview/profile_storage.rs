@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    characters::CharacterPreset,
+    characters::{CharacterPreset, CharacterSecurityStatus},
     combat_profiles::{
         CapturedCombatProfiles, CombatProfileRef, SavedCombatProfiles, builtin_incoming,
         builtin_target,
@@ -19,6 +19,7 @@ use super::{
     model::{
         CapturedPropulsionContext, Issue, SavedFitRestrictionInspection, SavedFitRestrictionSlot,
     },
+    pilot_security,
     skill_text::SkillIndex,
 };
 mod command_layouts;
@@ -37,7 +38,8 @@ use crate::{
     CargoStack, DroneStack, Fit, ImplantSource, Module, ModuleState, Pilot, Slot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{
-        CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET, MODULES, ROCKET_LAUNCHER_I, VEXOR,
+        CARACAL, CARACAL_HIGH_SLOTS, KESTREL, MJOLNIR_ROCKET, MODULES, PACIFIER, ROCKET_LAUNCHER_I,
+        VEXOR,
     },
 };
 
@@ -65,6 +67,8 @@ enum FitRead<'a> {
     // Ordinary capture and its protected copy can retain loose ammunition.
     KestrelWithCargo,
     Fit,
+    // The Pacifier is read-only. Managed operations use CombatProfiles directly.
+    CaptureWithProfiles,
     CombatProfiles,
     CrystalImplants,
     Propulsion(&'a SkillIndex),
@@ -77,6 +81,7 @@ pub(super) struct PersistedFit {
     pub(super) hisec_fit_implants: bool,
     pub(super) kestrel_local_profiles: bool,
     pub(super) kestrel_ammunition_pilot: bool,
+    pub(super) pacifier: Option<pilot_security::Captured>,
     pub(super) crystal_implants: Option<super::model::CrystalImplantContext>,
     pub(super) propulsion: Option<CapturedPropulsionContext>,
     pub(super) title: String,
@@ -195,7 +200,7 @@ impl ProfileStorage {
                 read_versioned_fit(&tx, fit_id, FitRead::KestrelWithCargo, false)?
             }
             SnapshotScope::CombatProfiles => {
-                read_versioned_fit(&tx, fit_id, FitRead::CombatProfiles, false)?
+                read_versioned_fit(&tx, fit_id, FitRead::CaptureWithProfiles, false)?
             }
             #[cfg(windows)]
             SnapshotScope::Replacement { undo_history } => {
@@ -473,6 +478,12 @@ fn check_equipment_tables(
 }
 
 fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit, Issue> {
+    let capture_with_profiles = matches!(scope, FitRead::CaptureWithProfiles);
+    let scope = if capture_with_profiles {
+        FitRead::CombatProfiles
+    } else {
+        scope
+    };
     let include_profiles = match scope {
         FitRead::CombatProfiles => true,
         #[cfg(windows)]
@@ -508,7 +519,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
                     r.get::<_, i64>(9)?,
                     r.get::<_, Option<i64>>(10)?,
                     r.get::<_, Option<i64>>(11)?,
-                    r.get::<_, Option<f64>>(12)?,
+                    r.get::<_, Option<f64>>(12),
                     r.get::<_, Option<bool>>(13)?,
                     read_notes(r.get_ref(14)?, r.get(15)?, r.get(16)?),
                 ))
@@ -538,9 +549,23 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     let hisec_fit_implants = include_profiles && security == Some(0) && implants == 0;
     let caracal = include_profiles && ship == i64::from(CARACAL);
     let vexor = matches!(scope, FitRead::CombatProfiles) && ship == i64::from(VEXOR);
-    if ship != i64::from(KESTREL) && !caracal && !vexor {
+    let pacifier = capture_with_profiles && ship == i64::from(PACIFIER);
+    let pilot_security = pilot_security.map_err(|error| {
+        if pacifier {
+            problem(
+                "invalid_pilot_security",
+                "fit.pilotSecurity",
+                "The saved pilot override must be a number from -10 to 5 or NULL.",
+            )
+        } else {
+            db_error(error)
+        }
+    })?;
+    if ship != i64::from(KESTREL) && !caracal && !vexor && !pacifier {
         let detail = if ship == i64::from(VEXOR) {
             "Set combat_profiles=true to capture a qualified committed Vexor.".to_owned()
+        } else if ship == i64::from(PACIFIER) && matches!(scope, FitRead::KestrelWithCargo) {
+            "Set combat_profiles=true to capture a saved Pacifier with one active Small Shield Booster I.".to_owned()
         } else {
             format!("Ship type {ship} is outside this capture scope.")
         };
@@ -559,7 +584,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         && matches!(builtin_damage, None | Some(-1))
         && target.is_none()
         && builtin_target.is_none();
-    if (caracal || vexor) && !local_default_profiles && !default_caracal {
+    if (caracal || vexor || pacifier) && !local_default_profiles && !default_caracal {
         let mismatch = if security != Some(0) {
             "uses a security setting other than high security"
         } else if implants != 0 {
@@ -569,7 +594,13 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         } else {
             "uses a different target profile"
         };
-        let hull = if vexor { "Vexor" } else { "Caracal" };
+        let hull = if vexor {
+            "Vexor"
+        } else if pacifier {
+            "Pacifier"
+        } else {
+            "Caracal"
+        };
         return Err(problem(
             "unsupported_fit_settings",
             "fit.settings",
@@ -591,7 +622,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
             !(hisec_fit_implants || (implants == 1 && matches!(security, None | Some(2))))
         }
         || !matches!(ignore, None | Some(0))
-        || pilot_security.is_some()
+        || (!pacifier && pilot_security.is_some())
     {
         return Err(problem(
             "unsupported_fit_settings",
@@ -645,7 +676,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     };
     // Pyfa's getAll5 uses the first exact name match from the schema-51
     // characters table, whose integer primary key is the rowid.
-    let kestrel_ammunition_pilot = ship == i64::from(KESTREL)
+    let canonical_all_five = (ship == i64::from(KESTREL) || pacifier)
         && builtin_level == Some(5)
         && db
             .query_row(
@@ -655,6 +686,14 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
             )
             .map_err(db_error)?
             == pilot_id;
+    let kestrel_ammunition_pilot = ship == i64::from(KESTREL) && canonical_all_five;
+    if pacifier && builtin_level.is_some() && !canonical_all_five {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "Use Pyfa's canonical All 5 preset or a local All 5 pilot for saved Pacifier repair.",
+        ));
+    }
     if caracal && builtin_level != Some(5) {
         return Err(problem(
             "unsupported_pilot",
@@ -696,13 +735,8 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     } else {
         SavedModuleAdmission::Ordinary
     };
-    let hull = if vexor {
-        VEXOR
-    } else if caracal {
-        CARACAL
-    } else {
-        KESTREL
-    };
+    // The exact stored hull ID was admitted above, before narrowing to TypeId.
+    let hull = ship as TypeId;
     let (modules, module_positions) = read_modules(db, id, hull, admission)?;
     let combat_profiles = if include_profiles {
         Some(read_combat_profiles(
@@ -716,6 +750,19 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         None
     };
     let mut fit = Fit::from_modules(hull, modules);
+    let pacifier = if pacifier {
+        crate::refine_tank::check_pacifier_repair(&fit).map_err(Issue::from)?;
+        Some(read_pacifier_pilot(
+            db,
+            id,
+            pilot_id,
+            &pilot,
+            canonical_all_five,
+            pilot_security,
+        )?)
+    } else {
+        None
+    };
     if propulsion {
         crate::refine_propulsion::check_loadout(&fit, false).map_err(Issue::from)?;
     }
@@ -852,6 +899,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         hisec_fit_implants,
         kestrel_local_profiles,
         kestrel_ammunition_pilot,
+        pacifier,
         crystal_implants,
         propulsion: propulsion_context,
         title,
@@ -865,6 +913,51 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         raw_pilot_revision: String::new(),
         undo_rows: None,
         combat_profiles,
+    })
+}
+
+fn read_pacifier_pilot(
+    db: &Connection,
+    fit_id: i64,
+    pilot_id: i64,
+    pilot: &Pilot,
+    canonical_all_five: bool,
+    override_value: Option<f64>,
+) -> Result<pilot_security::Captured, Issue> {
+    let (local, stored) = db
+        .query_row(
+            "SELECT c.ownerID IS NULL AND f.ownerID IS NULL
+                    AND NOT EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=c.ID),
+                    c.secStatus
+             FROM characters c JOIN fits f ON f.characterID=c.ID WHERE c.ID=?1 AND f.ID=?2",
+            (pilot_id, fit_id),
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, Option<f64>>(1))),
+        )
+        .map_err(db_error)?;
+    if !local || pilot.default_skill_level != 5 || pilot.skill_levels.values().any(|&v| v != 5) {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "Use a local Pacifier with Pyfa's All 5 preset or an unlinked local pilot with every skill and the default level at 5.",
+        ));
+    }
+    let stored = CharacterSecurityStatus::stored(stored)?;
+    // The fit menu rounds the character status even for an explicit override.
+    // Only Pyfa's built-in preset supplies its own value for an empty status.
+    if !canonical_all_five
+        && stored.is_none_or(|value| refine_core::FitSecStatus::from_f64_checked(value).is_err())
+    {
+        return Err(problem(
+            "invalid_security_status",
+            "character.secStatus",
+            "Save a character security status between -10 and 5 before capturing this Pacifier.",
+        ));
+    }
+    let preset = canonical_all_five.then_some(CharacterPreset::All5);
+    let character = CharacterSecurityStatus::for_character(stored, preset).effective_value;
+    Ok(pilot_security::Captured {
+        character,
+        selection: pilot_security::Selection(override_value).checked("fit.pilotSecurity")?,
     })
 }
 

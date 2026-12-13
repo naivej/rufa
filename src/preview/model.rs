@@ -1025,7 +1025,7 @@ pub struct CaptureFit {
     pub profile: u64,
     pub fit_id: u64,
     /// Capture the fit's selected damage pattern and target library IDs and values.
-    /// Required for the qualified saved Kestrel Heat and ammunition, Caracal and Vexor workflows.
+    /// Required for the qualified saved Kestrel Heat and ammunition, Caracal, Pacifier and Vexor workflows.
     #[serde(default)]
     pub combat_profiles: bool,
     /// Capture both implant lists on the supported saved Crystal Kestrel.
@@ -1379,7 +1379,7 @@ pub struct RevisionView {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub system_security: Option<StructureSecurity>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub pilot_security: Option<pilot_security::FitSelection>,
+    pub pilot_security: Option<pilot_security::View>,
     /// Each array starts at slot zero. Null marks an empty slot.
     pub racks: BTreeMap<Slot, Vec<Option<FittedModule>>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -1799,6 +1799,9 @@ pub enum Variant {
         revision: u64,
         pilot: PilotPreset,
         metrics: Arc<ComparisonMetrics>,
+        /// Effective pilot status and menu choice on a captured Pacifier.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pilot_security: Option<pilot_security::Resolved>,
         /// Effective settings when successful fitting comparisons use different settings.
         #[serde(skip_serializing_if = "Option::is_none")]
         settings: Option<Settings>,

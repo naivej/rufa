@@ -742,6 +742,9 @@ impl Preview {
                 false,
             ));
         }
+        if revision.captured_pacifier().is_some() {
+            return Err(super::pilot_security::capture_scope("revision"));
+        }
         if revision.is_captured_vexor() {
             if request.mode != SaveMode::Create
                 || !matches!(&revision.source, RevisionSource::Saved(_))
