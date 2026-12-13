@@ -123,6 +123,7 @@ pub struct PyfaPreferences {
 pub struct PyfaPreferencesInspection {
     pub preferences: PyfaPreferences,
     pub network_access: Option<NetworkAccessPreferences>,
+    pub proxy_settings: Option<ProxySettings>,
     pub damage_stats_options: Option<DamageStatsOptions>,
     pub drone_graph_options: Option<DroneGraphPreferences>,
 }
@@ -153,6 +154,7 @@ pub struct ApplicationProfileOptions {
 #[derive(Clone, Copy, Default)]
 pub struct PreferenceGroups {
     pub network_access: bool,
+    pub proxy_settings: bool,
     pub damage_stats: bool,
     pub drone_graph: bool,
     pub application_profile: bool,
@@ -173,16 +175,14 @@ pub struct NetworkAccessPreferences {
 }
 
 impl NetworkAccessPreferences {
-    fn read(directory: &Path, files: &mut BTreeMap<String, Option<String>>) -> Result<Self, Issue> {
-        let (hash, settings) = read_network_settings(directory)?;
+    fn parse(settings: &BTreeMap<String, Value>) -> Result<Self, Issue> {
         let access = value(
-            &settings,
+            settings,
             NETWORK,
             NetworkAccess::KEY,
             NetworkAccess::default(),
             NetworkAccess::from_setting,
         )?;
-        files.insert(NETWORK.to_owned(), hash);
         let choice = |value| Preference {
             value,
             source: access.source,
@@ -193,6 +193,66 @@ impl NetworkAccessPreferences {
             pricing_updates: choice(access.value.pricing_updates()),
             eve_allowed: access.value.allows_eve(),
             pricing_allowed: access.value.allows_pricing(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    Direct,
+    Automatic,
+    Manual,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct ProxySettings {
+    /// Saved selection only. Automatic detection depends on the Pyfa host.
+    pub mode: Preference<ProxyMode>,
+    /// Nonempty saved address text, even when manual controls are disabled.
+    pub address_present: bool,
+    /// Nonempty saved port text. This does not validate the endpoint.
+    pub port_present: bool,
+    /// Nonempty saved username.
+    pub login_present: bool,
+    /// Nonempty saved password.
+    pub password_present: bool,
+    /// Both auth fields saved as strings, including a blank password. Direct mode ignores them.
+    pub auth_configured: bool,
+}
+
+impl ProxySettings {
+    fn parse(settings: &BTreeMap<String, Value>) -> Result<Self, Issue> {
+        let mode = value(
+            settings,
+            NETWORK,
+            "mode",
+            ProxyMode::Automatic,
+            |v| match v {
+                Value::Int(0) => Some(ProxyMode::Direct),
+                Value::Int(1) => Some(ProxyMode::Automatic),
+                Value::Int(2) => Some(ProxyMode::Manual),
+                _ => None,
+            },
+        )?;
+        // Keep the actual field contents out of the result and any diagnostics.
+        let presence = |key, nullable| {
+            value(settings, NETWORK, key, None, |v| match v {
+                Value::None if nullable => Some(None),
+                Value::String(s) if s.len() <= MAX_TEXT_BYTES => Some(Some(!s.is_empty())),
+                _ => None,
+            })
+            .map(|entry| entry.value)
+        };
+        let login = presence("login", true)?;
+        let password = presence("password", true)?;
+        Ok(Self {
+            mode,
+            address_present: presence("address", false)?.unwrap_or(false),
+            port_present: presence("port", false)?.unwrap_or(false),
+            login_present: login.unwrap_or(false),
+            password_present: password.unwrap_or(false),
+            auth_configured: login.is_some() && password.is_some(),
         })
     }
 }
@@ -568,10 +628,18 @@ fn read(
         .include_reopen_fits
         .then(|| ReopenFitsPreferences::read(directory, &mut files))
         .transpose()?;
-    let network_access = groups
-        .network_access
-        .then(|| NetworkAccessPreferences::read(directory, &mut files))
-        .transpose()?;
+    let mut network_access = None;
+    let mut proxy_settings = None;
+    if groups.network_access || groups.proxy_settings {
+        let (hash, network) = read_network_settings(directory)?;
+        files.insert(NETWORK.to_owned(), hash);
+        if groups.network_access {
+            network_access = Some(NetworkAccessPreferences::parse(&network)?);
+        }
+        if groups.proxy_settings {
+            proxy_settings = Some(ProxySettings::parse(&network)?);
+        }
+    }
     // The graph options share one file. Read one snapshot per pass.
     let mut damage_stats_options = None;
     let mut application_profile_options = None;
@@ -665,6 +733,7 @@ fn read(
         PyfaPreferencesInspection {
             preferences,
             network_access,
+            proxy_settings,
             damage_stats_options,
             drone_graph_options,
         },

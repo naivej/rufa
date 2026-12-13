@@ -18,10 +18,11 @@ use rufa::preview::{
     FitFilesImport, FleetEvaluation, GameDataLanguage, ImportFitFiles, ImportSkillText,
     ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult,
     NetworkAccessPreferences, PlanSavedFitPurchase, PreferenceGroups, Preview, PriceEstimate,
-    ProfileAccess, PyfaPreferences, RecentSavedFitList, RecentSavedFits, ReleaseResult,
-    ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation, SavedCommandSources,
-    SavedFitPage, SavedFitPurchase, SavedFitRestrictionInspection, SavedFitSearch, SavedFitsBackup,
-    SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits, SearchStatus, ShipGroupPage,
+    ProfileAccess, ProxySettings, PyfaPreferences, RecentSavedFitList, RecentSavedFits,
+    ReleaseResult, ReleaseWorkspace, RemoteRepairGraphEvaluation, RemoteRepairTimeEvaluation,
+    SavedCommandSources, SavedFitPage, SavedFitPurchase, SavedFitRestrictionInspection,
+    SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits,
+    SearchStatus, ShipGroupPage,
 };
 #[cfg(windows)]
 use rufa::preview::{
@@ -120,6 +121,9 @@ struct InspectPyfaPreferencesRequest {
     /// Include the saved Network page choices and effective EVE and pricing permissions.
     #[serde(default)]
     include_network_access: bool,
+    /// Include the saved Pyfa proxy mode and redacted field presence.
+    #[serde(default)]
+    include_proxy_settings: bool,
     /// Include the saved Damage Stats choices for projected items and target resistances.
     #[serde(default)]
     include_damage_stats_options: bool,
@@ -141,6 +145,8 @@ struct PyfaPreferencesResponse {
     preferences: PyfaPreferences,
     #[serde(skip_serializing_if = "Option::is_none")]
     network_access: Option<NetworkAccessPreferences>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    proxy_settings: Option<ProxySettings>,
     #[serde(skip_serializing_if = "Option::is_none")]
     damage_stats_options: Option<DamageStatsOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1228,7 +1234,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. The group reads the profile's integer access setting offline. Send {\"profile\":1,\"include_damage_stats_options\":true} for the saved Damage Stats choices. For the registered All 5 Kestrel missile_time_graph, pass damage_stats_options.apply_projected_items.value as apply_projected. When ignore_target_resists.value is true, pass [0,0,0,0] as target_resistances. When false, pass the chosen target's resistance fractions in EM, thermal, kinetic and explosive order. Send {\"profile\":1,\"include_application_profile_options\":true} for Application Profile's independent choices. Use application_profile_options.ignore_target_resists.value to choose zero or the target's resistance fractions for application_profile. The supported Kestrel has no projected effects, so apply_projected_effects reports the saved switch only. Set include_drone_graph_options=true to read drone_graph_options. Pass mode.value, ignore_lock_range.value and ignore_drone_control_range.value together as drone_options for an Ishtar target_damage_graph. files.graphSettings identifies the saved file or its absence. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's bare Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields include Pyfa's effective game-data language. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. Set include_proxy_settings=true for the saved proxy mode and field presence without addresses or credentials. Direct ignores saved authentication. Automatic depends on host detection. Manual blocks Rufa market refresh even if pricing_allowed is true. Cached quotes remain available. Send {\"profile\":1,\"include_damage_stats_options\":true} for the saved Damage Stats choices. For the registered All 5 Kestrel missile_time_graph, pass damage_stats_options.apply_projected_items.value as apply_projected. When ignore_target_resists.value is true, pass [0,0,0,0] as target_resistances. When false, pass the chosen target's resistance fractions in EM, thermal, kinetic and explosive order. Send {\"profile\":1,\"include_application_profile_options\":true} for Application Profile's independent choices. Use application_profile_options.ignore_target_resists.value to choose zero or the target's resistance fractions for application_profile. The supported Kestrel has no projected effects, so apply_projected_effects reports the saved switch only. Set include_drone_graph_options=true to read drone_graph_options. Pass mode.value, ignore_lock_range.value and ignore_drone_control_range.value together as drone_options for an Ishtar target_damage_graph. files.graphSettings identifies the saved file or its absence. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's bare Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,
@@ -1244,6 +1250,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 },
                 PreferenceGroups {
                     network_access: request.include_network_access,
+                    proxy_settings: request.include_proxy_settings,
                     damage_stats: request.include_damage_stats_options,
                     drone_graph: request.include_drone_graph_options,
                     application_profile: request.include_application_profile_options,
@@ -1259,6 +1266,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         Ok(Json(PyfaPreferencesResponse {
             preferences: snapshot.preferences,
             network_access: snapshot.network_access,
+            proxy_settings: snapshot.proxy_settings,
             damage_stats_options: snapshot.damage_stats_options,
             drone_graph_options: snapshot.drone_graph_options,
             application_profile_options,

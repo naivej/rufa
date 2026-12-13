@@ -212,7 +212,7 @@ pub use offline_mcp::{
 };
 pub use preferences::{
     AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, NetworkAccessPreferences,
-    PyfaPreferences, ReopenFitsPreferences, StatViewMode,
+    ProxyMode, ProxySettings, PyfaPreferences, ReopenFitsPreferences, StatViewMode,
 };
 #[doc(hidden)]
 pub use preferences::{
