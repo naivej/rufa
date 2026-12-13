@@ -217,6 +217,7 @@ impl AttributeOverrides {
             items,
             next_after_type_id,
             fit_charges: None,
+            shortcuts: None,
             attribute_overrides: Some(OverridePage {
                 profile: self.profile,
                 unresolved,

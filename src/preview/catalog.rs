@@ -1,7 +1,7 @@
 //! Read-only raw game-data discovery; does not assert fitting support.
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
     sync::{Arc, LazyLock},
 };
 
@@ -300,6 +300,7 @@ pub(super) struct BrowseIndex {
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,
+    category_names: BTreeMap<u32, String>,
     market_search: MarketSearch,
     market_icon_ids: Box<[u16]>,
     localized_names: Vec<[(u32, u32); 5]>,
@@ -588,6 +589,10 @@ impl BrowseIndex {
             skills_by_group: skills_by_group.into_boxed_slice(),
             ship_groups,
             market_tree,
+            category_names: db
+                .prepare("SELECT categoryID, name FROM invcategories")?
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<Result<_, _>>()?,
             market_icon_ids: icon_ids.into_boxed_slice(),
             replacements: ReplacementIndex::load(db, replacement_rows)?,
             localized_names,
@@ -861,7 +866,43 @@ impl BrowseCatalog {
     }
 }
 
+// Market.itemSort uses the English category and variation parent names.
+// Only the active list's first nine items have MainFrame.ItemSelect bindings.
+#[derive(Eq, PartialEq, Ord, PartialOrd)]
+struct MarketShortcut<'a> {
+    category: &'a str,
+    market_group: Option<u32>,
+    parent: &'a str,
+    meta_button: u8,
+    meta_level: u8,
+    name: &'a str,
+    type_id: TypeId,
+}
+
 impl BrowseIndex {
+    fn shortcut_key(&self, index: usize, meta_group_id: u32) -> MarketShortcut<'_> {
+        let item = &self.items[index];
+        let market = self.market_item(item);
+        let parent = market
+            .variation_parent_type_id
+            .and_then(|id| self.item(id))
+            .unwrap_or(item);
+        MarketShortcut {
+            category: &self.category_names[&market.category_id],
+            market_group: market.market_group_id,
+            parent: &parent.name,
+            meta_button: match meta_group_id {
+                3 | 4 | 52 => 1, // Faction
+                6 => 2,          // Complex
+                5 => 3,          // Officer
+                _ => 0,          // Normal
+            },
+            meta_level: self.meta_level(index).unwrap_or(0),
+            name: &item.name,
+            type_id: item.type_id,
+        }
+    }
+
     pub(super) fn browse_market_groups(
         &self,
         request: BrowseMarketGroups,
@@ -899,7 +940,11 @@ impl BrowseIndex {
             .map_or(0, |after| ids.partition_point(|&id| id <= after));
         let mut items = Vec::new();
         let mut next_after_type_id = None;
-        for &type_id in &ids[start..] {
+        // A normal page still seeks directly to the cursor. An opt-in request
+        // collects the shortcut keys during the same pass as the requested page.
+        let mut shortcuts = request.include_shortcuts.then(BinaryHeap::new);
+        let first = if request.include_shortcuts { 0 } else { start };
+        for (position, &type_id) in ids.iter().enumerate().skip(first) {
             let index = self
                 .index_of(type_id)
                 .expect("market members use verified catalog IDs");
@@ -914,9 +959,21 @@ impl BrowseIndex {
             {
                 continue;
             }
+            if let Some(keys) = &mut shortcuts {
+                keys.push(self.shortcut_key(index, meta_group_id));
+                if keys.len() > 9 {
+                    keys.pop();
+                }
+                if position < start || next_after_type_id.is_some() {
+                    continue;
+                }
+            }
             if items.len() == request.limit {
                 next_after_type_id = items.last().map(|member: &MarketMember| member.type_id);
-                break;
+                if shortcuts.is_none() {
+                    break;
+                }
+                continue;
             }
             let mut member = self.market_member(index, meta_group_id, request.include_item_columns);
             member.direct_member =
@@ -927,6 +984,12 @@ impl BrowseIndex {
             items,
             next_after_type_id,
             fit_charges: request.fit_charges,
+            shortcuts: shortcuts.map(|keys| {
+                keys.into_sorted_vec()
+                    .into_iter()
+                    .map(|key| key.type_id)
+                    .collect()
+            }),
             attribute_overrides: None,
         }
     }

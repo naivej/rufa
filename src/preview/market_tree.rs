@@ -56,6 +56,9 @@ pub struct BrowseMarketItems {
     /// Include the Omega indicator, item icon ID, base powergrid and base CPU.
     #[serde(default)]
     pub include_item_columns: bool,
+    /// Return the first nine visible English Market type IDs in Pyfa shortcut order.
+    #[serde(default)]
+    pub include_shortcuts: bool,
     /// Selected effective meta IDs. Zero matches types without a meta group.
     /// Omit for every meta group. Supply at most 32 IDs.
     pub meta_group_ids: Option<Vec<u32>>,
@@ -94,6 +97,16 @@ impl BrowseMarketItems {
                 false,
             ));
         }
+        if self.include_shortcuts
+            && (self.attribute_overrides.is_some() || self.debug || !self.include_variations)
+        {
+            return Err(Issue::new(
+                "invalid_market_selection",
+                "include_shortcuts",
+                "Request shortcuts for a normal expanded Market group or fitted charges.",
+                false,
+            ));
+        }
         if self.market_group_id.is_none() && (self.debug || !self.include_variations) {
             return Err(Issue::new(
                 "invalid_market_selection",
@@ -126,7 +139,7 @@ impl BrowseMarketItems {
     }
 
     pub(super) fn empty_filter(&self) -> bool {
-        self.after_type_id == Some(u32::MAX)
+        (!self.include_shortcuts && self.after_type_id == Some(u32::MAX))
             || self.meta_group_ids.as_ref().is_some_and(Vec::is_empty)
     }
 }
@@ -142,6 +155,9 @@ fn with_variations() -> bool {
 #[derive(Serialize, JsonSchema)]
 pub struct MarketItemPage {
     pub items: Vec<MarketMember>,
+    /// Alt+1 through Alt+9 type IDs for the full filtered list, independent of page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shortcuts: Option<Vec<TypeId>>,
     /// Pass this as after_type_id with the same selector and filters.
     pub next_after_type_id: Option<TypeId>,
     /// The revision used for a fit charge list.
