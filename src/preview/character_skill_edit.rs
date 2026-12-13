@@ -1,5 +1,9 @@
 //! Plan an ordered skill edit on a committed local Pyfa character.
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, HashMap},
+    path::Path,
+    sync::Arc,
+};
 
 use rusqlite::{Connection, OptionalExtension, params};
 use schemars::JsonSchema;
@@ -8,7 +12,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{
     Issue, Preview,
-    characters::CharacterPreset,
+    characters::{CharacterPreset, effective_saved_pilot},
     content_hash,
     preferences::value,
     profile_settings::{EOS, STRICT_SKILL_LEVELS, Value, read_primitive_settings},
@@ -140,19 +144,26 @@ pub(super) struct SkillEditPlan {
     pub writes: BTreeMap<TypeId, bool>,
 }
 
-struct SavedSkillLevels {
+struct SavedSkillLevels<'a> {
     default: Option<u8>,
+    caps: Option<&'a HashMap<TypeId, u8>>,
     stored: BTreeMap<TypeId, Option<u8>>,
     before_step: BTreeMap<TypeId, Option<Option<u8>>>,
 }
 
-impl SkillLevels for SavedSkillLevels {
+impl SkillLevels for SavedSkillLevels<'_> {
     fn current(&self, id: TypeId) -> u8 {
-        self.stored
+        let trained = self
+            .stored
             .get(&id)
             .copied()
             .unwrap_or(self.default)
-            .unwrap_or(0)
+            .unwrap_or(0);
+        // Pyfa compares effective levels for direct choices and prerequisites,
+        // but saves the requested training even when it exceeds the Alpha cap.
+        self.caps.map_or(trained, |caps| {
+            trained.min(caps.get(&id).copied().unwrap_or(0))
+        })
     }
 
     fn set_level(&mut self, id: TypeId, level: Option<u8>) {
@@ -161,7 +172,7 @@ impl SkillLevels for SavedSkillLevels {
     }
 }
 
-impl SavedSkillLevels {
+impl SavedSkillLevels<'_> {
     fn record_step(&mut self, writes: &mut BTreeMap<TypeId, bool>) {
         for (id, previous) in std::mem::take(&mut self.before_step) {
             if previous != Some(self.stored[&id]) {
@@ -387,18 +398,20 @@ pub(super) fn plan_edit(
     ).optional().map_err(db_error)?.ok_or_else(|| {
         Issue::new("character_not_found", "character_id", "The character is absent. Use browse_saved_characters to select a saved ID.", false)
     })?;
+    let alpha = alpha.filter(|&clone| clone != 0);
+    let caps = alpha.and_then(|clone| index.alpha_clone(clone));
     if id <= 0
         || name
             .as_ref()
             .is_none_or(|name| name.len() > 1024 || CharacterPreset::for_name(name).is_some())
-        || alpha.is_some_and(|alpha| alpha != 0)
+        || (alpha.is_some() && caps.is_none())
         || owner.is_some()
         || linked
     {
         return Err(Issue::new(
             "unsupported_character_skill_edit",
             "character_id",
-            "Select a named local Omega character without a Pyfa owner or EVE account link.",
+            "Select a named local Omega or recognized Alpha character without a Pyfa owner or EVE account link.",
             false,
         ));
     }
@@ -408,6 +421,7 @@ pub(super) fn plan_edit(
     let before = read_levels(db, id)?;
     let mut levels = SavedSkillLevels {
         default,
+        caps,
         stored: before.clone(),
         before_step: BTreeMap::new(),
     };
@@ -432,33 +446,27 @@ pub(super) fn plan_edit(
             levels.record_step(&mut writes);
         }
     }
-    let default_skill_level = default.unwrap_or(0);
-    let mut skill_levels = BTreeMap::new();
-    let mut changes = Vec::new();
-    for (&type_id, &after) in &levels.stored {
-        let current = after.unwrap_or(0);
-        if current != default_skill_level && index.contains(type_id) {
-            skill_levels.insert(type_id, current);
-        }
+    let pilot = effective_saved_pilot(index, &levels.stored, default, caps);
+    let mut changes = Vec::with_capacity(writes.len());
+    for &type_id in writes.keys() {
+        let after = levels.stored[&type_id];
         let previous = before.get(&type_id).copied();
-        if writes.contains_key(&type_id) {
-            changes.push(ChangedCharacterSkill {
-                type_id,
-                before: StoredCharacterSkillLevel {
-                    source: if previous.is_some() {
-                        SavedSkillSource::Saved
-                    } else {
-                        SavedSkillSource::Default
-                    },
-                    level: previous.unwrap_or(default),
+        changes.push(ChangedCharacterSkill {
+            type_id,
+            before: StoredCharacterSkillLevel {
+                source: if previous.is_some() {
+                    SavedSkillSource::Saved
+                } else {
+                    SavedSkillSource::Default
                 },
-                after: StoredCharacterSkillLevel {
-                    source: SavedSkillSource::Saved,
-                    level: after,
-                },
-                resaved: previous == Some(after),
-            });
-        }
+                level: previous.unwrap_or(default),
+            },
+            after: StoredCharacterSkillLevel {
+                source: SavedSkillSource::Saved,
+                level: after,
+            },
+            resaved: previous == Some(after),
+        });
     }
     check_cancelled(cancellation)?;
     Ok(SkillEditPlan {
@@ -472,10 +480,7 @@ pub(super) fn plan_edit(
             character_revision,
             strict_skill_levels: strict,
             changes,
-            pilot: Pilot {
-                default_skill_level,
-                skill_levels,
-            },
+            pilot,
             receipt: None,
         },
         stored: levels.stored,
