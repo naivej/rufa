@@ -1,9 +1,9 @@
-//! Offline fitting JSON from Pyfa's Copy dialog.
+//! Offline fitting JSON from Pyfa's Copy and Export to EVE dialogs.
 
-use std::{borrow::Cow, fmt::Write};
+use std::{borrow::Cow, collections::HashMap, fmt::Write};
 
-use super::Issue;
-use crate::{Fit, Module, Slot};
+use super::{Issue, dna::add_quantity};
+use crate::{Fit, Module, Slot, TypeId};
 
 pub(super) const CARGO_FLAG: u32 = 5;
 pub(super) const DRONE_BAY_FLAG: u32 = 87;
@@ -14,6 +14,7 @@ pub(super) fn export(
     fit: &Fit,
     title: &str,
     notes: &str,
+    magazines: Option<&HashMap<(TypeId, TypeId), u32>>,
 ) -> Result<String, Issue> {
     if admitted.is_empty() && fit.cargo.is_empty() && fit.drones.is_empty() {
         return Err(Issue::new(
@@ -47,15 +48,37 @@ pub(super) fn export(
         flags[index] += 1;
         (flag, 1, module.type_id)
     });
+    // Port groups only fitted magazines, in the module traversal order.
+    // An existing loose stack of the same type keeps its own cargo row.
+    let mut loaded = Vec::new();
+    if let Some(quantities) = magazines {
+        for (_, module) in admitted {
+            if let Some(charge) = module.charge_type_id {
+                let count = quantities.get(&(module.type_id, charge)).ok_or_else(|| {
+                    Issue::new(
+                        "unsupported_export_fit",
+                        "fit.modules.charge_type_id",
+                        "Unqualified magazine capacity.",
+                        false,
+                    )
+                })?;
+                add_quantity(&mut loaded, charge, u64::from((*count).max(1)));
+            }
+        }
+    }
+    let magazines = loaded
+        .into_iter()
+        .map(|(id, count)| (CARGO_FLAG, count, id));
     let cargo = fit
         .cargo
         .iter()
-        .map(|stack| (CARGO_FLAG, stack.quantity, stack.type_id));
+        .map(|stack| (CARGO_FLAG, u64::from(stack.quantity), stack.type_id));
     let drones = fit
         .drones
         .iter()
-        .map(|stack| (DRONE_BAY_FLAG, stack.quantity, stack.type_id));
-    for (index, (flag, quantity, type_id)) in modules.chain(cargo).chain(drones).enumerate() {
+        .map(|stack| (DRONE_BAY_FLAG, u64::from(stack.quantity), stack.type_id));
+    let items = modules.chain(cargo).chain(magazines).chain(drones);
+    for (index, (flag, quantity, type_id)) in items.enumerate() {
         if index != 0 {
             text.push_str(", ");
         }

@@ -10,6 +10,7 @@ use super::{
         DEFAULT_SPOOL_SCALE, EOS, FACTOR_RELOAD, FITTING, GLOBAL_CHARACTER, GLOBAL_DAMAGE_PATTERN,
         GRAPH, NETWORK, NetworkAccess, STRICT_SKILL_LEVELS, Value, read_graph_settings,
         read_id_list_settings, read_network_settings, read_primitive_settings,
+        read_settings_with_string_refs,
     },
     profiles::Attachment,
 };
@@ -124,6 +125,7 @@ pub struct PyfaPreferencesInspection {
     pub preferences: PyfaPreferences,
     pub network_access: Option<NetworkAccessPreferences>,
     pub proxy_settings: Option<ProxySettings>,
+    pub esi_settings: Option<EsiPreferences>,
     pub damage_stats_options: Option<DamageStatsOptions>,
     pub drone_graph_options: Option<DroneGraphPreferences>,
 }
@@ -155,6 +157,7 @@ pub struct ApplicationProfileOptions {
 pub struct PreferenceGroups {
     pub network_access: bool,
     pub proxy_settings: bool,
+    pub esi_settings: bool,
     pub damage_stats: bool,
     pub drone_graph: bool,
     pub application_profile: bool,
@@ -253,6 +256,64 @@ impl ProxySettings {
             login_present: login.unwrap_or(false),
             password_present: password.unwrap_or(false),
             auth_configured: login.is_some() && password.is_some(),
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Serialize, JsonSchema)]
+pub enum PyfaEsiServer {
+    Tranquility,
+    Serenity,
+}
+
+#[derive(Clone, PartialEq, Serialize, JsonSchema)]
+pub struct EsiPreferences {
+    /// Saved Pyfa server. Rufa's connections remain separate.
+    pub server: Preference<PyfaEsiServer>,
+    pub auto_login: Preference<bool>,
+    /// Whether Pyfa requests its local server when opening the sign-in dialog.
+    pub start_server: bool,
+    /// Saved service setting, independent of the checkbox on reopening Preferences.
+    pub enforce_jwt_expiration: Preference<bool>,
+    pub expiration_checkbox_on_reopen: bool,
+    /// Export fit to EVE choices. Copy Fit uses separate defaults.
+    pub export_charges: Preference<bool>,
+    pub export_implants: Preference<bool>,
+    pub export_boosters: Preference<bool>,
+}
+
+impl EsiPreferences {
+    fn read(directory: &Path, files: &mut BTreeMap<String, Option<String>>) -> Result<Self, Issue> {
+        const ESI: &str = "pyfaServiceEsiSettings";
+        let (hash, settings) = read_settings_with_string_refs(directory, ESI)?;
+        files.insert(ESI.to_owned(), hash);
+        let server = value(
+            &settings,
+            ESI,
+            "server",
+            PyfaEsiServer::Tranquility,
+            |v| match v {
+                Value::String(s) if s == "Tranquility" => Some(PyfaEsiServer::Tranquility),
+                Value::String(s) if s == "Serenity" => Some(PyfaEsiServer::Serenity),
+                _ => None,
+            },
+        )?;
+        let auto_login = value(&settings, ESI, "loginMode", true, |v| match v {
+            Value::Int(0) => Some(true),
+            Value::Int(1) => Some(false),
+            _ => None,
+        })?;
+        let checked = |key| value(&settings, ESI, key, true, boolean);
+        Ok(Self {
+            start_server: auto_login.value && server.value == PyfaEsiServer::Tranquility,
+            server,
+            auto_login,
+            enforce_jwt_expiration: checked("enforceJwtExpiration")?,
+            // PFEsiPref initializes this checkbox with the saved value or True.
+            expiration_checkbox_on_reopen: true,
+            export_charges: checked("exportCharges")?,
+            export_implants: checked("exportImplants")?,
+            export_boosters: checked("exportBoosters")?,
         })
     }
 }
@@ -628,6 +689,10 @@ fn read(
         .include_reopen_fits
         .then(|| ReopenFitsPreferences::read(directory, &mut files))
         .transpose()?;
+    let esi_settings = groups
+        .esi_settings
+        .then(|| EsiPreferences::read(directory, &mut files))
+        .transpose()?;
     let mut network_access = None;
     let mut proxy_settings = None;
     if groups.network_access || groups.proxy_settings {
@@ -734,6 +799,7 @@ fn read(
             preferences,
             network_access,
             proxy_settings,
+            esi_settings,
             damage_stats_options,
             drone_graph_options,
         },

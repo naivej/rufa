@@ -211,8 +211,9 @@ pub use offline_mcp::{
     SelectSavedFitPilotResult,
 };
 pub use preferences::{
-    AdditionsTabLabels, InspectPyfaPreferences, MarketMetaChoice, NetworkAccessPreferences,
-    ProxyMode, ProxySettings, PyfaPreferences, ReopenFitsPreferences, StatViewMode,
+    AdditionsTabLabels, EsiPreferences, InspectPyfaPreferences, MarketMetaChoice,
+    NetworkAccessPreferences, ProxyMode, ProxySettings, PyfaEsiServer, PyfaPreferences,
+    ReopenFitsPreferences, StatViewMode,
 };
 #[doc(hidden)]
 pub use preferences::{
@@ -1226,11 +1227,12 @@ impl Preview {
             )?;
         }
         let supports_toggles = matches!(request.format, ExportFormat::Eft | ExportFormat::MultiBuy);
-        if !supports_toggles && request.loaded_charges.is_some() {
+        let supports_magazines = supports_toggles || matches!(request.format, ExportFormat::Esi);
+        if !supports_magazines && request.loaded_charges.is_some() {
             return Err(Issue::new(
                 "unsupported_export_option",
                 "loaded_charges",
-                "The loaded_charges option applies to EFT and MultiBuy export.",
+                "The loaded_charges option applies to EFT, MultiBuy and ESI export.",
                 false,
             ));
         }
@@ -1254,8 +1256,7 @@ impl Preview {
         }
         let saved = matches!(&revision.source, RevisionSource::Saved(_));
         let saved_interchange = saved && supports_toggles;
-        let saved_vexor_export =
-            saved && (supports_toggles || matches!(request.format, ExportFormat::Esi));
+        let saved_vexor_export = saved && supports_magazines;
         if revision.is_captured_vexor() && !saved_vexor_export {
             return Err(Issue::new(
                 "unsupported_capture_scope",
@@ -1517,7 +1518,16 @@ impl Preview {
                     Some(saved) => saved.export_notes()?,
                     None => "",
                 };
-                esi::export(&admitted, &revision.fit, &revision.title, notes)?
+                esi::export(
+                    &admitted,
+                    &revision.fit,
+                    &revision.title,
+                    notes,
+                    request
+                        .loaded_charges
+                        .unwrap_or(false)
+                        .then_some(quantities),
+                )?
             }
             ExportFormat::HtmlSafe => report_html::render(
                 &revision.title,

@@ -220,10 +220,18 @@ pub(super) fn read_primitive_settings(
 pub(super) fn read_network_settings(
     save_dir: &Path,
 ) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
-    let bytes = read_settings_bytes(save_dir, NETWORK, true, MAX_FILE_BYTES)?;
+    read_settings_with_string_refs(save_dir, NETWORK)
+}
+
+/// The Network and ESI pages both save repeated empty strings by memo reference.
+pub(super) fn read_settings_with_string_refs(
+    save_dir: &Path,
+    name: &str,
+) -> Result<(Option<String>, BTreeMap<String, Value>), Issue> {
+    let bytes = read_settings_bytes(save_dir, name, true, MAX_FILE_BYTES)?;
     let map = match &bytes {
-        Some(bytes) => decode_settings(bytes, true, Encoding::Network)
-            .map_err(|why| unsupported(NETWORK, why))?,
+        Some(bytes) => decode_settings(bytes, true, Encoding::MemoizedStrings)
+            .map_err(|why| unsupported(name, why))?,
         None => BTreeMap::new(),
     };
     Ok((settings_hash(bytes.as_deref()), map))
@@ -431,7 +439,7 @@ fn decode(bytes: &[u8], allow_single_pair: bool) -> Result<BTreeMap<String, Valu
 #[derive(Clone, Copy)]
 enum Encoding<'a> {
     Primitive,
-    Network,
+    MemoizedStrings,
     IntegerList(&'a str),
     Graph,
 }
@@ -448,7 +456,7 @@ fn decode_settings(
     let mut p = Parser {
         bytes,
         pos: 0,
-        string_memo: matches!(encoding, Encoding::Network).then(|| StringMemo {
+        string_memo: matches!(encoding, Encoding::MemoizedStrings).then(|| StringMemo {
             entries: Vec::new(),
             remaining_bytes: MAX_FILE_BYTES as usize,
         }),
@@ -844,7 +852,7 @@ mod tests {
             ),
         ] {
             assert_eq!(
-                decode_settings(&pickle(body), true, Encoding::Network).unwrap_err(),
+                decode_settings(&pickle(body), true, Encoding::MemoizedStrings).unwrap_err(),
                 error
             );
         }
@@ -859,13 +867,13 @@ mod tests {
         body.extend_from_slice(b"\x94\x8c\x01b\x94h\x02");
         let mut boundary = body.clone();
         boundary.extend_from_slice(b"u.");
-        let decoded = decode_settings(&pickle(&boundary), true, Encoding::Network).unwrap();
+        let decoded = decode_settings(&pickle(&boundary), true, Encoding::MemoizedStrings).unwrap();
         assert_eq!(decoded["a"], decoded["b"]);
         body.extend_from_slice(b"\x8c\x01c\x94Nu.");
         let oversized = pickle(&body);
         assert!(oversized.len() < MAX_FILE_BYTES as usize);
         assert_eq!(
-            decode_settings(&oversized, true, Encoding::Network).unwrap_err(),
+            decode_settings(&oversized, true, Encoding::MemoizedStrings).unwrap_err(),
             "decoded settings strings exceed the size limit"
         );
     }

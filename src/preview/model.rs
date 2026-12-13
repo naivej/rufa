@@ -231,7 +231,7 @@ pub struct ExportFit {
     /// Required for Stats and EFS. Select all_0, all_5 or the captured pilot on a supported saved Kestrel.
     #[serde(default)]
     pub pilot: Option<PilotPreset>,
-    /// Include fitted charges in EFT or MultiBuy output. Defaults to true.
+    /// Include fitted charges. Defaults to true for EFT and MultiBuy, false for offline ESI JSON.
     #[serde(default, deserialize_with = "deserialize_export_toggle")]
     #[schemars(with = "bool")]
     pub loaded_charges: Option<bool>,
