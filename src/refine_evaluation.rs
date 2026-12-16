@@ -57,6 +57,8 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     C5Pulsar,
     #[cfg(feature = "mcp-preview")]
+    Bombing(crate::refine_bombing::Context),
+    #[cfg(feature = "mcp-preview")]
     IncomingEcm(&'a crate::refine_incoming_ecm::Sources),
     #[cfg(feature = "mcp-preview")]
     IncomingTargeting(crate::refine_incoming_targeting::ModuleProjections),
@@ -124,6 +126,8 @@ enum CalculatedResults {
     #[cfg(feature = "mcp-preview")]
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     #[cfg(feature = "mcp-preview")]
+    Bombing(Box<crate::refine_bombing::Fitted>),
+    #[cfg(feature = "mcp-preview")]
     IncomingEcm(crate::IncomingEcmEvaluation),
     #[cfg(feature = "mcp-preview")]
     IncomingTargeting(crate::IncomingTargetingEvaluation),
@@ -172,6 +176,8 @@ pub struct RefineEvaluator {
     dna_charges: HashMap<(TypeId, TypeId), u32>,
     #[cfg(feature = "mcp-preview")]
     saved_missile_volumes: HashMap<TypeId, f64>,
+    #[cfg(feature = "mcp-preview")]
+    bombing_catalog: Option<crate::refine_bombing::Catalog>,
     local: bool,
     catalog_profile: bool,
     bare_skills: HashMap<TypeId, Vec<TypeId>>,
@@ -313,6 +319,8 @@ impl RefineEvaluator {
             dna_charges: prepared.dna_charges,
             #[cfg(feature = "mcp-preview")]
             saved_missile_volumes: prepared.saved_missile_volumes,
+            #[cfg(feature = "mcp-preview")]
+            bombing_catalog: None,
             local: false,
             catalog_profile: false,
             bare_skills: HashMap::new(),
@@ -391,6 +399,10 @@ impl RefineEvaluator {
             dna_charges: HashMap::new(),
             #[cfg(feature = "mcp-preview")]
             saved_missile_volumes: HashMap::new(),
+            #[cfg(feature = "mcp-preview")]
+            bombing_catalog: (!catalog_profile)
+                .then(|| crate::refine_bombing::Catalog::load(&db))
+                .transpose()?,
             local: true,
             catalog_profile,
             bare_skills,
@@ -810,6 +822,24 @@ impl RefineEvaluator {
             pilot_level,
             include_fitted_boosters,
         )
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_bombing(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        context: crate::refine_bombing::Context,
+    ) -> Result<Box<crate::refine_bombing::Fitted>, EvaluationError> {
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::Bombing(context),
+        )? {
+            CalculatedResults::Bombing(result) => Ok(result),
+            _ => unreachable!("requested Bombing stats"),
+        }
     }
 
     /// Compare the qualified Kestrel with and without the fit-wide environment effect.
@@ -1981,6 +2011,7 @@ impl RefineEvaluator {
             CalculationRequest::Profiles { .. }
             | CalculationRequest::SimulatedTimeline { .. }
             | CalculationRequest::C5Pulsar
+            | CalculationRequest::Bombing(_)
             | CalculationRequest::EcmBurstGraph { .. } => true,
             _ => false,
         };
@@ -2057,6 +2088,12 @@ impl RefineEvaluator {
         sol.set_sec_zone(match (request, scenario.system_security) {
             #[cfg(feature = "mcp-preview")]
             (CalculationRequest::C5Pulsar, _) => SecZone::WSpace,
+            #[cfg(feature = "mcp-preview")]
+            (CalculationRequest::Bombing(context), _)
+                if context.space == crate::refine_bombing::Space::Wspace =>
+            {
+                SecZone::WSpace
+            }
             (_, SystemSecurity::Hisec) if allow_hisec => SecZone::HiSec(SecZoneCorruption::None),
             _ => SecZone::NullSec,
         });
@@ -2400,6 +2437,19 @@ impl RefineEvaluator {
                 include_fitted_boosters,
             )
             .map(CalculatedResults::BoosterEffects);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::Bombing(context) = request {
+            let recipient = calculation.get_fit_id();
+            let catalog = self.bombing_catalog.ok_or_else(|| {
+                EvaluationError::new(
+                    "unsupported_bombing_fit",
+                    "fit",
+                    "The Bombing comparison needs the local game catalog.",
+                )
+            })?;
+            return crate::refine_bombing::measure(&mut sol, recipient, context, catalog)
+                .map(CalculatedResults::Bombing);
         }
         #[cfg(feature = "mcp-preview")]
         if matches!(request, CalculationRequest::C5Pulsar) {

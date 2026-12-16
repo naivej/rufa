@@ -3130,6 +3130,9 @@ impl Preview {
                 false,
             ));
         }
+        if let ComparisonRequest::Bombing(options) = &request.metrics {
+            options.validate().map_err(Issue::from)?;
+        }
         if let ComparisonRequest::IncomingEcm {
             active_drones,
             range_m,
@@ -3366,7 +3369,7 @@ impl Preview {
                                         _ => {
                                             let owned_modules = matches!(
                                                 requested,
-                                                ComparisonRequest::RevisionIncomingTargeting {} | ComparisonRequest::RevisionIncomingRepair {..}
+                                                ComparisonRequest::RevisionIncomingTargeting {} | ComparisonRequest::RevisionIncomingRepair {..} | ComparisonRequest::Bombing(_)
                                             )
                                             .then(|| {
                                                 projected_targeting::calculation(
@@ -3501,6 +3504,10 @@ impl Preview {
                         ..implementation()
                     }
                 }
+                ComparisonRequest::Bombing(_) => Implementation {
+                    coverage: crate::refine_bombing::COVERAGE,
+                    ..implementation()
+                },
                 ComparisonRequest::C5Pulsar => Implementation {
                     coverage: "Class 5 Pulsar before and after on the example All 5 Kestrel",
                     ..implementation()
@@ -3593,6 +3600,14 @@ impl Preview {
                     ComparisonRequest::Fitting | ComparisonRequest::Profiles { .. } => SETTINGS,
                     ComparisonRequest::ShieldRepair | ComparisonRequest::Propulsion => Settings {
                         implant_source: "per_revision",
+                        ..LOCAL_SETTINGS
+                    },
+                    ComparisonRequest::Bombing(options) => Settings {
+                        security: match options.security {
+                            crate::refine_bombing::Space::Hisec => "hisec",
+                            crate::refine_bombing::Space::Wspace => "wspace",
+                        },
+                        incoming_damage_weights: options.weights(),
                         ..LOCAL_SETTINGS
                     },
                     ComparisonRequest::C5Pulsar => model::Settings {
@@ -4804,6 +4819,38 @@ impl Revision {
         }
         if self.reactive_armor_pattern.is_some() {
             return Err(reactive_armor_pattern_scope());
+        }
+        if let ComparisonRequest::Bombing(options) = &metrics {
+            if !matches!(self.source, RevisionSource::Typed | RevisionSource::Eft(_))
+                || self.system_security.is_some()
+            {
+                return Err(Issue::new(
+                    "unsupported_bombing_revision",
+                    "revision",
+                    "Use a registered or EFT-imported fit without a saved security override. Select hisec or wspace in metrics.security.",
+                    false,
+                ));
+            }
+            let projections = projected_targeting::calculation(&self.projected_modules);
+            options
+                .check_projections(&projections)
+                .map_err(Issue::from)?;
+            let plain = self.projected_modules.is_empty()
+                && options.security == crate::refine_bombing::Space::Hisec;
+            let bare_dominix = self.fit.ship_type_id == drone_stacks::DOMINIX
+                && self.fit.modules.is_empty()
+                && self.fit.unsupported_equipment(false).is_none();
+            if !(plain && (fleet::supports_fighter_recipient(self) || bare_dominix)
+                || crate::refine_environment::check_kestrel(&self.fit).is_ok())
+            {
+                return Err(Issue::new(
+                    "unsupported_bombing_fit",
+                    "revision",
+                    "Use the capacitor example Kestrel. In high security without projections, you can also register a bare Dominix (645) or use a bare Kestrel or one with only a Small Shield Extender I.",
+                    false,
+                ));
+            }
+            return Ok((metrics, None));
         }
         let repair = self
             .projected_modules

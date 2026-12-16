@@ -172,6 +172,16 @@ Compare the revisions with `evaluate_fits`, All 5 and `metrics.kind` set to `fit
 
 To compare Class 5 Pulsar Effects (30868), import `describe_environment.capacitor.example_eft` or register the same Kestrel. Call `evaluate_fits` with All 5 and `metrics.kind` set to `c5_pulsar`. The result shows shield HP, armor resonances, signature radius, capacitor capacity and peak recharge with and without the effect in wormhole space. The workspace revision is unchanged.
 
+To compare the Bombing table in Pyfa, use the same loaded Kestrel with `evaluate_fits`. Start with `{"kind":"bombing"}` in `metrics`. The ship’s pilot can be All 0 or All 5. Each damage column includes six Covert Ops levels. Compare the unrounded `count` with `display_count`, which Pyfa rounds up to one decimal. The bomber in the tooltip applies from level I. Changing the incoming damage pattern affects `tank.ehp` and leaves these four single-damage columns unchanged.
+
+For example, compare two online Red Giant effects in wormhole space. Replace the workspace and revision IDs with the values from `derive_fit`.
+
+```json
+{"workspace":1,"revisions":[1],"pilots":["all_5"],"metrics":{"kind":"bombing","security":"wspace","environment":[{"type_id":30874,"state":"online"},{"type_id":30848,"state":"online"}]}}
+```
+
+Set the first row to `offline` to isolate the second effect. You can compare one Class 5 Pulsar by itself. These choices apply only to the request. In high security, add a projected active Target Painter II (19806) on a child revision at unset range or 10 km and compare its signature and counts with the parent. For a larger hull, register a bare Dominix with `{"operation":"register","title":"Bare","fit":{"ship_type_id":645}}` and request All 5 without effects.
+
 The Drake EFT scope covers Multispectrum Shield Hardener II and Heavy Missile Launcher II with Scourge Fury Heavy Missile. Pyfa’s single alias lookup resolves the April 2020 name Adaptive Invulnerability Shield Hardener II. A seventh launcher in a seven-slot rack produces a hardpoint omission and leaves that slot empty. Compare the imported revision with `evaluate_local_fits` at All 0 or All 5. Use `export_fit` with `format` set to `eft` for the current equipment names.
 
 Earlier Drake fits can retain the Missile Guidance Computer II with its range script, 10MN Afterburner II, power relay, EM shield amplifier and medium thermal shield rig. Vulture EFT can retain a Heavy Missile Launcher I with Scourge Heavy Missile after omitting obsolete warfare equipment. The ordered issues identify omissions and EFT export preserves the remaining items and their slots.

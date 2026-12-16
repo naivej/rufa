@@ -113,10 +113,24 @@ enum MetricKey {
     Fitting,
     AttributeOverrides([u8; 32]),
     RackHeat,
-    FittedAmmunition { include_modifiers: bool },
-    BoosterEffects { include_fitted_boosters: bool },
+    FittedAmmunition {
+        include_modifiers: bool,
+    },
+    BoosterEffects {
+        include_fitted_boosters: bool,
+    },
     C5Pulsar,
-    IncomingEcm { active_drones: u8, range_bits: u64 },
+    // Red Giant multipliers affect the displayed table, never the fitted ship.
+    Bombing {
+        space: crate::refine_bombing::Space,
+        pulsar: bool,
+        painter: Option<crate::refine_incoming_targeting::ModuleProjection>,
+        weights: [u64; 4],
+    },
+    IncomingEcm {
+        active_drones: u8,
+        range_bits: u64,
+    },
     StoredEcm([u8; 32]),
     IncomingTargeting(ModuleProjections),
     OwnedIncomingTargeting(ModuleProjections),
@@ -171,6 +185,14 @@ impl MetricKey {
                 }
             }
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
+            ComparisonRequest::Bombing(options) => Self::Bombing {
+                space: options.security,
+                pulsar: options.pulsar(),
+                painter: projections.and_then(|rows| rows[0]),
+                weights: crate::refine_tank::normalized_damage_weights(options.weights())
+                    .map_err(Issue::from)?
+                    .map(f64::to_bits),
+            },
             ComparisonRequest::RevisionIncomingEcm { sources } => {
                 Self::StoredEcm(content_hash(sources, "revision_incoming_ecm")?.into())
             }
@@ -558,6 +580,44 @@ impl Scheduler {
                                 })
                             }),
                     };
+                }
+                if let ComparisonRequest::Bombing(options) = &metrics {
+                    let projections = owned_modules.expect("resolved Bombing projections");
+                    let preset = match pilot {
+                        ScheduledPilot::Preset(PilotPreset::All5) => PilotPreset::All5,
+                        ScheduledPilot::Preset(PilotPreset::All0)
+                            if options.security == crate::refine_bombing::Space::Hisec
+                                && projections[0].is_none()
+                                && crate::refine_environment::check_kestrel(fit).is_ok() =>
+                        {
+                            PilotPreset::All0
+                        }
+                        _ => {
+                            return Err(EvaluationError::new(
+                                "unsupported_bombing_pilot",
+                                "pilots",
+                                "Use All 5, or All 0 on the high-security capacitor example Kestrel without projections.",
+                            ));
+                        }
+                    };
+                    let scenario = preset.known_scenario(LOCAL_SETTINGS).expect("preset pilot");
+                    let context = crate::refine_bombing::Context {
+                        space: options.security,
+                        pulsar: options.pulsar(),
+                        projections,
+                        weights: options.weights(),
+                    };
+                    let evaluator = local_evaluator()?;
+                    if cancellation.is_cancelled() {
+                        return Err(EvaluationError::new(
+                            "cancelled",
+                            "evaluation",
+                            "The Bombing comparison was cancelled.",
+                        ));
+                    }
+                    return evaluator
+                        .evaluate_bombing(fit, &scenario, context)
+                        .map(|value| Arc::new(ComparisonMetrics::BombingInputs(value)));
                 }
                 if matches!(metrics, ComparisonRequest::C5Pulsar) {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
@@ -1497,6 +1557,10 @@ impl Scheduler {
                 _ => unreachable!("fit key returns fit result"),
             };
         }
+        let environment = match &metrics {
+            ComparisonRequest::Bombing(options) => Some(options.environment.clone()),
+            _ => None,
+        };
         let compatible = matches!(
             metric_key,
             MetricKey::BoosterEffects {
@@ -1536,6 +1600,12 @@ impl Scheduler {
             result?
         };
         match result {
+            Product::Fit(ref result)
+                if let ComparisonMetrics::BombingInputs(fitted) = result.as_ref() =>
+            {
+                let table = fitted.table(environment.as_deref().expect("requested Bombing inputs"));
+                Ok(Arc::new(ComparisonMetrics::Bombing(Box::new(table))))
+            }
             Product::Fit(result) if selected_key != key => Ok(match result.as_ref() {
                 ComparisonMetrics::FittedBoosterEffects(value) => Arc::new(
                     ComparisonMetrics::BoosterEffects(Box::new(value.metrics.clone())),
@@ -2035,6 +2105,60 @@ mod tests {
             Ok(result())
         });
         (Arc::new(scheduler), count, TestGate(gate))
+    }
+
+    #[test]
+    fn bombing_reuses_fitted_state_across_red_giants_and_scaled_weights_only() {
+        use crate::{
+            ModuleState,
+            refine_bombing::{EnvironmentEffect, Request, Space},
+        };
+        runtime().block_on(async {
+            let scheduler = Scheduler::with_work(|_, _, _, _| Ok(result()));
+            let cancellation = CancellationToken::new();
+            let measure = |options| {
+                scheduler.evaluate_with_projections(
+                    fit(),
+                    [3; 32],
+                    ScheduledPilot::Preset(PilotPreset::All5),
+                    ComparisonRequest::Bombing(options),
+                    Some([None; 3]),
+                    &cancellation,
+                )
+            };
+            let ordinary = Request {
+                security: Space::Wspace,
+                ..Default::default()
+            };
+            let red = EnvironmentEffect {
+                type_id: 30874,
+                state: ModuleState::Online,
+            };
+            let pulsar = EnvironmentEffect {
+                type_id: crate::refine_data::C5_PULSAR,
+                ..red
+            };
+            let fitted = measure(ordinary.clone()).await.unwrap();
+            let scaled = Request {
+                incoming_damage_weights: Some([1.; 4]),
+                environment: vec![red, red],
+                ..ordinary.clone()
+            };
+            assert!(Arc::ptr_eq(&fitted, &measure(scaled).await.unwrap()));
+            for changed in [
+                Request::default(),
+                Request {
+                    environment: vec![pulsar],
+                    ..ordinary.clone()
+                },
+                Request {
+                    incoming_damage_weights: Some([1., 0., 0., 0.]),
+                    ..ordinary
+                },
+            ] {
+                assert!(!Arc::ptr_eq(&fitted, &measure(changed).await.unwrap()));
+            }
+        });
     }
 
     #[test]

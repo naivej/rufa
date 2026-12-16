@@ -834,6 +834,8 @@ pub enum ComparisonRequest {
     /// Compare booster effects with fitted slots, selected effects, signed penalties and duration.
     FittedBoosterEffects,
     C5Pulsar,
+    /// Inspect the Bombing table at Covert Ops 0–V from the selected fit's HP, resists and signature.
+    Bombing(crate::refine_bombing::Request),
     /// Compare incoming Hornet EC-300 projections on the capacitor example Kestrel at All 5.
     IncomingEcm {
         /// Number of active Hornet EC-300 drones.
@@ -2011,6 +2013,12 @@ pub enum ComparisonMetrics {
     RackHeat(crate::refine_rack_heat::RackHeatEvaluation),
     FittedAmmunition(crate::refine_fitted_ammunition::FittedAmmunitionEvaluation),
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
+    Bombing(Box<crate::refine_bombing::Evaluation>),
+    // Cache the fitted inputs separately from the Red Giant table projection.
+    #[doc(hidden)]
+    #[serde(skip)]
+    #[schemars(skip)]
+    BombingInputs(Box<crate::refine_bombing::Fitted>),
     IncomingEcm(crate::IncomingEcmEvaluation),
     IncomingTargeting(crate::IncomingTargetingEvaluation),
     OwnedIncomingRepair {

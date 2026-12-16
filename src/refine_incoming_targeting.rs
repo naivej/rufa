@@ -284,6 +284,33 @@ pub(crate) fn measure(
     recipient: FitId,
     projections: ModuleProjections,
 ) -> Result<IncomingTargetingEvaluation, EvaluationError> {
+    apply_projections(sol, recipient, projections)?;
+    let mut target = sol
+        .get_fit(&recipient)
+        .map_err(|cause| error("target_range_m", cause))?;
+    let mut stats = target.stats();
+    Ok(IncomingTargetingEvaluation {
+        range_m: RANGE_M,
+        target_range_m: stats
+            .get_stat_lock_range()
+            .map_err(|cause| error("target_range_m", cause))?
+            .into_f64(),
+        scan_resolution_mm: stats
+            .get_stat_scan_res()
+            .map_err(|cause| error("scan_resolution_mm", cause))?
+            .into_f64(),
+        signature_radius_m: stats
+            .get_stat_sig_radius()
+            .map_err(|cause| error("signature_radius_m", cause))?
+            .into_f64(),
+    })
+}
+
+pub(crate) fn apply_projections(
+    sol: &mut SolOwned,
+    recipient: FitId,
+    projections: ModuleProjections,
+) -> Result<(), EvaluationError> {
     let ship_id = recipient_ship(sol, recipient)?;
     for (index, projection) in projections.into_iter().flatten().enumerate() {
         if projection.state == crate::ModuleState::Offline {
@@ -308,25 +335,7 @@ pub(crate) fn measure(
             .map_err(|cause| error(&field, cause))?
             .set_range(projection.distance());
     }
-    let mut target = sol
-        .get_fit(&recipient)
-        .map_err(|cause| error("target_range_m", cause))?;
-    let mut stats = target.stats();
-    Ok(IncomingTargetingEvaluation {
-        range_m: RANGE_M,
-        target_range_m: stats
-            .get_stat_lock_range()
-            .map_err(|cause| error("target_range_m", cause))?
-            .into_f64(),
-        scan_resolution_mm: stats
-            .get_stat_scan_res()
-            .map_err(|cause| error("scan_resolution_mm", cause))?
-            .into_f64(),
-        signature_radius_m: stats
-            .get_stat_sig_radius()
-            .map_err(|cause| error("signature_radius_m", cause))?
-            .into_f64(),
-    })
+    Ok(())
 }
 
 fn error(field: &str, cause: impl std::fmt::Display) -> EvaluationError {

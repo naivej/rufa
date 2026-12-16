@@ -54,6 +54,15 @@ pub(crate) fn check_kestrel(fit: &Fit) -> Result<(), EvaluationError> {
 
 pub(crate) fn compare(fit: &mut RefineFit<'_>) -> Result<C5PulsarEvaluation, EvaluationError> {
     let ordinary = measure(fit)?;
+    apply_pulsar(fit)?;
+    Ok(C5PulsarEvaluation {
+        effect_type_id: refine_data::C5_PULSAR,
+        ordinary,
+        affected: measure(fit)?,
+    })
+}
+
+pub(crate) fn apply_pulsar(fit: &mut RefineFit<'_>) -> Result<(), EvaluationError> {
     let effect_type_id = refine_data::C5_PULSAR;
     if !fit
         .add_fw_effect(refine_data::item_id(effect_type_id))
@@ -66,11 +75,7 @@ pub(crate) fn compare(fit: &mut RefineFit<'_>) -> Result<C5PulsarEvaluation, Eva
             "Refine did not activate the Class 5 Pulsar",
         ));
     }
-    Ok(C5PulsarEvaluation {
-        effect_type_id,
-        ordinary,
-        affected: measure(fit)?,
-    })
+    Ok(())
 }
 
 fn measure(fit: &mut RefineFit<'_>) -> Result<EnvironmentSnapshot, EvaluationError> {
