@@ -103,6 +103,7 @@ impl Session {
             tool_router: Server::tool_router(),
             live: None,
             esi: None,
+            dynamic_items: Arc::default(),
             market: Arc::new(MarketClient {
                 transport: Box::new(playback),
                 ..Default::default()

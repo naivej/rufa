@@ -5,9 +5,9 @@ use rusqlite::Connection;
 use crate::{CatalogError, Mutation, Slot, TypeId, refine_data, refine_scrambler};
 
 use super::{
-    EftCatalog, ImportFormat, Issue, MAX_EFT_BYTES, MAX_EFT_LINES, Revision, RevisionSource,
-    addition_paste, catalog_browse::BrowseIndex, eft, fleet, model::ExportModuleSlot,
-    module_position,
+    Change, EftCatalog, FitEdit, ImportFormat, Issue, MAX_EFT_BYTES, MAX_EFT_LINES, ModuleMutation,
+    Revision, RevisionSource, addition_paste, catalog_browse::BrowseIndex, eft, fleet,
+    model::ExportModuleSlot, module_position,
 };
 
 pub(super) const PASTE_FIELD: &str = "edits.fitted_module_text";
@@ -69,6 +69,13 @@ impl ScramblerClipboard {
         })
     }
 
+    pub(super) fn attribute_base(&self, id: u32) -> Option<f64> {
+        self.attributes
+            .iter()
+            .find(|attr| attr.id == id)
+            .map(|attr| attr.base_value)
+    }
+
     pub(super) fn parse(&self, catalog: &EftCatalog, raw: &str) -> Result<Paste, Issue> {
         if raw.len() > MAX_EFT_BYTES
             || eft::lines(raw).take(MAX_EFT_LINES + 1).count() > MAX_EFT_LINES
@@ -87,10 +94,10 @@ impl ScramblerClipboard {
                 "Use operation import for fitting text.",
             ));
         }
-        if addition_paste::has_dynamic_item_link(raw) {
+        if addition_paste::dynamic_item_link(raw).is_some() {
             return Err(paste_issue(
                 "unsupported_mutation",
-                "Paste local Copy Module to Clipboard text. Linked dynamic items require a separate workflow.",
+                "Paste local Copy Module to Clipboard text here. Use edits.dynamic_item for a linked Abyssal Warp Scrambler.",
             ));
         }
         let mut lines = eft::lines(raw).map(|line| line.trim_matches(eft::is_pyfa_whitespace));
@@ -271,6 +278,36 @@ impl ScramblerClipboard {
             "{}\n  {}\n  {attributes}",
             self.base_name, self.mutaplasmid_name
         )
+    }
+}
+
+pub(super) fn install_mutation(slot_index: u32, mutation: Mutation) -> Vec<FitEdit> {
+    let slot = Slot::Med;
+    vec![
+        FitEdit::InstallModule {
+            slot,
+            slot_index,
+            type_id: mutation.base_type_id,
+        },
+        FitEdit::SetModuleMutation {
+            slot,
+            slot_index,
+            mutation: ModuleMutation::Set(mutation),
+        },
+    ]
+}
+
+pub(super) fn collapse_install(changes: &mut Vec<Change>) {
+    // A paste installs the rolled module as a single slot change.
+    if let [
+        Change::Slot {
+            after: installed, ..
+        },
+        Change::Slot { after: mutated, .. },
+    ] = changes.as_mut_slice()
+    {
+        *installed = mutated.take();
+        changes.truncate(1);
     }
 }
 

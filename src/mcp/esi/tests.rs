@@ -20,6 +20,7 @@ use crate::mcp::Server;
 use rmcp::{RoleServer, ServiceExt, transport::async_rw::AsyncRwTransport};
 use rufa::preview::Preview;
 
+mod dynamic_items;
 mod security_status;
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
@@ -579,11 +580,23 @@ async fn mcp_fixture(
     WriteHalf<DuplexStream>,
     JoinHandle<()>,
 ) {
+    mcp_session(Some(esi), Arc::default()).await
+}
+
+async fn mcp_session(
+    esi: Option<Arc<Esi>>,
+    dynamic_items: Arc<crate::mcp::dynamic_items::DynamicItems>,
+) -> (
+    BufReader<ReadHalf<DuplexStream>>,
+    WriteHalf<DuplexStream>,
+    JoinHandle<()>,
+) {
     let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned game database");
     let server = Server {
         preview: Arc::new(Preview::open(Path::new(&db)).unwrap()),
         tool_router: Server::tool_router(),
-        esi: Some(Ok(esi)),
+        esi: esi.map(Ok),
+        dynamic_items,
         live: None,
         market: Default::default(),
     };

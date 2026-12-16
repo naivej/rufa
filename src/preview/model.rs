@@ -175,7 +175,7 @@ pub enum DeriveFit {
         /// Set false to observe an audited Rufa limit as a warning. Pyfa restrictions still apply.
         #[serde(default = "default_enforce_rufa_limits")]
         enforce_rufa_limits: bool,
-        /// Apply typed edits or paste qualified cargo, bay stacks, or a fitted scrambler mutation.
+        /// Apply typed edits, paste cargo, bay or module text, or resolve one linked mutation.
         edits: FitEdits,
     },
     /// Copy an immutable revision into a new, independent workspace.
@@ -302,6 +302,7 @@ pub enum FitEdits {
     Cargo(CargoText),
     Bay(BayText),
     FittedModule(FittedModuleText),
+    DynamicItem(super::dynamic_item::DynamicItemPaste),
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -330,14 +331,19 @@ impl<'de> Deserialize<'de> for FitEdits {
         use serde::de::{Error, MapAccess, SeqAccess, Visitor, value::SeqAccessDeserializer};
 
         // Dispatch by JSON shape so a malformed typed edit retains its specific diagnostic.
-        const TEXT_FIELDS: &[&str] = &["cargo_text", "bay_text", "fitted_module_text"];
+        const TEXT_FIELDS: &[&str] = &[
+            "cargo_text",
+            "bay_text",
+            "fitted_module_text",
+            "dynamic_item",
+        ];
         struct EditsVisitor;
         impl<'de> Visitor<'de> for EditsVisitor {
             type Value = FitEdits;
 
             fn expecting(&self, context: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
                 context.write_str(
-                    "an array of typed edits or an object with cargo_text, bay_text or fitted_module_text",
+                    "an array of typed edits or an object with cargo_text, bay_text, fitted_module_text or dynamic_item",
                 )
             }
 
@@ -347,7 +353,9 @@ impl<'de> Deserialize<'de> for FitEdits {
 
             fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
                 let key = map.next_key::<String>()?.ok_or_else(|| {
-                    A::Error::custom("missing field cargo_text, bay_text or fitted_module_text")
+                    A::Error::custom(
+                        "missing field cargo_text, bay_text, fitted_module_text or dynamic_item",
+                    )
                 })?;
                 let (expected, edit): (&'static [&'static str], _) = match key.as_str() {
                     "cargo_text" => (
@@ -368,6 +376,12 @@ impl<'de> Deserialize<'de> for FitEdits {
                             fitted_module_text: map.next_value()?,
                         }),
                     ),
+                    "dynamic_item" => (
+                        &["dynamic_item"],
+                        FitEdits::DynamicItem(super::dynamic_item::DynamicItemPaste {
+                            dynamic_item: map.next_value()?,
+                        }),
+                    ),
                     _ => return Err(A::Error::unknown_field(&key, TEXT_FIELDS)),
                 };
                 if let Some(extra) = map.next_key::<String>()? {
@@ -376,7 +390,7 @@ impl<'de> Deserialize<'de> for FitEdits {
                     }
                     return Err(if TEXT_FIELDS.contains(&extra.as_str()) {
                         A::Error::custom(
-                            "supply exactly one of cargo_text, bay_text or fitted_module_text",
+                            "supply exactly one of cargo_text, bay_text, fitted_module_text or dynamic_item",
                         )
                     } else {
                         A::Error::unknown_field(&extra, expected)
@@ -1440,6 +1454,8 @@ pub enum DeriveResult {
         workspace: u64,
         revision: RevisionView,
         changes: Vec<Change>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        dynamic_item: Option<super::dynamic_item::Selection>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         warnings: Vec<Issue>,
     },

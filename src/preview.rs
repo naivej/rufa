@@ -21,6 +21,8 @@ mod combat_profile_library;
 mod combat_profiles;
 mod dna;
 mod drone_stacks;
+mod dynamic_item;
+pub use dynamic_item::{DynamicItemKey, DynamicItemResponse};
 mod eft;
 mod eft_cfg;
 mod esi;
@@ -1573,6 +1575,22 @@ impl Preview {
         request: DeriveFit,
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
+        self.derive_with_lookup(request, cancellation, |_| async {
+            Err(Issue::new("dynamic_item_offline", dynamic_item::FIELD,
+                "Public EVE lookup requires Rufa MCP on Windows. Use source provided with a recorded ESI response.", false))
+        }).await
+    }
+
+    /// The caller supplies the public ESI reader. Only an explicit linked item can invoke it.
+    pub async fn derive_with_lookup<F>(
+        &self,
+        request: DeriveFit,
+        cancellation: &CancellationToken,
+        lookup: impl FnOnce(DynamicItemKey) -> F,
+    ) -> Result<DeriveResult, Issue>
+    where
+        F: Future<Output = Result<DynamicItemResponse, Issue>>,
+    {
         check_derive_cancellation(cancellation, "operation")?;
         match request {
             DeriveFit::Import {
@@ -1816,6 +1834,17 @@ impl Preview {
                     )
                     .await
                 }
+                FitEdits::DynamicItem(input) => {
+                    self.edit_dynamic_item(
+                        workspace,
+                        base,
+                        enforce_rufa_limits,
+                        input.dynamic_item,
+                        lookup,
+                        cancellation,
+                    )
+                    .await
+                }
                 FitEdits::FittedModule(input) => {
                     self.edit_fitted_module_paste(
                         workspace,
@@ -1880,20 +1909,8 @@ impl Preview {
         check_derive_cancellation(cancellation, mutated_module::PASTE_FIELD)?;
         let paste = self.scrambler_clipboard.parse(&self.catalog, text)?;
         let original = self.lock()?.revision(workspace, base, "base")?;
-        let slot = Slot::Med;
         let slot_index = mutated_module::paste_slot(&original)?;
-        let edits = vec![
-            FitEdit::InstallModule {
-                slot,
-                slot_index,
-                type_id: paste.mutation.base_type_id,
-            },
-            FitEdit::SetModuleMutation {
-                slot,
-                slot_index,
-                mutation: ModuleMutation::Set(paste.mutation),
-            },
-        ];
+        let edits = mutated_module::install_mutation(slot_index, paste.mutation);
         let mut result = self
             .edit(workspace, base, enforce_rufa_limits, edits, cancellation)
             .await
@@ -1905,17 +1922,7 @@ impl Preview {
             changes, warnings, ..
         } = &mut result
         {
-            // Publish the installed mutant as one slot change, just as the paste adds one module.
-            if let [
-                Change::Slot {
-                    after: installed, ..
-                },
-                Change::Slot { after: mutated, .. },
-            ] = changes.as_mut_slice()
-            {
-                *installed = mutated.take();
-                changes.truncate(1);
-            }
+            mutated_module::collapse_install(changes);
             for warning in warnings.iter_mut() {
                 mutated_module::locate_paste_issue(warning);
             }
@@ -2949,6 +2956,7 @@ impl Preview {
             return Ok(DeriveResult::Edit {
                 workspace,
                 revision: original.view(base),
+                dynamic_item: None,
                 changes,
                 warnings,
             });
@@ -3011,6 +3019,7 @@ impl Preview {
         Ok(DeriveResult::Edit {
             workspace,
             revision,
+            dynamic_item: None,
             changes,
             warnings,
         })
@@ -5482,14 +5491,18 @@ fn validate_fit_title(title: &str) -> Result<(), Issue> {
     Ok(())
 }
 
+fn derive_cancelled(field: &str) -> Issue {
+    Issue::new(
+        "cancelled",
+        field,
+        "Derivation cancelled before publication.",
+        true,
+    )
+}
+
 fn check_derive_cancellation(cancellation: &CancellationToken, field: &str) -> Result<(), Issue> {
     if cancellation.is_cancelled() {
-        return Err(Issue::new(
-            "cancelled",
-            field,
-            "Derivation cancelled before publication.",
-            true,
-        ));
+        return Err(derive_cancelled(field));
     }
     Ok(())
 }

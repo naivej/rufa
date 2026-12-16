@@ -30,23 +30,21 @@ fn decimal_digits(text: &str) -> bool {
 }
 
 // Port tries a dynamic item link before it considers a list of cargo additions.
-pub(super) fn has_dynamic_item_link(raw: &str) -> bool {
-    raw.match_indices("<url=showinfo:").any(|(start, prefix)| {
-        let rest = &raw[start + prefix.len()..];
-        let Some((type_id, tail)) = rest.split_once("//") else {
-            return false;
-        };
-        let Some((item_id, body)) = tail.split_once('>') else {
-            return false;
-        };
-        decimal_digits(type_id)
-            && decimal_digits(item_id)
-            && body
-                .split('\n')
-                .next()
-                .and_then(|line| line.rsplit_once("</url>"))
-                .is_some_and(|(name, _)| !name.is_empty())
-    })
+pub(super) fn dynamic_item_link(raw: &str) -> Option<(&str, &str)> {
+    raw.match_indices("<url=showinfo:")
+        .find_map(|(start, prefix)| {
+            let rest = &raw[start + prefix.len()..];
+            let (type_id, tail) = rest.split_once("//")?;
+            let (item_id, body) = tail.split_once('>')?;
+            (decimal_digits(type_id)
+                && decimal_digits(item_id)
+                && body
+                    .split('\n')
+                    .next()
+                    .and_then(|line| line.rsplit_once("</url>"))
+                    .is_some_and(|(name, _)| !name.is_empty()))
+            .then_some((type_id, item_id))
+        })
 }
 
 pub(super) fn parse(
@@ -91,11 +89,13 @@ pub(super) fn parse(
             false,
         ));
     }
-    if has_dynamic_item_link(raw) {
+    if dynamic_item_link(raw).is_some() {
         return Err(Issue::new(
             unsupported,
             field,
-            format!("Linked dynamic items are outside the supported {name} scope."),
+            format!(
+                "Linked items are outside the supported {name} scope. Use edits.dynamic_item for a linked Light Mutated Drone or Abyssal Warp Scrambler."
+            ),
             false,
         ));
     }

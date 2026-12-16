@@ -188,6 +188,16 @@ To paste Pyfa's copy text into Rufa, create or register a bare Kestrel or one eq
 {"operation":"edit","workspace":1,"base":1,"edits":{"fitted_module_text":"Warp Scrambler II\n  Unstable Warp Scrambler Mutaplasmid\n  capacitorNeed 6.0, cpu 36.0, maxRange 10600.0"}}
 ```
 
+For an EVE item link, use `edits.dynamic_item` on the same Kestrel or a registered drone-only Dominix. A Light Mutated Drone (60478) adds one stowed stack. Read `dynamic_item` for the selected type, item and source. Check `changes` for the receiving slot or stack and `warnings` for duplicate, skipped or clipped values.
+
+To apply a recorded ESI response offline, supply the IDs used for the lookup and the response. Replace the workspace and base with your receiving Kestrel.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":{"dynamic_item":{"source":"provided","link":"<url=showinfo:47732//12345>Abyssal Warp Scrambler</url>","type_id":47732,"item_id":12345,"response":{"source_type_id":448,"mutator_type_id":47730,"dogma_attributes":[{"attribute_id":54,"value":10600}]}}}}
+```
+
+On Windows, `{"dynamic_item":{"source":"eve","link":"<url=showinfo:60478//123>Light Mutated Drone</url>"}}` as `edits` requests a direct public lookup. Substitute the actual link. Rufa sends the first item's numeric IDs to EVE Tranquility without credentials or a Pyfa profile. A configured proxy blocks this lookup. Ordinary clipboard paste stays offline.
+
 Use the returned workspace and revision IDs to make an edit. The following changes the charge at high-slot index 0. Slot indexes start at zero. `set_state` uses `state` in place of `charge_type_id`.
 
 ```json
@@ -311,7 +321,7 @@ Set `include_general_controls` to `true` to read Pyfa’s saved rack layout, too
 
 Send `{"profile":1,"include_network_access":true}` with your attached handle to read saved Network choices offline. The `network_access` group reports Enable Network as `enabled`, EVE Servers as `eve_servers` and Pricing updates as `pricing_updates`. The EVE and pricing checkboxes can retain their checked values while the global option is off. `eve_allowed` and `pricing_allowed` give the effective permissions under the saved Network settings. Both require Enable Network and the corresponding checkbox. The three choices identify the persisted integer setting or Pyfa's default. `files.pyfaServiceNetworkSettings` gives the file hash, or null when the file is absent.
 
-To check why a price refresh is blocked, request both groups with `{"profile":1,"include_network_access":true,"include_proxy_settings":true}`. The saved `proxy_settings.mode.value` is `direct`, `automatic` (the default) or `manual`. Manual mode blocks Rufa provider requests even when `pricing_allowed` is true. Fresh cached quotes remain usable. System and environment proxy checks still apply to refreshes in the other modes.
+To check why a price refresh is blocked, request both groups with `{"profile":1,"include_network_access":true,"include_proxy_settings":true}`. The saved `proxy_settings.mode.value` is `direct`, `automatic` (the default) or `manual`. Manual mode blocks Rufa price requests even when `pricing_allowed` is true. Fresh cached quotes remain usable. System and environment proxy checks still apply to refreshes in the other modes.
 
 The four `*_present` flags indicate nonempty saved text. `auth_configured` means Pyfa stored both login and password strings, including a blank password. Pyfa ignores the pair in direct mode. Automatic mode uses it only if Pyfa detects a proxy. The read returns no endpoint or credentials and performs no detection or connection test. Apply edits in Pyfa and close it to persist them before reading again.
 

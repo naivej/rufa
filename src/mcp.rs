@@ -101,9 +101,13 @@ struct CaptureLiveFitRequest {
 }
 
 #[cfg(windows)]
+mod dynamic_items;
+#[cfg(windows)]
 mod esi;
 #[cfg(windows)]
 mod market;
+#[cfg(windows)]
+mod public_http;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -173,6 +177,8 @@ struct Server {
     esi: Option<Result<Arc<esi::Esi>, Issue>>,
     #[cfg(windows)]
     market: Arc<market::MarketClient>,
+    #[cfg(windows)]
+    dynamic_items: Arc<dynamic_items::DynamicItems>,
 }
 
 #[cfg(windows)]
@@ -1374,6 +1380,7 @@ For Helios deployment, see describe_environment.local_fitting. Apply {"edit":"se
 For Helios travel, register the typed fit with explicit module states and use {"edit":"set_state","slot":"high","slot_index":1,"state":"active"} to activate a fitted nullifier in high slot 1. Use offline, online or active for each installed travel module. Compare the child and parent with All 5 in evaluate_local_fits.
 For a Kestrel mutator comparison, create the hull or register the qualified scrambler rack. Install Warp Scrambler II (448) in a medium slot, then use {"edit":"set_module_mutation","slot":"med","slot_index":0,"mutation":{"base_type_id":448,"mutaplasmid_type_id":47730,"attribute_values":{"54":10600}}}. An empty attribute_values map resets the Abyssal roll. Use mutation=null to revert the slot to Warp Scrambler II. Out-of-range rolls clip to the nearest endpoint. Read warnings on edited or registered revisions for the requested and applied meters under mutation_clamp. Compare parent and child in evaluate_local_fits with All 5 and metrics=warp_scramblers.
 To paste Pyfa Copy Module to Clipboard text onto a created or registered Kestrel, use {"operation":"edit","workspace":1,"base":1,"edits":{"fitted_module_text":"Warp Scrambler II\n  Unstable Warp Scrambler Mutaplasmid\n  capacitorNeed 6.0, cpu 36.0, maxRange 10600.0"}}. Start with a bare hull or one ordinary Warp Scrambler II and no other equipment. The child gains an active Abyssal Warp Scrambler in the first free physical medium slot. Omit rolls for defaults. The last successfully parsed value for each attribute takes precedence. Finite range rolls use their pasted precision and clip at 7200 and 10800 m. CPU and capacitor rolls require their base values. Check warnings for skipped pairs, extra lines and clipping. Use up to 4,096 UTF-8 bytes, 32 lines and 16 attribute pairs. Read the child revision with All 5 and metrics=warp_scramblers in evaluate_local_fits.
+To import one linked mutation, use edits.dynamic_item on the same Kestrel or a registered drone-only Dominix. Use {"dynamic_item":{"source":"provided","link":"<url=showinfo:47732//12345>Abyssal Warp Scrambler</url>","type_id":47732,"item_id":12345,"response":{"source_type_id":448,"mutator_type_id":47730,"dogma_attributes":[{"attribute_id":54,"value":10600}]}}} as edits to replay an ESI response offline. To look up the first item in a link on Windows, use {"dynamic_item":{"source":"eve","link":"<url=showinfo:60478//123>Light Mutated Drone</url>"}} with the actual link. This sends only its numeric IDs in a direct public EVE Tranquility request. No EVE sign-in or Pyfa profile is used. Lookup requires direct access without a proxy. Use up to 4096 UTF-8 bytes and 32 lines for the link and 1 to 512 dogma attributes. Read dynamic_item for the selected IDs and source. Check warnings for skipped or repeated attributes and clipped rolls. A linked drone adds one stowed stack. Ordinary text paste stays offline.
 For the archived Tengu subsystem fit in describe_environment.local_fitting, import its EFT text. To replace the existing defensive subsystem, use {"edit":"install_module","slot":"subsystem","slot_index":0,"type_id":45590}. Use remove_module at the fitted offensive subsystem's physical position to remove it. Both edits publish a child, leaving the original available for comparison in evaluate_local_fits.
 For the charged Tengu use {"operation":"import","inputs":["[Tengu, Subsystems]\nTengu Core - Electronic Efficiency Gate\nTengu Defensive - Supplemental Screening\nTengu Offensive - Accelerated Ejection Bay\nTengu Propulsion - Fuel Catalyst\nHeavy Missile Launcher II, Scourge Heavy Missile"]}. Install Covert Reconfiguration (45589) over the fitted Defensive subsystem at position 1. Compare both revisions at All 5 to see the changed rack capacities and subsystem_attributes. The launcher and its loaded charge remain fitted.
 Import describe_environment.capacitor.example_eft or register its schedule_fits Merlin with 125mm Railgun I and Iron Charge S. Add {"edit":"add_booster","type_id":9950} for Standard Blue Pill. Add replaces a different slot 1 booster with a clean active one. Read variation_type_ids with inspect_catalog_item. Use {"edit":"set_booster_variation","main_type_id":9950,"type_id":10155} to keep activation and shared side effects. Use the new fitted type ID for later edits. Select {"edit":"set_booster_side_effect","type_id":10155,"effect_id":2739,"active":true} for the Improved turret optimal range penalty. Standard (9950), Improved (10155) and Strong (10156) also offer 2737 for shield capacity, 2745 for capacitor capacity and 2749 for missile explosion velocity. Synth (28670), Nugoehuvi Synth (32248) and AIR Overclocker III (63821) clear the selections. AIR has no Variations menu. Use set_booster_active with type_id and active to toggle the fitted booster, or remove_booster with type_id to remove it.
@@ -1413,11 +1420,14 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
         Parameters(request): Parameters<DeriveFit>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<DeriveResult>, Json<Issue>> {
-        self.preview
-            .derive(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
+        #[cfg(windows)]
+        let result = self
+            .preview
+            .derive_with_lookup(request, &context.ct, |key| self.dynamic_items.lookup(key))
+            .await;
+        #[cfg(not(windows))]
+        let result = self.preview.derive(request, &context.ct).await;
+        result.map(Json).map_err(Json)
     }
 
     #[tool(
@@ -1801,6 +1811,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             esi,
             #[cfg(windows)]
             market: Arc::new(market::MarketClient::default()),
+            #[cfg(windows)]
+            dynamic_items: Arc::default(),
         };
         let (input, output) = stdio();
         let transport = AsyncRwTransport::<RoleServer, _, _>::new(input, output)
