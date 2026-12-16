@@ -1591,6 +1591,12 @@ pub(crate) const MULTISPECTRUM_SHIELD_HARDENER_II: TypeId = 2281;
 pub(crate) const AFTERBURNER_10MN_II: TypeId = 12058;
 pub(crate) const HIGH_GRADE_CRYSTALS: [TypeId; 6] = [20121, 20157, 20158, 20159, 20160, 20161];
 pub(crate) const LOW_GRADE_CRYSTAL_OMEGA: TypeId = 33928;
+// Physical implant slots 1 through 6. Pyfa's preset order differs for Mid and Low.
+pub(crate) const CRYSTAL_GRADES: [[TypeId; 6]; 3] = [
+    HIGH_GRADE_CRYSTALS,
+    [22107, 22108, 22111, 22109, 22110, 22112],
+    [33923, 33924, 33927, 33925, 33926, LOW_GRADE_CRYSTAL_OMEGA],
+];
 pub(crate) const CRYSTAL_PREREQUISITES: [TypeId; 2] = [3402, 3411]; // Science and Cybernetics.
 pub(crate) const BASILISK: TypeId = 11985;
 pub(crate) const VULTURE: TypeId = 22446;
@@ -2544,8 +2550,7 @@ fn prepare_slice_inner(
     }
     if crystal_repair {
         // Crystal prerequisites are installed only for a requested fit with implants.
-        ids.extend(HIGH_GRADE_CRYSTALS);
-        ids.insert(LOW_GRADE_CRYSTAL_OMEGA);
+        ids.extend(CRYSTAL_GRADES.into_iter().flatten());
         ids.extend(CRYSTAL_PREREQUISITES);
     }
     #[cfg(feature = "mcp-preview")]

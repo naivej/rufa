@@ -183,11 +183,9 @@ pub(crate) fn check_crystal_repair(fit: &crate::Fit) -> Result<(), EvaluationErr
 }
 
 pub(crate) fn crystal_slot(type_id: crate::TypeId) -> Option<usize> {
-    use crate::refine_data::{HIGH_GRADE_CRYSTALS, LOW_GRADE_CRYSTAL_OMEGA};
-    if type_id == LOW_GRADE_CRYSTAL_OMEGA {
-        return Some(5);
-    }
-    HIGH_GRADE_CRYSTALS.iter().position(|&id| id == type_id)
+    crate::refine_data::CRYSTAL_GRADES
+        .iter()
+        .find_map(|grade| grade.iter().position(|&id| id == type_id))
 }
 
 pub(crate) fn check_crystal_implants(
@@ -197,16 +195,13 @@ pub(crate) fn check_crystal_implants(
         EvaluationError::new(
             "unsupported_shield_repair_fit",
             "fit.implants",
-            "Use distinct High-grade Crystal implants or an inactive Low-grade Omega in slot six.",
+            "Use High-, Mid- or Low-grade Crystal implants with at most one implant in each slot.",
         )
     };
     let mut occupied = [false; 6];
     for implant in implants {
         let slot = crystal_slot(implant.type_id).ok_or_else(invalid)?;
-        if occupied[slot]
-            || (implant.type_id == crate::refine_data::LOW_GRADE_CRYSTAL_OMEGA
-                && implant.active != Some(false))
-        {
+        if occupied[slot] {
             return Err(invalid());
         }
         occupied[slot] = true;

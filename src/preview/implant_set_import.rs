@@ -15,10 +15,10 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Issue, Preview, content_hash, eft,
     fit_files::MAX_FILE_BYTES,
-    implant_library::{IMPLANT_CATEGORY_ID, NAME_BYTES},
+    implant_library::{IMPLANT_CATEGORY_ID, NAME_BYTES, supported_saved_crystal},
     profile_storage::{db_error, managed_save::validate_operation_id},
 };
-use crate::{TypeId, refine_tank::crystal_slot};
+use crate::TypeId;
 
 const MAX_LINES: usize = 128;
 const MAX_BLOCKS: usize = 32;
@@ -342,7 +342,7 @@ impl Preview {
                 None => (LineOutcome::UnknownItem, None),
                 Some(type_id) => {
                     if let Some(slot) = self.saved_implant_slot(type_id) {
-                        if crystal_slot(type_id).is_none() {
+                        if !supported_saved_crystal(type_id) {
                             return Err(Issue::new(
                                 "unsupported_implant_set_import",
                                 "text",

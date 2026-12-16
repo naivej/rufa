@@ -877,6 +877,22 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         }
         crate::refine_tank::check_crystal_repair(&fit).map_err(Issue::from)?;
         crate::refine_tank::check_crystal_implants(&character_implants).map_err(Issue::from)?;
+        if fit
+            .implants
+            .iter()
+            .chain(&character_implants)
+            .any(|implant| {
+                !super::implant_library::supported_saved_crystal(implant.type_id)
+                    || (implant.type_id == crate::refine_data::LOW_GRADE_CRYSTAL_OMEGA
+                        && implant.active != Some(false))
+            })
+        {
+            return Err(problem(
+                "unsupported_shield_repair_fit",
+                "fit.implants",
+                "Saved captures support High-grade Crystals and an inactive Low-grade Omega in slot six.",
+            ));
+        }
         let source = if implants == 1 {
             ImplantSource::Character
         } else {

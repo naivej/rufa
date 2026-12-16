@@ -97,6 +97,11 @@ fn check_limit(limit: usize) -> Result<(), Issue> {
     Ok(())
 }
 
+// Saved-set text and profile captures have a narrower scope than typed fit comparisons.
+pub(super) fn supported_saved_crystal(type_id: TypeId) -> bool {
+    HIGH_GRADE_CRYSTALS.contains(&type_id) || type_id == crate::refine_data::LOW_GRADE_CRYSTAL_OMEGA
+}
+
 pub(super) fn normalize_crystal_kestrel(mut fit: Fit) -> Result<Fit, Issue> {
     crate::refine_tank::check_crystal_repair(&fit).map_err(Issue::from)?;
     let mut implants = std::mem::take(&mut fit.implants);
@@ -163,11 +168,17 @@ pub(super) fn edit_fit_implants(
     let implants_before = fit.implants.clone();
     match edit {
         FitEdit::AddImplant { type_id } => {
-            if !HIGH_GRADE_CRYSTALS.contains(&type_id) {
+            if crystal_slot(type_id).is_none()
+                || source_before.is_some() && !HIGH_GRADE_CRYSTALS.contains(&type_id)
+            {
                 return Err(Issue::new(
                     "unsupported_implant_type",
                     field("type_id"),
-                    "Select a High-grade Crystal implant.",
+                    if source_before.is_some() {
+                        "Select a High-grade Crystal implant for a saved Kestrel."
+                    } else {
+                        "Select a High-, Mid- or Low-grade Crystal implant."
+                    },
                     false,
                 ));
             }
@@ -177,6 +188,28 @@ pub(super) fn edit_fit_implants(
                 .any(|implant| implant.type_id == type_id)
             {
                 add_crystal(&mut fit.implants, type_id);
+            }
+        }
+        FitEdit::SetImplantVariation {
+            main_type_id,
+            type_id,
+        } => {
+            let position = fitted_implant(&fit.implants, main_type_id, field("main_type_id"))?;
+            if crystal_slot(main_type_id) != crystal_slot(type_id) {
+                return Err(Issue::new(
+                    "unsupported_implant_variation",
+                    field("type_id"),
+                    format!(
+                        "Select another grade of the fitted Crystal implant {main_type_id}. Read its variation_type_ids with inspect_catalog_item."
+                    ),
+                    false,
+                ));
+            }
+            if main_type_id != type_id {
+                // Pyfa removes the old implant and appends its replacement without enabling it.
+                let mut implant = fit.implants.remove(position);
+                implant.type_id = type_id;
+                fit.implants.push(implant);
             }
         }
         FitEdit::RemoveImplants { type_ids } => {
@@ -193,18 +226,6 @@ pub(super) fn edit_fit_implants(
             let mut positions = selected_positions(&type_ids, &fit.implants)?;
             if !positions.contains(&main) {
                 positions.push(main);
-            }
-            if active
-                && positions
-                    .iter()
-                    .any(|&position| !HIGH_GRADE_CRYSTALS.contains(&fit.implants[position].type_id))
-            {
-                return Err(Issue::new(
-                    "unsupported_implant_type",
-                    field("type_ids"),
-                    "Only High-grade Crystal implants can be activated.",
-                    false,
-                ));
             }
             for position in positions {
                 fit.implants[position].active = Some(active);

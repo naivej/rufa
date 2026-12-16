@@ -489,8 +489,15 @@ pub enum FitEdit {
         type_id: TypeId,
         quantity: u32,
     },
-    /// Add an active High-grade Crystal to a registered Crystal Kestrel.
+    /// Add an active Crystal to a registered Kestrel. Saved captures require High-grade.
     AddImplant {
+        type_id: TypeId,
+    },
+    /// Replace a fitted Crystal with another grade in the same slot. Keep its active state.
+    SetImplantVariation {
+        /// Type ID of the clicked implant on the registered Kestrel.
+        main_type_id: TypeId,
+        /// One of its variation_type_ids from inspect_catalog_item.
         type_id: TypeId,
     },
     /// Remove the selected implants from the registered Crystal Kestrel.
@@ -624,6 +631,7 @@ impl FitEdit {
         matches!(
             self,
             Self::AddImplant { .. }
+                | Self::SetImplantVariation { .. }
                 | Self::RemoveImplants { .. }
                 | Self::ToggleImplantStates { .. }
         )

@@ -411,7 +411,7 @@ Use `browse_builtin_implant_sets` without a profile to get all built-in choices 
 {"name":"Crystal"}
 ```
 
-Each entry gives the set `name`, its `grade`, and its `type_ids` in application order. Genolution has a null grade. The fitting workflow below covers High-grade Crystal on the registered All 5 Kestrel. Register the implant-free fit with `derive_fit`.
+Each entry gives the set `name`, its `grade`, and its `type_ids` in application order. Genolution has a null grade. On the registered All 5 Kestrel, choose a High-grade, Mid-grade or Low-grade Crystal set. Register the implant-free fit with `derive_fit`.
 
 ```json
 {"operation":"register","title":"Crystal Kestrel","fit":{"ship_type_id":602,"modules":[
@@ -422,7 +422,7 @@ Each entry gives the set `name`, its `grade`, and its `type_ids` in application 
 ]}}
 ```
 
-Select the Crystal entry with grade `High-grade`. In one `derive_fit` request, send an `add_implant` edit for each returned type ID in order. Use the workspace and base revision from registration.
+This example uses the Crystal entry with grade `High-grade`. In one `derive_fit` request, send an `add_implant` edit for each returned type ID in order. Use the workspace and base revision from registration.
 
 ```json
 {"operation":"edit","workspace":1,"base":1,"edits":[
@@ -440,6 +440,8 @@ Use the returned child and its parent in `evaluate_local_fits` with All 5. A new
   {"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}
 ]}
 ```
+
+To change the grade of one Crystal, call `inspect_catalog_item` with its fitted type ID and pick a replacement from `variation_type_ids`. For example, use `{"edit":"set_implant_variation","main_type_id":20161,"type_id":33928}` on the child above to change High-grade Omega to Low-grade. The replacement keeps the old implant’s active state and moves to the end of the list. Choosing the same type leaves it in place. A disabled Omega stays disabled across a grade change. Use `toggle_implant_states` to enable it before comparing repair.
 
 To see what a pilot must train for a workspace fit, pass its `workspace` and `revision` to `inspect_pyfa_character`. Use the revision from `capture_fit` to inspect a committed Kestrel (including Crystal and propulsion captures), Caracal or Vexor directly, or use the revision from a supported fork or edit. For example, compare the training required by a profile-free All 0 pilot using the IDs from your capture.
 
