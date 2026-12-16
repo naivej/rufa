@@ -19,7 +19,7 @@ use super::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
     offline_mcp::{
-        DesktopVisibility, OPEN_RESTORED_VEXOR, OPEN_SAVED_CARACAL, OpenAction, SaveFit,
+        DesktopVisibility, OPEN_RESTORED_NOTES, OPEN_SAVED_CARACAL, OpenAction, SaveFit,
         SaveOutcome, SavedRevisionStatus, join_error, manual_kestrel_open,
     },
     profile_storage::managed_save::{
@@ -147,6 +147,8 @@ pub struct LiveDesktop {
     kestrel_missile_cargo: bool,
     kestrel_cargo_presentation: bool,
     restored_kestrel_presentation: bool,
+    restored_caracal_presentation: bool,
+    restored_vexor_presentation: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_damage_patterns: bool,
@@ -625,6 +627,8 @@ impl LiveDesktop {
             kestrel_missile_cargo: client.kestrel_missile_cargo(),
             kestrel_cargo_presentation: client.kestrel_cargo_presentation(),
             restored_kestrel_presentation: client.restored_kestrel_presentation(),
+            restored_caracal_presentation: client.restored_caracal_presentation(),
+            restored_vexor_presentation: client.restored_vexor_presentation(),
             live_tab_notes: client.live_tab_notes(),
             live_tab_notes_label: client.live_tab_notes_label(),
             live_damage_patterns: client.live_damage_patterns(),
@@ -702,6 +706,14 @@ impl LiveDesktop {
 
     pub fn live_caracal_defaults(&self) -> bool {
         self.caracal_defaults
+    }
+
+    pub fn live_restored_caracal_presentation(&self) -> bool {
+        self.restored_caracal_presentation
+    }
+
+    pub fn live_restored_vexor_presentation(&self) -> bool {
+        self.restored_vexor_presentation
     }
 
     pub fn live_restored_kestrel_presentation(&self) -> bool {
@@ -1491,7 +1503,7 @@ impl LiveDesktop {
                 || stored.receipt.selected_pilot.is_some()
                 || matches!(
                     scope,
-                    ReceiptScope::RestoredVexor
+                    ReceiptScope::RestoredWithUnsafeNotes
                         | ReceiptScope::KestrelCargo
                         | ReceiptScope::ManualCaracal
                         | ReceiptScope::CrystalCopy
@@ -1506,8 +1518,11 @@ impl LiveDesktop {
                 "Use capture_fit with combat_profiles=true to inspect the saved selections."
             } else if stored.receipt.selected_pilot.is_some() {
                 "The pilot selection committed. Recapture the fit to verify its saved pilot."
-            } else if scope == ReceiptScope::RestoredVexor {
-                OPEN_RESTORED_VEXOR
+            } else if scope == ReceiptScope::RestoredWithUnsafeNotes {
+                stored
+                    .issues
+                    .retain(|issue| issue.code != "desktop_open_pending");
+                OPEN_RESTORED_NOTES
             } else if scope == ReceiptScope::ManualCaracal {
                 OPEN_SAVED_CARACAL
             } else if scope == ReceiptScope::KestrelCargo {
@@ -1534,7 +1549,8 @@ impl LiveDesktop {
         let copy_hull = scope.copy_hull();
         let vexor = copy_hull == Some(VEXOR);
         let kestrel_cargo = scope.presents_kestrel_cargo();
-        let guarded = vexor || kestrel_cargo || copy_hull == Some(CARACAL);
+        let guarded =
+            vexor || kestrel_cargo || copy_hull == Some(CARACAL) || scope.restored_cruiser();
         let presented = run_desktop_request(
             deadline,
             cancellation,
@@ -1566,6 +1582,22 @@ impl LiveDesktop {
                     ));
                 }
                 if guarded {
+                    if scope == ReceiptScope::RestoredCaracal && !desktop.restored_caracal_presentation {
+                        return Err(Issue::new(
+                            "desktop_presentation_unsupported",
+                            "presentation",
+                            "The restored Caracal is verified. Reattach with live_restored_caracal_presentation or open the fit in Pyfa's Ship Browser.",
+                            false,
+                        ));
+                    }
+                    if scope == ReceiptScope::RestoredVexor && !desktop.restored_vexor_presentation {
+                        return Err(Issue::new(
+                            "desktop_presentation_unsupported",
+                            "presentation",
+                            "The restored Vexor is verified. Reattach with live_restored_vexor_presentation or open the fit in Pyfa's Ship Browser.",
+                            false,
+                        ));
+                    }
                     if scope == ReceiptScope::RestoredKestrelCargo && !desktop.restored_kestrel_presentation {
                         return Err(Issue::new(
                             "desktop_presentation_unsupported",
@@ -1595,7 +1627,7 @@ impl LiveDesktop {
                 let reply = client
                     .present(
                         &receipt,
-                        kestrel_cargo,
+                        scope,
                         deadline.saturating_duration_since(Instant::now()),
                         &cancellation,
                     )

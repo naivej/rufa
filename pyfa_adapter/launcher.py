@@ -1168,6 +1168,10 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                     if not isinstance(request["kestrel_cargo_receipt"], dict):
                         raise ValueError("Invalid Kestrel cargo receipt")
                     fields.add("kestrel_cargo_receipt")
+                elif request["method"] == "open_saved" and "restored_fit_receipt" in request:
+                    if not isinstance(request["restored_fit_receipt"], dict):
+                        raise ValueError("Invalid restoration receipt")
+                    fields.add("restored_fit_receipt")
             elif request.get("method") == "save":
                 fields.update(("command", "open", "captured_source_revision", "captured_pilot_revision"))
                 if "caracal_defaults" in request:
@@ -1264,7 +1268,8 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         recover_pending_replace(pending_replace, profile, verifier, library, wx, app, result, done)
                         return
                     open_saved(request["operation_id"], profile, verifier, library, wx, app, result, done,
-                               allow_vexor=vexor_presentation, kestrel_receipt=request.get("kestrel_cargo_receipt"))
+                               allow_vexor=vexor_presentation, kestrel_receipt=request.get("kestrel_cargo_receipt"),
+                               restored_receipt=request.get("restored_fit_receipt"))
                     return
                 if request["method"] == "hello":
                     result.update(protocol=1, startup_language=language, capabilities=["status", "save", "open_saved", "shutdown",
@@ -1285,9 +1290,9 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                     if caracal_copy:
                         result["capabilities"].append("save_caracal_copy")
                     if caracal_defaults:
-                        result["capabilities"].append("caracal_defaults")
+                        result["capabilities"].extend(("caracal_defaults", "present_restored_caracal"))
                     if vexor_presentation:
-                        result["capabilities"].append("present_vexor_copy")
+                        result["capabilities"].extend(("present_vexor_copy", "present_restored_vexor"))
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
                 elif request["method"] in ("inspect_tab_selection", "inspect_tab_notes", "inspect_tab_notes_label"):
@@ -1999,11 +2004,12 @@ def presented_fit(db, fit_id, ship_id, select):
 
 
 def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None, *,
-               allow_vexor=False, kestrel_receipt=None):
+               allow_vexor=False, kestrel_receipt=None, restored_receipt=None):
     """Observe an offline receipt and the opened view; never mutate profile rows."""
     caracal = vexor = False
     kestrel_cargo = kestrel_receipt is not None
-    restored = kestrel_cargo and kestrel_receipt.get("recovered_from") is not None
+    expected = kestrel_receipt if kestrel_cargo else restored_receipt
+    restored = restored_receipt is not None or (kestrel_cargo and kestrel_receipt.get("recovered_from") is not None)
     attempted = None
 
     def report_error(issue):
@@ -2026,7 +2032,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
     def verify():
         process = subprocess.run([str(verifier), "verify-offline-save", "--profile", str(profile),
                                   "--operation-id", operation], capture_output=True, timeout=10)
-        if (allow_vexor or kestrel_cargo) and process.returncode and process.stderr.startswith(b"saved_revision_changed:"):
+        if (allow_vexor or expected is not None) and process.returncode and process.stderr.startswith(b"saved_revision_changed:"):
             raise CaptureIssue("saved_revision_changed", "saved_revision",
                                "The saved fit changed during desktop presentation.")
         if process.returncode or len(process.stdout) > 4096:
@@ -2034,9 +2040,10 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
         receipt = json.loads(process.stdout)
         if receipt.get("operation_id") != operation or type(receipt.get("saved_fit_id")) is not int:
             raise ValueError("Verifier returned a different receipt")
-        if kestrel_cargo and (receipt != kestrel_receipt or (receipt.get("copied_from") is None) != restored):
+        if expected is not None and (receipt != expected or (receipt.get("copied_from") is None) != restored
+                                     or (receipt.get("recovered_from") is not None) != restored):
             raise CaptureIssue("saved_revision_changed", "saved_revision",
-                               "The verified Kestrel cargo receipt changed before presentation completed.")
+                               "The verified receipt changed before presentation completed.")
         return receipt
 
     try:
@@ -2057,7 +2064,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 row = db.execute("SELECT shipID, EXISTS(SELECT 1 FROM cargo WHERE fitID=fits.ID) "
                                  "FROM fits WHERE ID=?", (fit_id,)).fetchone()
             if row is None or row[0] not in (602, 621, 626):
-                fail("desktop_mismatch", "The verified fit hull is outside the managed copy scope.")
+                fail("desktop_mismatch", "The verified fit hull is outside the managed presentation scope.")
                 return
             ship_id, has_cargo = row
             if kestrel_cargo != bool(ship_id == 602 and has_cargo):
@@ -2066,12 +2073,18 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 return
             caracal = ship_id == 621
             vexor = ship_id == 626
-            if caracal and (receipt.get("copied_from") is None
-                            or not hasattr(library, "rufa_live_v1_supports_caracal_copy")):
-                fail("desktop_presentation_unsupported", "The managed installation does not support this Caracal copy.")
+            if restored_receipt is not None and not (caracal or vexor):
+                fail("desktop_mismatch", "The verified restoration has a different hull.")
                 return
-            if vexor and (not allow_vexor or receipt.get("copied_from") is None):
-                fail("desktop_presentation_unsupported", "Present this verified Vexor copy on a supporting desktop.")
+            if (caracal or vexor) and restored_receipt is None and receipt.get("copied_from") is None:
+                fail("desktop_presentation_unsupported", "Present a named copy or provide the verified restore receipt.")
+                return
+            if caracal and (not hasattr(library, "rufa_live_v1_supports_caracal_copy")
+                            or (restored and not hasattr(library, "rufa_live_v1_supports_caracal_defaults"))):
+                fail("desktop_presentation_unsupported", "The managed installation does not support this Caracal.")
+                return
+            if vexor and not allow_vexor:
+                fail("desktop_presentation_unsupported", "Present this verified Vexor on a supporting desktop.")
                 return
             module_count = {602: 13, 621: 17, 626: 16}[ship_id]
             frame = app.GetTopWindow()
@@ -2115,7 +2128,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                         if not selection_note_round_trips(db, fit_id):
                             fail("unsupported_fit_settings", "Opening this saved fit can change its notes. Check them with capture_fit and open the fit from Pyfa's Ship Browser.")
                             return
-                if caracal or kestrel_cargo:
+                if caracal or kestrel_cargo or restored:
                     tabs = inspect_live_tabs(app)["tab_fit_ids"]
                     if len(tabs) == 32 and fit_id not in tabs:
                         fail("resource_limit", "Close a tab before presenting this saved fit.")
@@ -2195,7 +2208,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                             return
                         if vexor and (pilot.savedName != "All 5" or pilot.defaultLevel != 5
                                       or [(stack.itemID, stack.amount, stack.amountActive) for stack in opened.drones] != drones):
-                            fail("desktop_mismatch", "The pilot or drone deployment differs from the verified Vexor copy.")
+                            fail("desktop_mismatch", "The pilot or drone deployment differs from the verified Vexor.")
                             return
                     if verify() != receipt:
                         fail("revision_changed", "The saved revision changed during presentation.")

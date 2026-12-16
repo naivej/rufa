@@ -789,13 +789,6 @@ impl CoordinatedOfflineProfile {
                 "This fit requires the attested receipt from deleting that exact fit.",
             ));
         }
-        if command.open_after_save && !shape.is_kestrel() {
-            return Err(problem(
-                "desktop_presentation_unsupported",
-                "open_after_save",
-                "Restore with open_after_save=false and open the saved fit from Pyfa's Ship Browser.",
-            ));
-        }
         let loaded = shape.read(&source, fit_id, "unsupported_recovery")?;
         if shape != RecoveryShape::Kestrel
             && original
@@ -2082,11 +2075,17 @@ pub(in crate::preview) enum ReceiptScope {
     RestoredKestrelCargo,
     CrystalCopy,
     RestoredVexor,
+    RestoredCaracal,
+    RestoredWithUnsafeNotes,
     ManualCaracal,
     DefaultCaracalCopy,
 }
 
 impl ReceiptScope {
+    pub(in crate::preview) fn restored_cruiser(self) -> bool {
+        matches!(self, Self::RestoredCaracal | Self::RestoredVexor)
+    }
+
     pub(in crate::preview) fn presents_kestrel_cargo(self) -> bool {
         matches!(self, Self::KestrelCargoCopy | Self::RestoredKestrelCargo)
     }
@@ -2101,6 +2100,8 @@ impl ReceiptScope {
             | Self::RestoredKestrelCargo
             | Self::CrystalCopy
             | Self::RestoredVexor
+            | Self::RestoredCaracal
+            | Self::RestoredWithUnsafeNotes
             | Self::ManualCaracal => None,
         }
     }
@@ -2258,13 +2259,13 @@ pub(in crate::preview) fn verify_receipt_and_scope(
             "The current saved fit, pilot or settings differ from the receipt.",
         ));
     }
+    // Selecting a fit binds the Notes control. Pyfa rewrites NULL and CR and truncates at NUL.
+    let unsafe_notes = receipt.open_after_save
+        && !matches!(&loaded.notes, Ok(Some(text)) if !text.contains(['\r', '\0']));
     let scope = if crystal.is_some() {
         ReceiptScope::CrystalCopy
     } else if loaded.fit.ship_type_id == KESTREL && !loaded.fit.cargo.is_empty() {
-        // The Notes pane writes NULL back as empty text and normalizes CR.
-        // A browser refresh never selects the fit or binds its Notes editor.
-        let safe_to_open = matches!(&loaded.notes, Ok(Some(text)) if !text.contains(['\r', '\0']));
-        if receipt.open_after_save && !safe_to_open {
+        if unsafe_notes {
             ReceiptScope::KestrelCargo
         } else if copy_hull == Some(KESTREL) {
             ReceiptScope::KestrelCargoCopy
@@ -2273,8 +2274,17 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         } else {
             ReceiptScope::KestrelCargo
         }
-    } else if receipt.new_fit.is_some() || restored == Some(RecoveryShape::Caracal) {
+    } else if receipt.new_fit.is_some() {
         ReceiptScope::ManualCaracal
+    } else if unsafe_notes
+        && matches!(
+            restored,
+            Some(RecoveryShape::Caracal | RecoveryShape::Vexor)
+        )
+    {
+        ReceiptScope::RestoredWithUnsafeNotes
+    } else if restored == Some(RecoveryShape::Caracal) {
+        ReceiptScope::RestoredCaracal
     } else if copy_hull == Some(CARACAL) && !loaded.hisec_fit_implants {
         ReceiptScope::DefaultCaracalCopy
     } else if restored == Some(RecoveryShape::Vexor) {

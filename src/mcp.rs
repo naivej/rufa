@@ -85,6 +85,14 @@ struct ProfileAccessResponse {
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_restored_kestrel_presentation: Option<bool>,
+    /// Present a restored rocket Caracal, including one with new-fit defaults.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_restored_caracal_presentation: Option<bool>,
+    /// Present a restored archived All 5 Vexor.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_restored_vexor_presentation: Option<bool>,
     /// Capture, copy and present rocket Caracals with Pyfa's new-fit settings.
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -129,6 +137,10 @@ impl From<AttachResult> for AttachProfileResponse {
                 live_kestrel_cargo_presentation: None,
                 #[cfg(windows)]
                 live_restored_kestrel_presentation: None,
+                #[cfg(windows)]
+                live_restored_caracal_presentation: None,
+                #[cfg(windows)]
+                live_restored_vexor_presentation: None,
                 #[cfg(windows)]
                 live_caracal_defaults: None,
                 #[cfg(windows)]
@@ -906,7 +918,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Recover the durable receipt by attached profile, registered profile_generation and operation_id. Open a new or restored Caracal in Pyfa's Ship Browser using saved_fit_id. Present a named Caracal copy with live_caracal_copy and, for new-fit defaults, live_caracal_defaults. Use this after restart or an uncertain save. If a committed Kestrel copy reports saved_revision_changed after an upgrade, Pyfa may have added skills to the pilot. Use capture_fit with the receipt's saved_fit_id to check the current fit and pilot before considering another save. Set apply_to_desktop to true to present a supported committed fit in the registered desktop using the open choice from its receipt. Vexor presentation requires access.live_vexor_copy_presentation. After offline creation, attach to the same profile in managed Pyfa and pass the same operation_id with apply_to_desktop=true. Pyfa selects the verified copy if open_after_save was true. Otherwise Pyfa refreshes the browser while preserving the selected tab. Finish pending edits and use local pilot and damage choices. Omit apply_to_desktop to verify without presenting. A verified restored Caracal or Vexor returns partial with guidance to use the Ship Browser manually when apply_to_desktop is requested. For a Kestrel with loose missiles, check access.live_kestrel_cargo_presentation for a copy or access.live_restored_kestrel_presentation for a restored fit. A requested open uses Pyfa's tab preference and needs local settings and non-null Notes with LF line breaks. Without an open request, either receipt only refreshes the Ship Browser. Verify the active ID with inspect_live_tabs and the ordered hold with capture_live_fit. Use capture_fit to check saved metadata edits. For a verified Crystal copy, use its saved_fit_id and crystal_implants=true to inspect it. Open the fit manually from the Ship Browser in Pyfa. Recovery needs no workspace and never repeats the write."
+        description = "Verify a durable receipt after restart or an uncertain save. Supply the attached profile, registered profile_generation and operation_id. Recovery needs no workspace and never repeats the write. If a Kestrel copy reports saved_revision_changed after an upgrade, Pyfa may have added pilot skills. Use capture_fit with saved_fit_id to check the current fit and pilot before another save. For metadata edits inspect capture_fit. For a new Caracal or Crystal copy open saved_fit_id manually in Pyfa's Ship Browser. Inspect a Crystal copy with crystal_implants=true. To present a supported fit attach to the same managed desktop profile and set apply_to_desktop=true. Pyfa selects the verified fit when the receipt has open_after_save=true. Otherwise only the Ship Browser refreshes. Finish pending edits, keep local pilot and damage choices, and use non-null Notes with LF line breaks for opening. Check attach_profile access flags for restored fits (live_restored_caracal_presentation, live_restored_vexor_presentation or live_restored_kestrel_presentation for loose missiles). For copies check live_vexor_copy_presentation, live_caracal_copy plus live_caracal_defaults for new-fit settings, or live_kestrel_cargo_presentation for loose missiles. Check the active ID with inspect_live_tabs, then compare capture_live_fit with capture_fit."
     )]
     async fn recover_save_receipt(
         &self,
@@ -926,7 +938,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Recover a qualified deleted fit from an attested receipt in the registered offline profile. A rocket Caracal, Kestrel with loose missiles or archived Vexor needs the deletion receipt for that exact fit. A copy or restore receipt cannot authorize recovery. Restore preserves cargo IDs, order, duplicates and zero quantities. A Kestrel with an empty hold also accepts a qualified create or replacement receipt. Use recover_save_receipt to verify Crystal copy receipts. Supply the attached profile, matching profile_generation, original_operation_id, a fresh operation_id and explicit open_after_save. Rejects existing IDs, changed pilot or settings, unattested backups and conflicts. Retry identical inputs with the same operation_id. Recovery preserves unrelated fits and returns its durable receipt. For Kestrel, open_after_save true leaves presentation pending. In managed Pyfa use recover_save_receipt with the restore operation ID and apply_to_desktop=true. With loose missiles check access.live_restored_kestrel_presentation and follow manual guidance for unsafe Notes. Use open_after_save=false for Caracal or Vexor. Requesting an open prevents restoration. After either verified restore, apply_to_desktop true returns partial with guidance to use the Ship Browser manually."
+        description = "Recover a qualified deleted fit from an attested receipt in the registered offline profile. A rocket Caracal, Kestrel with loose missiles or archived Vexor needs the deletion receipt for that exact fit. A copy or restore receipt cannot authorize recovery. Restore preserves cargo IDs, order, duplicates and zero quantities. A Kestrel with an empty hold also accepts a qualified create or replacement receipt. Use recover_save_receipt to verify Crystal copy receipts. Supply the attached profile, matching profile_generation, original_operation_id, a fresh operation_id and explicit open_after_save. Rejects existing IDs, changed pilot or settings, unattested backups and conflicts. Retry identical inputs with the same operation_id. Recovery preserves unrelated fits and returns its durable receipt. With open_after_save=true the receipt records a pending open. Reattach to the same profile in managed Pyfa, then call recover_save_receipt with the restore operation ID and apply_to_desktop=true. Check access.live_restored_caracal_presentation for a Caracal, access.live_restored_vexor_presentation for a Vexor and access.live_restored_kestrel_presentation for a Kestrel with loose missiles. Follow manual guidance for unsafe Notes. With open_after_save=false presentation refreshes only the Ship Browser."
     )]
     async fn recover_deleted_fit(
         &self,
@@ -1232,6 +1244,10 @@ Optional category_id, group_id and published filters select raw fields within th
                     Some(desktop.live_kestrel_cargo_presentation());
                 result.access.live_restored_kestrel_presentation =
                     Some(desktop.live_restored_kestrel_presentation());
+                result.access.live_restored_caracal_presentation =
+                    Some(desktop.live_restored_caracal_presentation());
+                result.access.live_restored_vexor_presentation =
+                    Some(desktop.live_restored_vexor_presentation());
                 result.access.live_caracal_defaults = Some(desktop.live_caracal_defaults());
                 result.access.live_history_commands = Some(desktop.live_history_commands());
                 result.access.live_damage_patterns = Some(desktop.live_damage_patterns());

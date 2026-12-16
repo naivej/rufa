@@ -229,6 +229,8 @@ pub struct LiveClient {
     kestrel_missile_cargo: bool,
     kestrel_cargo_presentation: bool,
     restored_kestrel_presentation: bool,
+    restored_caracal_presentation: bool,
+    restored_vexor_presentation: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_damage_patterns: bool,
@@ -464,6 +466,8 @@ impl LiveClient {
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
             restored_kestrel_presentation: false,
+            restored_caracal_presentation: false,
+            restored_vexor_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -539,6 +543,13 @@ impl LiveClient {
         client.kestrel_cargo_presentation = client.kestrel_missile_cargo
             && supports("open_saved")
             && supports("present_kestrel_cargo_copy");
+        client.restored_caracal_presentation = client.caracal_defaults
+            && client.live_tab_inventory
+            && supports("present_restored_caracal");
+        client.restored_vexor_presentation = client.vexor_copy_presentation
+            && client.vexor_drone_capture
+            && client.live_tab_inventory
+            && supports("present_restored_vexor");
         client.restored_kestrel_presentation =
             client.kestrel_cargo_presentation && supports("present_restored_kestrel_cargo");
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
@@ -644,6 +655,14 @@ impl LiveClient {
 
     pub(super) fn kestrel_cargo_presentation(&self) -> bool {
         self.kestrel_cargo_presentation
+    }
+
+    pub(super) fn restored_caracal_presentation(&self) -> bool {
+        self.restored_caracal_presentation
+    }
+
+    pub(super) fn restored_vexor_presentation(&self) -> bool {
+        self.restored_vexor_presentation
     }
 
     pub(super) fn restored_kestrel_presentation(&self) -> bool {
@@ -877,13 +896,15 @@ impl LiveClient {
     pub(super) fn present(
         &mut self,
         receipt: &super::OfflineSaveReceipt,
-        kestrel_cargo: bool,
+        scope: super::profile_storage::managed_save::ReceiptScope,
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
         let mut request = json!({"method":"open_saved", "operation_id":receipt.operation_id});
-        if kestrel_cargo {
+        if scope.presents_kestrel_cargo() {
             request["kestrel_cargo_receipt"] = json!(receipt);
+        } else if scope.restored_cruiser() {
+            request["restored_fit_receipt"] = json!(receipt);
         }
         self.exchange(request, timeout, cancellation)
     }
@@ -1214,6 +1235,8 @@ mod tests {
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
             restored_kestrel_presentation: false,
+            restored_caracal_presentation: false,
+            restored_vexor_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -1304,6 +1327,8 @@ for line in sys.stdin.buffer:
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
             restored_kestrel_presentation: false,
+            restored_caracal_presentation: false,
+            restored_vexor_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -1397,6 +1422,8 @@ for line in sys.stdin.buffer:
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
             restored_kestrel_presentation: false,
+            restored_caracal_presentation: false,
+            restored_vexor_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,

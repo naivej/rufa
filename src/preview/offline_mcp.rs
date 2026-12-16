@@ -24,7 +24,9 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
-pub(super) const OPEN_RESTORED_VEXOR: &str = "Open the restored Vexor from Pyfa's Ship Browser.";
+pub(super) const OPEN_RESTORED_NOTES: &str = "The fit was restored. Opening it can change its Notes. Check the saved Notes with capture_fit before opening it manually in Pyfa's Ship Browser.";
+const PRESENT_RESTORED_VEXOR: &str = "The Vexor was restored. Reattach to the same profile with live_restored_vexor_presentation and retry recover_save_receipt with apply_to_desktop=true.";
+const PRESENT_RESTORED_CARACAL: &str = "The Caracal was restored. Reattach to the same profile with live_restored_caracal_presentation and retry recover_save_receipt with apply_to_desktop=true.";
 const PRESENT_KESTREL_CARGO: &str = "The Kestrel copy committed. Reattach to the same profile with live_kestrel_cargo_presentation and retry recover_save_receipt with apply_to_desktop=true.";
 const PRESENT_RESTORED_KESTREL: &str = "The Kestrel was restored. Reattach to the same profile with live_restored_kestrel_presentation and retry recover_save_receipt with apply_to_desktop=true.";
 
@@ -358,6 +360,12 @@ impl SaveResult<ScopedSaveReceipt> {
                 OPEN_SAVED_CARACAL
             } else if receipt.crystal_implant_source.is_some() {
                 OPEN_SAVED_CRYSTAL
+            } else if scope == ReceiptScope::RestoredWithUnsafeNotes {
+                OPEN_RESTORED_NOTES
+            } else if scope == ReceiptScope::RestoredCaracal {
+                PRESENT_RESTORED_CARACAL
+            } else if scope == ReceiptScope::RestoredVexor {
+                PRESENT_RESTORED_VEXOR
             } else if scope == ReceiptScope::RestoredKestrelCargo {
                 PRESENT_RESTORED_KESTREL
             } else if scope == ReceiptScope::KestrelCargoCopy {
@@ -375,7 +383,11 @@ impl SaveResult<ScopedSaveReceipt> {
                 "desktop_open_pending",
                 "open_after_save",
                 detail,
-                !verified || scope != ReceiptScope::KestrelCargo,
+                !verified
+                    || !matches!(
+                        scope,
+                        ReceiptScope::KestrelCargo | ReceiptScope::RestoredWithUnsafeNotes
+                    ),
             ));
             OpenAction::Pending
         } else {
@@ -1103,12 +1115,16 @@ impl Preview {
                     "Use browse_saved_fits to inspect the profile after deletion.",
                     true,
                 )
-            } else if scope == ReceiptScope::RestoredVexor {
+            } else if scope == ReceiptScope::RestoredWithUnsafeNotes {
                 (
                     "desktop_presentation_unsupported",
-                    OPEN_RESTORED_VEXOR,
+                    OPEN_RESTORED_NOTES,
                     false,
                 )
+            } else if scope == ReceiptScope::RestoredCaracal {
+                ("desktop_unavailable", PRESENT_RESTORED_CARACAL, true)
+            } else if scope == ReceiptScope::RestoredVexor {
+                ("desktop_unavailable", PRESENT_RESTORED_VEXOR, true)
             } else if scope == ReceiptScope::ManualCaracal {
                 (
                     "desktop_presentation_unsupported",
@@ -1153,6 +1169,8 @@ impl Preview {
             if copy_hull == Some(VEXOR)
                 || scope == ReceiptScope::DefaultCaracalCopy
                 || scope.presents_kestrel_cargo()
+                || scope.restored_cruiser()
+                || scope == ReceiptScope::RestoredWithUnsafeNotes
             {
                 result
                     .issues

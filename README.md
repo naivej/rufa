@@ -1471,7 +1471,7 @@ For a Kestrel with loose missiles, attach to managed Pyfa on this profile and ch
 
 For a saved Caracal, use `capture_fit` with `combat_profiles: true`. Select the exact ID even when a copy shares its name. Use built-in All 5, Uniform incoming damage and no target. Rufa accepts high security with fit implants and the [new-fit defaults](#saving-a-fit). Keep all 17 positions. Use an empty hull or fit only Rocket Launcher I with optional Mjolnir Rockets. The hold can contain up to 128 Mjolnir Rocket stacks.
 
-Use the same deletion fields as for the Kestrel. A creation or copy receipt cannot restore a deleted fit. Check the original ID, launcher states, loaded rockets, separate stacks and notes with a new capture. Open the restored fit from Pyfa's Ship Browser.
+Use the same deletion fields as for the Kestrel. A creation or copy receipt cannot restore a deleted fit. Check the original ID, launcher states, loaded rockets, separate stacks and notes with a new capture.
 
 The registered offline profile also supports deleting the authentic archived All 5 Vexor with its qualified 16 physical module rows, loaded rail, cargo and one five-Hobgoblin group. Capture it with `combat_profiles: true`, then supply the captured source and pilot revisions with the same fields shown for copying. Rufa checks the saved graph, pilot, settings and relationships before deletion.
 
@@ -1479,13 +1479,15 @@ The registered offline profile also supports deleting the authentic archived All
 {"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"vexor-delete-1"}
 ```
 
-For either the Caracal or Vexor, use the deletion operation ID and request no automatic opening.
+For a Caracal or Vexor, pass the deletion operation ID to `recover_deleted_fit`. Set `open_after_save` to `true` to request selection when you return to Pyfa.
 
 ```json
-{"profile":1,"profile_generation":"<generation>","original_operation_id":"vexor-delete-1","operation_id":"vexor-restore-1","open_after_save":false}
+{"profile":1,"profile_generation":"<generation>","original_operation_id":"vexor-delete-1","operation_id":"vexor-restore-1","open_after_save":true}
 ```
 
-`open_after_save: true` is refused before any restore write. After a verified restore, attaching the managed desktop and calling `recover_save_receipt` with the restore operation ID and `apply_to_desktop: true` returns a partial result with guidance to select the fit manually in the Ship Browser.
+The fit is restored offline. To apply the recorded choice, start managed Pyfa on the same profile. Check `access.live_restored_caracal_presentation` or `access.live_restored_vexor_presentation` in `attach_profile`. Finish pending edits and use local pilot and damage choices. Pass the **restore** operation ID to `recover_save_receipt` with `apply_to_desktop: true`. With `open_after_save: false`, this refreshes the Ship Browser and keeps the selected tab.
+
+After an open, match `active_fit_id` in `inspect_live_tabs` to the receipt’s `saved_fit_id` and compare `capture_live_fit` with `capture_fit`. For a Vexor, check the deployed drone count to distinguish the original from its copy. If opening could rewrite Notes or the desktop lacks support, check the saved Notes with `capture_fit` before opening the fit manually from the Ship Browser.
 
 ### Live replacement
 
