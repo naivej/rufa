@@ -725,26 +725,37 @@ impl EsiProvider for EveProvider {
                 status if !status.is_success() => return Err(upstream()),
                 _ => {}
             }
+            // These resources each need one complete response. Get Skills can
+            // otherwise erase omitted training or overwrite security with a fragment.
+            let pages = response.headers().get_all("x-pages");
+            if response.status() != StatusCode::OK
+                || response
+                    .headers()
+                    .contains_key(reqwest::header::CONTENT_RANGE)
+                || pages.iter().count() > 1
+                || pages.iter().any(|n| n.as_bytes() != b"1")
+            {
+                return Err(match resource {
+                    ReadResource::Skills => issue(
+                        "esi_incomplete_skills",
+                        "provider",
+                        "EVE did not return one complete list of trained skills. No skills were applied. Retry when the full list is available.",
+                        true,
+                    ),
+                    ReadResource::Fittings => issue(
+                        "esi_incomplete_fittings",
+                        "provider",
+                        "EVE did not return one complete list of saved fittings. Check the character in EVE before trying again.",
+                        false,
+                    ),
+                    ReadResource::SecurityStatus => upstream(),
+                });
+            }
             match resource {
                 ReadResource::Skills => {
                     Ok(ReadResult::Skills(self.json(response, MAX_JSON).await?))
                 }
                 ReadResource::Fittings => {
-                    let pages = response.headers().get_all("x-pages");
-                    if response.status() != StatusCode::OK
-                        || response
-                            .headers()
-                            .contains_key(reqwest::header::CONTENT_RANGE)
-                        || pages.iter().count() > 1
-                        || pages.iter().any(|n| n.as_bytes() != b"1")
-                    {
-                        return Err(issue(
-                            "esi_incomplete_fittings",
-                            "provider",
-                            "EVE did not return one complete list of saved fittings. Check the character in EVE before trying again.",
-                            false,
-                        ));
-                    }
                     Ok(ReadResult::Fittings(self.json(response, MAX_JSON).await?))
                 }
                 ReadResource::SecurityStatus => Ok(ReadResult::SecurityStatus(

@@ -77,12 +77,24 @@ pub(in crate::preview) fn check_character_roster_schema(
     db: &Connection,
     edit: &CharacterRosterEdit,
 ) -> Result<(), Issue> {
-    check_character_skill_tables(db, UNSUPPORTED)?;
-    check_table(db, "characters", CHARACTERS_SCHEMA, UNSUPPORTED)?;
     let linking = matches!(
         edit,
         CharacterRosterEdit::LinkEsi { .. } | CharacterRosterEdit::UnlinkEsi { .. }
     );
+    check_character_tables(
+        db,
+        linking,
+        matches!(edit, CharacterRosterEdit::Delete { .. }),
+    )
+}
+
+pub(in crate::preview) fn check_refresh_schema(db: &Connection) -> Result<(), Issue> {
+    check_character_tables(db, true, false)
+}
+
+fn check_character_tables(db: &Connection, linking: bool, deleting: bool) -> Result<(), Issue> {
+    check_character_skill_tables(db, UNSUPPORTED)?;
+    check_table(db, "characters", CHARACTERS_SCHEMA, UNSUPPORTED)?;
     if linking {
         check_links(db)?;
     }
@@ -103,11 +115,7 @@ pub(in crate::preview) fn check_character_roster_schema(
             },
         ));
     }
-    check_character_references(
-        db,
-        matches!(edit, CharacterRosterEdit::Delete { .. }),
-        linking,
-    )
+    check_character_references(db, deleting, linking)
 }
 
 fn check_character_references(db: &Connection, deleting: bool, linking: bool) -> Result<(), Issue> {

@@ -4,7 +4,9 @@ mod browser;
 mod fittings;
 mod http;
 mod provider;
+mod skill_refresh;
 pub(super) use fittings::{FittingAction, FittingOutcome};
+pub(super) use skill_refresh::RefreshRequest;
 #[cfg(feature = "esi-development-vault")]
 mod remembered;
 #[cfg(feature = "esi-development-vault")]
@@ -217,6 +219,7 @@ struct Connection {
     tokens: AsyncMutex<Option<Grant>>,
     fitting_writes: bool,
     changes: fittings::Confirmations,
+    refresh: Mutex<Option<skill_refresh::Pending>>,
     // Handles for the same character must serialize writes and invalidate old delete previews.
     fitting_generation: Arc<AsyncMutex<u64>>,
     reads: RwLock<()>,
@@ -248,6 +251,7 @@ impl Store {
                 tokens: AsyncMutex::new(Some(grant)),
                 fitting_writes,
                 changes: Default::default(),
+                refresh: Mutex::default(),
                 fitting_generation,
                 reads: RwLock::new(()),
                 closed: CancellationToken::new(),

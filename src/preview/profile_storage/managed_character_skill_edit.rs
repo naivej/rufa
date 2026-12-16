@@ -11,10 +11,11 @@ use super::{
     storage_error, unknown_outcome, unknown_outcome_issue, write_connection,
 };
 use crate::preview::{
+    character_refresh::{SkillRefresh, refresh_conflict, refresh_preimage},
     character_skill_edit::{
         CharacterSkillEditOutcome, CharacterSkillEditReceipt, EditedCharacterSkills,
-        SavedSkillSource, SkillEditCommit, character_conflict, check_strict_levels, plan_edit,
-        read_levels, strict_levels,
+        SavedSkillSource, SkillEditCommit, SkillEditRequest, SkillSource, character_conflict,
+        check_strict_levels, plan_edit, read_levels, strict_levels,
     },
     skill_text::SkillIndex,
 };
@@ -34,6 +35,8 @@ pub(super) const CHARACTER_SKILL_ROWS: [&str; 3] = [
 struct RecordedEdit {
     request_hash: String,
     result: EditedCharacterSkills,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh: Option<SkillRefresh>,
 }
 
 pub(super) fn receipt_key(operation_id: &str) -> String {
@@ -81,17 +84,19 @@ impl CoordinatedOfflineProfile {
         command: SkillEditCommit<'_>,
         index: &SkillIndex,
         cancellation: &CancellationToken,
-    ) -> Result<EditedCharacterSkills, Issue> {
+    ) -> Result<(EditedCharacterSkills, Option<SkillRefresh>), Issue> {
         check_cancel(cancellation)?;
         let profile = self.storage.directory();
         let _lease = acquire_lease(profile)?;
         self.check_identity()?;
         let SkillEditCommit {
-            request,
+            generation,
+            character_id: id,
+            source,
             expected_revision,
             operation_id,
         } = command;
-        if request.generation != self.generation {
+        if generation != self.generation {
             return Err(problem(
                 "profile_changed",
                 "profile_generation",
@@ -99,18 +104,26 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let key = receipt_key(operation_id);
-        let request_hash = format!(
-            "{:x}",
-            content_hash(
+        // Keep the manual request hash byte-compatible with existing receipts. A refresh
+        // uses its own domain and binds the selected EVE ID, never the session handle.
+        let request_hash = match source {
+            SkillSource::Manual(changes) => {
+                content_hash(&(generation, id, changes, expected_revision), "changes")?
+            }
+            SkillSource::Refresh {
+                eve_character_id, ..
+            } => content_hash(
                 &(
-                    request.generation,
-                    request.character_id,
-                    request.changes,
+                    "esi_refresh",
+                    generation,
+                    id,
+                    eve_character_id,
                     expected_revision,
                 ),
-                "changes"
-            )?
-        );
+                "expected_character_revision",
+            )?,
+        };
+        let request_hash = format!("{request_hash:x}");
         let mut db = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -121,41 +134,88 @@ impl CoordinatedOfflineProfile {
         if let Some(value) = read_receipt(&tx, &key)? {
             let recorded: RecordedEdit = serde_json::from_str(&value).map_err(storage_error)?;
             if recorded.request_hash == request_hash
+                && matches!(source, SkillSource::Refresh { .. }) == recorded.refresh.is_some()
                 && recorded.result.receipt.as_ref().is_some_and(|receipt| {
                     receipt.operation_id == operation_id
                         && receipt.profile_generation == self.generation
                 })
             {
                 self.check_identity()?;
-                return Ok(recorded.result);
+                return Ok((recorded.result, recorded.refresh));
             }
             return Err(operation_id_conflict());
         }
         check_library_operation_id(&tx, operation_id, &key)?;
 
-        check_character_skill_schema(&tx)?;
-        let strict = strict_levels(profile)?;
-        let mut plan = plan_edit(
-            &tx,
-            request,
-            Some(expected_revision),
-            strict,
-            index,
-            cancellation,
-        )?;
+        let revision = |db: &Connection| match source {
+            SkillSource::Manual(_) => character_skill_raw_revision(db, id),
+            SkillSource::Refresh {
+                eve_character_id, ..
+            } => refresh_preimage(db, id, eve_character_id).map(|(_, hash)| hash),
+        };
+        let mut plan = match source {
+            SkillSource::Manual(changes) => {
+                check_character_skill_schema(&tx)?;
+                plan_edit(
+                    &tx,
+                    SkillEditRequest {
+                        generation,
+                        character_id: id,
+                        changes,
+                    },
+                    Some(expected_revision),
+                    strict_levels(profile)?,
+                    index,
+                    cancellation,
+                )?
+            }
+            SkillSource::Refresh {
+                eve_character_id,
+                prepared,
+            } => {
+                let prepared = prepared.ok_or_else(|| problem(
+                    "esi_preview_required", "expected_character_revision",
+                    "There is no matching receipt or current Get Skills preview. Check the saved character and preview again on a connected account.",
+                ))?;
+                super::check_refresh_schema(&tx)?;
+                prepared.checked_plan(
+                    generation,
+                    id,
+                    eve_character_id,
+                    expected_revision,
+                    revision(&tx).map_err(|error| {
+                        if matches!(
+                            error.code,
+                            "esi_link_mismatch"
+                                | "esi_character_not_saved"
+                                | "ambiguous_esi_character"
+                                | "invalid_esi_link"
+                                | "ambiguous_esi_link"
+                        ) {
+                            refresh_conflict()
+                        } else {
+                            error
+                        }
+                    })?,
+                )?
+            }
+        };
+        let strict = plan.result.strict_skill_levels;
+        let check_preferences = || {
+            if matches!(source, SkillSource::Manual(_)) {
+                check_strict_levels(profile, strict, character_conflict)?;
+            }
+            Ok::<(), Issue>(())
+        };
         if plan.result.outcome == CharacterSkillEditOutcome::Unchanged {
-            check_strict_levels(profile, strict, character_conflict)?;
+            check_preferences()?;
             self.check_identity()?;
             check_cancel(cancellation)?;
-            return Ok(plan.result);
+            return Ok((plan.result, plan.refresh));
         }
-        let id = request.character_id;
         let (backup_id, backup_sha256, backup) =
             self.attest_library_backup(&tx, cancellation, |db| {
-                if character_skill_raw_revision(db, id)
-                    .map_err(|issue| backup_error(issue.detail))?
-                    != plan.raw_preimage
-                {
+                if revision(db).map_err(|issue| backup_error(issue.detail))? != plan.raw_preimage {
                     return Err(backup_error(
                         "The backup did not confirm the saved character skill preimage.",
                     ));
@@ -184,11 +244,32 @@ impl CoordinatedOfflineProfile {
                 return Err(unexpected_rows());
             }
         }
+        let security_change = plan
+            .refresh
+            .as_ref()
+            .filter(|refresh| refresh.previous_security_status != refresh.security_status);
+        if let Some(change) = security_change {
+            let count = tx.execute(
+                "UPDATE OR ABORT characters SET secStatus=?2, modified=?3 WHERE ID=?1 AND secStatus IS ?4",
+                params![id, change.security_status, modified, change.previous_security_status],
+            ).map_err(storage_error)?;
+            let stored: Option<f64> = tx
+                .query_row(
+                    "SELECT secStatus FROM characters WHERE ID=?1",
+                    [id],
+                    |row| row.get(0),
+                )
+                .map_err(storage_error)?;
+            if count != 1 || stored != change.security_status {
+                return Err(unexpected_rows());
+            }
+        }
         if read_levels(&tx, id)? != plan.stored {
             return Err(unexpected_rows());
         }
-        let written_revision = character_skill_raw_revision(&tx, id)?;
-        let expected_changes = plan.result.changes.len() as u64 + 1;
+        let written_revision = revision(&tx)?;
+        let expected_changes =
+            plan.result.changes.len() as u64 + u64::from(security_change.is_some()) + 1;
         plan.result.outcome = CharacterSkillEditOutcome::Committed;
         plan.result.receipt = Some(CharacterSkillEditReceipt {
             operation_id: operation_id.to_owned(),
@@ -199,6 +280,7 @@ impl CoordinatedOfflineProfile {
         let recorded = RecordedEdit {
             request_hash,
             result: plan.result,
+            refresh: plan.refresh,
         };
         let value = serde_json::to_string(&recorded).map_err(storage_error)?;
         tx.execute(
@@ -209,7 +291,7 @@ impl CoordinatedOfflineProfile {
         if tx.total_changes().checked_sub(before) != Some(expected_changes) {
             return Err(unexpected_rows());
         }
-        check_strict_levels(profile, strict, character_conflict)?;
+        check_preferences()?;
         self.check_identity()?;
         let (tx, backup) = publish_backup(tx, Some(backup), cancellation)?;
         finish_backup(backup, check_commit(tx.commit(), &db))?;
@@ -220,15 +302,14 @@ impl CoordinatedOfflineProfile {
             .map_err(unknown_outcome_issue)?
             .as_deref()
             != Some(value.as_str())
-            || character_skill_raw_revision(&snapshot, id).map_err(unknown_outcome_issue)?
-                != written_revision
+            || revision(&snapshot).map_err(unknown_outcome_issue)? != written_revision
         {
             return Err(unknown_outcome(
                 "A fresh database reader did not confirm the saved skills and receipt.",
             ));
         }
         self.check_identity().map_err(unknown_outcome_issue)?;
-        Ok(recorded.result)
+        Ok((recorded.result, recorded.refresh))
     }
 }
 

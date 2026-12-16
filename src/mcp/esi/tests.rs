@@ -26,6 +26,7 @@ mod fitting_consent;
 mod fitting_session;
 mod post_fitting;
 mod security_status;
+mod skill_refresh;
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
 const SELECTED_FITTING: &str = include_str!("selected_fitting.json");

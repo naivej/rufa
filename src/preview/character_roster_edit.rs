@@ -965,6 +965,25 @@ fn read_local(db: &Connection, id: i64, allow_alpha: bool) -> Result<LocalCharac
     read_pilot(db, id, allow_alpha, false)
 }
 
+pub(super) fn refresh_defaults(
+    db: &Connection,
+    id: i64,
+) -> Result<(Option<u8>, Option<i64>), Issue> {
+    let pilot = read_pilot(db, id, true, true).map_err(|mut issue| {
+        if issue.code == UNSUPPORTED {
+            return Issue::new(
+                "unsupported_character_refresh",
+                "character_id",
+                "Get Skills requires a named local pilot without an owner. Built-in presets are protected.",
+                false,
+            );
+        }
+        issue.field = "character_id".into();
+        issue
+    })?;
+    Ok((pilot.default, pilot.alpha_clone_id.filter(|&id| id != 0)))
+}
+
 fn read_for_link(db: &Connection, id: i64) -> Result<LocalCharacter, Issue> {
     read_pilot(db,id,true,true).map_err(|err|if err.code==UNSUPPORTED {
         Issue::new(UNSUPPORTED,"edit.character_id",

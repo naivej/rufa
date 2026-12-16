@@ -35,7 +35,7 @@ use crate::{
 
 #[path = "managed_character_link_edit.rs"]
 mod character_link_edit;
-pub(in crate::preview) use character_link_edit::plan_link;
+pub(in crate::preview) use character_link_edit::{plan_link, refresh_link};
 #[path = "managed_character_implant_edit.rs"]
 mod character_implant_edit;
 #[path = "managed_launcher_copy.rs"]
@@ -46,7 +46,8 @@ pub(in crate::preview) use character_implant_edit::{
 #[path = "managed_character_roster_edit.rs"]
 mod character_roster_edit;
 pub(in crate::preview) use character_roster_edit::{
-    character_roster_raw_revision, check_character_roster_schema, read_deletion_implant_ids,
+    character_roster_raw_revision, check_character_roster_schema, check_refresh_schema,
+    read_deletion_implant_ids,
 };
 #[path = "managed_character_skill_edit.rs"]
 mod character_skill_edit;

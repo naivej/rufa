@@ -287,6 +287,7 @@ const ESI_TOOLS: &[&str] = &[
     "get_esi_connection",
     "cancel_esi_connection",
     "read_esi_character",
+    "refresh_saved_character",
     "release_esi_connection",
 ];
 
@@ -558,6 +559,22 @@ impl Server {
         Parameters(request): Parameters<esi::ReadRequest>,
     ) -> Result<Json<esi::ReadResult>, Json<Issue>> {
         self.esi()?.read(request).await.map(Json).map_err(Json)
+    }
+
+    #[tool(
+        input_schema = object_schema::<esi::RefreshRequest>(),
+        description = r#"Get Skills for one linked pilot in a managed offline Pyfa profile. Match character_id and eve_character_id from inspect_pyfa_character with include_esi_links=true to the Tranquility connection from get_esi_connection. Use {"operation":"preview","profile":1,"character_id":3,"eve_character_id":123,"connection":"HANDLE"} with your handle. The pilot needs a zero default and known skills. This replaces training with trained levels, clears omitted skills and updates security. Check changes and refresh.security_issue with the player. An empty list clears all skills. To save the latest preview on this connection within five minutes, repeat with operation commit, profile_generation from the attachment, a new operation_id and character_revision as expected_character_revision. Retry that commit to recover a lost receipt. No Pyfa sign-in or EVE writes."#
+    )]
+    async fn refresh_saved_character(
+        &self,
+        Parameters(request): Parameters<esi::RefreshRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<rufa::preview::RefreshedCharacter>, Json<Issue>> {
+        self.esi()?
+            .refresh_character(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
     }
 
     #[tool(

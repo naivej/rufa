@@ -9,6 +9,8 @@ mod catalog_browse;
 mod catalog_prices;
 mod character_links;
 #[cfg(windows)]
+mod character_refresh;
+#[cfg(windows)]
 mod character_roster_edit;
 #[cfg(windows)]
 mod character_skill_edit;
@@ -116,6 +118,11 @@ pub use catalog_browse::{
 };
 pub use catalog_prices::{
     CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
+};
+#[cfg(windows)]
+pub use character_refresh::{
+    CharacterRefreshCommit, CharacterRefreshTarget, PreparedSkillRefresh, RefreshedCharacter,
+    SecurityRefreshIssue, SkillRefresh,
 };
 #[cfg(windows)]
 pub use character_roster_edit::{

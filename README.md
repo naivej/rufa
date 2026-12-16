@@ -1365,7 +1365,25 @@ Check `esi_link_change.before` and `.after`. Commit the same edit with a new ope
 {"operation":"commit","profile":1,"edit":{"kind":"link_esi","character_id":3,"eve_character_id":123},"profile_generation":"<generation>","expected_roster_revision":"<roster_revision>","operation_id":"link-pilot-3"}
 ```
 
-Recheck `esi_links` and confirm the selection in Pyfa's Character Editor. Only the association for the selected account's installation changes. Training and security status stay as saved until a separate update. The link cannot confirm sign-in or give Rufa access to that account.
+Recheck `esi_links` and confirm the selection in Pyfa's Character Editor. Only the association for the selected account's installation changes. Training and security status stay as saved until a [separate refresh](#refresh-a-linked-pilot). The link cannot confirm sign-in or give Rufa access to that account.
+
+### Refresh a linked pilot
+
+Close Pyfa. Start Rufa with the managed offline profile, backup directory and [EVE registration](#eve-account-connection-on-windows). Attach the profile. Ask the player to sign in through Rufa and match the connected EVE ID to the intended pilot's `esi_links`. For a linked pilot with default level zero and known skills, call `refresh_saved_character`.
+
+```json
+{"operation":"preview","profile":1,"character_id":3,"eve_character_id":123,"connection":"<handle>"}
+```
+
+Review `refresh.account`, `changes`, the resulting `pilot` and `refresh.security_status` with the player. Get Skills uses trained levels and clears omitted skills, including all training for an empty list. It skips Strict Skill Levels. If `refresh.security_issue` is present, the preview keeps the previous security status. Skip commit to discard this change.
+
+To save the latest preview within five minutes on the same connection, use the attachment's generation, a new operation ID and the preview's `character_revision`.
+
+```json
+{"operation":"commit","profile":1,"character_id":3,"eve_character_id":123,"connection":"<handle>","profile_generation":"<generation>","expected_character_revision":"<character_revision>","operation_id":"refresh-pilot-3"}
+```
+
+Check the committed skills with `inspect_pyfa_character` and `include_security_status` set to true. Capture dependent fits again to see the new pilot. To recover a lost reply, repeat the commit with the same operation ID. An unchanged pilot needs no write. This operation leaves the saved link, Pyfa credentials and EVE account unchanged.
 
 ### Change a saved pilot’s security status
 

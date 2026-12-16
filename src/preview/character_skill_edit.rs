@@ -76,7 +76,7 @@ pub enum CharacterSkillEditOutcome {
     Unchanged,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub struct EditedCharacterSkills {
     pub character_id: i64,
     pub outcome: CharacterSkillEditOutcome,
@@ -91,7 +91,7 @@ pub struct EditedCharacterSkills {
     pub receipt: Option<CharacterSkillEditReceipt>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub struct ChangedCharacterSkill {
     pub type_id: TypeId,
     pub before: StoredCharacterSkillLevel,
@@ -101,7 +101,7 @@ pub struct ChangedCharacterSkill {
     pub resaved: bool,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub struct StoredCharacterSkillLevel {
     pub source: SavedSkillSource,
     /// Nullable raw saved level, or the character's default when no row exists.
@@ -115,7 +115,7 @@ pub enum SavedSkillSource {
     Saved,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 pub struct CharacterSkillEditReceipt {
     pub operation_id: String,
     pub profile_generation: String,
@@ -130,14 +130,27 @@ pub(super) struct SkillEditRequest<'a> {
     pub changes: &'a [CharacterSkillEdit],
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum SkillSource<'a> {
+    Manual(&'a [CharacterSkillEdit]),
+    Refresh {
+        eve_character_id: i64,
+        prepared: Option<&'a super::PreparedSkillRefresh>,
+    },
+}
+
 pub(super) struct SkillEditCommit<'a> {
-    pub request: SkillEditRequest<'a>,
+    pub generation: &'a str,
+    pub character_id: i64,
+    pub source: SkillSource<'a>,
     pub expected_revision: &'a str,
     pub operation_id: &'a str,
 }
 
+#[derive(Clone)]
 pub(super) struct SkillEditPlan {
     pub result: EditedCharacterSkills,
+    pub refresh: Option<super::SkillRefresh>,
     pub stored: BTreeMap<TypeId, Option<u8>>,
     pub raw_preimage: String,
     /// True when the row received a modification stamp, even if also inserted.
@@ -205,6 +218,20 @@ pub(super) fn apply_choice(
 }
 
 impl Preview {
+    pub(super) fn skill_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, Issue> {
+        self.library_imports
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| {
+                Issue::new(
+                    "profile_busy",
+                    "profile",
+                    "Other library operations are running. Retry shortly.",
+                    true,
+                )
+            })
+    }
+
     pub async fn edit_saved_character_skills(
         self: &Arc<Self>,
         request: EditSavedCharacterSkills,
@@ -232,18 +259,7 @@ impl Preview {
                 )
             }
         };
-        let permit = self
-            .library_imports
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| {
-                Issue::new(
-                    "profile_busy",
-                    "profile",
-                    "Other library operations are running. Retry shortly.",
-                    true,
-                )
-            })?;
+        let permit = self.skill_permit()?;
         let preview = self.clone();
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {
@@ -284,17 +300,16 @@ impl Preview {
                     .expect("commit resolved its registration")
                     .edit_character_skills(
                         SkillEditCommit {
-                            request: SkillEditRequest {
-                                generation: &profile_generation,
-                                character_id,
-                                changes: &changes,
-                            },
+                            generation: &profile_generation,
+                            character_id,
+                            source: SkillSource::Manual(&changes),
                             expected_revision: &expected_character_revision,
                             operation_id: &operation_id,
                         },
                         &preview.skill_index,
                         &cancellation,
-                    ),
+                    )
+                    .map(|(result, _)| result),
             }
         })
         .await
@@ -447,9 +462,38 @@ pub(super) fn plan_edit(
         }
     }
     let pilot = effective_saved_pilot(index, &levels.stored, default, caps);
+    let changes = changed_skills(&before, &levels.stored, default, &writes);
+    check_cancelled(cancellation)?;
+    Ok(SkillEditPlan {
+        result: EditedCharacterSkills {
+            character_id: id,
+            outcome: if changes.is_empty() {
+                CharacterSkillEditOutcome::Unchanged
+            } else {
+                CharacterSkillEditOutcome::Preview
+            },
+            character_revision,
+            strict_skill_levels: strict,
+            changes,
+            pilot,
+            receipt: None,
+        },
+        refresh: None,
+        stored: levels.stored,
+        raw_preimage,
+        writes,
+    })
+}
+
+pub(super) fn changed_skills(
+    before: &BTreeMap<TypeId, Option<u8>>,
+    stored: &BTreeMap<TypeId, Option<u8>>,
+    default: Option<u8>,
+    writes: &BTreeMap<TypeId, bool>,
+) -> Vec<ChangedCharacterSkill> {
     let mut changes = Vec::with_capacity(writes.len());
     for &type_id in writes.keys() {
-        let after = levels.stored[&type_id];
+        let after = stored[&type_id];
         let previous = before.get(&type_id).copied();
         changes.push(ChangedCharacterSkill {
             type_id,
@@ -468,25 +512,7 @@ pub(super) fn plan_edit(
             resaved: previous == Some(after),
         });
     }
-    check_cancelled(cancellation)?;
-    Ok(SkillEditPlan {
-        result: EditedCharacterSkills {
-            character_id: id,
-            outcome: if changes.is_empty() {
-                CharacterSkillEditOutcome::Unchanged
-            } else {
-                CharacterSkillEditOutcome::Preview
-            },
-            character_revision,
-            strict_skill_levels: strict,
-            changes,
-            pilot,
-            receipt: None,
-        },
-        stored: levels.stored,
-        raw_preimage,
-        writes,
-    })
+    changes
 }
 
 pub(super) fn read_levels(db: &Connection, id: i64) -> Result<BTreeMap<TypeId, Option<u8>>, Issue> {
@@ -506,7 +532,7 @@ pub(super) fn character_conflict() -> Issue {
     )
 }
 
-fn check_cancelled(token: &CancellationToken) -> Result<(), Issue> {
+pub(super) fn check_cancelled(token: &CancellationToken) -> Result<(), Issue> {
     if token.is_cancelled() {
         return Err(Issue::new(
             "cancelled",

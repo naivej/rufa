@@ -97,6 +97,27 @@ fn selection(db: &Connection, pilot: i64, eve: i64) -> Result<Selection, Issue> 
     })
 }
 
+pub(in crate::preview) fn refresh_link(
+    db: &Connection,
+    pilot: i64,
+    eve: i64,
+) -> Result<(SavedEsiLink, [u8; 32]), Issue> {
+    let selected = selection(db, pilot, eve).map_err(|mut error| {
+        if error.field == "edit.eve_character_id" {
+            error.field = "eve_character_id".into();
+        }
+        error
+    })?;
+    if selected.current.as_ref() != Some(&selected.account) {
+        return Err(problem(
+            "esi_link_mismatch",
+            "eve_character_id",
+            "The selected pilot is not linked to that EVE character. Check include_esi_links with inspect_pyfa_character.",
+        ));
+    }
+    Ok((selected.account, selected.installation))
+}
+
 pub(in crate::preview) fn plan_link(
     db: &Connection,
     edit: &CharacterRosterEdit,
