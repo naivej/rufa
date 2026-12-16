@@ -523,6 +523,16 @@ pub enum FitEdit {
         /// Omit for Pyfa's unset distance or supply 10000 meters.
         range_m: Option<f64>,
     },
+    /// Replace selected projected dampeners or painters. Replacements move to the end with unset distance.
+    SetProjectedModuleVariation {
+        /// Distinct module indices with the clicked module first.
+        module_indices: Vec<usize>,
+        /// With one clicked row, select all similar modules as in Pyfa's Alt or Ctrl action.
+        #[serde(default)]
+        all_similar: bool,
+        /// One of the clicked module's variation_type_ids from inspect_catalog_item.
+        type_id: TypeId,
+    },
     /// Assign a targeting script. Null clears the charge.
     SetProjectedModuleCharge {
         /// Zero-based position in the revision's ordered projected-module collection.
@@ -745,6 +755,7 @@ impl FitEdit {
         matches!(
             self,
             Self::AddProjectedModule { .. }
+                | Self::SetProjectedModuleVariation { .. }
                 | Self::SetProjectedModuleCharge { .. }
                 | Self::SetProjectedModuleState { .. }
                 | Self::SetProjectedModuleRange { .. }
@@ -1562,6 +1573,12 @@ pub struct FighterReplacement {
     pub result_index: usize,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ProjectedModuleReplacement {
+    pub before: ProjectedTargetingModule,
+    pub after: ProjectedTargetingModule,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
 pub struct ProjectedTargetingModule {
     pub module_index: usize,
@@ -1777,6 +1794,12 @@ pub enum Change {
         projected_fighters_after: Vec<ProjectedFighter>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         replacements: Vec<FighterReplacement>,
+    },
+    ProjectedModuleVariation {
+        /// Original and final rows in descending source order.
+        replacements: Vec<ProjectedModuleReplacement>,
+        other_family_indices: Vec<usize>,
+        already_selected_indices: Vec<usize>,
     },
     ProjectedModule {
         module_index: usize,

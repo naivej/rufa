@@ -1371,6 +1371,8 @@ After consent, use the returned `connection` with `read_esi_character` and choos
 
 A character with no saved fittings returns an empty list. To compare an existing fitting, select the character that owns it during sign-in. Use `derive_fit` for a supported Kestrel, Vexor or Thanatos. [Offline ESI import](#in-memory-mcp-preview)
 
+### Compare projected targeting modules
+
 Import `describe_environment.capacitor.example_eft` with `derive_fit` or register the same charged Kestrel. Use the returned workspace and revision IDs to add up to three projected dampeners or painters. This example adds a range-scripted Remote Sensor Dampener II at 10 km to revision 1.
 
 ```json
@@ -1382,6 +1384,16 @@ Change scripts, state or range, or remove a row by `module_index`. Evaluate the 
 ```json
 {"workspace":1,"revisions":[1,2],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_targeting"}}
 ```
+
+To try another projected module, use `inspect_catalog_item` on the current type. Choose a dampener or painter from `variation_type_ids`. This example changes the range-scripted dampener to Remote Sensor Dampener I.
+
+```json
+{"operation":"edit","workspace":1,"base":2,"edits":[{"edit":"set_projected_module_variation","module_indices":[0],"type_id":1968}]}
+```
+
+Select positions from `revision.projected_modules`, with the clicked row first. Pyfa changes selected rows in that family and appends replacements from highest original index to lowest. A replacement keeps its script and state and clears its distance. Use `changes[].replacements` to follow the old and new module indices. Check `other_family_indices` and `already_selected_indices` for unchanged rows. If nothing changes, the same revision is returned.
+
+For Pyfa's Alt or Ctrl action, supply one index and `"all_similar":true`. This includes modules with the same effects in the same family. A Target Painter II selection skips a Republic Fleet Target Painter in this mode. To change both, select their two indices explicitly.
 
 ### Compare projected drones on the same Kestrel
 

@@ -2587,7 +2587,8 @@ fn prepare_slice_inner(
         ids.extend([2109, 2575, 29005, 37546, 40334, 19761, 19767, 19922]);
         #[cfg(feature = "mcp-preview")]
         {
-            ids.insert(crate::refine_incoming_targeting::PAINTER);
+            ids.extend(crate::refine_incoming_targeting::PAINTERS);
+            ids.extend(crate::refine_incoming_targeting::DAMPENERS);
             ids.extend(crate::refine_activation::CATALOG_TYPES);
             ids.extend(crate::refine_structure_targeting::CATALOG_TYPES);
             ids.insert(crate::refine_structure_service::MANUFACTURING_PLANT);

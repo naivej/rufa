@@ -2934,6 +2934,7 @@ impl Preview {
                 }
                 Change::Booster { before, after, .. } if only_booster_variations => before == after,
                 Change::DroneVariation { replacements, .. } => replacements.is_empty(),
+                Change::ProjectedModuleVariation { replacements, .. } => replacements.is_empty(),
                 Change::DroneMutation(change)
                 | Change::DroneRoll {
                     replacement: change,
@@ -5810,6 +5811,7 @@ fn apply_edit(
             unreachable!("applied an incoming ECM edit")
         }
         FitEdit::AddProjectedModule { .. }
+        | FitEdit::SetProjectedModuleVariation { .. }
         | FitEdit::SetProjectedModuleCharge { .. }
         | FitEdit::SetProjectedModuleState { .. }
         | FitEdit::SetProjectedModuleRange { .. }
@@ -6121,6 +6123,7 @@ fn apply_edit(
         | FitEdit::SetProjectedFighterVariation { .. }
         | FitEdit::ToggleProjectedFighterAbility { .. }
         | FitEdit::AddProjectedModule { .. }
+        | FitEdit::SetProjectedModuleVariation { .. }
         | FitEdit::SetProjectedModuleCharge { .. }
         | FitEdit::SetProjectedModuleState { .. }
         | FitEdit::SetProjectedModuleRange { .. }

@@ -8,6 +8,29 @@ use crate::{EvaluationError, Fit, Module, TypeId, refine_data, refine_scenario};
 
 pub(crate) const PAINTER: TypeId = 19806;
 pub(crate) const DAMPENER: TypeId = 1969;
+pub(crate) const DAMPENERS: [TypeId; 6] = [1968, DAMPENER, 5299, 5301, 5302, 22945];
+pub(crate) const PAINTERS: [TypeId; 9] = [
+    12709, PAINTER, 19810, 19812, 19814, 21540, 31944, 32414, 84742,
+];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Family {
+    Dampener,
+    Painter,
+}
+
+impl Family {
+    pub(crate) fn of(id: TypeId) -> Option<Self> {
+        if DAMPENERS.contains(&id) {
+            Some(Self::Dampener)
+        } else if PAINTERS.contains(&id) {
+            Some(Self::Painter)
+        } else {
+            None
+        }
+    }
+}
+
 pub(crate) const RANGE_SCRIPT: TypeId = 29015;
 pub(crate) const SCAN_RESOLUTION_SCRIPT: TypeId = 29013;
 pub(crate) const RANGE_M: u32 = 10_000;
@@ -43,7 +66,7 @@ pub(crate) fn qualify_projections(
             "Supply up to three distinct projected modules.",
         ));
     }
-    let mut projections = [None; MAX_PROJECTIONS];
+    let mut projections: TargetingProjections = [None; MAX_PROJECTIONS];
     for (index, module) in modules.iter().enumerate() {
         let unsupported = |field, detail| {
             EvaluationError::new(
@@ -52,15 +75,16 @@ pub(crate) fn qualify_projections(
                 detail,
             )
         };
-        match (module.type_id, module.charge_type_id) {
-            (DAMPENER, Some(RANGE_SCRIPT | SCAN_RESOLUTION_SCRIPT)) | (PAINTER, None) => (),
-            (DAMPENER, _) => {
+        match (Family::of(module.type_id), module.charge_type_id) {
+            (Some(Family::Dampener), Some(RANGE_SCRIPT | SCAN_RESOLUTION_SCRIPT))
+            | (Some(Family::Painter), None) => (),
+            (Some(Family::Dampener), _) => {
                 return Err(unsupported(
                     "charge_type_id",
                     "Use a Targeting Range or Scan Resolution Dampening Script.",
                 ));
             }
-            (PAINTER, _) => {
+            (Some(Family::Painter), _) => {
                 return Err(unsupported(
                     "charge_type_id",
                     "Omit charge_type_id for the target painter.",
@@ -69,7 +93,7 @@ pub(crate) fn qualify_projections(
             _ => {
                 return Err(unsupported(
                     "type_id",
-                    "Use Remote Sensor Dampener II (1969) or Target Painter II (19806).",
+                    "Use a Remote Sensor Dampener or Target Painter variation.",
                 ));
             }
         }
@@ -79,10 +103,14 @@ pub(crate) fn qualify_projections(
             state: crate::ModuleState::Active,
             range_m: Some(RANGE_M),
         };
-        if projections[..index].contains(&Some(projection)) {
+        if projections[..index]
+            .iter()
+            .flatten()
+            .any(|prior| prior.charge_type_id == projection.charge_type_id)
+        {
             return Err(unsupported(
                 "type_id",
-                "Use each scripted dampener and the target painter at most once.",
+                "Use each dampening script and one target painter at most once.",
             ));
         }
         if let Some((field, detail)) = [

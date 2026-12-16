@@ -34,13 +34,19 @@ static ITEM_EFFECTS: LazyLock<ItemEffects> = LazyLock::new(|| {
         .expect("valid pinned Pyfa Item Stats Effects")
 });
 
+// Rows are shared and ordered by name, so the slice also identifies
+// the effect set for Pyfa's similar-module selection.
+pub(super) fn indices(type_id: u32) -> &'static [u16] {
+    let items = &ITEM_EFFECTS.items;
+    items
+        .binary_search_by_key(&type_id, |(id, _)| *id)
+        .map(|index| items[index].1.as_ref())
+        .unwrap_or_default()
+}
+
 pub(super) fn for_item(type_id: u32) -> Vec<&'static CatalogEffect> {
     let table = &*ITEM_EFFECTS;
-    let Ok(index) = table.items.binary_search_by_key(&type_id, |(id, _)| *id) else {
-        return Vec::new();
-    };
-    table.items[index]
-        .1
+    indices(type_id)
         .iter()
         .map(|&index| &table.effects[usize::from(index)])
         .collect()
