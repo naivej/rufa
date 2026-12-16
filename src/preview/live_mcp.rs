@@ -143,6 +143,7 @@ pub struct LiveDesktop {
     live_tab_inventory: bool,
     fit_selection_enabled: bool,
     kestrel_copy_selection: bool,
+    kestrel_missile_cargo: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_fit_history: bool,
@@ -559,6 +560,7 @@ impl LiveDesktop {
             live_tab_inventory: client.live_tab_inventory(),
             fit_selection_enabled: client.fit_selection_enabled(),
             kestrel_copy_selection: client.kestrel_copy_selection(),
+            kestrel_missile_cargo: client.kestrel_missile_cargo(),
             live_tab_notes: client.live_tab_notes(),
             live_tab_notes_label: client.live_tab_notes_label(),
             live_fit_history: client.live_fit_history(),
@@ -623,6 +625,10 @@ impl LiveDesktop {
 
     pub fn live_kestrel_copy_selection(&self) -> bool {
         self.kestrel_copy_selection
+    }
+
+    pub fn live_kestrel_missile_cargo(&self) -> bool {
+        self.kestrel_missile_cargo
     }
 
     pub fn live_history_commands(&self) -> bool {
@@ -1022,6 +1028,21 @@ impl LiveDesktop {
             ));
         }
         let crystal = capture.crystal_implants.is_some();
+        if capture.ship_type_id == KESTREL
+            && capture.cargo.is_some()
+            && (!self.kestrel_missile_cargo
+                || capture.kestrel_heat
+                || crystal
+                || projected_targeting
+                || save_base.is_some())
+        {
+            return Err(Issue::new(
+                "desktop_mismatch",
+                "fit.cargo",
+                "The desktop returned cargo outside the negotiated read-only Kestrel hold scope.",
+                false,
+            ));
+        }
         if crystal
             && (capture.ship_type_id != KESTREL
                 || capture.kestrel_heat
@@ -1098,6 +1119,13 @@ impl LiveDesktop {
                     "The saved base and effective capture refer to different observations.",
                     true,
                 ));
+            }
+            None if capture.ship_type_id == KESTREL && !fit.cargo.is_empty() => {
+                Some(super::model::LiveSaveBase::Unavailable {
+                    code: "unsupported_replace".into(),
+                    field: "fit.cargo".into(),
+                    detail: "A live Kestrel with loose missiles cannot be replaced. To save a named copy, use capture_fit on a registered offline profile.".into(),
+                })
             }
             None => None,
         };
@@ -1551,6 +1579,7 @@ pub(crate) fn inspect_live_replacement(
     })?;
     let capture = inspection.capture;
     if capture.kestrel_heat
+        || capture.cargo.is_some()
         || capture.crystal_implants.is_some()
         || capture.targeting_projections.is_some()
         || matches!(capture.ship_type_id, CARACAL | VEXOR)
@@ -2070,9 +2099,18 @@ impl ActiveFit {
                 })
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let cargo = match (matches!(self.ship_type_id, CARACAL | VEXOR), &self.cargo) {
-            (false, None) => Vec::new(),
-            (true, Some(cargo)) if cargo.len() <= MAX_CARGO_STACKS => cargo.clone(),
+        let cargo = match (self.ship_type_id, &self.cargo) {
+            (CARACAL | VEXOR, Some(cargo)) if cargo.len() <= MAX_CARGO_STACKS => cargo.clone(),
+            (KESTREL, Some(cargo))
+                if !cargo.is_empty()
+                    && cargo.len() <= MAX_CARGO_STACKS
+                    && cargo.iter().all(|row| {
+                        crate::refine_data::SAVED_LIGHT_MISSILES.contains(&row.type_id)
+                    }) =>
+            {
+                cargo.clone()
+            }
+            (hull, None) if !matches!(hull, CARACAL | VEXOR) => Vec::new(),
             _ => {
                 return Err(Issue::new(
                     "desktop_mismatch",

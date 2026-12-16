@@ -225,6 +225,7 @@ pub struct LiveClient {
     live_tab_inventory: bool,
     fit_selection_enabled: bool,
     kestrel_copy_selection: bool,
+    kestrel_missile_cargo: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_fit_history: bool,
@@ -455,6 +456,7 @@ impl LiveClient {
             live_tab_inventory: false,
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
+            kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,
@@ -518,6 +520,10 @@ impl LiveClient {
             && supports("select_live_fit");
         client.kestrel_copy_selection =
             client.fit_selection_enabled && supports("select_kestrel_copy");
+        client.kestrel_missile_cargo = client.kestrel_copy_selection
+            && client.capture_enabled
+            && client.temporary_skill_capture
+            && supports("kestrel_missile_cargo");
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
         client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
         client.live_fit_history = supports("inspect_live_history");
@@ -609,6 +615,10 @@ impl LiveClient {
         self.kestrel_copy_selection
     }
 
+    pub(super) fn kestrel_missile_cargo(&self) -> bool {
+        self.kestrel_missile_cargo
+    }
+
     pub(super) fn live_tab_notes(&self) -> bool {
         self.live_tab_notes
     }
@@ -694,13 +704,13 @@ impl LiveClient {
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
-        self.exchange(
-            json!({"method": "select_live_fit", "command": {
-                "fit_id": fit_id, "operation_id": format!("live-selection-{token}")
-            }}),
-            timeout,
-            cancellation,
-        )
+        let mut request = json!({"method": "select_live_fit", "command": {
+            "fit_id": fit_id, "operation_id": format!("live-selection-{token}")
+        }});
+        if self.kestrel_missile_cargo {
+            request["include_kestrel_cargo"] = json!(true);
+        }
+        self.exchange(request, timeout, cancellation)
     }
 
     pub(super) fn replace(
@@ -755,6 +765,9 @@ impl LiveClient {
         }
         if self.vexor_drone_capture {
             request["include_vexor_drones"] = json!(true);
+        }
+        if self.kestrel_missile_cargo {
+            request["include_kestrel_cargo"] = json!(true);
         }
         if self.kestrel_heat_capture {
             request["include_kestrel_heat"] = json!(true);
@@ -1123,6 +1136,7 @@ mod tests {
             live_tab_inventory: false,
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
+            kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,
@@ -1208,6 +1222,7 @@ for line in sys.stdin.buffer:
             live_tab_inventory: true,
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
+            kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: true,
@@ -1294,6 +1309,7 @@ for line in sys.stdin.buffer:
             live_tab_inventory: false,
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
+            kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,

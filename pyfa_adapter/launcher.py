@@ -356,7 +356,17 @@ def capture_targeting_projection(frame, fit, stale_view):
                  range_m=None if row.projectionRange is None else 10000)]
 
 
+MAX_CARGO_STACKS = 128
+KESTREL_MISSILES = (210, 211)
+
+
+def valid_missile_stack(item_id, amount):
+    return (type(item_id) is int and item_id in KESTREL_MISSILES
+            and type(amount) is int and 0 <= amount <= 4_294_967_295)
+
+
 def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False, allow_kestrel_heat=False,
+                       allow_kestrel_cargo=False,
                        allow_crystal_implants=False, projected_targeting=False, include_crystal_fit_order=False):
     """Copy the completed visible fit and its calculation inputs on the wx lane."""
     import eos.config
@@ -450,7 +460,8 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         options = Fit.getInstance().serviceFittingOptions
         if fit.factorReload or not local_capture_options(options):
             raise CaptureIssue("unsupported_fit_settings", "fit.settings", "Capture requires local pilot and damage choices, reload off, strict skills and default spool.")
-        if ((fit.cargo and not (caracal or vexor)) or (fit.drones and not vexor) or (fit.implants and not crystal)
+        kestrel_cargo = allow_kestrel_cargo and not read_only and bool(fit.cargo)
+        if ((fit.cargo and not (caracal or vexor or kestrel_cargo)) or (fit.drones and not vexor) or (fit.implants and not crystal)
                 or (fit.projectedModules and not projected_targeting)
                 or any((fit.fighters, fit.boosters, fit.commandLinks,
                  fit.projectedFitDict, fit.commandFitDict,
@@ -458,10 +469,13 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
                 or session.connection().exec_driver_sql("SELECT EXISTS(SELECT 1 FROM overrides)").scalar()):
             raise CaptureIssue("unsupported_profile_input", "fit", "Capture covers local modules and charges without extra equipment, projections, boosts or game data overrides.")
         cargo = None
-        if caracal or vexor:
-            if len(fit.cargo) > 128:
+        if caracal or vexor or kestrel_cargo:
+            if len(fit.cargo) > MAX_CARGO_STACKS:
                 raise CaptureIssue("resource_limit", "fit.cargo", "Capture supports up to 128 cargo stacks.")
-            if any(not isinstance(stack.amount, int) or not 0 <= stack.amount <= 4_294_967_295 for stack in fit.cargo):
+            if kestrel_cargo and any(not valid_missile_stack(stack.itemID, stack.amount) for stack in fit.cargo):
+                raise CaptureIssue("unsupported_profile_input", "fit.cargo",
+                                   "Kestrel capture supports loose Scourge and Inferno Light Missiles with nonnegative integer quantities.")
+            if not kestrel_cargo and any(not isinstance(stack.amount, int) or not 0 <= stack.amount <= 4_294_967_295 for stack in fit.cargo):
                 raise CaptureIssue("unsupported_profile_input", "fit.cargo", "Capture requires bounded integer cargo quantities.")
             if caracal and any(stack.itemID != 2512 for stack in fit.cargo):
                 raise CaptureIssue("unsupported_profile_input", "fit.cargo", "Caracal ammunition capture supports optional Mjolnir Rocket cargo.")
@@ -583,7 +597,7 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
                        pilot_id=pilot.ID, pilot_name=pilot.savedName, open_fit_ids=open_fit_ids,
                        pilot=captured_pilot, details=dict(skill_edits=pilot_skill_edits,
                                                           unlearned_skill_ids=unlearned_skills, settings=settings))
-        if caracal or vexor:
+        if cargo is not None:
             capture["cargo"] = cargo
         if vexor:
             capture["drones"] = drones
@@ -729,7 +743,7 @@ def selection_note_round_trips(database, fit_id):
     return "\r" not in note and "\0" not in note and len(note.encode("utf-8")) <= SELECTION_NOTE_BYTES
 
 
-def selection_local_layout(database, fit_id, hull, *, local_kestrel=False):
+def selection_local_layout(database, fit_id, hull, *, local_kestrel=False, allow_kestrel_cargo=False):
     fit = database.execute(
         """
         SELECT f.characterID FROM fits f JOIN characters c ON c.ID = f.characterID
@@ -742,8 +756,20 @@ def selection_local_layout(database, fit_id, hull, *, local_kestrel=False):
           AND NOT EXISTS (SELECT 1 FROM charImplants WHERE charID = c.ID)
         """, (fit_id, hull, local_kestrel)).fetchone()
     if fit is None or any(database.execute(f"SELECT 1 FROM {table} WHERE fitID=? LIMIT 1", (fit_id,)).fetchone()
-                          for table in ("cargo", "drones", "fighters", "boosters", "fitImplants", "commandLinks")):
+                          for table in ("drones", "fighters", "boosters", "fitImplants", "commandLinks")):
         return False
+    allow_hold = local_kestrel and allow_kestrel_cargo
+    # Keep malformed TEXT and BLOB cells out of the UI thread's result set.
+    cargo = database.execute(
+        """SELECT CASE WHEN typeof(itemID)='integer' THEN itemID END,
+                  CASE WHEN typeof(amount)='integer' THEN amount END
+           FROM cargo WHERE fitID=? LIMIT ?""",
+        (fit_id, MAX_CARGO_STACKS + 1 if allow_hold else 1)).fetchall()
+    if cargo and (not allow_hold or len(cargo) > MAX_CARGO_STACKS
+                  or any(not valid_missile_stack(*row) for row in cargo)):
+        raise CaptureIssue("unsupported_selection_fit", "fit_id",
+                           "Select a fit without cargo or a local Kestrel with up to 128 Scourge or Inferno Light Missile "
+                           "stacks. Use whole quantities from 0 to 4294967295 and a desktop with Kestrel cargo support.")
     if database.execute("SELECT 1 FROM commandFits WHERE boostedID=? LIMIT 1", (fit_id,)).fetchone():
         return False
     expected = SELECTION_KESTREL if hull == 602 else SELECTION_HERALD
@@ -761,13 +787,14 @@ def selection_local_layout(database, fit_id, hull, *, local_kestrel=False):
     return rows == [(position, *module, 0) for position, module in enumerate(expected)]
 
 
-def selection_layout_is_qualified(database, fit_id, hull):
+def selection_layout_is_qualified(database, fit_id, hull, *, allow_kestrel_cargo=False):
     if database.execute("SELECT 1 FROM overrides LIMIT 1").fetchone():
         return False
     projected = database.execute(
         "SELECT sourceID, amount, active, projectionRange FROM projectedFits WHERE victimID=? LIMIT 2",
         (fit_id,)).fetchall()
-    if not selection_local_layout(database, fit_id, hull, local_kestrel=hull == 602 and not projected):
+    if not selection_local_layout(database, fit_id, hull, local_kestrel=hull == 602 and not projected,
+                                  allow_kestrel_cargo=allow_kestrel_cargo):
         return False
     if not projected:
         return True
@@ -793,7 +820,7 @@ class LiveFitSelection:
             self.armed = (secrets.token_hex(16), tabs)
         return dict(tabs=tabs, selection_token=self.armed[0])
 
-    def select(self, command, app, wx, profile, cancelled):
+    def select(self, command, app, wx, profile, cancelled, allow_kestrel_cargo=False):
         import eos.db
         from gui.builtinShipBrowser.events import FitSelected
         from service.fit import Fit
@@ -843,7 +870,7 @@ class LiveFitSelection:
                         if not selection_note_round_trips(db, fit_id):
                             raise CaptureIssue("unsupported_selection_fit", "fit.notes",
                                                "Selection requires at most 64 KiB of UTF-8 notes with LF line breaks.")
-                    if not selection_layout_is_qualified(db, fit_id, row[0]):
+                    if not selection_layout_is_qualified(db, fit_id, row[0], allow_kestrel_cargo=allow_kestrel_cargo):
                         raise CaptureIssue("unsupported_selection_fit", "fit_id", SELECTION_LAYOUT)
             except sqlite3.OperationalError as error:
                 code = getattr(error, "sqlite_errorcode", 0) & 0xff
@@ -1108,6 +1135,10 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         if request[capability] is not True:
                             raise ValueError("Invalid read-only capture request")
                         fields.add(capability)
+            if request.get("method") in ("select_live_fit", "capture_active_fit") and "include_kestrel_cargo" in request:
+                if request["include_kestrel_cargo"] is not True:
+                    raise ValueError("Invalid Kestrel cargo request")
+                fields.add("include_kestrel_cargo")
             if (set(request) != fields or type(request["version"]) is not int or request["version"] != 1
                     or not isinstance(request["id"], str) or not 1 <= len(request["id"]) <= 128
                     or not isinstance(request["method"], str) or len(request["method"]) > 128):
@@ -1187,6 +1218,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                                                            "capture_crystal_fit_order", "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "select_kestrel_copy",
+                                                           "kestrel_missile_cargo",
                                                            "inspect_tab_notes",
                                                            "inspect_tab_notes_label", "inspect_history_commands",
                                                            "inspect_logging"])
@@ -1209,7 +1241,9 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         observation["notes_label"] = inspect_notes_label(app, observation["notes"])
                     result.update(observation)
                 elif request["method"] == "select_live_fit":
-                    result["selection"] = fit_selection.select(request["command"], app, wx, profile, cancelled)
+                    result["selection"] = fit_selection.select(
+                        request["command"], app, wx, profile, cancelled,
+                        request.get("include_kestrel_cargo", False))
                 elif request["method"] in ("inspect_logging", "dump_logs"):
                     result["logging"] = live_logging(app, allow_log_dump, request["method"] == "dump_logs")
                 elif request["method"] == "inspect_live_history":
@@ -1229,11 +1263,12 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         result["capture"] = capture_active_fit(
                             app, wx, profile, allow_caracal=True, allow_vexor=request.get("include_vexor_drones", False),
                             allow_kestrel_heat=request.get("include_kestrel_heat", False),
+                            allow_kestrel_cargo=request.get("include_kestrel_cargo", False),
                             allow_crystal_implants=request.get("include_crystal_implants", False),
                             include_crystal_fit_order=request.get("include_crystal_fit_order", False),
                             projected_targeting=request.get("include_projected_targeting", False),
                         )
-                        if (result["capture"]["ship_type_id"] not in (621, 626)
+                        if (result["capture"]["ship_type_id"] not in (621, 626) and "cargo" not in result["capture"]
                                 and not result["capture"].get("kestrel_heat") and "crystal_implants" not in result["capture"]
                                 and "targeting_projections" not in result["capture"]):
                             result["save_base"] = inspect_replace(library, result["capture"], True)
