@@ -126,7 +126,7 @@ impl ProfileSettings {
             None | Some(Value::Bool(true)) => Ok(settings),
             _ => Err(unsupported(
                 FITTING,
-                "Bare Caracal creation requires character implants by default.",
+                "New Caracal creation requires character implants by default.",
             )),
         }
     }

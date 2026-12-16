@@ -63,19 +63,24 @@ pub(super) fn read_browser_fit(db: &Connection, id: i64) -> Result<PersistedFit,
     }
 }
 
+pub(super) fn check_launcher_tables(db: &Connection) -> Result<(), Issue> {
+    for (name, schema) in [
+        ("fits", FITS),
+        ("modules", MODULES),
+        ("cargo", CARGO),
+        ("miscdata", RECEIPT_SCHEMA),
+    ] {
+        check_table(db, name, schema, "unsupported_save")?;
+    }
+    Ok(())
+}
+
 pub(super) fn read(db: &Connection, id: i64, hull: TypeId) -> Result<PersistedFit, Issue> {
     use super::super::{FitRead, read_versioned_fit};
     let (scope, count, name) = match hull {
         CARACAL => (FitRead::CaracalCopy, CARACAL_MODULE_ROWS, "Caracal"),
         KESTREL => {
-            for (name, schema) in [
-                ("fits", FITS),
-                ("modules", MODULES),
-                ("cargo", CARGO),
-                ("miscdata", RECEIPT_SCHEMA),
-            ] {
-                check_table(db, name, schema, "unsupported_save")?;
-            }
+            check_launcher_tables(db)?;
             (FitRead::KestrelWithCargo, KESTREL_MODULE_ROWS, "Kestrel")
         }
         _ => {
@@ -179,6 +184,15 @@ fn kestrel_charges(
     }])
 }
 
+pub(super) fn stored_launcher_state(state: Option<ModuleState>) -> Option<i64> {
+    match state {
+        Some(ModuleState::Offline) => Some(-1),
+        Some(ModuleState::Online) => Some(0),
+        Some(ModuleState::Active) => Some(1),
+        _ => None,
+    }
+}
+
 fn charge_and_states(
     loaded: &PersistedFit,
     candidate: &Fit,
@@ -214,12 +228,7 @@ fn charge_and_states(
         }
         let index = source.slot_index.ok_or_else(invalid)?;
         let (position, _, _) = loaded.module_positions.export_order(Slot::High, index);
-        let state = match proposed.state {
-            Some(ModuleState::Offline) => -1,
-            Some(ModuleState::Online) => 0,
-            Some(ModuleState::Active) => 1,
-            _ => return Err(invalid()),
-        };
+        let state = stored_launcher_state(proposed.state).ok_or_else(invalid)?;
         edits.push(SlotEdit {
             position,
             launcher: ROCKET_LAUNCHER_I,

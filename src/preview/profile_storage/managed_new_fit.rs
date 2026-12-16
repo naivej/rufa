@@ -1,21 +1,22 @@
-//! Create a bare Caracal with the guarded defaults of a fresh Pyfa session.
+//! Create a new Caracal with the guarded defaults of a fresh Pyfa session.
 use std::collections::BTreeMap;
 
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Issue, OfflineSaveReceipt, PersistedFit,
     SystemTime, UNIX_EPOCH, acquire_lease, begin_error, check_cancel, check_commit, check_schema,
-    content_hash, lookup_receipt, metadata, params, pilot_raw_revision, problem, pyfa_modified_now,
-    recovery_graph, saved_fit, saved_revisions, storage_error, validate_operation_id,
-    validate_save_title, write_connection,
+    content_hash, launcher_copy, lookup_receipt, metadata, params, pilot_raw_revision, problem,
+    pyfa_modified_now, recovery_graph, saved_fit, saved_revisions, storage_error,
+    validate_operation_id, validate_save_title, write_connection,
 };
 use crate::{
-    Pilot,
+    Fit, Pilot,
     preview::{
         model::SETTINGS,
         profile_settings::ProfileSettings,
         profiles::{Attachment, saved_pilot_revision},
     },
-    refine_data::CARACAL,
+    refine_cargo::MAX_CARGO_STACKS,
+    refine_data::{CARACAL, CARACAL_HIGH_SLOTS, MJOLNIR_ROCKET, ROCKET_LAUNCHER_I},
 };
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Serialize};
@@ -55,6 +56,65 @@ pub(in crate::preview) struct NewFitCommand {
     pub expected_settings_revision: String,
     pub title: String,
     pub open_after_save: bool,
+    // Bare create requests must retain their original receipt hashes across upgrades.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub imported: Option<NewCaracal>,
+}
+
+#[derive(Clone, Copy, Eq, PartialEq, Serialize)]
+struct Launcher {
+    state: i64,
+    charge: Option<u32>,
+}
+
+#[derive(Default, Eq, PartialEq, Serialize)]
+pub(in crate::preview) struct NewCaracal {
+    high: [Option<Launcher>; CARACAL_HIGH_SLOTS as usize],
+    rockets: Vec<u32>,
+    notes: Option<String>,
+}
+
+impl NewCaracal {
+    pub(in crate::preview) fn from_fit(fit: &Fit, notes: Option<&str>) -> Result<Self, Issue> {
+        let unsupported = || {
+            problem(
+                "unsupported_save",
+                "revision",
+                "Use a Caracal with up to five positioned Rocket Launcher I, optional Mjolnir Rocket charges and only Mjolnir Rocket cargo. Use active, online or offline launchers.",
+            )
+        };
+        crate::refine_fitted_ammunition::check_caracal(fit, false).map_err(|_| unsupported())?;
+        if fit.cargo.len() > MAX_CARGO_STACKS {
+            return Err(problem(
+                "unsupported_save",
+                "fit.cargo",
+                format!("Use at most {MAX_CARGO_STACKS} cargo stacks."),
+            ));
+        }
+        if notes.is_some_and(|text| {
+            text.contains('\0') || text.len() > super::super::MAX_NOTE_BYTES as usize
+        }) {
+            return Err(problem(
+                "unsupported_save",
+                "fit.notes",
+                "Use a description without NUL characters and within the saved note limit.",
+            ));
+        }
+        let mut high = [None; CARACAL_HIGH_SLOTS as usize];
+        for module in &fit.modules {
+            let index = module.slot_index.ok_or_else(unsupported)? as usize;
+            high[index] = Some(Launcher {
+                state: launcher_copy::stored_launcher_state(module.state)
+                    .ok_or_else(unsupported)?,
+                charge: module.charge_type_id,
+            });
+        }
+        Ok(Self {
+            high,
+            rockets: fit.cargo.iter().map(|stack| stack.quantity).collect(),
+            notes: notes.map(str::to_owned),
+        })
+    }
 }
 
 fn settings_revision(settings: &ProfileSettings) -> Result<String, Issue> {
@@ -157,7 +217,7 @@ pub(super) fn read_written(db: &Connection, fit_id: i64) -> Result<PersistedFit,
     metadata::check_independent_local_fit(db, fit_id)?;
     let stock_root: bool = db
         .query_row(
-            "SELECT shipID=?2 AND ownerID IS NULL AND notes IS NULL AND systemSecurity IS NULL
+            "SELECT shipID=?2 AND ownerID IS NULL AND systemSecurity IS NULL
                 AND builtinDamagePatternID IS NULL AND implantLocation=1 AND ignoreRestrictions=0
          FROM fits WHERE ID=?1",
             params![fit_id, CARACAL],
@@ -166,20 +226,20 @@ pub(super) fn read_written(db: &Connection, fit_id: i64) -> Result<PersistedFit,
         .map_err(storage_error)?;
     let mut query = db
         .prepare(
-            "SELECT position, dummySlot FROM modules WHERE fitID=?1 AND itemID IS NULL
-         AND baseItemID IS NULL AND mutaplasmidID IS NULL AND chargeID IS NULL
-         AND state=0 AND projected=0 AND spoolType IS NULL AND spoolAmount IS NULL
-         AND projectionRange IS NULL ORDER BY position LIMIT 18",
+            "SELECT position, coalesce(dummySlot,3) FROM modules WHERE fitID=?1
+         AND ((itemID IS NULL AND state=0 AND chargeID IS NULL)
+           OR (itemID=?2 AND dummySlot IS NULL)) ORDER BY position LIMIT 18",
         )
         .map_err(storage_error)?;
     let slots = query
-        .query_map([fit_id], |row| {
+        .query_map(params![fit_id, ROCKET_LAUNCHER_I], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
         })
         .map_err(storage_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(storage_error)?;
     if !stock_root
+        || fit.notes.is_err()
         || slots.into_iter().ne(EMPTY_RACKS
             .into_iter()
             .enumerate()
@@ -188,7 +248,7 @@ pub(super) fn read_written(db: &Connection, fit_id: i64) -> Result<PersistedFit,
         return Err(problem(
             "saved_revision_changed",
             "fit",
-            "The new Caracal differs from the stock bare fit graph.",
+            "The new Caracal differs from the supported stock rack layout or defaults.",
         ));
     }
     Ok(fit)
@@ -268,6 +328,12 @@ impl CoordinatedOfflineProfile {
             ));
         }
         saved_fit::reject_standalone_triggers(&tx, "unsupported_save")?;
+        let empty = NewCaracal::default();
+        let layout = command.imported.as_ref().unwrap_or(&empty);
+        if command.imported.is_some() {
+            launcher_copy::check_launcher_tables(&tx)?;
+            launcher_copy::reject_cargo_triggers(&tx, "unsupported_save")?;
+        }
 
         let (backup_id, _, mut backup) = self.prepare_backup(
             &tx,
@@ -283,13 +349,17 @@ impl CoordinatedOfflineProfile {
             .map_err(super::backup_error)?;
         check_cancel(cancellation)?;
         let before = tx.total_changes();
-        let fit_id = insert_stock_fit(&tx, &command.title, pilot_id)?;
+        let fit_id = insert_stock_fit(&tx, &command.title, pilot_id, layout)?;
         let written = read_written(&tx, fit_id)?;
         let saved_fit_id = u64::try_from(fit_id).map_err(storage_error)?;
         let (saved_revision, observed_pilot) = saved_revisions(saved_fit_id, &written, &settings)?;
         if written.title != command.title
             || written.pilot_id != pilot_id
             || observed_pilot != pilot_revision
+            || NewCaracal::from_fit(
+                &written.fit,
+                written.notes.as_ref().map_err(Clone::clone)?.as_deref(),
+            )? != *layout
         {
             return Err(problem(
                 "save_failed",
@@ -322,7 +392,7 @@ impl CoordinatedOfflineProfile {
             recovered_from: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
-        if tx.total_changes() - before != (EMPTY_RACKS.len() + 2) as u64 {
+        if tx.total_changes() - before != (EMPTY_RACKS.len() + 2 + layout.rockets.len()) as u64 {
             return Err(problem(
                 "save_failed",
                 "fit",
@@ -335,7 +405,12 @@ impl CoordinatedOfflineProfile {
     }
 }
 
-fn insert_stock_fit(tx: &Connection, title: &str, pilot_id: u64) -> Result<i64, Issue> {
+fn insert_stock_fit(
+    tx: &Connection,
+    title: &str,
+    pilot_id: u64,
+    layout: &NewCaracal,
+) -> Result<i64, Issue> {
     let pilot_id = i64::try_from(pilot_id).map_err(storage_error)?;
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -344,21 +419,51 @@ fn insert_stock_fit(tx: &Connection, title: &str, pilot_id: u64) -> Result<i64, 
     let created = pyfa_modified_now(tx)?;
     tx.execute(
         "INSERT OR ABORT INTO fits (shipID, name, timestamp, characterID, booster, implantLocation,
-           ignoreRestrictions, created, modified) VALUES (?1, ?2, ?3, ?4, 0, 1, 0, ?5, ?5)",
-        params![CARACAL, title, timestamp, pilot_id, created],
+           ignoreRestrictions, created, modified, notes) VALUES (?1, ?2, ?3, ?4, 0, 1, 0, ?5, ?5, ?6)",
+        params![CARACAL, title, timestamp, pilot_id, created, layout.notes],
     )
     .map_err(storage_error)?;
     let id = tx.last_insert_rowid();
     let mut insert = tx
         .prepare(
-            "INSERT OR ABORT INTO modules (fitID, dummySlot, state, projected, position, created)
-         VALUES (?1, ?2, 0, 0, ?3, ?4)",
+            "INSERT OR ABORT INTO modules (fitID,dummySlot,itemID,chargeID,state,projected,position,created)
+             VALUES (?1,?2,?3,?4,?5,0,?6,?7)",
         )
         .map_err(storage_error)?;
+    let mut high = layout.high.iter();
     for (position, rack) in EMPTY_RACKS.into_iter().enumerate() {
+        let launcher = if rack == 3 {
+            high.next().copied().flatten()
+        } else {
+            None
+        };
+        let (dummy, item, charge, state) = match launcher {
+            Some(row) => (None, Some(ROCKET_LAUNCHER_I), row.charge, row.state),
+            None => (Some(rack), None, None, 0),
+        };
         insert
-            .execute(params![id, rack, position as i64, created])
+            .execute(params![
+                id,
+                dummy,
+                item,
+                charge,
+                state,
+                position as i64,
+                created
+            ])
             .map_err(storage_error)?;
+    }
+    if !layout.rockets.is_empty() {
+        let mut cargo = tx
+            .prepare(
+                "INSERT OR ABORT INTO cargo (fitID,itemID,amount,created) VALUES (?1,?2,?3,?4)",
+            )
+            .map_err(storage_error)?;
+        for amount in &layout.rockets {
+            cargo
+                .execute(params![id, MJOLNIR_ROCKET, amount, created])
+                .map_err(storage_error)?;
+        }
     }
     Ok(id)
 }

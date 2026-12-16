@@ -585,6 +585,14 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         && target.is_none()
         && builtin_target.is_none();
     if (caracal || vexor || pacifier) && !local_default_profiles && !default_caracal {
+        #[cfg(windows)]
+        if matches!(scope, FitRead::CaracalCopy) {
+            return Err(problem(
+                "unsupported_fit_settings",
+                "fit.settings",
+                "A named Caracal copy requires high security, fit implants, Uniform damage and no target. To save another fit from an import, use save_fit in create_new mode with the imported revision.",
+            ));
+        }
         let mismatch = if security != Some(0) {
             "uses a security setting other than high security"
         } else if implants != 0 {
@@ -798,13 +806,6 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     }
     if caracal {
         crate::refine_fitted_ammunition::check_caracal(&fit, false).map_err(Issue::from)?;
-        if default_caracal && (!fit.modules.is_empty() || !fit.cargo.is_empty()) {
-            return Err(problem(
-                "unsupported_fit_shape",
-                "fit",
-                "Saved nullsec Caracal capture with character implants supports a bare hull.",
-            ));
-        }
     } else if vexor {
         fit.drones = read_vexor_drones(db, id)?;
         if let Some((field, detail)) = crate::refine_data::vexor_eft_scope_issue(&fit) {

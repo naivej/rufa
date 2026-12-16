@@ -1750,12 +1750,18 @@ impl RefineEvaluator {
         #[cfg(feature = "mcp-preview")]
         let qualified_local_settings = qualified_local_settings
             || (self.local
-                && matches!(request, CalculationRequest::FittedAmmunition { .. })
                 && fit.ship_type_id == refine_data::CARACAL
-                && fit.modules.is_empty()
-                && fit.unsupported_equipment(false).is_none()
                 && scenario.system_security == SystemSecurity::Nullsec
-                && scenario.implant_source == ImplantSource::Character);
+                && scenario.implant_source == ImplantSource::Character
+                && scenario.pilot.default_skill_level == 5
+                && scenario.pilot.skill_levels.is_empty()
+                && (matches!(
+                    request,
+                    CalculationRequest::FittedAmmunition {
+                        include_modifiers: false
+                    }
+                ) || (fitting && !fit.modules.is_empty()))
+                && crate::refine_fitted_ammunition::check_caracal(fit, false).is_ok());
         if (!kestrel
             || mixed
             || !fit.drones.is_empty()

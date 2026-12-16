@@ -4259,7 +4259,7 @@ fn captured_caracal_read_scope(field: &str) -> Issue {
     Issue::new(
         "unsupported_capture_scope",
         field,
-        "Use evaluate_fits with the captured pilot. High-security Caracal captures with fit implants support fitting and fitted_ammunition. A default bare Caracal capture supports fitted_ammunition.",
+        "Call evaluate_fits with the captured pilot and fitted_ammunition for the high rack. Fitting also supports high-security Caracal captures with fit implants and saved default Caracals fitted with Rocket Launcher I.",
         false,
     )
 }
@@ -4646,7 +4646,8 @@ impl Revision {
                 ComparisonRequest::FittedAmmunition { .. } => Ok((metrics, None)),
                 ComparisonRequest::Fitting
                     if !matches!(self.source, RevisionSource::Saved(_))
-                        || self.has_saved_hisec_fit_implants() =>
+                        || self.has_saved_hisec_fit_implants()
+                        || !self.fit.modules.is_empty() =>
                 {
                     Ok((metrics, None))
                 }

@@ -3,7 +3,7 @@ use super::{
     Issue, Preview, ProfileAccess, RevisionSource,
     profile_storage::managed_backup::ManagedBackup,
     profile_storage::managed_save::{
-        CapturedSaveBase, CoordinatedOfflineProfile, MetadataWrite, NewFitCommand,
+        CapturedSaveBase, CoordinatedOfflineProfile, MetadataWrite, NewCaracal, NewFitCommand,
         OPEN_SAVED_CRYSTAL, OfflineCombatSelections, OfflineEditNotes, OfflinePilotSelection,
         OfflineRename, OfflineSaveCommand, OfflineSaveReceipt, OfflineSavedFit, ReceiptScope,
         SavedFitWrite, ScopedSaveReceipt, SelectedPilot, SelectiveRestoreCommand,
@@ -952,7 +952,7 @@ impl Preview {
         .map_err(join_error)?
     }
 
-    /// Resolve the untouched bare hull before dispatching the offline writer.
+    /// Resolve the immutable layout before dispatching the offline writer.
     pub async fn save_new_fit(
         &self,
         request: CreateNewFit,
@@ -963,24 +963,35 @@ impl Preview {
             .offline_registration_for(&attachment)?
             .coordinator
             .clone();
-        let title = {
-            let revision =
-                self.lock()?
-                    .revision(request.workspace, request.revision, "revision")?;
-            if !matches!(revision.source, RevisionSource::Created)
-                || revision.parent.is_some()
-                || revision.fit.ship_type_id != CARACAL
-                || !revision.fit.modules.is_empty()
-                || revision.fit.unsupported_equipment(false).is_some()
+        let revision = self
+            .lock()?
+            .revision(request.workspace, request.revision, "revision")?;
+        revision.check_no_owned_targeting("revision")?;
+        let imported = match &revision.source {
+            RevisionSource::Created
+                if revision.parent.is_none()
+                    && revision.fit.ship_type_id == CARACAL
+                    && revision.fit.modules.is_empty()
+                    && revision.fit.unsupported_equipment(false).is_none() =>
             {
+                None
+            }
+            RevisionSource::Eft(_) | RevisionSource::Dna(_)
+                if revision.fit.ship_type_id == CARACAL =>
+            {
+                Some(NewCaracal::from_fit(&revision.fit, None)?)
+            }
+            RevisionSource::Esi { notes, .. } if revision.fit.ship_type_id == CARACAL => {
+                Some(NewCaracal::from_fit(&revision.fit, notes.as_deref())?)
+            }
+            _ => {
                 return Err(Issue::new(
                     "unsupported_save",
                     "revision",
-                    "Pass the original bare Caracal revision from derive_fit create.",
+                    "Pass the original bare Caracal from derive_fit create, or a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI, including its edits and forks.",
                     false,
                 ));
             }
-            revision.title.to_string()
         };
         let command = NewFitCommand {
             operation_id: request.operation_id,
@@ -990,7 +1001,8 @@ impl Preview {
             pilot_id: request.pilot_id,
             expected_pilot_revision: request.expected_pilot_revision,
             expected_settings_revision: request.expected_settings_revision,
-            title,
+            title: revision.title.to_string(),
+            imported,
             open_after_save: request.open_after_save,
         };
         let cancellation = cancellation.clone();

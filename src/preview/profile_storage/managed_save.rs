@@ -88,7 +88,7 @@ mod new_fit;
 mod vexor_copy;
 pub(in crate::preview) use metadata::{MetadataWrite, OfflineEditNotes, OfflineRename};
 pub use new_fit::NewFitDefaults;
-pub(in crate::preview) use new_fit::{NewFitCommand, read_new_fit_defaults};
+pub(in crate::preview) use new_fit::{NewCaracal, NewFitCommand, read_new_fit_defaults};
 #[path = "managed_saved_fit.rs"]
 mod saved_fit;
 pub(in crate::preview) use saved_fit::{OfflineSavedFit, SavedFitWrite};
