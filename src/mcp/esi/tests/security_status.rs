@@ -44,6 +44,10 @@ struct FixtureProvider {
 }
 
 impl EsiProvider for FixtureProvider {
+    fn delete_fitting<'a>(&'a self, _: u64, _: &'a str, _: u64) -> Reply<'a, ()> {
+        panic!("a read-only fixture must not delete a fitting")
+    }
+
     fn post_fitting<'a>(&'a self, _: u64, _: &'a str, _: &'a str) -> Reply<'a, u64> {
         panic!("a security read must not post a fitting")
     }

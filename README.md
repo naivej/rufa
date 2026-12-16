@@ -1431,6 +1431,28 @@ Review the character, name, description and items with the player. The preview u
 
 Check `status: "created"` and the returned `fitting_id`. To recover a missed reply, repeat the same confirmation while it is valid. If the outcome is unknown or the confirmation has expired, check the character’s saved fittings in EVE before preparing another request.
 
+### Delete saved EVE fittings
+
+Use the same write-enabled connection and `manage_esi_fittings`. Select the character and fitting by ID. Names can repeat. Preview one fitting or all the character’s saved fittings.
+
+```json
+{"action":"preview_delete","connection":"<handle>","character_id":123,"fitting_id":17}
+```
+
+```json
+{"action":"preview_delete_all","connection":"<handle>","character_id":123}
+```
+
+Review every returned fitting with the player. Use `cancel_preview` with the connection, character ID and confirmation to discard a pending preview. After approval, confirm the exact selection within five minutes. For a single fitting, repeat its ID.
+
+```json
+{"action":"delete","connection":"<handle>","character_id":123,"fitting_id":17,"confirmation":"<single preview handle>"}
+```
+
+For the whole list, use `delete_all` with the confirmation from `preview_delete_all`. Omit `fitting_id`. Rufa can preview up to 256 fittings at once. It checks the selection again before deletion. EVE can return cached lists, so check for recent changes in the game first.
+
+EVE processes each deletion separately. Rufa stops on the first problem. Check `deleted` for confirmed IDs. If the status is `delete_stopped`, check `issue`, `refused`, `unconfirmed` and `unattempted`. For example, if EVE confirms 31 and stops responding on 17, Rufa reports 31 deleted, 17 unconfirmed and the rest unattempted. Repeat the original confirmation on the same active connection to recover a missed reply within five minutes of preview creation. After expiry or an uncertain result, check the character in EVE before preparing another change.
+
 ### Compare projected targeting modules
 
 Import `describe_environment.capacitor.example_eft` with `derive_fit` or register the same charged Kestrel. Use the returned workspace and revision IDs to add up to three projected dampeners or painters. This example adds a range-scripted Remote Sensor Dampener II at 10 km to revision 1.

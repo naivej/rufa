@@ -79,7 +79,7 @@ fn session_start_page(allow_writes: bool) -> Response {
                 "<h1>Connect an EVE character to Rufa</h1>",
                 "<p>Choose the access for this MCP session. You will select the character on EVE Online.</p>",
                 "<form method=post action=\"?fitting_writes=false\"><button type=submit>Read skills and saved fittings</button></form>",
-                "<p>Rufa can create fittings for this character. EVE’s fitting write permission also covers deletion. ",
+                "<p>Rufa can create fittings and delete individual or all saved fittings for this character. ",
                 "Allow it only if you trust the agent to make changes you approve. Rufa keeps the grant in this process.</p>",
                 "<form method=post action=\"?fitting_writes=true\"><button type=submit>Also allow fitting changes</button></form>",
             ),

@@ -120,6 +120,12 @@ pub(crate) trait EsiProvider: Send + Sync {
         access_token: &'a str,
         body: &'a str,
     ) -> ProviderFuture<'a, u64>;
+    fn delete_fitting<'a>(
+        &'a self,
+        character_id: u64,
+        access_token: &'a str,
+        fitting_id: u64,
+    ) -> ProviderFuture<'a, ()>;
 }
 
 pub(crate) struct EveProvider {
@@ -497,6 +503,60 @@ fn fittings_url(character_id: u64) -> String {
 }
 
 impl EsiProvider for EveProvider {
+    fn delete_fitting<'a>(
+        &'a self,
+        character_id: u64,
+        access_token: &'a str,
+        fitting_id: u64,
+    ) -> ProviderFuture<'a, ()> {
+        Box::pin(async move {
+            let path = format!(
+                "{ESI}/v1/characters/{character_id}/fittings/{fitting_id}/?datasource=tranquility"
+            );
+            let request = self.client.delete(path).bearer_auth(access_token);
+            #[cfg(test)]
+            let request = self.route_fixture(request)?;
+            let response = request
+                .send()
+                .await
+                .map_err(|_| super::fittings::delete_unknown())?;
+            match response.status() {
+                StatusCode::NO_CONTENT => Ok(()),
+                StatusCode::UNAUTHORIZED => Err(issue(
+                    "esi_access_denied",
+                    "connection",
+                    "EVE rejected the access token. Sign in again before reviewing the remaining fittings.",
+                    false,
+                )),
+                StatusCode::FORBIDDEN => Err(issue(
+                    "permission_denied",
+                    "connection",
+                    "EVE refused deletion. Check the character and the granted fitting permission.",
+                    false,
+                )),
+                StatusCode::NOT_FOUND => Err(issue(
+                    "esi_fitting_not_found",
+                    "fitting_id",
+                    "EVE could not find that fitting for this character. Check the saved fittings again.",
+                    false,
+                )),
+                StatusCode::TOO_MANY_REQUESTS => Err(issue(
+                    "esi_rate_limited",
+                    "provider",
+                    "EVE refused deletion because the request limit was reached. Wait before reviewing the remaining fittings.",
+                    false,
+                )),
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => Err(issue(
+                    "esi_fitting_rejected",
+                    "fitting_id",
+                    "EVE rejected this deletion request. Check the selected fitting and character.",
+                    false,
+                )),
+                _ => Err(super::fittings::delete_unknown()),
+            }
+        })
+    }
+
     fn post_fitting<'a>(
         &'a self,
         character_id: u64,
@@ -670,6 +730,21 @@ impl EsiProvider for EveProvider {
                     Ok(ReadResult::Skills(self.json(response, MAX_JSON).await?))
                 }
                 ReadResource::Fittings => {
+                    let pages = response.headers().get_all("x-pages");
+                    if response.status() != StatusCode::OK
+                        || response
+                            .headers()
+                            .contains_key(reqwest::header::CONTENT_RANGE)
+                        || pages.iter().count() > 1
+                        || pages.iter().any(|n| n.as_bytes() != b"1")
+                    {
+                        return Err(issue(
+                            "esi_incomplete_fittings",
+                            "provider",
+                            "EVE did not return one complete list of saved fittings. Check the character in EVE before trying again.",
+                            false,
+                        ));
+                    }
                     Ok(ReadResult::Fittings(self.json(response, MAX_JSON).await?))
                 }
                 ReadResource::SecurityStatus => Ok(ReadResult::SecurityStatus(

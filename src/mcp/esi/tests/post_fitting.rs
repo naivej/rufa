@@ -4,7 +4,7 @@ use super::*;
 use axum::{Router, body::to_bytes, extract::Request, http::header};
 use std::collections::VecDeque;
 
-const TOOL: &str = "manage_esi_fittings";
+use super::fitting_session::{Session, TOOL, connect};
 const CREATED: &str = r#"{"fitting_id":17}"#;
 
 #[derive(Default)]
@@ -51,52 +51,7 @@ impl Transport {
     }
 }
 
-fn connect(esi: &Esi, id: u64, writes: bool) -> String {
-    let mut grant = grant(
-        if id == 123 {
-            "fixture-active-token"
-        } else {
-            "fixture-access-token"
-        },
-        "",
-        3600,
-    );
-    grant.fitting_writes = writes;
-    grant.refresh_token = None;
-    if id == 124 {
-        grant.identity = Character {
-            id,
-            name: "Fixture Invalid Grant".into(),
-        };
-    }
-    let AttemptStatus::Connected { connection, .. } = esi.store().unwrap().connect(grant) else {
-        unreachable!()
-    };
-    connection
-}
-
-struct Session {
-    read: BufReader<ReadHalf<DuplexStream>>,
-    write: WriteHalf<DuplexStream>,
-    next: u32,
-}
-
 impl Session {
-    async fn call(&mut self, name: &str, args: Value) -> Value {
-        self.next += 1;
-        let result = call_tool(&mut self.read, &mut self.write, self.next, name, args).await;
-        assert!(!result.is_null(), "{name}: protocol error");
-        result
-    }
-
-    async fn fitting(&mut self, args: Value) -> Value {
-        let result = self.call(TOOL, args).await;
-        let data = &result["structuredContent"];
-        assert!(data.is_object(), "{result}");
-        assert_eq!(result["isError"], data.get("code").is_some(), "{data}");
-        data.clone()
-    }
-
     async fn selected(&mut self) -> (Value, Value, &'static str) {
         if let Some(directory) = std::env::var_os("RUFA_ESI_POST_PROFILE") {
             let directory = Path::new(&directory);
@@ -161,33 +116,11 @@ fn selected_fitting_posts_once_to_the_authorized_character() {
                 async move { transport.respond(request).await }
             }
         });
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let fixture = tokio::spawn(http::serve(listener, router));
-        let uri = "http://127.0.0.1:34567/esi/callback";
-        let provider = EveProvider::new("fixture-client".into(), uri.into())
-            .unwrap()
-            .with_esi_fixture(port);
-        let mut service = Esi::new(
-            "fixture-client".into(),
-            uri.into(),
-            34567,
-            Arc::new(provider),
-        );
-        service.allow_fitting_writes = true;
-        let service = Arc::new(service);
+        let (mut mcp, service) = Session::start(router).await;
         let first = connect(&service, 123, true);
         let second = connect(&service, 124, true);
         let reader = connect(&service, 123, false);
         let other = connect(&service, 123, true);
-        let (read, write, task) = mcp_fixture(service.clone()).await;
-        let mut mcp = Session {
-            read,
-            write,
-            next: 1,
-        };
         let (workspace, revision, source) = mcp.selected().await;
         let list = mcp
             .call("get_esi_connection", json!({"operation":"list"}))
@@ -433,12 +366,7 @@ fn selected_fitting_posts_once_to_the_authorized_character() {
             .await;
         assert_eq!(released["structuredContent"]["released"], true);
         assert_eq!(mcp.fitting(confirm).await["code"], "esi_unknown_handle");
-        mcp.write.shutdown().await.unwrap();
-        tokio::time::timeout(Duration::from_secs(5), task)
-            .await
-            .unwrap()
-            .unwrap();
-        fixture.abort();
+        mcp.stop().await;
         println!(
             "esi_post_mcp: {}",
             json!({"source":source,"requests":transport.received(),

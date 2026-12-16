@@ -20,8 +20,10 @@ use crate::mcp::Server;
 use rmcp::{RoleServer, ServiceExt, transport::async_rw::AsyncRwTransport};
 use rufa::preview::Preview;
 
+mod delete_fitting;
 mod dynamic_items;
 mod fitting_consent;
+mod fitting_session;
 mod post_fitting;
 mod security_status;
 
@@ -72,6 +74,10 @@ fn grant(access: &str, refresh: &str, lifetime: u64) -> Grant {
 }
 
 impl EsiProvider for FakeEve {
+    fn delete_fitting<'a>(&'a self, _: u64, _: &'a str, _: u64) -> Reply<'a, ()> {
+        panic!("a read-only fixture must not delete a fitting")
+    }
+
     fn post_fitting<'a>(&'a self, _: u64, _: &'a str, _: &'a str) -> Reply<'a, u64> {
         panic!("a read-only fixture must not post a fitting")
     }

@@ -217,6 +217,8 @@ struct Connection {
     tokens: AsyncMutex<Option<Grant>>,
     fitting_writes: bool,
     changes: fittings::Confirmations,
+    // Handles for the same character must serialize writes and invalidate old delete previews.
+    fitting_generation: Arc<AsyncMutex<u64>>,
     reads: RwLock<()>,
     closed: CancellationToken,
 }
@@ -232,6 +234,12 @@ impl Store {
         let connection = Uuid::new_v4();
         let character = grant.identity.clone();
         let fitting_writes = grant.fitting_writes;
+        let fitting_generation = self
+            .connections
+            .values()
+            .find(|entry| entry.character.id == character.id)
+            .map(|entry| entry.fitting_generation.clone())
+            .unwrap_or_default();
         self.connections.insert(
             connection,
             Arc::new(Connection {
@@ -240,6 +248,7 @@ impl Store {
                 tokens: AsyncMutex::new(Some(grant)),
                 fitting_writes,
                 changes: Default::default(),
+                fitting_generation,
                 reads: RwLock::new(()),
                 closed: CancellationToken::new(),
             }),
@@ -569,7 +578,6 @@ impl Esi {
 
     pub(super) async fn read(&self, request: ReadRequest) -> Result<ReadResult, Issue> {
         let connection = self.connection(&request.connection)?;
-        let id = connection.id;
         let _permit = self.readers.try_acquire().map_err(|_| {
             issue(
                 "esi_busy",
@@ -584,11 +592,19 @@ impl Esi {
             _ = connection.closed.cancelled() => Err(unknown("connection")),
             result = self.read_connected(&connection, request.resource) => result,
         };
+        self.after_access(&connection, result).await
+    }
+
+    async fn after_access<T>(
+        &self,
+        connection: &Connection,
+        result: Result<T, Issue>,
+    ) -> Result<T, Issue> {
         if result
             .as_ref()
             .is_err_and(|issue| issue.code == "esi_reauth_required")
         {
-            self.retire_connection(id);
+            self.retire_connection(connection.id);
             *connection.tokens.lock().await = None;
         } else if connection.closed.is_cancelled() {
             return Err(unknown("connection"));

@@ -13,7 +13,14 @@ use tokio::sync::Mutex as AsyncMutex;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use super::{Connection, Esi, handle, issue, provider::Character, unknown};
+use super::{
+    Connection, Esi, handle, issue,
+    provider::{Character, Fitting},
+    unknown,
+};
+mod deletion;
+use deletion::Deletion;
+pub(super) use deletion::delete_unknown;
 
 const LIFETIME: Duration = Duration::from_secs(300);
 const MAX_CONFIRMATIONS: usize = 8;
@@ -31,6 +38,31 @@ pub(crate) enum FittingAction {
         loaded_charges: bool,
     },
     Post {
+        connection: String,
+        character_id: u64,
+        confirmation: String,
+    },
+    PreviewDelete {
+        connection: String,
+        character_id: u64,
+        fitting_id: u64,
+    },
+    PreviewDeleteAll {
+        connection: String,
+        character_id: u64,
+    },
+    Delete {
+        connection: String,
+        character_id: u64,
+        fitting_id: u64,
+        confirmation: String,
+    },
+    DeleteAll {
+        connection: String,
+        character_id: u64,
+        confirmation: String,
+    },
+    CancelPreview {
         connection: String,
         character_id: u64,
         confirmation: String,
@@ -57,6 +89,33 @@ pub(crate) enum FittingOutcome {
         loaded_charges: bool,
         fitting_id: u64,
     },
+    DeletePreview {
+        character: Character,
+        all: bool,
+        /// Complete fitting records in the order in which deletion would be attempted.
+        fittings: Vec<Fitting>,
+        confirmation: String,
+        expires_in_seconds: u64,
+    },
+    Deleted {
+        character: Character,
+        deleted: Vec<u64>,
+    },
+    DeleteStopped {
+        character: Character,
+        /// IDs for which EVE confirmed deletion.
+        deleted: Vec<u64>,
+        /// The ID for which EVE explicitly refused the request, if any.
+        refused: Option<u64>,
+        /// The ID whose outcome must be checked in EVE, if any.
+        unconfirmed: Option<u64>,
+        /// No DELETE was attempted for these IDs.
+        unattempted: Vec<u64>,
+        issue: Issue,
+    },
+    Cancelled {
+        character: Character,
+    },
 }
 
 struct Post {
@@ -66,12 +125,24 @@ struct Post {
     body: String,
 }
 
+enum Change {
+    Post(Post),
+    Delete(Deletion),
+}
+
 struct Confirmation {
     id: Uuid,
     expires: Instant,
-    post: Post,
-    // Set before handing the request to the provider. Dropping a future cannot re-arm a POST.
-    outcome: AsyncMutex<Option<Result<FittingOutcome, Issue>>>,
+    change: Change,
+    progress: AsyncMutex<Progress>,
+}
+
+enum Progress {
+    Ready,
+    // If the future is dropped at a network await, the earlier IDs are settled.
+    // The request at this index may have reached EVE and must never be sent twice.
+    Deleting(usize),
+    Done(Result<FittingOutcome, Issue>),
 }
 
 #[derive(Default)]
@@ -108,13 +179,13 @@ fn cancelled() -> Issue {
     issue(
         "cancelled",
         "confirmation",
-        "The request was cancelled before posting. No fitting was sent.",
+        "The request was cancelled before Rufa sent a change to EVE.",
         true,
     )
 }
 
 impl Confirmations {
-    fn insert(&self, post: Post) -> Result<Uuid, Issue> {
+    fn insert(&self, change: Change) -> Result<Uuid, Issue> {
         let mut entries = self.0.lock().map_err(|_| busy())?;
         let now = Instant::now();
         entries.retain(|entry| entry.expires > now);
@@ -130,10 +201,29 @@ impl Confirmations {
         entries.push_back(Arc::new(Confirmation {
             id,
             expires: now + LIFETIME,
-            post,
-            outcome: AsyncMutex::new(None),
+            change,
+            progress: AsyncMutex::new(Progress::Ready),
         }));
         Ok(id)
+    }
+
+    fn cancel(&self, raw: &str) -> Result<(), Issue> {
+        let entry = self.find(raw)?;
+        let mut progress = entry.progress.try_lock().map_err(|_| busy())?;
+        if !matches!(*progress, Progress::Ready) {
+            return Err(issue(
+                "esi_preview_closed",
+                "confirmation",
+                "This preview is closed. Use the original confirmation to recover the result while it is valid.",
+                false,
+            ));
+        }
+        *progress = Progress::Done(Err(expired()));
+        self.0
+            .lock()
+            .map_err(|_| busy())?
+            .retain(|row| row.id != entry.id);
+        Ok(())
     }
 
     fn find(&self, raw: &str) -> Result<Arc<Confirmation>, Issue> {
@@ -160,6 +250,30 @@ impl Esi {
                 character_id,
                 ..
             }
+            | FittingAction::PreviewDelete {
+                connection,
+                character_id,
+                ..
+            }
+            | FittingAction::PreviewDeleteAll {
+                connection,
+                character_id,
+            }
+            | FittingAction::Delete {
+                connection,
+                character_id,
+                ..
+            }
+            | FittingAction::DeleteAll {
+                connection,
+                character_id,
+                ..
+            }
+            | FittingAction::CancelPreview {
+                connection,
+                character_id,
+                ..
+            }
             | FittingAction::Post {
                 connection,
                 character_id,
@@ -179,7 +293,7 @@ impl Esi {
             return Err(issue(
                 "permission_denied",
                 "connection",
-                "This connection is read-only. The player must sign in with fitting changes enabled to post a fitting.",
+                "This connection is read-only. The player must sign in with fitting changes enabled to change saved fittings.",
                 false,
             ));
         }
@@ -209,12 +323,12 @@ impl Esi {
                         false,
                     ));
                 }
-                let confirmation = connection.changes.insert(Post {
+                let confirmation = connection.changes.insert(Change::Post(Post {
                     workspace,
                     revision,
                     loaded_charges,
                     body: body.clone(),
-                })?;
+                }))?;
                 Ok(FittingOutcome::Preview {
                     character: connection.character.clone(),
                     workspace,
@@ -223,6 +337,31 @@ impl Esi {
                     body,
                     confirmation: confirmation.to_string(),
                     expires_in_seconds: LIFETIME.as_secs(),
+                })
+            }
+            FittingAction::PreviewDelete { fitting_id, .. } => {
+                self.preview_deletion(&connection, Some(fitting_id), cancellation)
+                    .await
+            }
+            FittingAction::PreviewDeleteAll { .. } => {
+                self.preview_deletion(&connection, None, cancellation).await
+            }
+            FittingAction::Delete {
+                fitting_id,
+                confirmation,
+                ..
+            } => {
+                self.delete(&connection, Some(fitting_id), &confirmation, cancellation)
+                    .await
+            }
+            FittingAction::DeleteAll { confirmation, .. } => {
+                self.delete(&connection, None, &confirmation, cancellation)
+                    .await
+            }
+            FittingAction::CancelPreview { confirmation, .. } => {
+                connection.changes.cancel(&confirmation)?;
+                Ok(FittingOutcome::Cancelled {
+                    character: connection.character.clone(),
                 })
             }
             FittingAction::Post { confirmation, .. } => {
@@ -238,35 +377,20 @@ impl Esi {
         entry: &Confirmation,
         cancellation: &CancellationToken,
     ) -> Result<FittingOutcome, Issue> {
-        let mut outcome = entry.outcome.try_lock().map_err(|_| busy())?;
-        if let Some(result) = outcome.as_ref() {
+        let Change::Post(post) = &entry.change else {
+            return Err(wrong_preview());
+        };
+        let mut progress = entry.progress.try_lock().map_err(|_| busy())?;
+        if let Progress::Done(result) = &*progress {
             return result.clone();
         }
-        let access = tokio::select! {
-            biased;
-            _ = connection.closed.cancelled() => return Err(unknown("connection")),
-            _ = cancellation.cancelled() => return Err(cancelled()),
-            result = self.access(connection, None) => result,
-        };
-        let token = match access {
-            Err(error) if error.code == "esi_reauth_required" => {
-                self.retire_connection(connection.id);
-                *connection.tokens.lock().await = None;
-                return Err(error);
-            }
-            other => other?,
-        };
-        if entry.expires <= Instant::now() {
-            return Err(expired());
-        }
-        if connection.closed.is_cancelled() {
-            return Err(unknown("connection"));
-        }
-        if cancellation.is_cancelled() {
-            return Err(cancelled());
-        }
-        let post = &entry.post;
-        *outcome = Some(Err(unconfirmed()));
+        let mut generation = connection
+            .fitting_generation
+            .try_lock()
+            .map_err(|_| busy())?;
+        let token = self.write_access(connection, entry, cancellation).await?;
+        *generation += 1;
+        *progress = Progress::Done(Err(unconfirmed()));
         let result = tokio::select! {
             biased;
             _ = connection.closed.cancelled() => Err(unconfirmed()),
@@ -276,9 +400,40 @@ impl Esi {
             character: connection.character.clone(), workspace: post.workspace,
             revision: post.revision, loaded_charges: post.loaded_charges, fitting_id,
         });
-        *outcome = Some(result.clone());
+        *progress = Progress::Done(result.clone());
         result
     }
+
+    async fn write_access(
+        &self,
+        connection: &Connection,
+        entry: &Confirmation,
+        cancellation: &CancellationToken,
+    ) -> Result<zeroize::Zeroizing<String>, Issue> {
+        let access = tokio::select! {
+            biased;
+            _ = connection.closed.cancelled() => return Err(unknown("connection")),
+            _ = cancellation.cancelled() => return Err(cancelled()),
+            result = self.access(connection, None) => result,
+        };
+        let token = self.after_access(connection, access).await?;
+        if entry.expires <= Instant::now() {
+            return Err(expired());
+        }
+        if cancellation.is_cancelled() {
+            return Err(cancelled());
+        }
+        Ok(token)
+    }
+}
+
+fn wrong_preview() -> Issue {
+    issue(
+        "esi_confirmation_mismatch",
+        "confirmation",
+        "This confirmation belongs to a different action or fitting ID. Use the exact selection from its preview.",
+        false,
+    )
 }
 
 #[cfg(test)]
@@ -289,12 +444,12 @@ mod tests {
     fn a_full_preview_set_preserves_valid_confirmations_and_reclaims_only_expired_ones() {
         let changes = Confirmations::default();
         let create = || {
-            changes.insert(Post {
+            changes.insert(Change::Post(Post {
                 workspace: 1,
                 revision: 1,
                 loaded_charges: true,
                 body: "{}".into(),
-            })
+            }))
         };
         let first = create().unwrap().to_string();
         for _ in 1..MAX_CONFIRMATIONS {
