@@ -142,7 +142,9 @@ def notes_have_pending_edit(frame, profile, *, database=None):
             connection = (nullcontext(database) if database is not None
                           else closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)))
             with connection as db:
-                row = db.execute("SELECT notes FROM fits WHERE ID=?", (fit_id,)).fetchone()
+                row = db.execute(
+                    "SELECT notes FROM fits WHERE ID=? AND (notes IS NULL OR "
+                    "(typeof(notes)='text' AND octet_length(notes)<=?))", (fit_id, 2 * SELECTION_NOTE_BYTES)).fetchone()
             if row is None or view.editNotes.GetValue() != (row[0] or ""):
                 return True
     return False
@@ -762,6 +764,7 @@ SELECTION_LAYOUT = ("Use a filled bare Herald or the filled 13-slot Kestrel with
                     "Scourge and empty rigs. A Kestrel without projections may use Inferno in the first "
                     "launcher, an explicit Uniform damage pattern or both.")
 SELECTION_NOTE_BYTES = 65_536
+SELECTION_NAME_BYTES = 4096
 
 
 def selection_note_round_trips(database, fit_id):
@@ -1158,6 +1161,10 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
             fields = {"version", "id", "method"}
             if request.get("method") in ("open_saved", "cancel"):
                 fields.add("operation_id")
+                if request["method"] == "open_saved" and "kestrel_cargo_receipt" in request:
+                    if not isinstance(request["kestrel_cargo_receipt"], dict):
+                        raise ValueError("Invalid Kestrel copy receipt")
+                    fields.add("kestrel_cargo_receipt")
             elif request.get("method") == "save":
                 fields.update(("command", "open", "captured_source_revision", "captured_pilot_revision"))
             elif request.get("method") == "replace":
@@ -1250,7 +1257,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         recover_pending_replace(pending_replace, profile, verifier, library, wx, app, result, done)
                         return
                     open_saved(request["operation_id"], profile, verifier, library, wx, app, result, done,
-                               allow_vexor=vexor_presentation)
+                               allow_vexor=vexor_presentation, kestrel_receipt=request.get("kestrel_cargo_receipt"))
                     return
                 if request["method"] == "hello":
                     result.update(protocol=1, startup_language=language, capabilities=["status", "save", "open_saved", "shutdown",
@@ -1259,7 +1266,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                                                            "capture_crystal_fit_order", "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "select_kestrel_copy",
-                                                           "kestrel_missile_cargo",
+                                                           "kestrel_missile_cargo", "present_kestrel_cargo_copy",
                                                            "inspect_tab_notes", "tab_damage_patterns",
                                                            "inspect_tab_notes_label", "inspect_history_commands",
                                                            "inspect_logging"])
@@ -1965,13 +1972,28 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
         done.set()
 
 
-def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None, *, allow_vexor=False):
+def presented_fit(db, fit_id, ship_id, select):
+    """Bound text before materializing a row which may have changed since verification."""
+    if not select:
+        return db.execute(
+            "SELECT name FROM fits WHERE ID=? AND shipID=? AND typeof(name)='text' AND octet_length(name)<=?",
+            (fit_id, ship_id, 2 * SELECTION_NAME_BYTES)).fetchone()
+    return db.execute(
+        "SELECT name,characterID,systemSecurity,implantLocation,ignoreRestrictions,notes FROM fits "
+        "WHERE ID=? AND shipID=? AND typeof(name)='text' AND octet_length(name)<=? "
+        "AND (notes IS NULL OR (typeof(notes)='text' AND octet_length(notes)<=?))",
+        (fit_id, ship_id, 2 * SELECTION_NAME_BYTES, 2 * SELECTION_NOTE_BYTES)).fetchone()
+
+
+def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None, *,
+               allow_vexor=False, kestrel_receipt=None):
     """Observe an offline receipt and the opened view; never mutate profile rows."""
     vexor = False
+    kestrel_cargo = kestrel_receipt is not None
     attempted = None
 
     def report_error(issue):
-        if vexor and attempted is not None:
+        if (vexor or kestrel_cargo) and attempted is not None:
             detail = ("Pyfa may have refreshed the ship browser. Inspect the browser before retrying."
                       if attempted == "browser" else
                       "Pyfa may have selected the copy. Inspect live tabs before retrying.")
@@ -1989,7 +2011,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
     def verify():
         process = subprocess.run([str(verifier), "verify-offline-save", "--profile", str(profile),
                                   "--operation-id", operation], capture_output=True, timeout=10)
-        if allow_vexor and process.returncode and process.stderr.startswith(b"saved_revision_changed:"):
+        if (allow_vexor or kestrel_cargo) and process.returncode and process.stderr.startswith(b"saved_revision_changed:"):
             raise CaptureIssue("saved_revision_changed", "saved_revision",
                                "The saved copy changed during desktop presentation.")
         if process.returncode or len(process.stdout) > 4096:
@@ -1997,6 +2019,9 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
         receipt = json.loads(process.stdout)
         if receipt.get("operation_id") != operation or type(receipt.get("saved_fit_id")) is not int:
             raise ValueError("Verifier returned a different receipt")
+        if kestrel_cargo and (receipt != kestrel_receipt or receipt.get("copied_from") is None):
+            raise CaptureIssue("saved_revision_changed", "saved_revision",
+                               "The verified Kestrel copy receipt changed before presentation completed.")
         return receipt
 
     try:
@@ -2020,8 +2045,9 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 fail("desktop_mismatch", "The verified fit hull is outside the managed copy scope.")
                 return
             ship_id, has_cargo = row
-            if ship_id == 602 and has_cargo:
-                fail("desktop_presentation_unsupported", "Open the saved Kestrel with cargo from Pyfa's Ship Browser.")
+            if kestrel_cargo != bool(ship_id == 602 and has_cargo):
+                fail("desktop_presentation_unsupported",
+                     "Present this Kestrel with a matching cargo receipt or open it in Pyfa's Ship Browser.")
                 return
             caracal = ship_id == 621
             vexor = ship_id == 626
@@ -2042,14 +2068,15 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 return
 
             def check_controls():
-                if ((vexor and any(isinstance(thread, UpdateAPIThread) for thread in threading.enumerate()))
+                guarded = vexor or kestrel_cargo
+                if ((guarded and any(isinstance(thread, UpdateAPIThread) for thread in threading.enumerate()))
                         or save_session_has_pending_work(session, frame, ship_id if caracal or vexor else None)):
                     raise CaptureIssue("desktop_busy", "profile", "The Pyfa session has pending work.", True)
                 if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
-                    raise CaptureIssue("desktop_pending_edit", "profile", "The desktop has a pending edit.", vexor)
-                if vexor and not local_capture_options(Fit.getInstance().serviceFittingOptions):
+                    raise CaptureIssue("desktop_pending_edit", "profile", "The desktop has a pending edit.", guarded)
+                if (vexor or (kestrel_cargo and select)) and not local_capture_options(Fit.getInstance().serviceFittingOptions):
                     raise CaptureIssue("unsupported_fit_settings", "profile",
-                                       "Vexor presentation requires local pilot and damage choices, reload off, strict skills and default spool.")
+                                       "Use local pilot and damage choices, reload off, strict skills and default spool.")
 
             check_controls()
             from gui.builtinShipBrowser.events import FitSelected, Stage3Selected
@@ -2065,14 +2092,19 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 attempted = "browser"
                 frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=ship_id))
             elif not already_visible:
-                if selection_would_rewrite_null_notes(frame, profile, fit_id if vexor else None):
+                if selection_would_rewrite_null_notes(frame, profile, fit_id if vexor or kestrel_cargo else None):
                     fail("desktop_pending_edit", "Opening would rewrite the current fit's empty notes.")
                     return
-                if vexor:
+                if vexor or kestrel_cargo:
                     with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
                         if not selection_note_round_trips(db, fit_id):
-                            fail("unsupported_fit_settings", "The Vexor copy's notes must round-trip through the stock Notes pane.")
+                            fail("unsupported_fit_settings", "The copy's notes must round-trip through the stock Notes pane.")
                             return
+                if kestrel_cargo:
+                    tabs = inspect_live_tabs(app)["tab_fit_ids"]
+                    if len(tabs) == 32 and fit_id not in tabs:
+                        fail("resource_limit", "Close a tab before presenting this Kestrel copy.")
+                        return
                 attempted = "browser"
                 frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=ship_id))
                 check_controls()
@@ -2101,12 +2133,13 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                         return
                     with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
                         db.execute("BEGIN")
-                        fit = db.execute("SELECT name,characterID,systemSecurity,implantLocation,ignoreRestrictions,notes FROM fits WHERE ID=? AND shipID=?", (fit_id, ship_id)).fetchone()
+                        fit = presented_fit(db, fit_id, ship_id, select)
                         all_modules = db.execute("SELECT position,itemID,chargeID,state,dummySlot FROM modules WHERE fitID=? ORDER BY position,ID LIMIT ?",
                                                  (fit_id, module_count + 1)).fetchall()
                         modules = [module[:4] for module in all_modules if module[1] is not None]
                         cargo = (db.execute("SELECT itemID,amount FROM cargo WHERE fitID=? ORDER BY ID LIMIT ?",
-                                            (fit_id, 2 if vexor else 129)).fetchall() if caracal or vexor else None)
+                                            (fit_id, 2 if vexor else MAX_CARGO_STACKS + 1)).fetchall()
+                                 if caracal or vexor or (kestrel_cargo and select) else None)
                         drones = (db.execute("SELECT itemID,amount,amountActive FROM drones WHERE fitID=? ORDER BY groupID LIMIT 2",
                                              (fit_id,)).fetchall() if vexor else None)
                     if not select:
@@ -2130,18 +2163,24 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                                             for mod in opened.modules)
                     if (fit is None or current != fit[:5] or visible != modules or loaded_modules != all_modules
                             or len(all_modules) != module_count or browser[0].fitName != opened.name
-                            or (cargo is not None and (opened.notes != fit[5]
-                                                       or [(stack.itemID, stack.amount) for stack in opened.cargo] != cargo))):
+                            or (cargo is not None and opened.notes != fit[5])):
                         fail("desktop_mismatch", "The visible fit differs from persisted rows.")
                         return
-                    if vexor:
+                    if cargo is not None and (len(opened.cargo) != len(cargo)
+                                              or [(stack.itemID, stack.amount) for stack in opened.cargo] != cargo):
+                        fail("desktop_mismatch", "The active hold differs from saved cargo. Compare capture_live_fit "
+                             "with capture_fit. Preserve any edits and restart Pyfa on this profile before retrying.")
+                        return
+                    if vexor or kestrel_cargo:
                         pilot = opened._Fit__character
                         if (not opened.calculated or opened.factorReload or pilot is None
-                                or pilot.savedName != "All 5" or pilot.defaultLevel != 5
                                 or frame.charSelection.getActiveCharacter() != opened.characterID
-                                or frame.charSelection.charChoice.GetStringSelection() != pilot.name
-                                or [(stack.itemID, stack.amount, stack.amountActive) for stack in opened.drones] != drones):
-                            fail("desktop_mismatch", "The calculated Vexor, selected pilot or drone deployment differs from the verified copy.")
+                                or frame.charSelection.charChoice.GetStringSelection() != pilot.name):
+                            fail("desktop_mismatch", "The calculated fit or selected pilot differs from the verified copy.")
+                            return
+                        if vexor and (pilot.savedName != "All 5" or pilot.defaultLevel != 5
+                                      or [(stack.itemID, stack.amount, stack.amountActive) for stack in opened.drones] != drones):
+                            fail("desktop_mismatch", "The pilot or drone deployment differs from the verified Vexor copy.")
                             return
                     if verify() != receipt:
                         fail("revision_changed", "The saved revision changed during presentation.")

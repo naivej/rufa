@@ -226,6 +226,7 @@ pub struct LiveClient {
     fit_selection_enabled: bool,
     kestrel_copy_selection: bool,
     kestrel_missile_cargo: bool,
+    kestrel_cargo_presentation: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_damage_patterns: bool,
@@ -458,6 +459,7 @@ impl LiveClient {
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
+            kestrel_cargo_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -526,6 +528,9 @@ impl LiveClient {
             && client.capture_enabled
             && client.temporary_skill_capture
             && supports("kestrel_missile_cargo");
+        client.kestrel_cargo_presentation = client.kestrel_missile_cargo
+            && supports("open_saved")
+            && supports("present_kestrel_cargo_copy");
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
         client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
         client.live_damage_patterns =
@@ -621,6 +626,10 @@ impl LiveClient {
 
     pub(super) fn kestrel_missile_cargo(&self) -> bool {
         self.kestrel_missile_cargo
+    }
+
+    pub(super) fn kestrel_cargo_presentation(&self) -> bool {
+        self.kestrel_cargo_presentation
     }
 
     pub(super) fn live_damage_patterns(&self) -> bool {
@@ -823,15 +832,16 @@ impl LiveClient {
 
     pub(super) fn present(
         &mut self,
-        operation_id: &str,
+        receipt: &super::OfflineSaveReceipt,
+        kestrel_cargo: bool,
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
-        self.exchange(
-            json!({"method":"open_saved", "operation_id":operation_id}),
-            timeout,
-            cancellation,
-        )
+        let mut request = json!({"method":"open_saved", "operation_id":receipt.operation_id});
+        if kestrel_cargo {
+            request["kestrel_cargo_receipt"] = json!(receipt);
+        }
+        self.exchange(request, timeout, cancellation)
     }
 
     fn exchange(
@@ -1157,6 +1167,7 @@ mod tests {
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
+            kestrel_cargo_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -1244,6 +1255,7 @@ for line in sys.stdin.buffer:
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
+            kestrel_cargo_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -1334,6 +1346,7 @@ for line in sys.stdin.buffer:
             fit_selection_enabled: false,
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
+            kestrel_cargo_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,

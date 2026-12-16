@@ -25,8 +25,16 @@ use std::{
 use tokio_util::sync::CancellationToken;
 
 pub(super) const OPEN_RESTORED_VEXOR: &str = "Open the restored Vexor from Pyfa's Ship Browser.";
-pub(super) const OPEN_KESTREL_CARGO: &str =
-    "Open the saved Kestrel with its loose missiles from Pyfa's Ship Browser.";
+const PRESENT_KESTREL_CARGO: &str = "The Kestrel copy committed. Reattach to the same profile with live_kestrel_cargo_presentation and retry recover_save_receipt with apply_to_desktop=true.";
+
+pub(super) fn manual_kestrel_open(receipt: &OfflineSaveReceipt) -> &'static str {
+    if receipt.renamed.is_some() {
+        "The rename committed. Open the saved Kestrel in Pyfa's Ship Browser."
+    } else {
+        "Pyfa can rewrite this Kestrel's Notes when opening it. Check the saved Notes with capture_fit and open the copy from Pyfa's Ship Browser."
+    }
+}
+
 pub(super) const OPEN_NEW_CARACAL: &str = "Open the saved Caracal from Pyfa's Ship Browser.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -338,8 +346,10 @@ impl SaveResult<ScopedSaveReceipt> {
                 OPEN_NEW_CARACAL
             } else if receipt.crystal_implant_source.is_some() {
                 OPEN_SAVED_CRYSTAL
+            } else if scope == ReceiptScope::KestrelCargoCopy {
+                PRESENT_KESTREL_CARGO
             } else if scope == ReceiptScope::KestrelCargo {
-                OPEN_KESTREL_CARGO
+                manual_kestrel_open(&receipt)
             } else if scope.copy_hull() == Some(VEXOR) {
                 "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
             } else {
@@ -936,16 +946,16 @@ impl Preview {
                 combat_profiles_selected: false,
                 selected_pilot: None,
             };
-            let verification = verify_offline_save_scoped(directory, &receipt.operation_id)
-                .and_then(|observed| compare_receipt(&attachment, &receipt, observed));
+            let verified = verify_receipt_and_scope(directory, &receipt.operation_id).and_then(
+                |(observed, scope)| {
+                    compare_receipt(&attachment, &receipt, observed).map(|()| scope)
+                },
+            );
+            let scope = verified.as_ref().ok().copied().unwrap_or_default();
             Ok(SaveResult::from_scoped_disk(
                 receipt,
-                verification,
-                if capture.command.kestrel_cargo() {
-                    ReceiptScope::KestrelCargo
-                } else {
-                    ReceiptScope::Copy(capture.command.candidate.ship_type_id)
-                },
+                verified.map(|_| ()),
+                scope,
             ))
         })
         .await
@@ -1082,10 +1092,12 @@ impl Preview {
                 )
             } else if scope == ReceiptScope::NewCaracal {
                 ("desktop_presentation_unsupported", OPEN_NEW_CARACAL, false)
+            } else if scope == ReceiptScope::KestrelCargoCopy {
+                ("desktop_unavailable", PRESENT_KESTREL_CARGO, true)
             } else if scope == ReceiptScope::KestrelCargo {
                 (
                     "desktop_presentation_unsupported",
-                    OPEN_KESTREL_CARGO,
+                    manual_kestrel_open(&result.receipt),
                     false,
                 )
             } else if scope == ReceiptScope::CrystalCopy {
@@ -1107,7 +1119,7 @@ impl Preview {
                     true,
                 )
             };
-            if copy_hull == Some(VEXOR) {
+            if copy_hull == Some(VEXOR) || scope == ReceiptScope::KestrelCargoCopy {
                 result
                     .issues
                     .retain(|issue| issue.code != "desktop_open_pending");

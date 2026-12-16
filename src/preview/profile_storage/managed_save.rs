@@ -2025,6 +2025,7 @@ pub(in crate::preview) enum ReceiptScope {
     Ordinary,
     Copy(crate::TypeId),
     KestrelCargo,
+    KestrelCargoCopy,
     CrystalCopy,
     RestoredVexor,
     NewCaracal,
@@ -2034,6 +2035,7 @@ impl ReceiptScope {
     pub(in crate::preview) fn copy_hull(self) -> Option<crate::TypeId> {
         match self {
             Self::Copy(hull) => Some(hull),
+            Self::KestrelCargoCopy => Some(KESTREL),
             Self::Ordinary
             | Self::KestrelCargo
             | Self::CrystalCopy
@@ -2191,7 +2193,14 @@ pub(in crate::preview) fn verify_receipt_and_scope(
     let scope = if crystal.is_some() {
         ReceiptScope::CrystalCopy
     } else if loaded.fit.ship_type_id == KESTREL && !loaded.fit.cargo.is_empty() {
-        ReceiptScope::KestrelCargo
+        // The Notes pane writes NULL back as empty text and normalizes CR.
+        // A browser refresh never selects the copy or binds its Notes editor.
+        let safe_to_open = matches!(&loaded.notes, Ok(Some(text)) if !text.contains(['\r', '\0']));
+        if copy_hull == Some(KESTREL) && (!receipt.open_after_save || safe_to_open) {
+            ReceiptScope::KestrelCargoCopy
+        } else {
+            ReceiptScope::KestrelCargo
+        }
     } else if receipt.new_fit.is_some() {
         ReceiptScope::NewCaracal
     } else if restored_vexor {
