@@ -220,6 +220,7 @@ pub struct LiveClient {
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
+    caracal_defaults: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
@@ -454,6 +455,7 @@ impl LiveClient {
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
+            caracal_defaults: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
@@ -519,6 +521,10 @@ impl LiveClient {
             && supports("capture_vexor_drones");
         client.vexor_copy_presentation = supports("open_saved") && supports("present_vexor_copy");
         client.caracal_copy = supports("save_caracal_copy");
+        client.caracal_defaults = client.caracal_copy
+            && client.caracal_ammunition_capture
+            && supports("open_saved")
+            && supports("caracal_defaults");
         client.replace_enabled = supports("replace_active_fit");
         client.live_tab_inventory = supports("inspect_live_tabs");
         client.fit_selection_enabled = client.live_tab_inventory
@@ -576,6 +582,10 @@ impl LiveClient {
     }
     pub fn game_db(&self) -> &Path {
         &self.game_db
+    }
+
+    pub(super) fn caracal_defaults(&self) -> bool {
+        self.caracal_defaults
     }
 
     pub(super) fn caracal_copy(&self) -> bool {
@@ -800,6 +810,9 @@ impl LiveClient {
             request["include_projected_targeting"] = json!(true);
             return self.exchange(request, timeout, cancellation);
         }
+        if self.caracal_defaults {
+            request["include_caracal_defaults"] = json!(true);
+        }
         if self.vexor_drone_capture {
             request["include_vexor_drones"] = json!(true);
         }
@@ -827,6 +840,25 @@ impl LiveClient {
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
+        self.save_scoped(
+            command,
+            captured_source,
+            captured_pilot,
+            false,
+            timeout,
+            cancellation,
+        )
+    }
+
+    pub(super) fn save_scoped(
+        &mut self,
+        command: &OfflineSaveCommand,
+        captured_source: &str,
+        captured_pilot: &str,
+        caracal_defaults: bool,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
         if command.profile_generation != self.generation {
             return Err(problem(
                 "profile_changed",
@@ -834,8 +866,12 @@ impl LiveClient {
                 false,
             ));
         }
-        self.exchange(json!({"method":"save", "command":command, "open":command.open_after_save,
-                             "captured_source_revision":captured_source, "captured_pilot_revision":captured_pilot}), timeout, cancellation)
+        let mut request = json!({"method":"save", "command":command, "open":command.open_after_save,
+                             "captured_source_revision":captured_source, "captured_pilot_revision":captured_pilot});
+        if caracal_defaults {
+            request["caracal_defaults"] = json!(true);
+        }
+        self.exchange(request, timeout, cancellation)
     }
 
     pub(super) fn present(
@@ -1169,6 +1205,7 @@ mod tests {
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
+            caracal_defaults: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,
@@ -1258,6 +1295,7 @@ for line in sys.stdin.buffer:
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
+            caracal_defaults: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: true,
@@ -1350,6 +1388,7 @@ for line in sys.stdin.buffer:
             vexor_drone_capture: false,
             vexor_copy_presentation: false,
             caracal_copy: false,
+            caracal_defaults: false,
             temporary_skill_capture: false,
             replace_enabled: false,
             live_tab_inventory: false,

@@ -364,6 +364,8 @@ impl SaveResult<ScopedSaveReceipt> {
                 PRESENT_KESTREL_CARGO
             } else if scope == ReceiptScope::KestrelCargo {
                 manual_kestrel_open(&receipt)
+            } else if scope == ReceiptScope::DefaultCaracalCopy {
+                "The Caracal copy committed. Reattach with live_caracal_defaults and call recover_save_receipt with apply_to_desktop=true."
             } else if scope.copy_hull() == Some(VEXOR) {
                 "The Vexor copy committed. Reattach with live_vexor_copy_presentation and call recover_save_receipt with apply_to_desktop=true."
             } else {
@@ -391,6 +393,7 @@ impl SaveResult<ScopedSaveReceipt> {
 
 pub(super) struct CapturedSave {
     pub(super) command: OfflineSaveCommand,
+    pub(super) caracal_defaults: bool,
     pub(super) cargo_edits: Vec<super::profiles::SavedCargoEdit>,
     pub(super) source_revision: String,
     pub(super) pilot_revision: String,
@@ -885,6 +888,8 @@ impl Preview {
             ));
         }
         Ok(CapturedSave {
+            caracal_defaults: revision.is_captured_caracal()
+                && !revision.has_saved_hisec_fit_implants(),
             cargo_edits: match &revision.source {
                 RevisionSource::Saved(source) => source.kestrel_cargo_edits.clone(),
                 _ => Vec::new(),
@@ -954,6 +959,7 @@ impl Preview {
                     source_revision: &capture.source_revision,
                     pilot_revision: &capture.pilot_revision,
                     crystal_implant_source: capture.crystal_implant_source,
+                    caracal_defaults: capture.caracal_defaults,
                     cargo_edits: &capture.cargo_edits,
                 },
                 &cancellation,
@@ -1125,6 +1131,12 @@ impl Preview {
                     OPEN_SAVED_CRYSTAL,
                     false,
                 )
+            } else if scope == ReceiptScope::DefaultCaracalCopy {
+                (
+                    "desktop_unavailable",
+                    "Reattach with live_caracal_defaults to present this verified Caracal copy.",
+                    true,
+                )
             } else if copy_hull == Some(VEXOR) {
                 (
                     "desktop_unavailable",
@@ -1138,7 +1150,10 @@ impl Preview {
                     true,
                 )
             };
-            if copy_hull == Some(VEXOR) || scope.presents_kestrel_cargo() {
+            if copy_hull == Some(VEXOR)
+                || scope == ReceiptScope::DefaultCaracalCopy
+                || scope.presents_kestrel_cargo()
+            {
                 result
                     .issues
                     .retain(|issue| issue.code != "desktop_open_pending");

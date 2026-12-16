@@ -100,7 +100,7 @@ impl RecoveryShape {
         match self {
             Self::Kestrel => return read_fit_with_revisions(db, id),
             Self::KestrelCargo => launcher_copy::read(db, id, KESTREL),
-            Self::Caracal => launcher_copy::read_saved_caracal(db, id),
+            Self::Caracal => launcher_copy::read(db, id, CARACAL),
             Self::Vexor => vexor_copy::read(db, id),
         }
         .map_err(|issue| {

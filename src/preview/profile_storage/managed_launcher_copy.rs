@@ -77,11 +77,8 @@ pub(super) fn check_launcher_tables(db: &Connection) -> Result<(), Issue> {
 pub(super) fn read(db: &Connection, id: i64, hull: TypeId) -> Result<PersistedFit, Issue> {
     use super::super::FitRead;
     let (scope, count, name) = match hull {
-        CARACAL => (FitRead::CaracalCopy, CARACAL_MODULE_ROWS, "Caracal"),
-        KESTREL => {
-            check_launcher_tables(db)?;
-            (FitRead::KestrelWithCargo, KESTREL_MODULE_ROWS, "Kestrel")
-        }
+        CARACAL => (FitRead::CombatProfiles, CARACAL_MODULE_ROWS, "Caracal"),
+        KESTREL => (FitRead::KestrelWithCargo, KESTREL_MODULE_ROWS, "Kestrel"),
         _ => {
             return Err(problem(
                 "unsupported_save",
@@ -90,31 +87,7 @@ pub(super) fn read(db: &Connection, id: i64, hull: TypeId) -> Result<PersistedFi
             ));
         }
     };
-    read_layout(db, id, scope, hull, count, name)
-}
-
-// Deletion and restoration preserve both the high-security layout and Pyfa's
-// new-fit defaults. Named copies have a narrower write contract.
-pub(super) fn read_saved_caracal(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
     check_launcher_tables(db)?;
-    read_layout(
-        db,
-        id,
-        super::super::FitRead::CombatProfiles,
-        CARACAL,
-        CARACAL_MODULE_ROWS,
-        "Caracal",
-    )
-}
-
-fn read_layout(
-    db: &Connection,
-    id: i64,
-    scope: super::super::FitRead<'_>,
-    hull: TypeId,
-    count: usize,
-    name: &str,
-) -> Result<PersistedFit, Issue> {
     let loaded = super::super::read_versioned_fit(db, id, scope, false)?;
     if loaded.fit.ship_type_id != hull {
         return Err(problem(
@@ -442,12 +415,22 @@ impl CoordinatedOfflineProfile {
         command: &OfflineSaveCommand,
         source_id: i64,
         (key, request_hash): (&str, String),
-        cargo_edits: &[SavedCargoEdit],
+        base: super::CapturedSaveBase<'_>,
         cancellation: &CancellationToken,
     ) -> Result<(OfflineSaveReceipt, ManagedBackup), Issue> {
         let settings = ProfileSettings::read(self.storage.directory())?;
         let hull = command.candidate.ship_type_id;
         let loaded = read(tx, source_id, hull)?;
+        // Older live callers send the same create command for both settings.
+        // Check the stored source in the write transaction before taking a backup.
+        if hull == CARACAL && !loaded.hisec_fit_implants && !base.caracal_defaults {
+            return Err(problem(
+                "unsupported_fit_settings",
+                "fit.settings",
+                "This desktop connection supports high security with fit implants. Reattach with live_caracal_defaults to copy a new-fit Caracal.",
+            ));
+        }
+        let cargo_edits = base.cargo_edits;
         let (fit_revision, pilot_revision) =
             saved_revisions(command.source_fit_id, &loaded, &settings)?;
         if pilot_revision != command.expected_pilot_revision {

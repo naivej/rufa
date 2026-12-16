@@ -239,12 +239,20 @@ pub extern "C" fn rufa_live_v1_supports_caracal_copy() -> u32 {
     1
 }
 
+/// The copy writer also preserves a Caracal's unset security and character implants.
+#[unsafe(no_mangle)]
+pub extern "C" fn rufa_live_v1_supports_caracal_defaults() -> u32 {
+    1
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LiveWrite {
     command: OfflineSaveCommand,
     captured_source_revision: String,
     captured_pilot_revision: String,
+    #[serde(default)]
+    caracal_defaults: bool,
 }
 
 #[unsafe(no_mangle)]
@@ -253,10 +261,11 @@ pub unsafe extern "C" fn rufa_live_v1_create(p: *const u8, n: usize) -> *mut c_c
         let request: LiveWrite = unsafe { command(p, n) }?;
         let cancellation = active_cancellation(&request.command.operation_id)?;
         use_profile(|profile| {
-            profile.create_captured(
+            profile.create_captured_scoped(
                 &request.command,
                 &request.captured_source_revision,
                 &request.captured_pilot_revision,
+                request.caracal_defaults,
                 &cancellation,
             )
         })

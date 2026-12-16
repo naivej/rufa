@@ -3480,11 +3480,13 @@ impl Preview {
                             rack_heat_settings = source.provenance.settings;
                         }
                         if matches!(request.metrics, ComparisonRequest::FittedAmmunition { .. }) {
-                            if let Some(input) = &input
-                                && let RevisionSource::Saved(source) = &input.source
-                                && source.provenance.settings.security == "nullsec"
+                            if let Some(settings) = input
+                                .as_ref()
+                                .filter(|revision| revision.has_captured_context())
+                                .map(|revision| revision.fitting_settings(pilot))
+                                .filter(|settings| settings.security == "nullsec")
                             {
-                                stock_ammunition_settings = Some(source.provenance.settings);
+                                stock_ammunition_settings = Some(settings);
                             } else {
                                 local_ammunition = true;
                             }
@@ -4521,7 +4523,7 @@ fn captured_caracal_read_scope(field: &str) -> Issue {
     Issue::new(
         "unsupported_capture_scope",
         field,
-        "Call evaluate_fits with the captured pilot and fitted_ammunition for the high rack. Fitting also supports high-security Caracal captures with fit implants and saved default Caracals fitted with Rocket Launcher I.",
+        "Call evaluate_fits with the captured pilot and fitted_ammunition for the high rack. Fitting also supports high-security Caracal captures with fit implants and default Caracals fitted with Rocket Launcher I.",
         false,
     )
 }
@@ -4987,8 +4989,7 @@ impl Revision {
             return match metrics {
                 ComparisonRequest::FittedAmmunition { .. } => Ok((metrics, None)),
                 ComparisonRequest::Fitting
-                    if !matches!(self.source, RevisionSource::Saved(_))
-                        || self.has_saved_hisec_fit_implants()
+                    if self.fitting_settings(PilotPreset::Captured).security == "hisec"
                         || !self.fit.modules.is_empty() =>
                 {
                     Ok((metrics, None))

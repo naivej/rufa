@@ -138,6 +138,7 @@ pub struct LiveDesktop {
     vexor_drone_capture: bool,
     vexor_copy_presentation: bool,
     caracal_copy: bool,
+    caracal_defaults: bool,
     temporary_skill_capture: bool,
     replace_enabled: bool,
     live_tab_inventory: bool,
@@ -615,6 +616,7 @@ impl LiveDesktop {
             vexor_drone_capture: client.vexor_drone_capture(),
             vexor_copy_presentation: client.vexor_copy_presentation(),
             caracal_copy: client.caracal_copy(),
+            caracal_defaults: client.caracal_defaults(),
             temporary_skill_capture: client.temporary_skill_capture(),
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
@@ -696,6 +698,10 @@ impl LiveDesktop {
 
     pub fn live_kestrel_cargo_presentation(&self) -> bool {
         self.kestrel_cargo_presentation
+    }
+
+    pub fn live_caracal_defaults(&self) -> bool {
+        self.caracal_defaults
     }
 
     pub fn live_restored_kestrel_presentation(&self) -> bool {
@@ -1178,6 +1184,17 @@ impl LiveDesktop {
                     false,
                 ));
             }
+            if capture.ship_type_id == CARACAL
+                && settings.security == "nullsec"
+                && !self.caracal_defaults
+            {
+                return Err(Issue::new(
+                    "desktop_mismatch",
+                    "fit.settings",
+                    "The desktop returned a default Caracal without live_caracal_defaults.",
+                    false,
+                ));
+            }
             capture.check_all_five(hull, crystal)?;
             if crystal {
                 check_crystal_modules(&fit)?;
@@ -1396,6 +1413,14 @@ impl LiveDesktop {
                 false,
             ));
         }
+        if capture.caracal_defaults && !self.caracal_defaults {
+            return Err(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "Use a registered offline profile or a desktop with live_caracal_defaults to copy this saved Caracal.",
+                false,
+            ));
+        }
         let desktop = self.clone();
         run_desktop_request(
             deadline,
@@ -1422,10 +1447,11 @@ impl LiveDesktop {
                         };
                         client.replace(&capture.command, expected, &base, timeout, &cancellation)?
                     } else {
-                        client.save(
+                        client.save_scoped(
                             &capture.command,
                             &capture.source_revision,
                             &capture.pilot_revision,
+                            capture.caracal_defaults,
                             timeout,
                             &cancellation,
                         )?
@@ -1508,7 +1534,7 @@ impl LiveDesktop {
         let copy_hull = scope.copy_hull();
         let vexor = copy_hull == Some(VEXOR);
         let kestrel_cargo = scope.presents_kestrel_cargo();
-        let guarded = vexor || kestrel_cargo;
+        let guarded = vexor || kestrel_cargo || copy_hull == Some(CARACAL);
         let presented = run_desktop_request(
             deadline,
             cancellation,
@@ -1523,6 +1549,14 @@ impl LiveDesktop {
                         true,
                     )
                 })?;
+                if scope == ReceiptScope::DefaultCaracalCopy && !desktop.caracal_defaults {
+                    return Err(Issue::new(
+                        "desktop_presentation_unsupported",
+                        "presentation",
+                        "The copy is verified. Reattach with live_caracal_defaults or open the saved Caracal in Pyfa's Ship Browser.",
+                        false,
+                    ));
+                }
                 if !desktop.caracal_copy && copy_hull == Some(CARACAL) {
                     return Err(Issue::new(
                         "desktop_presentation_unsupported",
@@ -2058,6 +2092,8 @@ impl ActiveFit {
                 },
                 ..LOCAL_SETTINGS
             }
+        } else if self.ship_type_id == CARACAL && settings.default_security {
+            SETTINGS
         } else if self.kestrel_heat
             || self.targeting_projections.is_some()
             || matches!(self.ship_type_id, CARACAL | VEXOR)

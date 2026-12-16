@@ -218,10 +218,28 @@ impl ManagedLiveProfile {
         captured_pilot_revision: &str,
         cancellation: &CancellationToken,
     ) -> Result<OfflineSaveReceipt, Issue> {
+        self.create_captured_scoped(
+            command,
+            captured_source_revision,
+            captured_pilot_revision,
+            false,
+            cancellation,
+        )
+    }
+
+    pub(crate) fn create_captured_scoped(
+        &self,
+        command: &OfflineSaveCommand,
+        captured_source_revision: &str,
+        captured_pilot_revision: &str,
+        caracal_defaults: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<OfflineSaveReceipt, Issue> {
         self.write_captured(
             command,
             captured_source_revision,
             captured_pilot_revision,
+            caracal_defaults,
             None,
             cancellation,
         )
@@ -247,6 +265,7 @@ impl ManagedLiveProfile {
             &request.command,
             &captured.source_revision,
             &captured.pilot_revision,
+            false,
             Some(guard),
             cancellation,
         )
@@ -257,6 +276,7 @@ impl ManagedLiveProfile {
         command: &OfflineSaveCommand,
         captured_source_revision: &str,
         captured_pilot_revision: &str,
+        caracal_defaults: bool,
         replacement: Option<ReplacementGuard<'_>>,
         cancellation: &CancellationToken,
     ) -> Result<ManagedWrite, Issue> {
@@ -279,6 +299,7 @@ impl ManagedLiveProfile {
         CoordinatedOfflineProfile::open(&self.directory, &self.backup_directory)?.write_under_lease(
             command,
             Some(CapturedSaveBase {
+                caracal_defaults,
                 source_revision: captured_source_revision,
                 pilot_revision: captured_pilot_revision,
                 crystal_implant_source: None,
@@ -417,6 +438,7 @@ struct ReplacementGuard<'a> {
 pub(in crate::preview) struct CapturedSaveBase<'a> {
     pub source_revision: &'a str,
     pub pilot_revision: &'a str,
+    pub caracal_defaults: bool,
     pub crystal_implant_source: Option<ImplantSource>,
     pub cargo_edits: &'a [crate::preview::profiles::SavedCargoEdit],
 }
@@ -975,6 +997,7 @@ impl CoordinatedOfflineProfile {
         self.create_captured_scoped(
             command,
             CapturedSaveBase {
+                caracal_defaults: true,
                 source_revision: captured_source_revision,
                 pilot_revision: captured_pilot_revision,
                 crystal_implant_source: None,
@@ -1088,7 +1111,7 @@ impl CoordinatedOfflineProfile {
                 ));
             }
         }
-        if scoped_copy {
+        if let Some(base) = captured.filter(|_| scoped_copy) {
             let (receipt, backup) = if let Some(source) = crystal {
                 self.stage_crystal_copy(
                     &tx,
@@ -1104,7 +1127,7 @@ impl CoordinatedOfflineProfile {
                     command,
                     source_fit_id,
                     (&key, request_hash),
-                    cargo_edits,
+                    base,
                     cancellation,
                 )?
             } else {
@@ -2060,6 +2083,7 @@ pub(in crate::preview) enum ReceiptScope {
     CrystalCopy,
     RestoredVexor,
     ManualCaracal,
+    DefaultCaracalCopy,
 }
 
 impl ReceiptScope {
@@ -2071,6 +2095,7 @@ impl ReceiptScope {
         match self {
             Self::Copy(hull) => Some(hull),
             Self::KestrelCargoCopy => Some(KESTREL),
+            Self::DefaultCaracalCopy => Some(CARACAL),
             Self::Ordinary
             | Self::KestrelCargo
             | Self::RestoredKestrelCargo
@@ -2250,6 +2275,8 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         }
     } else if receipt.new_fit.is_some() || restored == Some(RecoveryShape::Caracal) {
         ReceiptScope::ManualCaracal
+    } else if copy_hull == Some(CARACAL) && !loaded.hisec_fit_implants {
+        ReceiptScope::DefaultCaracalCopy
     } else if restored == Some(RecoveryShape::Vexor) {
         ReceiptScope::RestoredVexor
     } else {

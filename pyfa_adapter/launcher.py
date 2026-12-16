@@ -368,7 +368,7 @@ def valid_missile_stack(item_id, amount):
 
 
 def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=False, allow_kestrel_heat=False,
-                       allow_kestrel_cargo=False,
+                       allow_kestrel_cargo=False, allow_caracal_defaults=False,
                        allow_crystal_implants=False, projected_targeting=False, include_crystal_fit_order=False):
     """Copy the completed visible fit and its calculation inputs on the wx lane."""
     import eos.config
@@ -447,9 +447,11 @@ def capture_active_fit(app, wx, profile, *, allow_caracal=False, allow_vexor=Fal
         implant_source = fit.implantLocation
         explicit_damage_pattern = (fit._Fit__builtinDamagePatternID is not None
                                    or fit._Fit__userDamagePattern is not None)
-        qualified_security = FitSystemSecurity.HISEC if read_only else FitSystemSecurity.NULLSEC
+        default_caracal = caracal and allow_caracal_defaults and fit.systemSecurity is None
+        use_high_security = read_only and not default_caracal
+        qualified_security = FitSystemSecurity.HISEC if use_high_security else FitSystemSecurity.NULLSEC
         qualified_implants = ((ImplantLocation.CHARACTER, ImplantLocation.FIT) if crystal
-                              else (ImplantLocation.FIT,) if read_only else (ImplantLocation.CHARACTER,))
+                              else (ImplantLocation.FIT,) if use_high_security else (ImplantLocation.CHARACTER,))
         if (fit.mode or fit.booster or fit.ignoreRestrictions or fit.pilotSecurity is not None
                 or implant_source not in qualified_implants or security != qualified_security
                 or damage_pattern.ID != -1 or fit.targetProfile is not None
@@ -1129,6 +1131,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
     """Serve one bounded request at a time and dispatch on the wx lane."""
     history_steps = all(hasattr(library, f"rufa_live_v1_{name}") for name in ("resolve_history_step", "write_history_step"))
     caracal_copy = hasattr(library, "rufa_live_v1_supports_caracal_copy")
+    caracal_defaults = caracal_copy and hasattr(library, "rufa_live_v1_supports_caracal_defaults")
     fit_selection = LiveFitSelection()
     def respond(request):
         frame = app.GetTopWindow()
@@ -1167,12 +1170,16 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                     fields.add("kestrel_cargo_receipt")
             elif request.get("method") == "save":
                 fields.update(("command", "open", "captured_source_revision", "captured_pilot_revision"))
+                if "caracal_defaults" in request:
+                    if not caracal_defaults or request["caracal_defaults"] is not True:
+                        raise ValueError("Invalid default Caracal copy request")
+                    fields.add("caracal_defaults")
             elif request.get("method") == "replace":
                 fields.update(("command", "expected_effective_revision", "captured"))
             elif request.get("method") in ("step_replacement_history", "select_live_fit"):
                 fields.add("command")
             elif request.get("method") == "capture_active_fit":
-                for capability in ("include_vexor_drones", "include_kestrel_heat", "include_crystal_implants",
+                for capability in ("include_caracal_defaults", "include_vexor_drones", "include_kestrel_heat", "include_crystal_implants",
                                    "include_crystal_fit_order", "include_projected_targeting"):
                     if capability in request:
                         if request[capability] is not True:
@@ -1277,6 +1284,8 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                     if caracal_copy:
                         result["capabilities"].append("save_caracal_copy")
+                    if caracal_defaults:
+                        result["capabilities"].append("caracal_defaults")
                     if vexor_presentation:
                         result["capabilities"].append("present_vexor_copy")
                 elif request["method"] == "inspect_live_tabs":
@@ -1312,6 +1321,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         # Send newer read-only capture fields only to clients that request them.
                         result["capture"] = capture_active_fit(
                             app, wx, profile, allow_caracal=True, allow_vexor=request.get("include_vexor_drones", False),
+                            allow_caracal_defaults=caracal_defaults and request.get("include_caracal_defaults", False),
                             allow_kestrel_heat=request.get("include_kestrel_heat", False),
                             allow_kestrel_cargo=request.get("include_kestrel_cargo", False),
                             allow_crystal_implants=request.get("include_crystal_implants", False),
@@ -1939,6 +1949,8 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
                     "captured_source_revision": request["captured_source_revision"],
                     "captured_pilot_revision": request["captured_pilot_revision"],
                 }
+                if caracal and request.get("caracal_defaults"):
+                    write["caracal_defaults"] = True
                 answer = native_call(library, library.rufa_live_v1_create,
                                      json.dumps(write, separators=(",", ":")).encode())
                 if answer["status"] != "ok":
@@ -1989,13 +2001,13 @@ def presented_fit(db, fit_id, ship_id, select):
 def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None, *,
                allow_vexor=False, kestrel_receipt=None):
     """Observe an offline receipt and the opened view; never mutate profile rows."""
-    vexor = False
+    caracal = vexor = False
     kestrel_cargo = kestrel_receipt is not None
     restored = kestrel_cargo and kestrel_receipt.get("recovered_from") is not None
     attempted = None
 
     def report_error(issue):
-        if (vexor or kestrel_cargo) and attempted is not None:
+        if (caracal or vexor or kestrel_cargo) and attempted is not None:
             target = "restored fit" if restored else "copy"
             detail = ("Pyfa may have refreshed the ship browser. Inspect the browser before retrying."
                       if attempted == "browser" else
@@ -2071,13 +2083,13 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 return
 
             def check_controls():
-                guarded = vexor or kestrel_cargo
+                guarded = caracal or vexor or kestrel_cargo
                 if ((guarded and any(isinstance(thread, UpdateAPIThread) for thread in threading.enumerate()))
                         or save_session_has_pending_work(session, frame, ship_id if caracal or vexor else None)):
                     raise CaptureIssue("desktop_busy", "profile", "The Pyfa session has pending work.", True)
                 if notes_have_pending_edit(frame, profile) or other_editors_open(frame, wx):
                     raise CaptureIssue("desktop_pending_edit", "profile", "The desktop has a pending edit.", guarded)
-                if (vexor or (kestrel_cargo and select)) and not local_capture_options(Fit.getInstance().serviceFittingOptions):
+                if (vexor or ((caracal or kestrel_cargo) and select)) and not local_capture_options(Fit.getInstance().serviceFittingOptions):
                     raise CaptureIssue("unsupported_fit_settings", "profile",
                                        "Use local pilot and damage choices, reload off, strict skills and default spool.")
 
@@ -2098,15 +2110,15 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                 if selection_would_rewrite_null_notes(frame, profile, fit_id if vexor or kestrel_cargo else None):
                     fail("desktop_pending_edit", "Opening would rewrite the current fit's empty notes.")
                     return
-                if vexor or kestrel_cargo:
+                if caracal or vexor or kestrel_cargo:
                     with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)) as db:
                         if not selection_note_round_trips(db, fit_id):
-                            fail("unsupported_fit_settings", "The saved fit's notes must round-trip through the stock Notes pane.")
+                            fail("unsupported_fit_settings", "Opening this saved fit can change its notes. Check them with capture_fit and open the fit from Pyfa's Ship Browser.")
                             return
-                if kestrel_cargo:
+                if caracal or kestrel_cargo:
                     tabs = inspect_live_tabs(app)["tab_fit_ids"]
                     if len(tabs) == 32 and fit_id not in tabs:
-                        fail("resource_limit", "Close a tab before presenting this Kestrel.")
+                        fail("resource_limit", "Close a tab before presenting this saved fit.")
                         return
                 attempted = "browser"
                 frame.shipBrowser.GetEventHandler().ProcessEvent(Stage3Selected(shipID=ship_id))
@@ -2174,7 +2186,7 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
                         fail("desktop_mismatch", "The active hold differs from saved cargo. Compare capture_live_fit "
                              "with capture_fit. Preserve any edits and restart Pyfa on this profile before retrying.")
                         return
-                    if vexor or kestrel_cargo:
+                    if caracal or vexor or kestrel_cargo:
                         pilot = opened._Fit__character
                         if (not opened.calculated or opened.factorReload or pilot is None
                                 or frame.charSelection.getActiveCharacter() != opened.characterID

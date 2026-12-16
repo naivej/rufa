@@ -75,8 +75,6 @@ enum FitRead<'a> {
     CombatProfiles,
     CrystalImplants,
     Propulsion(&'a SkillIndex),
-    #[cfg(windows)]
-    CaracalCopy,
 }
 
 pub(super) struct PersistedFit {
@@ -510,12 +508,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         FitRead::CaptureKestrel => FitRead::KestrelWithCargo,
         scope => scope,
     };
-    let include_profiles = match scope {
-        FitRead::CombatProfiles => true,
-        #[cfg(windows)]
-        FitRead::CaracalCopy => true,
-        _ => false,
-    };
+    let include_profiles = matches!(scope, FitRead::CombatProfiles);
     let crystal_implants = matches!(scope, FitRead::CrystalImplants);
     let propulsion = matches!(scope, FitRead::Propulsion(_));
     // UTF-16 can use two storage bytes for one UTF-8 byte. Bound the SQLite value
@@ -602,19 +595,10 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         && target.is_none()
         && builtin_target.is_none();
     let local_default_profiles = hisec_fit_implants && default_profiles;
-    let new_caracal_settings =
-        matches!(scope, FitRead::CombatProfiles) && caracal && security.is_none() && implants == 1;
+    let new_caracal_settings = caracal && security.is_none() && implants == 1;
     if (caracal || vexor || pacifier)
         && !(default_profiles && (hisec_fit_implants || new_caracal_settings))
     {
-        #[cfg(windows)]
-        if matches!(scope, FitRead::CaracalCopy) {
-            return Err(problem(
-                "unsupported_fit_settings",
-                "fit.settings",
-                "A named Caracal copy requires high security, fit implants, Uniform damage and no target. To save another fit from an import, use save_fit in create_new mode with the imported revision.",
-            ));
-        }
         let mismatch = if !new_caracal_settings && security != Some(0) {
             "uses an unsupported security and implant combination"
         } else if !new_caracal_settings && implants != 0 {
