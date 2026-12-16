@@ -14,6 +14,9 @@ pub(crate) const THANATOS_LOW_SLOTS: u32 = 6;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const THANATOS_LIGHT_SLOTS: usize = 3;
 pub(crate) const FIRBOLG_I: TypeId = 23059;
+pub(crate) const FIRBOLGS: [TypeId; 3] = [FIRBOLG_I, 40558, 83583];
+pub(crate) const FIRBOLG_TYPES: &str =
+    "Use Firbolg I (23059), Firbolg II (40558) or Federation Navy Firbolg (83583).";
 pub(crate) const FIRBOLG_MAX_QUANTITY: u32 = 6;
 pub(crate) const MAX_SQUADRONS: usize = 4;
 pub(crate) const MISSILES: i32 = 6431;
@@ -83,11 +86,8 @@ fn shape_issue(fit: &Fit, allow_carried_firbolgs: bool) -> Option<(String, &'sta
         ));
     }
     for (index, squadron) in fit.fighters.iter().enumerate() {
-        if squadron.type_id != FIRBOLG_I {
-            return Some((
-                format!("fit.fighters[{index}].type_id"),
-                "Use Firbolg I (23059).",
-            ));
+        if !FIRBOLGS.contains(&squadron.type_id) {
+            return Some((format!("fit.fighters[{index}].type_id"), FIRBOLG_TYPES));
         }
         if !(1..=FIRBOLG_MAX_QUANTITY).contains(&squadron.quantity) {
             return Some((
@@ -237,15 +237,17 @@ pub(crate) fn add_abilities(data: &mut EData) {
             disallow_hisec: false,
             disallow_lowsec: false,
         });
-        data.item_abils.data.push(EItemAbil {
-            item_id: EItemId::from_i32(FIRBOLG_I as i32),
-            abil_id: ability_id,
-            slot: EInt::from_i32(slot),
-            cooldown: None,
-            charge_count: uses_ammunition.then_some(EInt::from_i32(MISSILE_SALVOS)),
-            charge_rearm_duration: uses_ammunition
-                .then_some(EFloat::from_f64(MISSILE_REARM_SECONDS_PER_SALVO)),
-        });
+        for item in FIRBOLGS {
+            data.item_abils.data.push(EItemAbil {
+                item_id: EItemId::from_i32(item as i32),
+                abil_id: ability_id,
+                slot: EInt::from_i32(slot),
+                cooldown: None,
+                charge_count: uses_ammunition.then_some(EInt::from_i32(MISSILE_SALVOS)),
+                charge_rearm_duration: uses_ammunition
+                    .then_some(EFloat::from_f64(MISSILE_REARM_SECONDS_PER_SALVO)),
+            });
+        }
     }
 }
 

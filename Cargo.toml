@@ -13,7 +13,7 @@ mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:
 esi-development-vault = ["mcp-preview", "windows-sys/Win32_Security_Cryptography", "windows-sys/Win32_System_Com", "windows-sys/Win32_UI_Shell"]
 
 [dependencies]
-refine-core = { git = "https://github.com/naivej/refine", rev = "a188b74fb54064ec44b96066ed8b4c26429a2b03", optional = true }
+refine-core = { git = "https://github.com/naivej/refine", rev = "5dcaefaf114c57dbf6d8be372cecfbdab502adcc", optional = true }
 regex = { version = "1.13.1", optional = true }
 regex-syntax = { version = "0.8.11", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }

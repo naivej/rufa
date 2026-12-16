@@ -166,6 +166,7 @@ pub(crate) const DRONE_NAVIGATION_SKILL: TypeId = 12305;
 pub(crate) const DRONE_DURABILITY_SKILL: TypeId = 23618;
 pub(crate) const DRONE_SHARPSHOOTING: TypeId = 23606;
 const LIGHT_FIGHTERS_SKILL: TypeId = 40572;
+const GALLENTE_FIGHTER_SPECIALIZATION: i32 = 92398;
 
 fn fighter_damage(source: i32, operation: i32) -> impl Iterator<Item = Mod> {
     FIGHTER_DAMAGE_MULTIPLIERS
@@ -797,6 +798,17 @@ impl ed::EveDataHandlerCore for Handler {
             // stacking penalties. The Gallente Carrier level scales a ship attribute.
             [
                 (6560, 23069, 292, fighter_damage(292, 8).collect()),
+                // Pyfa effect 12847 applies the specialization percentage only
+                // to fighters requiring this skill (Firbolg II in this family).
+                (
+                    12847,
+                    GALLENTE_FIGHTER_SPECIALIZATION,
+                    292,
+                    FIGHTER_DAMAGE_MULTIPLIERS
+                        .into_iter()
+                        .map(|target| owner_skill(292, target, 8, GALLENTE_FIGHTER_SPECIALIZATION))
+                        .collect(),
+                ),
                 (6601, 23911, 0, fighter_damage(2367, 8).collect()),
             ]
         });
@@ -2396,12 +2408,12 @@ fn prepare_slice_inner(
         let mut eff = db.prepare("SELECT effectID FROM dgmtypeeffects WHERE typeID=?1")?;
         let mut has_attr =
             db.prepare("SELECT 1 FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=496")?;
-        ids.insert(refine_fighters::FIRBOLG_I);
+        ids.extend(refine_fighters::FIRBOLGS);
         if !catalog_profile {
             collect_required_skills(
                 &mut req,
                 &mut requirements,
-                vec![refine_fighters::FIRBOLG_I],
+                refine_fighters::FIRBOLGS.to_vec(),
                 &mut fighter_skills,
             )?;
             fighter_skills.insert(DRONE_NAVIGATION_SKILL);
@@ -2488,11 +2500,8 @@ fn prepare_slice_inner(
         ids.extend(fleet_ids);
         ids.extend(&fleet_skills);
 
-        let fighter_ids = vec![
-            refine_fighters::THANATOS,
-            refine_fighters::FIRBOLG_I,
-            DRONE_DAMAGE_AMPLIFIER_II,
-        ];
+        let mut fighter_ids = vec![refine_fighters::THANATOS, DRONE_DAMAGE_AMPLIFIER_II];
+        fighter_ids.extend(refine_fighters::FIRBOLGS);
         ids.extend(&fighter_ids);
         collect_required_skills(
             &mut req,
@@ -2761,7 +2770,7 @@ fn prepare_slice_inner(
                     || crate::refine_activation::CATALOG_TYPES.contains(&id)
                     || id == crate::refine_structure_service::MANUFACTURING_PLANT
                     || crate::refine_structure_targeting::CATALOG_TYPES.contains(&id));
-        let fighter = id == refine_fighters::FIRBOLG_I;
+        let fighter = refine_fighters::FIRBOLGS.contains(&id);
         #[cfg(feature = "mcp-preview")]
         let fighter =
             fighter || local_mcp_effects && crate::refine_incoming_ecm::SCARABS.contains(&id);

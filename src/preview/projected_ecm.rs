@@ -4,7 +4,7 @@ use crate::refine_incoming_ecm::{
     self, DRONES, ECM, MAX_QUANTITY, MWD, ProjectedFighter, SCARABS, Sources,
 };
 
-use super::{Change, FitEdit, Issue, model::FighterReplacement};
+use super::{Change, FitEdit, Issue, fighter_variation};
 
 const MAX_SQUADRONS: usize = 8;
 
@@ -215,20 +215,11 @@ pub(super) fn apply(
             scarab(type_id, field("type_id"))?;
             let mut indices = positions(stack_indices)?;
             indices.retain(|&pos| fighters[pos].type_id != type_id);
-            indices.sort_unstable_by(|a, b| b.cmp(a));
-            // Pyfa replaces each row from FighterInfo. It retains ability choices
-            // and amount but omits projectionRange. Later removals shift appended rows.
-            let start = count - indices.len();
-            for (offset, stack_index) in indices.into_iter().enumerate() {
-                let mut stack = fighters.remove(stack_index);
+            replacements = fighter_variation::replace(fighters, indices, |stack| {
                 stack.type_id = type_id;
+                // FighterInfo omits projectionRange.
                 stack.range_m = None;
-                fighters.push(stack);
-                replacements.push(FighterReplacement {
-                    stack_index,
-                    result_index: start + offset,
-                });
-            }
+            });
         }
         _ => unreachable!("selected projected fighter edit"),
     }

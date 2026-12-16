@@ -180,7 +180,7 @@ impl FleetPilot {
 #[derive(Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FleetLink {
-    /// Apply Firbolg I attacks from a qualified Thanatos to a qualified Kestrel.
+    /// Apply Firbolg attacks from a qualified Thanatos to a qualified Kestrel.
     FighterAttack {
         source: String,
         recipient: String,
@@ -470,7 +470,7 @@ pub(super) fn environment() -> FleetEnvironment {
         settings: LOCAL_SETTINGS,
         stasis_web_coverage: "Register a typed Kestrel (602) with only one active or online Stasis Webifier II (527). Use a typed or EFT revision of the fitted Kestrel from fleet.example_fits as recipient. Use All 0 or All 5. A stasis_web link specifies source, recipient, active and range_m from 0 through 300000. Named ships in each qualified Kestrel variant report max_speed_m_per_s. Separate sources may web the same recipient.",
         energy_neutralizer_coverage: "Register a typed Kestrel (602) with only one active or online Medium Energy Neutralizer II (12267). Use the fitted Kestrel from fleet.example_fits as recipient. An energy_neutralizer link specifies source, recipient, active and range_m from 0 through 300000. Separate sources can target the same ship. Capacitor drain is reported independently of incoming capacitor transfer.",
-        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with qualified Firbolg I squadrons and All 5 as source. Use a bare Kestrel or one with a single online or offline Small Shield Extender I as recipient. Set the Kestrel pilot to All 0 or All 5. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. Set factor_reload to true to include the attacker's reload in paper and applied DPS. The source's outgoing_fighter_damage shows applied DPS and volley.",
+        fighter_attack_coverage: "Use one fighter_attack link in a two-ship fleet. Register a typed Thanatos with Firbolg I, Firbolg II or Federation Navy Firbolg squadrons and All 5 as source. Use a bare Kestrel or one with a single online or offline Small Shield Extender I as recipient. Set the Kestrel pilot to All 0 or All 5. Set range_m from 0 through 500000, target_speed_percent from 0 through 100, and active. Optional apply_target_resists uses the target's shield resistances. Set factor_reload to true to include the attacker's reload in paper and applied DPS. The source's outgoing_fighter_damage shows applied DPS and volley.",
         max_ships: MAX_SHIPS,
         max_links: MAX_LINKS,
         max_swaps: MAX_SWAPS,
@@ -1543,7 +1543,7 @@ impl Preview {
             workspace: request.workspace,
             implementation: if fighter_damage_requested {
                 Implementation {
-                    coverage: "Directed Thanatos Firbolg I damage against a bare or qualified fitted Kestrel",
+                    coverage: "Directed Thanatos Firbolg damage against a bare or qualified fitted Kestrel",
                     ..implementation()
                 }
             } else if fleet

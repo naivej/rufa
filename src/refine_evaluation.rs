@@ -1542,7 +1542,7 @@ impl RefineEvaluator {
                     .flatten()
                     .unwrap_or_else(|| (
                         "fit.fighters".into(),
-                        "Use up to four Firbolg I squadrons of one to six on a Thanatos with an All 5 pilot, default local settings and at most one online Drone Damage Amplifier II.",
+                        "Use up to four Firbolg squadrons of one to six on a Thanatos with an All 5 pilot, default local settings and at most one online Drone Damage Amplifier II.",
                     ));
                 return Err(EvaluationError::new("unsupported_fighter", field, detail));
             }

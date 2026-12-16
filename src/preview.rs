@@ -28,6 +28,7 @@ mod eft_cfg;
 mod esi;
 mod esi_import;
 mod ewar;
+mod fighter_variation;
 mod fit_file_backup;
 mod fit_files;
 mod fitting_restrictions;
@@ -278,7 +279,7 @@ const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const MAX_COMPARISONS: usize = 16;
-const REFINE_REVISION: &str = "a188b74fb54064ec44b96066ed8b4c26429a2b03";
+const REFINE_REVISION: &str = "5dcaefaf114c57dbf6d8be372cecfbdab502adcc";
 const CAPACITOR_EXAMPLE_EFT: &str = "[Kestrel, Four missiles with active tank]\n\n\
     Ballistic Control System I\nDamage Control I\n\n\
     1MN Afterburner I\nSmall Shield Booster I\nCap Recharger I\nSmall Shield Extender I\n\n\
@@ -728,7 +729,7 @@ impl Preview {
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
                     "For Pacifier (44993) shield_repair use All 5, Uniform and one active Small Shield Booster I (399) in medium slot zero. Set pilot_security.character to the character status or omit pilot_security for 5. A registered set_pilot_security edit overrides the character. A candidate override supersedes that edit and null restores character inheritance. Compare the checked menu entry, effective status and effective_shield_repair_hp_per_s. For a committed Pacifier, use capture_fit with combat_profiles=true and compare shield_repair with evaluate_fits and captured. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
-                    "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488), including their Light Mutated Drone (60478) rolls, or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
+                    "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488), including their Light Mutated Drone (60478) rolls, or a Thanatos (23911) carrying only Firbolg I (23059), Firbolg II (40558) or Federation Navy Firbolg (83583). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
@@ -739,7 +740,7 @@ impl Preview {
                     "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
                     "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "Request metrics=warp_scramblers for an All 5 Kestrel with one or two Warp Scrambler II (448) in the medium rack, up to one converted to Abyssal Warp Scrambler (47732) with Unstable Warp Scrambler Mutaplasmid (47730). Use active, online or offline. The result gives each physical slot, fitted state, optimal_m and scramble_strength. Supply only attribute 54 in the mutation map. An inline roll that clips reports the requested and applied meters under mutation_clamp in its fitting_diagnostics. Use set_module_mutation to convert or change a fitted scrambler, an empty attribute map to reset to default rolls, and mutation null to revert to the base type. ",
-                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit typed squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. Inline fits and ESI revisions with a qualified squadron can also carry up to 128 Firbolg I cargo stacks. The fitting result reports their volume separately and adds cargo_m3 to fitting_issues above capacity. Use set_fighter_active on an ESI revision. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
+                    "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg squadrons of 1 to 6 fighters. Choose Firbolg I (23059), Firbolg II (40558) or Federation Navy Firbolg (83583). Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit typed squadrons with add_fighter, set_fighter_variation, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. Inline fits and ESI revisions with a qualified squadron can also carry up to 128 Firbolg I cargo stacks. The fitting result reports their volume separately and adds cargo_m3 to fitting_issues above capacity. Use set_fighter_active on an ESI revision. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Compare All 5 Caracal (621) and Rifter (587) rocket fits with Rocket Launcher I (10629) in active, online or offline state. Load Mjolnir Rocket (2512) or leave launchers unloaded. For unloaded launchers, fit only these launchers and optional Mjolnir Rocket cargo. Specify a physical slot on every launcher for a sparse rack, up to five on Caracal or three on Rifter. Compact inline fits also report an overage for a Caracal with six launchers or a Rifter with three launchers. Compare charge or state edits with a constructed revision or a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
@@ -2670,11 +2671,15 @@ impl Preview {
                     false,
                 ));
             }
-            if matches!(edit, FitEdit::AddFighter { .. }) && !typed_thanatos {
+            if matches!(
+                edit,
+                FitEdit::AddFighter { .. } | FitEdit::SetFighterVariation { .. }
+            ) && !typed_thanatos
+            {
                 return Err(Issue::new(
                     "unsupported_fighter_edit",
                     format!("edits[{index}].edit"),
-                    "Register a typed Thanatos (23911) before using add_fighter.",
+                    "Register a typed Thanatos (23911) before adding a fighter or changing its variation.",
                     false,
                 ));
             }
@@ -2682,6 +2687,7 @@ impl Preview {
                 && !matches!(
                     edit,
                     FitEdit::AddFighter { .. }
+                        | FitEdit::SetFighterVariation { .. }
                         | FitEdit::StowBayStack { .. }
                         | FitEdit::SetFighterActive { .. }
                         | FitEdit::SetFighterAbility { .. }
@@ -2820,7 +2826,7 @@ impl Preview {
                     "fighter_quantity_clamped",
                     format!("edits[{index}].quantity"),
                     format!(
-                        "Requested {requested} fighters. Firbolg I uses its maximum of {maximum}."
+                        "Requested {requested} fighters. Applied the Firbolg maximum of {maximum}."
                     ),
                     false,
                 ));
@@ -2935,6 +2941,7 @@ impl Preview {
                 Change::Booster { before, after, .. } if only_booster_variations => before == after,
                 Change::DroneVariation { replacements, .. } => replacements.is_empty(),
                 Change::ProjectedModuleVariation { replacements, .. } => replacements.is_empty(),
+                Change::FighterVariation { replacements, .. } => replacements.is_empty(),
                 Change::DroneMutation(change)
                 | Change::DroneRoll {
                     replacement: change,
@@ -3470,7 +3477,7 @@ impl Preview {
                     ..implementation()
                 },
                 ComparisonRequest::FighterRangeGraph { .. } => Implementation {
-                    coverage: "Thanatos Firbolg I Damage Stats by range against a registered All 0 or All 5 Kestrel, bare or with one Small Shield Extender I. The default is a bare All 5 Kestrel.",
+                    coverage: "Thanatos Firbolg Damage Stats by range against a registered All 0 or All 5 Kestrel, bare or with one Small Shield Extender I. The default is a bare All 5 Kestrel.",
                     ..implementation()
                 },
                 ComparisonRequest::TargetDamageGraph { .. } => Implementation {
@@ -4875,7 +4882,7 @@ impl Revision {
             return Err(Issue::new(
                 "unsupported_graph_fit",
                 "revision",
-                "Use a typed Thanatos revision for Firbolg I Damage Stats.",
+                "Use a typed Thanatos revision for Firbolg Damage Stats.",
                 false,
             ));
         }
@@ -5536,7 +5543,7 @@ fn check_bay_survival(
                 return Err(Issue::new(
                     "unsupported_bay_survival_fit",
                     "fit.modules",
-                    "Use a Thanatos carrying only Firbolg I squadrons.",
+                    "Use a Thanatos carrying only Firbolg squadrons.",
                     false,
                 ));
             }
@@ -5922,10 +5929,23 @@ fn apply_edit(
                 _ => Err(Issue::new(
                     "unsupported_bay_fit",
                     field("edit"),
-                    "Paste Hobgoblin or Warrior (I or II) into a drone-only Dominix, or Firbolg I into a qualified Thanatos.",
+                    "Paste Hobgoblin or Warrior (I or II) into a drone-only Dominix, or a Firbolg variation into a qualified Thanatos.",
                     false,
                 )),
             };
+        }
+        FitEdit::SetFighterVariation {
+            stack_indices,
+            all_similar,
+            type_id,
+        } => {
+            return fighter_variation::local(
+                &mut fit.fighters,
+                stack_indices,
+                all_similar,
+                type_id,
+                field,
+            );
         }
         FitEdit::AddFighter { type_id } => {
             let active =
@@ -6156,6 +6176,7 @@ fn apply_edit(
         | FitEdit::MergeDroneStacks { .. }
         | FitEdit::SetDroneActiveQuantity { .. }
         | FitEdit::AddFighter { .. }
+        | FitEdit::SetFighterVariation { .. }
         | FitEdit::StowBayStack { .. }
         | FitEdit::SetFighterActive { .. }
         | FitEdit::SetFighterAbility { .. }
@@ -6238,11 +6259,20 @@ fn fighter_light_slots_issue(
     if !crate::refine_resources::is_over_capacity(slots) {
         return None;
     }
+    let family = if fit
+        .fighters
+        .iter()
+        .all(|stack| stack.type_id == refine_fighters::FIRBOLG_I)
+    {
+        "Firbolg I"
+    } else {
+        "Firbolg"
+    };
     let mut issue = Issue::new(
         "fighter_light_slots_exceeded",
         field(),
         format!(
-            "Launched Firbolg I squadrons require {required} light fighter slots. The fit has {available}."
+            "Launched {family} squadrons require {required} light fighter slots. The fit has {available}."
         ),
         false,
     );
@@ -6260,11 +6290,11 @@ fn append_firbolg(
     active: bool,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
-    if type_id != refine_fighters::FIRBOLG_I {
+    if !refine_fighters::FIRBOLGS.contains(&type_id) {
         return Err(Issue::new(
             "unsupported_fighter_edit",
             field("type_id"),
-            "Use Firbolg I (23059) for this Thanatos comparison.",
+            refine_fighters::FIRBOLG_TYPES,
             false,
         ));
     }
@@ -6273,7 +6303,7 @@ fn append_firbolg(
         return Err(Issue::new(
             "unsupported_fighter_edit",
             field("edit"),
-            "This Thanatos comparison supports up to four Firbolg I squadrons. Set an existing squadron's quantity to zero before adding another.",
+            "This Thanatos comparison supports up to four Firbolg squadrons. Set an existing squadron's quantity to zero before adding another.",
             false,
         ));
     }
@@ -6302,7 +6332,7 @@ fn set_fighter_ability(
             "unknown_fighter_ability",
             field("effect_id"),
             format!(
-                "Firbolg I does not have fighter ability {effect_id}. Use Missile Attack (6431), Microwarpdrive (6441), or Turret Attack (6465)."
+                "This Firbolg does not have fighter ability {effect_id}. Use Missile Attack (6431), Microwarpdrive (6441), or Turret Attack (6465)."
             ),
             false,
         ));

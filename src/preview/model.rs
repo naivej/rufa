@@ -693,9 +693,19 @@ pub enum FitEdit {
         stack_index: usize,
         active_quantity: u32,
     },
-    /// Append six Firbolg I with both attacks enabled. The new squadron stays stowed if all three light slots are occupied.
+    /// Replace selected Firbolgs in descending position order. Keep quantity, deployment and enabled abilities.
+    SetFighterVariation {
+        /// Distinct zero-based positions in revision.fighters.
+        stack_indices: Vec<usize>,
+        /// With one clicked squadron, include all similar fighters as in Pyfa's Alt or Ctrl action.
+        #[serde(default)]
+        all_similar: bool,
+        /// Firbolg I (23059), Firbolg II (40558) or Federation Navy Firbolg (83583).
+        type_id: TypeId,
+    },
+    /// Append six Firbolgs with both attacks enabled. The new squadron stays stowed if all three light slots are occupied.
     AddFighter {
-        /// Firbolg I (23059).
+        /// Firbolg I (23059), Firbolg II (40558) or Federation Navy Firbolg (83583).
         type_id: TypeId,
     },
     /// Launch or stow a Thanatos fighter squadron using its zero-based index.
@@ -703,7 +713,7 @@ pub enum FitEdit {
         stack_index: usize,
         active: bool,
     },
-    /// Assign one Firbolg I ability on a registered Thanatos, whether launched or stowed.
+    /// Assign one Firbolg ability on a registered Thanatos, whether launched or stowed.
     SetFighterAbility {
         /// Zero-based squadron index.
         stack_index: usize,
@@ -712,7 +722,7 @@ pub enum FitEdit {
         /// True enables the ability. False disables it.
         active: bool,
     },
-    /// Resize or remove a Firbolg I squadron on a registered Thanatos.
+    /// Resize or remove a Firbolg squadron on a registered Thanatos.
     SetFighterQuantity {
         /// Zero-based squadron index.
         stack_index: usize,
@@ -1900,6 +1910,12 @@ pub enum Change {
         stack_index: usize,
         before: crate::DroneStack,
         after: crate::DroneStack,
+    },
+    FighterVariation {
+        fighters_before: Vec<crate::FighterStack>,
+        fighters_after: Vec<crate::FighterStack>,
+        replacements: Vec<FighterReplacement>,
+        already_selected_indices: Vec<usize>,
     },
     Fighter {
         stack_index: usize,

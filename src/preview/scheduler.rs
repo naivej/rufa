@@ -1016,7 +1016,7 @@ impl Scheduler {
                         return Err(EvaluationError::new(
                             "unsupported_graph_pilot",
                             "pilots",
-                            "Use All 5 for Firbolg I Damage Stats.",
+                            "Use All 5 for Firbolg Damage Stats.",
                         ));
                     }
                     let scenario = PilotPreset::All5

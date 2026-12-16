@@ -840,7 +840,7 @@ For ancillary shield repair over time, register `describe_environment.fleet.anci
 
 ## Local fit comparisons
 
-To paste directly into a registered fit's bay, use `derive_fit` with `operation: "edit"` and `edits: {"bay_text":"Hobgoblin I x2\nWarrior II x1"}` for a drone-only Dominix (645). A qualified Thanatos (23911) accepts Firbolg I. Each recognized line appends a separate stowed row. Unknown item lines are reported as omissions. Drone rows preserve zero, and positive Firbolg quantities above six become six. Zero-quantity fighter rows reject the paste. Use at most 64 lines and 4,096 UTF-8 bytes.
+To paste directly into a registered fit's bay, use `derive_fit` with `operation: "edit"` and `edits: {"bay_text":"Hobgoblin I x2\nWarrior II x1"}` for a drone-only Dominix (645). A qualified Thanatos (23911) accepts Firbolg I, Firbolg II and Federation Navy Firbolg. Each recognized line appends a separate stowed row. Unknown item lines are reported as omissions. Drone rows preserve zero, and positive Firbolg quantities above six become six. Zero-quantity fighter rows reject the paste. Use at most 64 lines and 4,096 UTF-8 bytes.
 
 Compare fitted Dominix drones with `evaluate_local_fits` under All 5. Use a bare hull with Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488). Match each `metrics.bay_survival` row to its input by zero-based `stack_index`. Pyfa may sort the rows differently. Max Range shows `optimal_m` plus `falloff_m`. Miscellanea shows `normalized_tracking`. These are per-drone values even for stowed and partially deployed stacks.
 
@@ -878,7 +878,7 @@ Each change gives the eight `attribute_ranges`, the random fractions in `draws` 
 {"metrics":"bay_survival","candidates":[{"fit":{"ship_type_id":645,"modules":[],"drones":[{"type_id":2488,"quantity":3,"active_quantity":0},{"type_id":2454,"quantity":5,"active_quantity":0},{"type_id":2454,"quantity":2,"active_quantity":1}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
 ```
 
-The Dominix accepts up to 64 stacks and 256 total drones. The Thanatos accepts up to four Firbolg I squadrons. If the Dominix paste introduces or increases a drone bay overage, the default edit policy rejects the batch and reports the required and available volume. Set `enforce_rufa_limits` to `false` to publish the child with the same warning.
+The Dominix accepts up to 64 stacks and 256 total drones. The Thanatos accepts up to four Firbolg squadrons. If the Dominix paste introduces or increases a drone bay overage, the default edit policy rejects the batch and reports the required and available volume. Set `enforce_rufa_limits` to `false` to publish the child with the same warning.
 
 Use `evaluate_local_fits` to compare up to eight typed fits or eligible workspace revisions with explicit pilots. Supply a changed fit or pilot as another candidate. The results are in input order. Each result reports the pilot and either metrics or a typed issue. Referenced outcomes also echo their workspace and revision in `source`. Review each issue; other candidates can still complete.
 
@@ -974,9 +974,15 @@ For an inline or registered All 5 Tholos (85087) with one Small Breacher Pod Lau
 At 500 HP the active fit returns 3.75 in `metrics.paper_dps.pure`. `metrics.breacher.launcher_paper_dps` reports the launcher's target-independent 250 DPS and `metrics.breacher.target_hp` echoes the target selection.
 
 
-The scoped Thanatos workflow supports up to four ordered Firbolg I squadrons with one to six fighters each under All 5, with reload off or on. The fit can include one online Drone Damage Amplifier II. Reload affects paper DPS. Paper volley and fighter mobility remain available under either setting. Use `set_fighter_ability` on a typed revision or supply `active_effect_ids` to select the two attacks and Microwarpdrive effect `6441`. Omitting the selection defaults to both attacks. An explicit empty selection enables none.
+### Compare Firbolg variations
 
-An inline fit or ESI revision with a qualified Firbolg I squadron can include up to 128 ordered cargo stacks of spare Firbolg I. Duplicate and zero-quantity stacks retain their positions. The default fitting result reports the hold separately from the fighter bay in `metrics.resources.cargo_m3` and `metrics.resources.fighter_bay_m3`. An overfull hold reports `cargo_m3` in `metrics.fitting_issues`.
+On a typed Thanatos (23911) with All 5, compare up to four ordered squadrons of one to six fighters each. Use Firbolg I (23059), Firbolg II (40558) or Federation Navy Firbolg (83583). You can fit one online Drone Damage Amplifier II.
+
+In `derive_fit`, use `{"edit":"set_fighter_variation","stack_indices":[0],"type_id":40558}` to change the first squadron to Firbolg II. Select multiple positions or set `all_similar` to `true` with one clicked position for Pyfa's Alt or Ctrl action. Each changed squadron moves to the end in descending order of its original position. Follow `replacements` from `stack_index` to `result_index`. A squadron already of the chosen type keeps its place relative to other unchanged rows. If none change, the edit keeps the same revision.
+
+The change preserves quantity, deployment and ability selections. Use `set_fighter_ability` or supply `active_effect_ids` to select Missile Attack (6431), Turret Attack (6465) and Microwarpdrive (6441). Omit the selection for both attacks or supply an empty list to disable all abilities. Compare the parent and child in `evaluate_local_fits` with `factor_reload` off and on. Use the same revisions for Damage Stats by range or a `fighter_attack` link to a Kestrel.
+
+An inline fit or ESI revision with a qualified Firbolg squadron can include up to 128 ordered cargo stacks of spare Firbolg I. Duplicate and zero-quantity stacks retain their positions. The default fitting result reports the hold separately from the fighter bay in `metrics.resources.cargo_m3` and `metrics.resources.fighter_bay_m3`. An overfull hold reports `cargo_m3` in `metrics.fitting_issues`.
 
 When qualified fighter rows are present, `evaluate_local_fits` automatically includes `metrics.fighter_squadrons` with ordered rows containing `stack_index`, `type_id`, `quantity`, `active`, stored `active_effect_ids`, `effective_active_effect_ids`, `max_velocity_m_per_s` and `signature_radius_m`. A stowed squadron retains its ability selection for its next launch. Its selected Microwarpdrive has no effective mobility change while stowed.
 
@@ -1433,6 +1439,6 @@ Use the original Kestrel or remove all projected fighters and drones before loca
 
 ## License
 
-Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Pinned Refine license](https://github.com/naivej/refine/blob/a188b74fb54064ec44b96066ed8b4c26429a2b03/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/7e6b50c096e73da9bd9ef3e2a2f6075412e643b3/LICENSE)
+Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Refine license](https://github.com/naivej/refine/blob/a188b74fb54064ec44b96066ed8b4c26429a2b03/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/7e6b50c096e73da9bd9ef3e2a2f6075412e643b3/LICENSE)
 
 Provide the matching Corresponding Source alongside each executable download at no extra charge. Include the build and installation materials for that executable and retain the applicable third-party license texts and notices. [AGPLv3 sections 1 and 6](https://www.gnu.org/licenses/agpl-3.0.html)
