@@ -148,6 +148,9 @@ pub struct PyfaCharacter {
     pub selection_revision: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implants: Option<Vec<SavedCharacterImplant>>,
+    /// Stored associations across Pyfa installations. Does not check access or refresh skills.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub esi_links: Option<Vec<super::SavedEsiLink>>,
     /// The requested text from Pyfa's character editor.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_text: Option<String>,
@@ -165,6 +168,7 @@ pub struct PyfaCharacter {
 pub(super) struct CharacterInspectionOptions<'a> {
     pub include_security_status: bool,
     pub include_selection_revision: bool,
+    pub include_esi_links: bool,
     pub cancellation: Option<&'a CancellationToken>,
 }
 
@@ -359,6 +363,7 @@ pub(super) fn preset_character(
             skill_levels: BTreeMap::new(),
         },
         selection_revision: None,
+        esi_links: None,
         implants: None,
         skill_text: None,
         fit_requirements: None,
@@ -478,6 +483,12 @@ impl Attachment {
             let implants = include_implants
                 .then(|| read_saved_implants(db, character_id))
                 .transpose()?;
+            let esi_links = options
+                .include_esi_links
+                .then(|| {
+                    super::character_links::read(db, character_id, None).map(|(links, _)| links)
+                })
+                .transpose()?;
             let selection_revision = options
                 .include_selection_revision
                 .then(|| super::profile_storage::character_selection_revision(db, character_id))
@@ -489,6 +500,7 @@ impl Attachment {
                 unresolved,
                 implants,
                 selection_revision,
+                esi_links,
                 stored_security,
             ))
         });
@@ -500,11 +512,13 @@ impl Attachment {
             unresolved_skill_type_ids,
             implants,
             selection_revision,
+            esi_links,
             stored_security,
         ) = snapshot?;
         if let Some(preset) = character.preset {
             let mut result = preset_character(preset, Some(character), requested);
             result.implants = implants;
+            result.esi_links = esi_links;
             result.selection_revision = selection_revision;
             return Ok((result, stored_security));
         }
@@ -547,6 +561,7 @@ impl Attachment {
             preset: None,
             pilot,
             selection_revision,
+            esi_links,
             implants,
             skill_text: None,
             fit_requirements: None,

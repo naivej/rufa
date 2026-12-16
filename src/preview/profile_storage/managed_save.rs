@@ -33,6 +33,9 @@ use crate::{
     refine_evaluation::{check_captured_fit, supported_captured_pilot},
 };
 
+#[path = "managed_character_link_edit.rs"]
+mod character_link_edit;
+pub(in crate::preview) use character_link_edit::plan_link;
 #[path = "managed_character_implant_edit.rs"]
 mod character_implant_edit;
 #[path = "managed_launcher_copy.rs"]

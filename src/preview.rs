@@ -7,10 +7,12 @@ mod builtin_implant_sets;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod catalog_prices;
+mod character_links;
 #[cfg(windows)]
 mod character_roster_edit;
 #[cfg(windows)]
 mod character_skill_edit;
+pub use character_links::SavedEsiLink;
 mod characters;
 #[cfg(windows)]
 mod combat_profile_edit;
@@ -119,8 +121,8 @@ pub use catalog_prices::{
 pub use character_roster_edit::{
     CharacterClone, CharacterCloneChange, CharacterImplantChange, CharacterRosterEdit,
     CharacterRosterImplant, CharacterRosterSource, CharacterSecurityChange,
-    EditSavedCharacterRoster, EditedCharacterRoster, EvemonImportSummary, EvemonSkipReason,
-    EvemonSkippedSkill, SavedCharacterState,
+    EditSavedCharacterRoster, EditedCharacterRoster, EsiLinkChange, EvemonImportSummary,
+    EvemonSkipReason, EvemonSkippedSkill, SavedCharacterState,
 };
 #[cfg(windows)]
 pub use character_skill_edit::{
@@ -914,6 +916,7 @@ impl Preview {
             characters::CharacterInspectionOptions {
                 include_security_status: true,
                 include_selection_revision: false,
+                include_esi_links: false,
                 cancellation: Some(cancellation),
             },
         )?;
@@ -928,11 +931,30 @@ impl Preview {
         include_security_status: bool,
         cancellation: &CancellationToken,
     ) -> Result<(PyfaCharacter, Option<CharacterSecurityStatus>), Issue> {
+        self.inspect_pyfa_character_for_mcp(
+            request,
+            include_security_status,
+            true,
+            false,
+            cancellation,
+        )
+    }
+
+    #[doc(hidden)]
+    pub fn inspect_pyfa_character_for_mcp(
+        &self,
+        request: InspectPyfaCharacter,
+        include_security_status: bool,
+        include_selection_revision: bool,
+        include_esi_links: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<(PyfaCharacter, Option<CharacterSecurityStatus>), Issue> {
         let (character, stored) = self.inspect_character(
             request,
             characters::CharacterInspectionOptions {
                 include_security_status,
-                include_selection_revision: true,
+                include_selection_revision,
+                include_esi_links,
                 cancellation: Some(cancellation),
             },
         )?;
@@ -977,6 +999,14 @@ impl Preview {
                 include_skill_text,
                 fit_requirements,
             } => {
+                if options.include_esi_links {
+                    return Err(Issue::new(
+                        "invalid_input",
+                        "include_esi_links",
+                        "Choose a saved character_id and profile to inspect EVE links.",
+                        false,
+                    ));
+                }
                 if options.include_selection_revision {
                     return Err(Issue::new(
                         "invalid_character_selector",

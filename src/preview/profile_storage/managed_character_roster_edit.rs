@@ -8,6 +8,7 @@ use super::{
     character_implant_edit::{
         implant_preimage_matches, implant_result_matches, write_implant_change,
     },
+    character_link_edit::{check_links, matches_link, write_link},
     character_skill_edit::{CHARACTER_SKILL_ROWS, check_character_skill_tables},
     check_cancel, check_commit, check_library_operation_id, check_schema,
     combat_profile_import::{RECEIPT_SCHEMA, check_table, read_receipt},
@@ -45,6 +46,8 @@ struct RecordedRosterEdit {
     request_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     written_revision: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    link_installation: Option<[u8; 32]>,
     result: EditedCharacterRoster,
 }
 
@@ -72,26 +75,42 @@ pub(in crate::preview) fn character_roster_raw_revision(
 
 pub(in crate::preview) fn check_character_roster_schema(
     db: &Connection,
-    deleting: bool,
+    edit: &CharacterRosterEdit,
 ) -> Result<(), Issue> {
     check_character_skill_tables(db, UNSUPPORTED)?;
     check_table(db, "characters", CHARACTERS_SCHEMA, UNSUPPORTED)?;
+    let linking = matches!(
+        edit,
+        CharacterRosterEdit::LinkEsi { .. } | CharacterRosterEdit::UnlinkEsi { .. }
+    );
+    if linking {
+        check_links(db)?;
+    }
     let trigger = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM main.sqlite_schema
-         WHERE type='trigger' AND tbl_name COLLATE NOCASE IN ('characters', 'characterSkills', 'miscdata'))",
-        [], |row| row.get::<_, bool>(0),
+         WHERE type='trigger' AND (tbl_name COLLATE NOCASE IN ('characters', 'characterSkills', 'miscdata')
+              OR (?1 AND tbl_name COLLATE NOCASE='ssoCharacterMap')))",
+        [linking], |row| row.get::<_, bool>(0),
     ).map_err(storage_error)?;
     if trigger {
         return Err(problem(
             UNSUPPORTED,
             "profile.schema",
-            "A trigger on characters, characterSkills or miscdata can change other profile data during a roster edit.",
+            if linking {
+                "A trigger on a character, link or receipt table could change other profile data."
+            } else {
+                "A trigger on characters, characterSkills or miscdata can change other profile data during a roster edit."
+            },
         ));
     }
-    check_character_references(db, deleting)
+    check_character_references(
+        db,
+        matches!(edit, CharacterRosterEdit::Delete { .. }),
+        linking,
+    )
 }
 
-fn check_character_references(db: &Connection, deleting: bool) -> Result<(), Issue> {
+fn check_character_references(db: &Connection, deleting: bool, linking: bool) -> Result<(), Issue> {
     // The allocator accounts for all incoming references from the pinned schema.
     // An added dependency could otherwise make an orphan row belong to a new pilot.
     let (too_many_tables, unknown_reference) = db.query_row(
@@ -103,8 +122,9 @@ fn check_character_references(db: &Connection, deleting: bool) -> Result<(), Iss
                     AND ((t.name COLLATE NOCASE IN ('fits', 'characterSkills', 'ssoCharacterMap')
                           AND fk.\"from\" COLLATE NOCASE='characterID')
                          OR (t.name COLLATE NOCASE='charImplants' AND fk.\"from\" COLLATE NOCASE='charID')))
-                    OR (?1 AND fk.\"table\" COLLATE NOCASE='characterSkills'))",
-        [deleting], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
+                    OR (?1 AND fk.\"table\" COLLATE NOCASE='characterSkills')
+                    OR (?2 AND fk.\"table\" COLLATE NOCASE='ssoCharacterMap'))",
+        [deleting,linking], |row| Ok((row.get::<_, bool>(0)?, row.get::<_, bool>(1)?)),
     ).map_err(storage_error)?;
     if too_many_tables || unknown_reference {
         return Err(problem(
@@ -252,6 +272,12 @@ impl CoordinatedOfflineProfile {
                             {
                                 return Ok(SavedCharacterState::Changed);
                             }
+                            if matches!(state, SavedCharacterState::Verified)
+                                && let Some(change) = &recorded.result.esi_link_change
+                                && !matches_link(&tx, id, change, recorded.link_installation, true)?
+                            {
+                                return Ok(SavedCharacterState::Changed);
+                            }
                             Ok(state)
                         })?
                     });
@@ -265,7 +291,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         check_library_operation_id(&tx, operation_id, &key)?;
-        check_character_roster_schema(&tx, matches!(edit, CharacterRosterEdit::Delete { .. }))?;
+        check_character_roster_schema(&tx, edit)?;
         let strict = strict_levels(profile)?;
         let mut plan = plan_roster(
             &tx,
@@ -321,6 +347,13 @@ impl CoordinatedOfflineProfile {
                 id,
                 1 + plan.stored.len() as u64 + 2 * deletion.implant_ids.len() as u64,
             )
+        } else if let Some(change) = &plan.result.esi_link_change {
+            let id = plan
+                .result
+                .character_id
+                .expect("link edit has a saved pilot");
+            let rows = with_roster_cancellation(&tx, cancellation, || write_link(&tx, id, change))?;
+            (id, rows)
         } else if let Some(change) = &mut plan.result.implant_change {
             let id = plan
                 .result
@@ -395,6 +428,7 @@ impl CoordinatedOfflineProfile {
         let recorded = RecordedRosterEdit {
             request_hash,
             written_revision,
+            link_installation: plan.link_installation,
             result: plan.result,
         };
         let value = serde_json::to_string(&recorded).map_err(storage_error)?;
@@ -437,6 +471,12 @@ impl CoordinatedOfflineProfile {
             let verified = with_roster_cancellation(&snapshot, cancellation, || {
                 let observed = character_roster_raw_revision(&snapshot, id)?;
                 Ok(recorded.written_revision.as_ref() == Some(&observed)
+                    && match &recorded.result.esi_link_change {
+                        Some(change) => {
+                            matches_link(&snapshot, id, change, recorded.link_installation, true)?
+                        }
+                        None => true,
+                    }
                     && match &recorded.result.implant_change {
                         Some(change) => implant_result_matches(&snapshot, id, change)?,
                         None => true,
@@ -471,6 +511,13 @@ fn preimage_matches(
                 .character_id
                 .expect("security edit has a saved ID");
             Ok(inheriting_fits(db, id)?.revision == revision && source_matches(db, plan)?)
+        } else if let Some(change) = &plan.result.esi_link_change {
+            let id = plan
+                .result
+                .character_id
+                .expect("link edit has a saved pilot");
+            Ok(source_matches(db, plan)?
+                && matches_link(db, id, change, plan.link_installation, false)?)
         } else if let Some(change) = &plan.result.implant_change {
             Ok(source_matches(db, plan)?
                 && implant_preimage_matches(db, change, plan.implant_insert_id)?)

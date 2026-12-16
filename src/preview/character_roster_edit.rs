@@ -22,7 +22,8 @@ use super::{
         managed_save::{
             character_roster_raw_revision, check_character_implant_edit_schema,
             check_character_roster_schema, inspect_profile_generation, next_character_implant_id,
-            plan_character_implant_change, read_deletion_implant_ids, validate_operation_id,
+            plan_character_implant_change, plan_link, read_deletion_implant_ids,
+            validate_operation_id,
         },
         visit_pilot_skills,
     },
@@ -93,6 +94,19 @@ pub enum CharacterRosterEdit {
         #[schemars(range(min = -10, max = 5))]
         value: f64,
     },
+    /// Associate an existing Pyfa account. This never fetches skills or signs in.
+    LinkEsi {
+        character_id: i64,
+        /// Tranquility character previously saved by the player in Pyfa.
+        eve_character_id: i64,
+        /// Required when replacing a different linked character for that installation.
+        replace_eve_character_id: Option<i64>,
+    },
+    /// Remove just this saved EVE association, leaving both characters and training intact.
+    UnlinkEsi {
+        character_id: i64,
+        eve_character_id: i64,
+    },
     AddImplant {
         character_id: i64,
         /// Rogue Navigation NN-603 (13237) or High-grade Crystal Alpha (20121).
@@ -144,6 +158,9 @@ pub struct EditedCharacterRoster {
     /// The saved and proposed physical rows for a character implant edit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implant_change: Option<CharacterImplantChange>,
+    /// The saved association before and after this edit, for the selected Pyfa installation.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub esi_link_change: Option<EsiLinkChange>,
     /// The selected pilot and its saved dependencies before deletion.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deletion: Option<CharacterDeletion>,
@@ -152,6 +169,12 @@ pub struct EditedCharacterRoster {
     pub saved_character_state: Option<SavedCharacterState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub receipt: Option<CharacterSkillEditReceipt>,
+}
+
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
+pub struct EsiLinkChange {
+    pub before: Option<super::SavedEsiLink>,
+    pub after: Option<super::SavedEsiLink>,
 }
 
 #[derive(Deserialize, Serialize, JsonSchema)]
@@ -226,6 +249,7 @@ pub(super) struct RosterPlan {
     pub preset: Option<CharacterPreset>,
     pub implant_insert_id: Option<i64>,
     pub security_fit_revision: Option<[u8; 32]>,
+    pub link_installation: Option<[u8; 32]>,
     dirty_source: Option<(i64, String)>,
     /// The Character Editor makes a clean copy before renaming it.
     pub copied_then_renamed: bool,
@@ -238,6 +262,7 @@ impl RosterPlan {
             || self.result.deletion.is_some()
             || self.result.clone_change.is_some()
             || self.result.security_change.is_some()
+            || self.result.esi_link_change.is_some()
             || self.result.implant_change.is_some()
         {
             return Ok(false);
@@ -346,10 +371,7 @@ impl Preview {
                     let directory = attachment.directory_checked()?;
                     let generation = inspect_profile_generation(directory)?;
                     let strict = strict_levels(directory)?;
-                    check_character_roster_schema(
-                        db,
-                        matches!(edit, CharacterRosterEdit::Delete { .. }),
-                    )?;
+                    check_character_roster_schema(db, &edit)?;
                     let plan = plan_roster(
                         db,
                         &edit,
@@ -414,6 +436,8 @@ pub(super) fn plan_roster(
             | CharacterRosterEdit::SetClone { .. }
             | CharacterRosterEdit::SetSecurityStatus { .. }
             | CharacterRosterEdit::AddImplant { .. }
+            | CharacterRosterEdit::LinkEsi { .. }
+            | CharacterRosterEdit::UnlinkEsi { .. }
             | CharacterRosterEdit::RemoveImplant { .. }
     ) {
         with_roster_cancellation(db, cancellation, plan)
@@ -441,6 +465,8 @@ fn plan_roster_edit(
         | CharacterRosterEdit::Rename { character_id, .. }
         | CharacterRosterEdit::SetClone { character_id, .. }
         | CharacterRosterEdit::SetSecurityStatus { character_id, .. }
+        | CharacterRosterEdit::LinkEsi { character_id, .. }
+        | CharacterRosterEdit::UnlinkEsi { character_id, .. }
         | CharacterRosterEdit::AddImplant { character_id, .. }
         | CharacterRosterEdit::RemoveImplant { character_id, .. }
         | CharacterRosterEdit::Delete { character_id } => (Some(*character_id), None),
@@ -515,6 +541,7 @@ fn plan_roster_edit(
         &source,
     );
     let security_fit_revision = security_fits.as_ref().map(|fits| fits.revision);
+    let link = plan_link(db, edit, expected_revision.is_some())?;
     let revision = match &delete_dependencies {
         Some((_, fit_ids)) => content_hash(&(preimage, fit_ids), "roster_revision")?,
         None if matches!(edit, CharacterRosterEdit::SetClone { .. }) => {
@@ -523,6 +550,7 @@ fn plan_roster_edit(
         None if security_fit_revision.is_some() => {
             content_hash(&(preimage, security_fit_revision), "roster_revision")?
         }
+        None if link.is_some() => content_hash(&(preimage, &link), "roster_revision")?,
         None if implant_edit => content_hash(&(preimage, implant_insert_id), "roster_revision")?,
         None => content_hash(&preimage, "roster_revision")?,
     };
@@ -546,6 +574,7 @@ fn plan_roster_edit(
     let mut clone_change = None;
     let mut security_change = None;
     let mut implant_change = None;
+    let (esi_link_change, link_installation) = link.unzip();
     let mut retained_clone = None;
     let mut evemon_import = None;
     let (name, default, stored) = match edit {
@@ -652,13 +681,23 @@ fn plan_roster_edit(
         CharacterRosterEdit::SetSecurityStatus {
             character_id: id, ..
         }
+        | CharacterRosterEdit::LinkEsi {
+            character_id: id, ..
+        }
+        | CharacterRosterEdit::UnlinkEsi {
+            character_id: id, ..
+        }
         | CharacterRosterEdit::AddImplant {
             character_id: id, ..
         }
         | CharacterRosterEdit::RemoveImplant {
             character_id: id, ..
         } => {
-            let saved = read_local(db, *id, true)?;
+            let saved = if esi_link_change.is_some() {
+                read_for_link(db, *id)?
+            } else {
+                read_local(db, *id, true)?
+            };
             retained_clone = saved.alpha_clone_id.filter(|&id| id != 0);
             if retained_clone.is_some_and(|id| index.alpha_clone(id).is_none()) {
                 return Err(Issue::new(
@@ -688,6 +727,10 @@ fn plan_roster_edit(
                     inheriting_fit_ids: fits.ids,
                     more_inheriting_fit_ids: fits.more,
                 });
+            } else if let Some(change) = &esi_link_change {
+                if change.before == change.after {
+                    outcome = CharacterSkillEditOutcome::Unchanged;
+                }
             } else {
                 implant_change = Some(plan_character_implant_change(
                     db,
@@ -736,6 +779,7 @@ fn plan_roster_edit(
             clone_change,
             security_change,
             implant_change,
+            esi_link_change,
             deletion,
             saved_character_state: None,
             receipt: None,
@@ -745,6 +789,7 @@ fn plan_roster_edit(
         preset,
         implant_insert_id,
         security_fit_revision,
+        link_installation,
         dirty_source,
         copied_then_renamed,
     };
@@ -917,6 +962,22 @@ fn copy_saved(
 }
 
 fn read_local(db: &Connection, id: i64, allow_alpha: bool) -> Result<LocalCharacter, Issue> {
+    read_pilot(db, id, allow_alpha, false)
+}
+
+fn read_for_link(db: &Connection, id: i64) -> Result<LocalCharacter, Issue> {
+    read_pilot(db,id,true,true).map_err(|err|if err.code==UNSUPPORTED {
+        Issue::new(UNSUPPORTED,"edit.character_id",
+            "Only a named local pilot without an owner can change a saved EVE association. Built-in presets are protected.",false)
+    } else {err})
+}
+
+fn read_pilot(
+    db: &Connection,
+    id: i64,
+    allow_alpha: bool,
+    allow_linked: bool,
+) -> Result<LocalCharacter, Issue> {
     let (name, default, alpha_clone_id, owned, linked): (Option<String>, Option<i64>, Option<i64>, bool, bool) = db.query_row(
         "SELECT CASE WHEN octet_length(name)<=2048 THEN name END, defaultLevel, alphaCloneID,
                 ownerID IS NOT NULL, EXISTS(SELECT 1 FROM ssoCharacterMap WHERE characterID=characters.ID)
@@ -934,7 +995,11 @@ fn read_local(db: &Connection, id: i64, allow_alpha: bool) -> Result<LocalCharac
                 && CharacterPreset::for_name(name).is_none()
         })
         .ok_or_else(unsupported_source)?;
-    if id <= 0 || owned || linked || (!allow_alpha && alpha_clone_id.is_some_and(|id| id != 0)) {
+    if id <= 0
+        || owned
+        || (linked && !allow_linked)
+        || (!allow_alpha && alpha_clone_id.is_some_and(|id| id != 0))
+    {
         return Err(unsupported_source());
     }
     let default = default
@@ -986,7 +1051,7 @@ pub(super) fn roster_conflict() -> Issue {
     Issue::new(
         "character_conflict",
         "expected_roster_revision",
-        "The profile generation, source pilot, strict preference or requested edit changed. Preview the roster edit again.",
+        "The profile, source pilot, saved EVE account, strict preference or requested edit changed. Preview the roster edit again.",
         false,
     )
 }

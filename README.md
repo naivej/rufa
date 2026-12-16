@@ -1271,6 +1271,30 @@ Send the profile generation, saved fit revision and pilot revision to `select_sa
 
 Use `{"source":"built_in","id":-1}` in `incoming_damage_pattern` to select Uniform. Omit either field to keep that side. A changed selection returns the protected backup and durable receipt. Retry identical requests with the same operation ID or recover the receipt with `recover_save_receipt`. An exact match returns `unchanged` without a write, backup or receipt. Recapture with `combat_profiles: true` to check both saved selections. This write covers the capacitor example Kestrel with four active launchers loaded with Scourge Light Missiles, an active afterburner and an active shield booster. Use a saved custom local character whose effective skills are all level 5, with nullsec, character implants and no installed implants. Turn off Use global damage pattern and Factor Reload before comparing and saving.
 
+### Change the EVE character linked to a saved pilot
+
+Ask the player which Tranquility character they added in Pyfa. Note its EVE character ID. Close Pyfa and attach the registered offline profile. Choose a local pilot with `browse_saved_characters`. Check the links with `inspect_pyfa_character`.
+
+```json
+{"profile":1,"character_id":3,"include_esi_links":true}
+```
+
+`esi_links` lists stored associations across Pyfa installations. An empty list means there is no stored link. Use the player's EVE ID, distinct from the local pilot ID and `saved_account_id`. Preview the link with `edit_saved_character_roster`.
+
+```json
+{"operation":"preview","profile":1,"edit":{"kind":"link_esi","character_id":3,"eve_character_id":123}}
+```
+
+To switch from 123 to 124, set `eve_character_id` to 124 and include `"replace_eve_character_id":123` in the edit. To remove that link, preview `{"kind":"unlink_esi","character_id":3,"eve_character_id":124}`. If several installations have the same EVE character ID, use Pyfa to choose the account.
+
+Check `esi_link_change.before` and `.after`. Commit the same edit with a new operation ID, the attachment's generation and the preview's roster revision.
+
+```json
+{"operation":"commit","profile":1,"edit":{"kind":"link_esi","character_id":3,"eve_character_id":123},"profile_generation":"<generation>","expected_roster_revision":"<roster_revision>","operation_id":"link-pilot-3"}
+```
+
+Recheck `esi_links` and confirm the selection in Pyfa's Character Editor. Only the association for the selected account's installation changes. Training and security status stay as saved until a separate update. The link cannot confirm sign-in or give Rufa access to that account.
+
 ### Change a saved pilot’s security status
 
 Close Pyfa and attach the registered offline profile. Choose an unlinked local Omega or Alpha pilot by ID with `browse_saved_characters`. Preview the change with `edit_saved_character_roster`.
