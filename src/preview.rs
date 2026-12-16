@@ -177,8 +177,9 @@ pub use item_effects::CatalogEffect;
 pub(crate) use live_mcp::inspect_live_replacement;
 #[cfg(windows)]
 pub use live_mcp::{
-    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveTabs, SelectLiveFit,
-    SelectedLiveFit, StepLiveHistory, SteppedLiveHistory,
+    InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveLogging, LiveLoggingAction,
+    LiveTabs, ManageLiveLogging, SelectLiveFit, SelectedLiveFit, StepLiveHistory,
+    SteppedLiveHistory,
 };
 pub use market_overrides::{AttributeOverrides, OverridePage, SavedOverride, UnresolvedOverride};
 #[cfg(windows)]

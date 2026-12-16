@@ -951,7 +951,82 @@ def inspect_live_history(app, steps_enabled=False, *, include_commands=False):
     return history
 
 
-def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presentation=False):
+def logging_options(registration):
+    options = registration.get("pyfa_logging", {})
+    if not isinstance(options, dict) or options.keys() - {"debug", "level", "allow_dump"}:
+        raise ValueError("Invalid Pyfa logging options")
+    debug = options.get("debug", False)
+    level = options.get("level", "error")
+    allow_dump = options.get("allow_dump", False)
+    if (type(debug) is not bool or type(allow_dump) is not bool or not isinstance(level, str)
+            or not level.isascii() or not level.isalpha() or len(level) > 32):
+        raise ValueError("Invalid Pyfa logging options")
+    return debug, level, allow_dump
+
+
+def open_log_size(handler):
+    """Observe the installed file handle only. Never open a path supplied by a caller."""
+    if handler.stream is None:
+        return None
+    stat = os.fstat(handler.stream.fileno())
+    return stat.st_dev, stat.st_ino, stat.st_size
+
+
+def live_logging(app, allow_dump, dump):
+    """Read the installed handlers. Only the explicit action calls Pyfa's log button."""
+    import config
+    import logbook
+    import requests
+
+    frame = visible_fit_frame(app)
+    menu = frame.GetMenuBar()
+    tools_visible = menu.FindItemById(menu.devToolsId) is not None
+    handlers = config.logging_setup.objects
+    levels = {value: name for name, value in config.LOGLEVEL_MAP.items()}
+    levels[logbook.NOTSET] = "all"
+    console = next((h for h in handlers if type(h) is logbook.StreamHandler), None)
+    buffer = next((h for h in handlers if isinstance(h, logbook.FingersCrossedHandler)), None)
+    file = buffer._handler if buffer is not None else next(
+        (h for h in handlers if isinstance(h, logbook.TimedRotatingFileHandler)), None)
+    if file is not None and not isinstance(file, logbook.TimedRotatingFileHandler):
+        raise CaptureIssue("desktop_unavailable", "logging", "Pyfa's log handler is not supported.")
+    status = dict(debug=config.debug, level=levels[config.loggingLevel],
+                  development_tools_visible=tools_visible, log_path=config.logPath,
+                  certificate_path=requests.certs.where(), dump_allowed=allow_dump and file is not None,
+                  console_level=levels[console.level] if console is not None else None,
+                  buffer_capacity=buffer.buffer_size if buffer is not None else None,
+                  trigger_level=levels[buffer._level] if buffer is not None else None)
+    if dump:
+        if not allow_dump:
+            raise CaptureIssue("log_dump_disabled", "action", "The operator has not enabled Dump All Logs.")
+        if file is None:
+            raise CaptureIssue("desktop_unavailable", "logging", "Pyfa only has a console handler. No dump was requested.")
+        from gui.builtinPreferenceViews.pyfaLoggingPreferences import OnDumpLogs
+        try:
+            before = open_log_size(file)
+        except (OSError, ValueError) as error:
+            raise CaptureIssue("desktop_unavailable", "logging",
+                               "Pyfa's log file handle is unavailable. No dump was requested.") from error
+        try:
+            OnDumpLogs(None)
+            after = open_log_size(file)
+        except Exception as error:
+            raise CaptureIssue("outcome_unknown", "logging",
+                               "Pyfa could not confirm Dump All Logs. Check the local log before retrying.") from error
+        # Logbook can catch an I/O error without raising it to the button handler.
+        if (after is None or not after[2] or (buffer is not None and not buffer.triggered)
+                or (before is not None and before[:2] == after[:2] and before[2] >= after[2])):
+            raise CaptureIssue("log_dump_unconfirmed", "logging",
+                               "Pyfa handled Dump All Logs but the file did not open, grow or release the buffer as expected. "
+                               "Some records may remain queued. Check the log location and permissions before another request.")
+    status["file_mode"] = (("streaming" if buffer.triggered else "buffering") if buffer is not None
+                           else "direct" if file is not None else "console_only")
+    status["open_log_path"] = file.stream.name if file is not None and file.stream is not None else None
+    status["dump_requested"] = dump
+    return status
+
+
+def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presentation=False, allow_log_dump=False):
     """Serve one bounded request at a time and dispatch on the wx lane."""
     history_steps = all(hasattr(library, f"rufa_live_v1_{name}") for name in ("resolve_history_step", "write_history_step"))
     caracal_copy = hasattr(library, "rufa_live_v1_supports_caracal_copy")
@@ -1079,7 +1154,10 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                                                            "capture_crystal_fit_order", "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes",
-                                                           "inspect_tab_notes_label", "inspect_history_commands"])
+                                                           "inspect_tab_notes_label", "inspect_history_commands",
+                                                           "inspect_logging"])
+                    if allow_log_dump:
+                        result["capabilities"].append("dump_logs")
                     if history_steps:
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                     if caracal_copy:
@@ -1098,6 +1176,8 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                     result.update(observation)
                 elif request["method"] == "select_live_fit":
                     result["selection"] = fit_selection.select(request["command"], app, wx, profile, cancelled)
+                elif request["method"] in ("inspect_logging", "dump_logs"):
+                    result["logging"] = live_logging(app, allow_log_dump, request["method"] == "dump_logs")
                 elif request["method"] == "inspect_live_history":
                     result["history"] = inspect_live_history(app)
                 elif request["method"] == "inspect_history_commands":
@@ -1180,6 +1260,12 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
             if len(encoded) > MAX_REPLY_LINE:
                 if request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label"):
                     error = notes_reply_limit().issue
+                elif request["method"] == "dump_logs":
+                    error = {"code": "outcome_unknown", "field": "logging", "retryable": False,
+                             "detail": "The dump reply exceeded 16 KiB. Check the local log before requesting another dump."}
+                elif request["method"] == "inspect_logging":
+                    error = {"code": "resource_limit", "field": "logging",
+                             "detail": "Pyfa's logging paths exceed the 16 KiB desktop reply limit."}
                 elif request["method"] == "inspect_history_commands":
                     error = {"code": "resource_limit", "field": "history.commands",
                              "detail": "Command history exceeds the 16 KiB desktop reply limit. Omit include_commands for the summary."}
@@ -1979,9 +2065,15 @@ def main():
     if len(encoded) > 16384 or hashlib.sha256(encoded).hexdigest() != args.registration_sha256:
         parser.error("Registration does not match the coordinator's pinned hash")
     config = json.loads(encoded)
-    if (not isinstance(config, dict) or set(config) != {"version", "source", "game_db", "profile", "backup", "native_sha256", "verifier_sha256", "launcher_sha256", "python", "python_sha256", "profile_generation", "runtime_authority"}
+    required = {"version", "source", "game_db", "profile", "backup", "native_sha256", "verifier_sha256",
+                "launcher_sha256", "python", "python_sha256", "profile_generation", "runtime_authority"}
+    if (not isinstance(config, dict) or set(config) - {"pyfa_logging"} != required
             or config["version"] != 1 or config["runtime_authority"] != "operator_certified_private_runtime"):
         parser.error("Invalid live registration")
+    try:
+        debug, level, allow_log_dump = logging_options(config)
+    except ValueError as error:
+        parser.error(str(error))
     source = Path(config["source"]).resolve(strict=True)
     game_db = Path(config["game_db"]).resolve(strict=True)
     profile = Path(config["profile"]).resolve(strict=True)
@@ -2061,6 +2153,10 @@ def main():
     db_update.DB_PATH = str(game_db)
     entry = source / "pyfa.py"
     sys.argv = [str(entry), "--savepath", str(profile)]
+    if debug:
+        sys.argv.append("--debug")
+    if "pyfa_logging" in config:
+        sys.argv.append("--logginglevel=" + level)
     original_loop = wx.App.MainLoop
 
     def main_loop(app):
@@ -2072,7 +2168,7 @@ def main():
             shutdown_requested = False
             try:
                 shutdown_requested = serve(reader, writer, wx, app, profile, verifier, library,
-                                           vexor_presentation=vexor_presentation)
+                                           vexor_presentation=vexor_presentation, allow_log_dump=allow_log_dump)
             finally:
                 reader.close()
                 writer.close()

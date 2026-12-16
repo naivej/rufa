@@ -32,9 +32,10 @@ use rufa::preview::{
     EditSavedCharacterRoster, EditSavedCharacterSkills, EditSavedImplantSet, EditedCharacterRoster,
     EditedCharacterSkills, EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets,
     ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
-    LiveDesktop, LiveHistory, LiveTabs, NewFitDefaults, PriceCacheClear, RecoverDeletedFit,
-    RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest, SaveResult, SelectLiveFit,
-    SelectedLiveFit, StepLiveHistory, SteppedLiveHistory, live_client::LiveClient,
+    LiveDesktop, LiveHistory, LiveLogging, LiveTabs, ManageLiveLogging, NewFitDefaults,
+    PriceCacheClear, RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest,
+    SaveResult, SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory,
+    live_client::LiveClient,
 };
 use rufa::preview::{
     BrowseBuiltinImplantSets, BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters,
@@ -72,6 +73,10 @@ struct ProfileAccessResponse {
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_history_commands: Option<bool>,
+    /// Read the running desktop's logging configuration.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_logging: Option<bool>,
 }
 
 impl From<AttachResult> for AttachProfileResponse {
@@ -90,6 +95,8 @@ impl From<AttachResult> for AttachProfileResponse {
                 live_projected_targeting_capture: None,
                 #[cfg(windows)]
                 live_history_commands: None,
+                #[cfg(windows)]
+                live_logging: None,
             },
         }
     }
@@ -664,6 +671,29 @@ impl Server {
     }
 
     #[tool(
+        description = "Diagnose a managed Pyfa session when attach_profile reports access.live_logging. Use its profile and profile_generation with action inspect to read the effective debug flag, Development Tools menu visibility, logging level, paths and file mode. In normal mode Error triggers file output. In debug mode the level controls the console and all levels go to the file. Use action dump_logs only when the user asks to write the local log and dump_allowed is true. It runs Pyfa's Dump All Logs and can persist sensitive diagnostics, including buffered entries. Repeating this action adds another Critical record. Check the local file before retrying an uncertain request. No log contents are returned."
+    )]
+    async fn manage_live_logging(
+        &self,
+        Parameters(request): Parameters<ManageLiveLogging>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<LiveLogging>, Json<Issue>> {
+        let desktop = self.live.as_ref().ok_or_else(|| {
+            Json(Issue::new(
+                "desktop_unavailable",
+                "profile",
+                "Start MCP with the cooperating desktop registration.",
+                true,
+            ))
+        })?;
+        desktop
+            .manage_logging(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
         description = "Read Undo and Redo availability, current command index and next command names for the selected fit in managed Pyfa. Use the attached profile and profile_generation when live_fit_history is true. With access.live_history_commands, set include_commands=true for up to 100 stored commands, oldest first, including undone entries. Match current_index to the zero-based position in this snapshot. Compare command_type and replacement_operation_id when names repeat. If the list exceeds the 16 KiB desktop reply limit, omit include_commands for the summary. An eligible Rufa Kestrel replacement has an undo_target or redo_target with its original replacement_operation_id and a token for step_live_history."
     )]
     async fn inspect_live_history(
@@ -1102,6 +1132,7 @@ Optional category_id, group_id and published filters select raw fields within th
                 result.access.live_crystal_implant_capture =
                     Some(desktop.live_crystal_implant_capture());
                 result.access.live_history_commands = Some(desktop.live_history_commands());
+                result.access.live_logging = Some(desktop.live_logging());
                 result.access.live_projected_targeting_capture =
                     Some(desktop.live_projected_targeting_capture());
             }
@@ -1116,7 +1147,7 @@ Optional category_id, group_id and published filters select raw fields within th
     #[tool(
         input_schema = object_schema::<SavedFitsRequest>(),
         output_schema = object_schema::<SavedFitsResponse>(),
-        description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names.
+        description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names. To check a saved collection, keep the fit_id and any issue from each capture_fit. Evaluate successful captures with the captured pilot and release their workspaces. A null ship_name can indicate a missing or non-hull type. Check inspect_catalog_item by type_id to distinguish unknown_type from a known type outside the capture scope.
 Use {"profile":1,"mode":"command_sources","fit_id":1} for a recipient's saved Command Fits and Generic Links, including disabled rows. One snapshot. Over 100 of either kind or a link type over 4096 UTF-8 bytes returns resource_limit without partial results. Keep missing_fit and unknown link types separate. Add "include_layouts":true for the fitted Kestrel and up to five linked two-burst Vultures with optional Shield Command Mindlink, at most eight links total. Use nonblank titles up to 128 UTF-8 bytes, built-in All 5, high security, fit implants, Uniform damage and no target. Pass each layout's title and fit to derive_fit operation register in one workspace. These typed revisions have no save base. For evaluate_fits map saved IDs to participants, use each returned pilot and copy active for each command_boost. Only shield_harmonizing with strength 0 to 5 maps to generic_command_boost with strength, mindlink and active on a supported Kestrel.
 Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"} for Pyfa title search with Japanese hull names. It takes the first 100 title matches by ID and orders them by English ship group, selected hull name and full saved title. Only * acts as a wildcard. Use pyfa_item_name_locale from inspect_pyfa_preferences for game_data_language, or omit the selector for English. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag.
 Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit chooser. Each whitespace-separated token must match the saved title, localized hull name or Pyfa short name, ignoring case. Page by next_after_id. Each call scans up to 1000 rows in a fresh committed snapshot. The page limit includes fit IDs for unresolved types in invalid_hull_fit_ids. Known unpublished and non-ship types remain eligible. Always omit excluded fit IDs. Omit staged IDs when the query is blank. A nonblank search can show staged fits again. Add removes rows from current choices and stages distinct IDs in displayed row order. Remove restores rows even if they miss the current query. After changes, stable-sort each list by ship_name and name in Unicode order, preserving insertion order for ties. name_oversize and unresolved_name_matches flag omitted titles that can affect ordering or matching. Use capture_fit to open a supported result by fit_id."#

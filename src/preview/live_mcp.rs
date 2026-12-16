@@ -36,6 +36,9 @@ use crate::{
     refine_incoming_targeting::{ModuleProjection, PAINTER, RANGE_M, check_kestrel},
 };
 
+mod logging;
+pub use logging::{LiveLogging, LiveLoggingAction, ManageLiveLogging};
+
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
 const CAPTURE_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -143,6 +146,7 @@ pub struct LiveDesktop {
     live_tab_notes_label: bool,
     live_fit_history: bool,
     history_commands: bool,
+    logging: Option<super::live_client::LoggingOptions>,
     history_step_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
 }
@@ -556,6 +560,7 @@ impl LiveDesktop {
             live_tab_notes_label: client.live_tab_notes_label(),
             live_fit_history: client.live_fit_history(),
             history_commands: client.history_commands(),
+            logging: client.logging.clone(),
             history_step_enabled: client.history_step_enabled(),
             client: Arc::new(Mutex::new(client)),
         }
@@ -2185,6 +2190,8 @@ impl DesktopIssue {
             "desktop_busy" => "desktop_busy",
             "desktop_pending_edit" => "desktop_pending_edit",
             "desktop_unavailable" => "desktop_unavailable",
+            "log_dump_disabled" => "log_dump_disabled",
+            "log_dump_unconfirmed" => "log_dump_unconfirmed",
             "desktop_error" => "desktop_error",
             "desktop_mismatch" => "desktop_mismatch",
             "no_active_fit" => "no_active_fit",

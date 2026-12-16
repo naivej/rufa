@@ -40,6 +40,14 @@ Create `registration.json` in the protected installation with absolute paths and
 }
 ```
 
+To set Pyfa logging at startup, add an optional `pyfa_logging` object to the registration before computing its hash. Omitting it keeps debug off, the level at Error and agent log dumps disabled. Each member is optional.
+
+```json
+{"pyfa_logging":{"debug":true,"level":"Warning","allow_dump":false}}
+```
+
+The Debug Logging checkbox in Pyfa reflects startup state. Change the registration and restart to change that state. The level accepts 1–32 ASCII letters. Pyfa recognizes Debug, Info, Warning, Error and Critical without regard to case. Other names fall back to Error. In debug mode this level filters console output. The launcher routes Pyfa stdout to the MCP host's stderr. Host logs and local log files can contain sensitive details. Control access to both. Enable `allow_dump` only when the agent may invoke **Dump All Logs** on this desktop. It does not grant log content access through Rufa.
+
 Compute the hash of the completed `registration.json`. Configure the MCP client to start the installed executable over stdio with that trusted hash. Rufa starts the registered Python launcher with private inherited control pipes.
 
 ```powershell

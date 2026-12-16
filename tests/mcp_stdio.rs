@@ -630,6 +630,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     "select_saved_fit_combat_profiles",
                     "select_saved_fit_pilot",
                     "inspect_live_history",
+                    "manage_live_logging",
                     "step_live_history",
                     "recover_deleted_fit",
                     "recover_save_receipt",

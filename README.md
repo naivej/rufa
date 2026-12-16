@@ -1101,6 +1101,20 @@ Use the captured pilot with `evaluate_fits` and `metrics.kind` set to `shield_re
 To work with implant or booster pane text, resolve each English name with `inspect_catalog_item` and use its category and group to identify the intended pane. For supported items, apply `add_implant` or `add_booster` edits to a workspace revision. Report unresolved or other-pane lines and keep the parent for comparison or restoration. To compose text for selected or all additions, look up their names and slots, sort by slot, and join names with line feeds without a trailing newline. Include disabled rows when they are selected. This composition covers the qualified Crystal Kestrel and Standard Blue Pill Kestrel or Merlin. It does not define the result of pasting two different new items into the same slot.
 
 
+## Diagnose saved fits and desktop logging
+
+To check a saved collection, read all `browse_saved_fits` pages. Keep the fit ID and any issue from each `capture_fit`. A valid hull outside capture scope and a missing hull can both return `unsupported_ship`. Use `inspect_catalog_item` with the type ID to check whether the item exists. Evaluate successful captures with `pilots: ["captured"]`, then release their workspaces. These reads leave invalid rows intact. Pyfa’s own Development Tools → Test fits can delete unresolved hulls or repair modules while loading.
+
+When `attach_profile` reports `access.live_logging`, use `manage_live_logging` to check the running desktop.
+
+```json
+{"profile":1,"profile_generation":"<attached generation>","action":"inspect"}
+```
+
+Read `debug` and `development_tools_visible` before looking for **Help → Open Dev Tools**. `log_path` is the location shown in Preferences. `open_log_path` identifies the dated file when open. In normal mode, `buffering` changes to `streaming` at the first Error or Critical record. An error at startup can already have released the buffer. In debug mode, `direct` writes all levels to the file. `console_only` means Pyfa fell back to the console.
+
+Only request `action: "dump_logs"` when the user wants a local dump and `dump_allowed` is true. Each request adds a Critical record and can write sensitive buffered data. Check the file before repeating a request with an uncertain outcome. The tool returns logging state without the log text. [Operator setup and console output](pyfa_adapter/README.md)
+
 ## Capturing the live desktop
 
 Live capture supports the bounded scope below. On Windows, start a registered managed desktop as described in the [adapter setup](pyfa_adapter/README.md). Call `attach_profile` and check for `access.mode=managed_live`. The `access` fields `effective_fit_capture` and `temporary_skill_capture` describe the launcher's capabilities. Call `capture_live_fit` with the returned profile handle and `access.profile_generation`. Omit `workspace` to create one or supply an existing workspace ID.

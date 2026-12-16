@@ -42,6 +42,49 @@ struct Registration {
     python_sha256: String,
     profile_generation: String,
     runtime_authority: String,
+    #[serde(default)]
+    pyfa_logging: LoggingOptions,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct LoggingOptions {
+    pub debug: bool,
+    pub level: String,
+    pub allow_dump: bool,
+}
+
+impl Default for LoggingOptions {
+    fn default() -> Self {
+        Self {
+            debug: false,
+            level: "error".into(),
+            allow_dump: false,
+        }
+    }
+}
+
+impl LoggingOptions {
+    fn normalize(&mut self) -> Result<(), Issue> {
+        if !(1..=32).contains(&self.level.len())
+            || !self.level.bytes().all(|b| b.is_ascii_alphabetic())
+        {
+            return Err(problem(
+                "unmanaged_install",
+                "Use a Pyfa logging level of 1 to 32 ASCII letters.",
+                false,
+            ));
+        }
+        self.level.make_ascii_lowercase();
+        if !matches!(
+            self.level.as_str(),
+            "critical" | "error" | "warning" | "info" | "debug"
+        ) {
+            // The pinned Pyfa command line falls back to Error for an unknown name.
+            self.level = "error".into();
+        }
+        Ok(())
+    }
 }
 
 fn problem(code: &'static str, detail: impl Into<String>, retryable: bool) -> Issue {
@@ -121,6 +164,7 @@ pub struct LiveClient {
     live_tab_notes_label: bool,
     live_fit_history: bool,
     history_commands: bool,
+    pub(super) logging: Option<LoggingOptions>,
     history_step_enabled: bool,
 }
 
@@ -215,8 +259,9 @@ impl LiveClient {
                 false,
             ));
         }
-        let config: Registration = serde_json::from_slice(&bytes)
+        let mut config: Registration = serde_json::from_slice(&bytes)
             .map_err(|_| problem("unmanaged_install", "Invalid registration.", false))?;
+        config.pyfa_logging.normalize()?;
         if config.version != 1
             || config.runtime_authority != "operator_certified_private_runtime"
             || !config.source.is_absolute()
@@ -336,6 +381,7 @@ impl LiveClient {
             live_tab_notes_label: false,
             live_fit_history: false,
             history_commands: false,
+            logging: None,
             history_step_enabled: false,
         };
         let hello = client.exchange(
@@ -353,6 +399,16 @@ impl LiveClient {
                 "The desktop does not support the registered live protocol.",
                 false,
             ));
+        }
+        if supports("inspect_logging") {
+            if config.pyfa_logging.allow_dump != supports("dump_logs") {
+                return Err(problem(
+                    "desktop_unavailable",
+                    "The launcher and registration disagree about Dump All Logs permission.",
+                    false,
+                ));
+            }
+            client.logging = Some(config.pyfa_logging);
         }
         client.capture_enabled = supports("capture_active_fit");
         client.temporary_skill_capture = supports("capture_temporary_skills");
@@ -535,6 +591,16 @@ impl LiveClient {
         self.exchange(json!({"method": method}), timeout, cancellation)
     }
 
+    pub(super) fn manage_logging(
+        &mut self,
+        dump: bool,
+        timeout: Duration,
+        cancellation: &CancellationToken,
+    ) -> Result<Value, Issue> {
+        let method = if dump { "dump_logs" } else { "inspect_logging" };
+        self.exchange(json!({"method": method}), timeout, cancellation)
+    }
+
     pub(super) fn select_fit(
         &mut self,
         fit_id: i64,
@@ -657,6 +723,10 @@ impl LiveClient {
     ) -> Result<Value, Issue> {
         let deadline = Instant::now() + timeout;
         let read_only = match request.get("method").and_then(Value::as_str) {
+            Some("inspect_logging") => Some((
+                "Logging inspection was cancelled.",
+                "The desktop did not finish logging inspection before the deadline.",
+            )),
             Some("capture_active_fit") => Some((
                 "Capture was cancelled.",
                 "The desktop did not finish capture before the deadline.",
@@ -850,6 +920,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn logging_registration_requires_explicit_permission_and_cannot_inject_startup_flags() {
+        for input in [
+            r#"{"allow_dump":1}"#,
+            r#"{"debug":"true"}"#,
+            r#"{"allow_dump":true,"dump_path":"example.log"}"#,
+        ] {
+            assert!(serde_json::from_str::<LoggingOptions>(input).is_err());
+        }
+        let mut options: LoggingOptions = serde_json::from_str("{}").unwrap();
+        assert!(!options.debug && !options.allow_dump);
+        for invalid in [
+            "--debug",
+            "",
+            "info extra",
+            "warning=on",
+            "a".repeat(33).as_str(),
+        ] {
+            options.level = invalid.into();
+            assert!(options.normalize().is_err());
+        }
+    }
+
+    #[test]
     #[ignore = "requires RUFA_FIXTURE_PYTHON for the delayed writer regression"]
     fn timed_out_queued_request_is_not_written_later() {
         use std::sync::{Arc, Mutex};
@@ -908,6 +1001,7 @@ mod tests {
             live_tab_notes_label: false,
             live_fit_history: false,
             history_commands: false,
+            logging: None,
             history_step_enabled: false,
         };
         let issue = client
@@ -990,6 +1084,7 @@ for line in sys.stdin.buffer:
             live_tab_notes_label: false,
             live_fit_history: true,
             history_commands: false,
+            logging: None,
             history_step_enabled: false,
         };
         let error = client
@@ -1073,6 +1168,7 @@ for line in sys.stdin.buffer:
             live_tab_notes_label: false,
             live_fit_history: false,
             history_commands: false,
+            logging: None,
             history_step_enabled: false,
         };
         let cancelled = CancellationToken::new();
