@@ -161,6 +161,7 @@ impl Preview {
                 },
                 false,
                 &self.catalog,
+                self.drone_rolls,
             )?;
             let revision = Revision::new(
                 None,

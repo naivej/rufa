@@ -260,6 +260,12 @@ pub struct ExportFit {
     pub include_cargo: Option<bool>,
 }
 
+fn deserialize_draws<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<BTreeMap<u32, f64>>, D::Error> {
+    crate::fit::deserialize_mutation_attributes(deserializer).map(Some)
+}
+
 fn deserialize_export_toggle<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<bool>, D::Error> {
@@ -573,6 +579,18 @@ pub enum FitEdit {
     SetDroneMutation {
         stack_index: usize,
         mutation: ModuleMutation,
+    },
+    /// Random stats for an already mutated Dominix stack. Keeps its position and deployment.
+    RandomizeDroneMutation {
+        stack_index: usize,
+        /// Omit for fresh draws. To replay, supply all eight attribute IDs with fractions from 0 to 1.
+        #[serde(default, deserialize_with = "deserialize_draws")]
+        #[schemars(with = "BTreeMap<u32, f64>")]
+        draws: Option<BTreeMap<u32, f64>>,
+    },
+    /// Reset defaults without removing the drone's mutaplasmid.
+    ResetDroneMutation {
+        stack_index: usize,
     },
     /// Add a stowed Hobgoblin or Warrior (I or II) or a rolled light drone to a drone-only Dominix.
     AddDrone {
@@ -1749,6 +1767,13 @@ pub enum Change {
     },
     DroneStack(DroneStackChange),
     DroneMutation(DroneReplacement),
+    DroneRoll {
+        #[serde(flatten)]
+        replacement: DroneReplacement,
+        attribute_ranges: BTreeMap<u32, DroneRollRange>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        draws: Option<BTreeMap<u32, f64>>,
+    },
     DroneVariation {
         /// Changed stacks, in Pyfa's descending source order.
         replacements: Vec<DroneReplacement>,
@@ -1780,6 +1805,14 @@ pub enum Change {
         /// Null when the squadron was removed.
         after: Option<crate::FighterStack>,
     },
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct DroneRollRange {
+    pub base: f64,
+    pub minimum: f64,
+    pub maximum: f64,
+    pub decimal_places: usize,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]

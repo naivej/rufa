@@ -187,7 +187,7 @@ pub struct Mutation {
     pub attribute_values: BTreeMap<u32, f64>,
 }
 
-fn deserialize_mutation_attributes<'de, D: serde::Deserializer<'de>>(
+pub(crate) fn deserialize_mutation_attributes<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<BTreeMap<u32, f64>, D::Error> {
     // Tagged fit requests can buffer JSON keys as strings before decoding a module.

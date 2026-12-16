@@ -2701,6 +2701,7 @@ impl Preview {
                 edit,
                 in_memory,
                 &self.catalog,
+                self.drone_rolls,
             )?;
             if reactive_armor_pattern.is_some()
                 && let Change::Slot {
@@ -2915,7 +2916,11 @@ impl Preview {
                 }
                 Change::Booster { before, after, .. } if only_booster_variations => before == after,
                 Change::DroneVariation { replacements, .. } => replacements.is_empty(),
-                Change::DroneMutation(change) => change.before.mutation == change.after.mutation,
+                Change::DroneMutation(change)
+                | Change::DroneRoll {
+                    replacement: change,
+                    ..
+                } => change.before.mutation == change.after.mutation,
                 Change::DroneStack(change) => matches!((&change.before, &change.after),
                     (Some(before), Some(after)) if before.quantity == after.quantity),
                 Change::SystemSecurity {
@@ -5678,6 +5683,7 @@ fn apply_edit(
     edit: FitEdit,
     in_memory: bool,
     catalog: &EftCatalog,
+    drone_rolls: &crate::refine_drones::mutation::Rolls,
 ) -> Result<Change, Issue> {
     let in_memory_kestrel = in_memory && fit.ship_type_id == refine_data::KESTREL;
     let field = |name: &str| format!("edits[{index}].{name}");
@@ -5772,7 +5778,26 @@ fn apply_edit(
             stack_index,
             mutation,
         } => {
-            return mutated_drone::set(fit, stack_index, mutation, field);
+            return mutated_drone::set(fit, stack_index, mutation, field)
+                .map(Change::DroneMutation);
+        }
+        FitEdit::RandomizeDroneMutation { stack_index, draws } => {
+            return mutated_drone::roll(
+                drone_rolls,
+                fit,
+                stack_index,
+                mutated_drone::Stats::Random(draws),
+                field,
+            );
+        }
+        FitEdit::ResetDroneMutation { stack_index } => {
+            return mutated_drone::roll(
+                drone_rolls,
+                fit,
+                stack_index,
+                mutated_drone::Stats::Defaults,
+                field,
+            );
         }
         FitEdit::AddDrone {
             type_id,
@@ -6051,6 +6076,8 @@ fn apply_edit(
         | FitEdit::SetImplantVariation { .. }
         | FitEdit::SetDroneVariation { .. }
         | FitEdit::SetDroneMutation { .. }
+        | FitEdit::RandomizeDroneMutation { .. }
+        | FitEdit::ResetDroneMutation { .. }
         | FitEdit::AddDrone { .. }
         | FitEdit::SetDroneQuantity { .. }
         | FitEdit::CloneDroneStack { .. }

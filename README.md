@@ -848,13 +848,21 @@ To compare a mutated drone, start from the original Dominix above. This edit app
 {"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_drone_mutation","stack_index":0,"mutation":{"base_type_id":2454,"mutaplasmid_type_id":60461,"attribute_values":{"64":1.8}}}]}
 ```
 
-The three drones move to position 2 with two still deployed. Read `result_index` and the eight absolute values in `revision.drones[2].mutation`. To change a roll in place, use the same base and mutaplasmid and send only the attributes to change. An empty map keeps the current values. To revert, set `mutation` to `null` at that position. The base stack moves to the end. For example, use this call on the edited revision to copy one drone.
+The three drones move to position 2 with two still deployed. Read `result_index` and the eight absolute values in `revision.drones[2].mutation`. To change a roll in place, use the same base and mutaplasmid and send only the attributes to change. An empty map keeps the current values. To revert, set `mutation` to `null` at that position. The base stack moves to the end. To copy one drone from the edited revision, use this call.
 
 ```json
 {"workspace":1,"revision":2,"format":{"mutated_drone":{"stack_index":2}}}
 ```
 
 Paste the resulting `text` into a Dominix with `derive_fit` and `edits.bay_text`. To copy the whole stack, add `"include_quantity":true` inside `mutated_drone`. Each paste adds a separate stowed stack. Deploy it with `set_drone_active_quantity` and compare the two revisions in `evaluate_local_fits` using All 5. Merging two Light Mutated Drone stacks keeps the target’s base, mutaplasmid and values.
+
+For **Random stats**, select the mutated stack on revision 2. To compare several rolls, repeat this call with the same base revision.
+
+```json
+{"operation":"edit","workspace":1,"base":2,"edits":[{"edit":"randomize_drone_mutation","stack_index":2}]}
+```
+
+Each change gives the eight `attribute_ranges`, the random fractions in `draws` and the values Pyfa keeps when you close the Item Stats window. Pass those `draws` in the same edit to replay a roll. Compare `fitting` and `bay_survival` because equal DPS can hide different HP, tracking or speed. To discard a roll, use its parent revision. For **Reset defaults**, use `{"edit":"reset_drone_mutation","stack_index":2}` to restore base values and keep the mutaplasmid.
 
 ```json
 {"metrics":"bay_survival","candidates":[{"fit":{"ship_type_id":645,"modules":[],"drones":[{"type_id":2488,"quantity":3,"active_quantity":0},{"type_id":2454,"quantity":5,"active_quantity":0},{"type_id":2454,"quantity":2,"active_quantity":1}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}

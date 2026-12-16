@@ -16,7 +16,7 @@ use crate::{
 pub(crate) const RESULT: TypeId = 60478;
 pub(crate) const BASES: [TypeId; 4] = [2454, 2456, 2486, 2488];
 pub(crate) const MUTATORS: [TypeId; 8] = [60460, 60461, 60462, 60471, 85675, 85676, 85677, 85678];
-const ATTRIBUTES: [u32; 8] = [9, 37, 54, 64, 158, 160, 263, 265];
+pub(crate) const ATTRIBUTES: [u32; 8] = [9, 37, 54, 64, 158, 160, 263, 265];
 const SCOPE: &str = "Use an All 5 drone-only Dominix with Light Mutated Drone (60478) stacks made from Hobgoblin I or II or Warrior I or II.";
 
 pub(crate) struct Rolls {
@@ -24,6 +24,47 @@ pub(crate) struct Rolls {
     multipliers: BTreeMap<TypeId, BTreeMap<u32, (f64, f64)>>,
     #[cfg(feature = "mcp-preview")]
     pub names: BTreeMap<String, u32>,
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) struct Limits {
+    pub base: f64,
+    low: f64,
+    high: f64,
+}
+
+#[cfg(feature = "mcp-preview")]
+impl Limits {
+    pub(crate) fn minimum(&self) -> f64 {
+        self.base * self.low
+    }
+    pub(crate) fn maximum(&self) -> f64 {
+        self.base * self.high
+    }
+
+    pub(crate) fn validate(&self, value: f64) -> f64 {
+        // Pyfa's MutatorBase.validator tests the ratio first. A valid slider
+        // endpoint can differ by one ULP from base * multiplier.
+        if (self.low..=self.high).contains(&(value / self.base)) {
+            value
+        } else {
+            value.clamp(self.minimum(), self.maximum())
+        }
+    }
+}
+
+#[cfg(all(test, feature = "mcp-preview"))]
+#[test]
+fn rounded_slider_endpoint_does_not_raise_a_false_clamp() {
+    // Hobgoblin I speed after closing the Firepower mutator window.
+    let limits = Limits {
+        base: 2800.0,
+        low: 0.7,
+        high: 1.15,
+    };
+    assert_eq!(limits.validate(3220.0), 3220.0);
+    assert_eq!(limits.validate(3220.001), limits.maximum());
+    assert!(limits.maximum() < 3220.0);
 }
 
 impl Rolls {
@@ -109,6 +150,21 @@ impl Rolls {
     }
 
     #[cfg(feature = "mcp-preview")]
+    pub(crate) fn ranges<'a>(
+        &'a self,
+        mutation: &Mutation,
+        field: &str,
+    ) -> Result<impl Iterator<Item = (u32, Limits)> + use<'a>, EvaluationError> {
+        check(mutation, field)?;
+        let base = &self.bases[&mutation.base_type_id];
+        let bounds = &self.multipliers[&mutation.mutaplasmid_type_id];
+        Ok(base.iter().map(move |(&id, &base)| {
+            let (low, high) = bounds[&id];
+            (id, Limits { base, low, high })
+        }))
+    }
+
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn normalize(
         &self,
         mutation: &mut Mutation,
@@ -116,18 +172,14 @@ impl Rolls {
         field: &str,
         mut clipped: impl FnMut(u32, f64, f64),
     ) -> Result<(), EvaluationError> {
-        check(mutation, field)?;
-        let base = &self.bases[&mutation.base_type_id];
-        let bounds = &self.multipliers[&mutation.mutaplasmid_type_id];
-        for (&id, &initial) in base {
-            let (low, high) = bounds[&id];
+        for (id, limits) in self.ranges(mutation, field)? {
             let value = mutation.attribute_values.entry(id).or_insert_with(|| {
                 prior
                     .and_then(|m| m.attribute_values.get(&id))
                     .copied()
-                    .unwrap_or(initial)
+                    .unwrap_or(limits.base)
             });
-            let applied = value.clamp(initial * low, initial * high);
+            let applied = limits.validate(*value);
             if applied != *value {
                 clipped(id, *value, applied);
                 *value = applied;

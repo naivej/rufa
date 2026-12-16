@@ -1,16 +1,18 @@
 //! Apply one Pyfa drone roll to a physical Dominix stack, or transfer it as text.
 
+use std::collections::BTreeMap;
+
 use super::{
     Change, EftCatalog, FitEdit, Issue, ModuleMutation, Revision, RevisionSource,
     addition_paste::{Pane, Paste, SourceLines},
     catalog_browse::BrowseIndex,
     drone_stacks, eft,
-    model::{DroneReplacement, ExportDroneStack},
+    model::{DroneReplacement, DroneRollRange, ExportDroneStack},
     mutated_module,
 };
 use crate::{
     DroneStack, Fit, Mutation, TypeId,
-    refine_drones::mutation::{BASES, RESULT, Rolls},
+    refine_drones::mutation::{ATTRIBUTES, BASES, RESULT, Rolls},
 };
 
 fn unsupported(field: impl Into<String>, detail: &str) -> Issue {
@@ -124,7 +126,7 @@ pub(super) fn set(
     stack_index: usize,
     mutation: ModuleMutation,
     field: impl Fn(&str) -> String,
-) -> Result<Change, Issue> {
+) -> Result<DroneReplacement, Issue> {
     let before = drone_stacks::get(&fit.drones, stack_index, field("stack_index"))?.clone();
     let mut after = before.clone();
     match mutation {
@@ -148,12 +150,114 @@ pub(super) fn set(
         fit.drones.push(after.clone());
         fit.drones.len() - 1
     };
-    Ok(Change::DroneMutation(DroneReplacement {
+    Ok(DroneReplacement {
         stack_index,
         result_index,
         before,
         after,
-    }))
+    })
+}
+
+type Draws = BTreeMap<u32, f64>;
+
+pub(super) enum Stats {
+    Defaults,
+    Random(Option<Draws>),
+}
+
+fn random_draws(draws: Option<Draws>, field: String) -> Result<Draws, Issue> {
+    if let Some(draws) = draws {
+        if !draws.keys().copied().eq(ATTRIBUTES) || draws.values().any(|v| !(0.0..=1.0).contains(v))
+        {
+            return Err(Issue::new(
+                "invalid_drone_draws",
+                field,
+                "Supply a fraction from 0 to 1 for each of 9, 37, 54, 64, 158, 160, 263 and 265. Omit draws for new random values.",
+                false,
+            ));
+        }
+        return Ok(draws);
+    }
+    let mut bytes = [0; 8 * ATTRIBUTES.len()];
+    getrandom::fill(&mut bytes).map_err(|_| {
+        Issue::new(
+            "randomness_unavailable",
+            field,
+            "The operating system could not supply random values. Retry or supply draws.",
+            true,
+        )
+    })?;
+    // Independent 53-bit fractions on [0, 1), as in Python's random.random().
+    Ok(ATTRIBUTES
+        .into_iter()
+        .zip(bytes.as_chunks::<8>().0)
+        .map(|(id, chunk)| {
+            let bits = u64::from_le_bytes(*chunk) >> 11;
+            (id, bits as f64 / (1_u64 << 53) as f64)
+        })
+        .collect())
+}
+
+fn decimal_places(endpoint: f64) -> usize {
+    // AttributeSlider uses floatUnerr on both endpoints, as does Pyfa's clipboard.
+    let text = mutated_module::clipboard_value(endpoint);
+    text.split_once('.')
+        .map_or(3, |(_, fraction)| fraction.len().clamp(3, 5))
+}
+
+pub(super) fn roll(
+    rolls: &Rolls,
+    fit: &mut Fit,
+    stack_index: usize,
+    stats: Stats,
+    field: impl Fn(&str) -> String,
+) -> Result<Change, Issue> {
+    drone_stacks::validate_bay(fit)?;
+    let stack = drone_stacks::get(&fit.drones, stack_index, field("stack_index"))?;
+    let mut mutation = stack.mutation.clone().ok_or_else(|| {
+        unsupported(
+            field("stack_index"),
+            "Apply a mutaplasmid before changing a drone's stats.",
+        )
+    })?;
+    let draws = match stats {
+        Stats::Defaults => None,
+        Stats::Random(draws) => Some(random_draws(draws, field("draws"))?),
+    };
+    let mut attribute_ranges = BTreeMap::new();
+    for (id, limits) in rolls.ranges(&mutation, &field("stack_index"))? {
+        let minimum = limits.minimum();
+        let maximum = limits.maximum();
+        let places = decimal_places(minimum).max(decimal_places(maximum));
+        let base = limits.base;
+        let value = if let Some(draws) = &draws {
+            let raw = minimum + (maximum - minimum) * draws[&id];
+            // On close Pyfa reads SpinCtrlDouble, not the preliminary value.
+            // Decimal formatting rounds the binary float with ties to even.
+            let rounded = format!("{raw:.places$}")
+                .parse::<f64>()
+                .expect("formatted finite drone value");
+            limits.validate(rounded)
+        } else {
+            base
+        };
+        mutation.attribute_values.insert(id, value);
+        attribute_ranges.insert(
+            id,
+            DroneRollRange {
+                base,
+                minimum,
+                maximum,
+                decimal_places: places,
+            },
+        );
+    }
+    let replacement = set(fit, stack_index, ModuleMutation::Set(mutation), field)?;
+    Ok(Change::DroneRoll {
+        replacement,
+        attribute_ranges,
+        draws,
+    })
 }
 
 pub(super) fn parse(
