@@ -68,6 +68,10 @@ struct ProfileAccessResponse {
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_projected_targeting_capture: Option<bool>,
+    /// Read the ordered command list for the active fit.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_history_commands: Option<bool>,
 }
 
 impl From<AttachResult> for AttachProfileResponse {
@@ -84,9 +88,21 @@ impl From<AttachResult> for AttachProfileResponse {
                 live_crystal_implant_capture: None,
                 #[cfg(windows)]
                 live_projected_targeting_capture: None,
+                #[cfg(windows)]
+                live_history_commands: None,
             },
         }
     }
+}
+
+#[cfg(windows)]
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InspectLiveHistoryRequest {
+    profile: u64,
+    profile_generation: String,
+    #[serde(default)]
+    include_commands: bool,
 }
 
 #[cfg(windows)]
@@ -648,11 +664,11 @@ impl Server {
     }
 
     #[tool(
-        description = "Read Undo and Redo availability, current command index and next command names for the selected fit in managed Pyfa. Use the attached profile and profile_generation when live_fit_history is true. An eligible Rufa Kestrel replacement has an undo_target or redo_target with its original replacement_operation_id and a token for step_live_history."
+        description = "Read Undo and Redo availability, current command index and next command names for the selected fit in managed Pyfa. Use the attached profile and profile_generation when live_fit_history is true. With access.live_history_commands, set include_commands=true for up to 100 stored commands, oldest first, including undone entries. Match current_index to the zero-based position in this snapshot. Compare command_type and replacement_operation_id when names repeat. If the list exceeds the 16 KiB desktop reply limit, omit include_commands for the summary. An eligible Rufa Kestrel replacement has an undo_target or redo_target with its original replacement_operation_id and a token for step_live_history."
     )]
     async fn inspect_live_history(
         &self,
-        Parameters(request): Parameters<InspectLiveHistory>,
+        Parameters(request): Parameters<InspectLiveHistoryRequest>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<LiveHistory>, Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
@@ -664,7 +680,15 @@ impl Server {
             ))
         })?;
         desktop
-            .inspect_history(&self.preview, request, &context.ct)
+            .inspect_history_with_commands(
+                &self.preview,
+                InspectLiveHistory {
+                    profile: request.profile,
+                    profile_generation: request.profile_generation,
+                },
+                request.include_commands,
+                &context.ct,
+            )
             .await
             .map(Json)
             .map_err(Json)
@@ -1077,6 +1101,7 @@ Optional category_id, group_id and published filters select raw fields within th
             if matches!(result.access.access, ProfileAccess::ManagedLive { .. }) {
                 result.access.live_crystal_implant_capture =
                     Some(desktop.live_crystal_implant_capture());
+                result.access.live_history_commands = Some(desktop.live_history_commands());
                 result.access.live_projected_targeting_capture =
                     Some(desktop.live_projected_targeting_capture());
             }

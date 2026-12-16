@@ -142,6 +142,7 @@ pub struct LiveDesktop {
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_fit_history: bool,
+    history_commands: bool,
     history_step_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
 }
@@ -411,6 +412,17 @@ struct HistoryActionTarget {
 
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+struct HistoryCommand {
+    name: String,
+    /// Pyfa or Rufa class name for this command.
+    command_type: String,
+    /// Original save operation for a Rufa replacement, including earlier entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replacement_operation_id: Option<String>,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct HistorySnapshot {
     /// Saved fit on the selected tab, or null for a blank page or no selection.
     #[serde(deserialize_with = "Option::deserialize")]
@@ -434,10 +446,13 @@ struct HistorySnapshot {
     /// Opaque target for an eligible Rufa replacement Redo.
     #[serde(skip_serializing_if = "Option::is_none")]
     redo_target: Option<HistoryActionTarget>,
+    /// Oldest first, including undone commands. Position is relative to this snapshot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    commands: Option<Vec<HistoryCommand>>,
 }
 
 impl HistorySnapshot {
-    fn valid(&self) -> bool {
+    fn valid(&self, include_commands: bool) -> bool {
         let in_range = self
             .current_index
             .is_none_or(|index| index < self.command_count);
@@ -468,6 +483,34 @@ impl HistorySnapshot {
                 .into_iter()
                 .flatten()
                 .all(|name| name.len() <= 512)
+            && self.commands.is_some() == include_commands
+            && self.commands.as_ref().is_none_or(|commands| {
+                let agrees =
+                    |index: usize, label: &Option<String>, target: &Option<HistoryActionTarget>| {
+                        label.as_ref().is_none_or(|name| {
+                            commands.get(index).is_some_and(|entry| {
+                                entry.name == *name
+                                    && target.as_ref().is_none_or(|action| {
+                                        entry.replacement_operation_id.as_ref()
+                                            == Some(&action.replacement_operation_id)
+                                    })
+                            })
+                        })
+                    };
+                commands.len() == self.command_count
+                    && commands.iter().all(|entry| {
+                        entry.name.len() <= 512
+                            && (1..=128).contains(&entry.command_type.len())
+                            && entry
+                                .replacement_operation_id
+                                .as_deref()
+                                .is_none_or(|id| validate_operation_id(id).is_ok())
+                    })
+                    && self
+                        .current_index
+                        .is_none_or(|index| agrees(index, &self.undo_label, &self.undo_target))
+                    && agrees(redo_index, &self.redo_label, &self.redo_target)
+            })
     }
 }
 
@@ -512,6 +555,7 @@ impl LiveDesktop {
             live_tab_notes: client.live_tab_notes(),
             live_tab_notes_label: client.live_tab_notes_label(),
             live_fit_history: client.live_fit_history(),
+            history_commands: client.history_commands(),
             history_step_enabled: client.history_step_enabled(),
             client: Arc::new(Mutex::new(client)),
         }
@@ -564,6 +608,10 @@ impl LiveDesktop {
         self.crystal_implant_capture
     }
 
+    pub fn live_history_commands(&self) -> bool {
+        self.history_commands
+    }
+
     pub fn live_projected_targeting_capture(&self) -> bool {
         self.projected_targeting_capture
     }
@@ -595,7 +643,7 @@ impl LiveDesktop {
         let subject = match observation {
             DesktopObservation::Tabs => "tab",
             DesktopObservation::TabNotes | DesktopObservation::TabNotesLabel => "Notes",
-            DesktopObservation::History => "history",
+            DesktopObservation::History | DesktopObservation::HistoryCommands => "history",
         };
         run_desktop_request(
             deadline,
@@ -814,12 +862,28 @@ impl LiveDesktop {
         request: InspectLiveHistory,
         cancellation: &CancellationToken,
     ) -> Result<LiveHistory, Issue> {
+        self.inspect_history_with_commands(preview, request, false, cancellation)
+            .await
+    }
+
+    pub async fn inspect_history_with_commands(
+        &self,
+        preview: &Preview,
+        request: InspectLiveHistory,
+        include_commands: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<LiveHistory, Issue> {
+        let observation = if include_commands {
+            DesktopObservation::HistoryCommands
+        } else {
+            DesktopObservation::History
+        };
         let value = self
             .inspect_desktop(
                 preview,
                 request.profile,
                 request.profile_generation,
-                DesktopObservation::History,
+                observation,
                 cancellation,
             )
             .await?;
@@ -833,7 +897,7 @@ impl LiveDesktop {
         };
         let reply: HistoryReply = serde_json::from_value(value).map_err(|_| invalid_reply())?;
         let history = match (reply.history, reply.error) {
-            (Some(history), None) if history.valid() => history,
+            (Some(history), None) if history.valid(include_commands) => history,
             (None, Some(error)) => return Err(error.into_issue("desktop_error")),
             _ => return Err(invalid_reply()),
         };
@@ -2189,8 +2253,34 @@ impl DesktopIssue {
 
 #[cfg(test)]
 mod tests {
-    use super::{CaptureReply, LiveNotesLabel, LiveTabNotes, SaveReply};
+    use super::{CaptureReply, HistorySnapshot, LiveNotesLabel, LiveTabNotes, SaveReply};
     use serde_json::json;
+
+    #[test]
+    fn command_list_must_match_the_requested_view_and_the_action_at_the_cursor() {
+        let mut history: HistorySnapshot = serde_json::from_value(json!({
+            "active_fit_id": 1, "can_undo": true, "can_redo": true, "command_count": 2,
+            "current_index": 0, "undo_label": "Charge", "redo_label": "Charge",
+            "redo_target": {"token": "a".repeat(64), "replacement_operation_id": "second"},
+            "commands": [
+                {"command_type": "ReplaceCharge", "name": "Charge", "replacement_operation_id": "first"},
+                {"command_type": "ReplaceCharge", "name": "Charge", "replacement_operation_id": "second"}
+            ]
+        })).unwrap();
+        assert!(history.valid(true));
+        assert!(!history.valid(false));
+        history.commands.as_mut().unwrap().swap(0, 1);
+        assert!(!history.valid(true));
+        history.commands.as_mut().unwrap().swap(0, 1);
+        history.undo_label = Some("Other".into());
+        assert!(!history.valid(true));
+        history.undo_label = Some("Charge".into());
+        history.commands.as_mut().unwrap().pop();
+        assert!(!history.valid(true));
+        history.commands = None;
+        assert!(!history.valid(true));
+        assert!(history.valid(false));
+    }
 
     #[test]
     fn notes_label_checks_unicode_count_but_allows_the_previous_displayed_suffix() {

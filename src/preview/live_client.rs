@@ -120,6 +120,7 @@ pub struct LiveClient {
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_fit_history: bool,
+    history_commands: bool,
     history_step_enabled: bool,
 }
 
@@ -129,6 +130,7 @@ pub(super) enum DesktopObservation {
     TabNotes,
     TabNotesLabel,
     History,
+    HistoryCommands,
 }
 
 impl DesktopObservation {
@@ -136,7 +138,7 @@ impl DesktopObservation {
         match self {
             Self::Tabs => "tabs",
             Self::TabNotes | Self::TabNotesLabel => "notes",
-            Self::History => "history",
+            Self::History | Self::HistoryCommands => "history",
         }
     }
 
@@ -146,6 +148,7 @@ impl DesktopObservation {
             Self::TabNotes => "inspect_tab_notes",
             Self::TabNotesLabel => "inspect_tab_notes_label",
             Self::History => "inspect_live_history",
+            Self::HistoryCommands => "inspect_history_commands",
         }
     }
 }
@@ -332,6 +335,7 @@ impl LiveClient {
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,
+            history_commands: false,
             history_step_enabled: false,
         };
         let hello = client.exchange(
@@ -379,6 +383,7 @@ impl LiveClient {
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
         client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
         client.live_fit_history = supports("inspect_live_history");
+        client.history_commands = client.live_fit_history && supports("inspect_history_commands");
         client.history_step_enabled =
             supports("step_replacement_history") && supports("inspect_history_targets");
         let deadline = Instant::now() + Duration::from_secs(60);
@@ -474,6 +479,10 @@ impl LiveClient {
         self.live_fit_history
     }
 
+    pub(super) fn history_commands(&self) -> bool {
+        self.history_commands
+    }
+
     pub(super) fn history_step_enabled(&self) -> bool {
         self.history_step_enabled
     }
@@ -509,6 +518,7 @@ impl LiveClient {
             DesktopObservation::TabNotes => (self.live_tab_notes, "Notes"),
             DesktopObservation::TabNotesLabel => (self.live_tab_notes_label, "Notes label"),
             DesktopObservation::History => (self.live_fit_history, "history"),
+            DesktopObservation::HistoryCommands => (self.history_commands, "command list"),
         };
         if !available {
             return Err(problem(
@@ -659,7 +669,9 @@ impl LiveClient {
                 "Notes inspection was cancelled.",
                 "The desktop did not finish Notes inspection before the deadline.",
             )),
-            Some("inspect_live_history" | "inspect_history_targets") => Some((
+            Some(
+                "inspect_live_history" | "inspect_history_targets" | "inspect_history_commands",
+            ) => Some((
                 "History inspection was cancelled.",
                 "The desktop did not finish history inspection before the deadline.",
             )),
@@ -895,6 +907,7 @@ mod tests {
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,
+            history_commands: false,
             history_step_enabled: false,
         };
         let issue = client
@@ -976,6 +989,7 @@ for line in sys.stdin.buffer:
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: true,
+            history_commands: false,
             history_step_enabled: false,
         };
         let error = client
@@ -1058,6 +1072,7 @@ for line in sys.stdin.buffer:
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,
+            history_commands: false,
             history_step_enabled: false,
         };
         let cancelled = CancellationToken::new();

@@ -912,7 +912,7 @@ def history_target(command, direction, index, count):
     return target(direction, index, count) if target is not None else None
 
 
-def inspect_live_history(app, steps_enabled=False):
+def inspect_live_history(app, steps_enabled=False, *, include_commands=False):
     fit_id, _, commands, index, undo, redo = live_history(app)
 
     def label(command, field):
@@ -925,6 +925,24 @@ def inspect_live_history(app, steps_enabled=False):
                    command_count=len(commands), current_index=index,
                    undo_label=label(undo, "history.undo_label") if undo is not None else None,
                    redo_label=label(redo, "history.redo_label") if redo is not None else None)
+    if include_commands:
+        entries = []
+        for command in commands:
+            if command == undo:
+                name = history["undo_label"]
+            elif command == redo:
+                name = history["redo_label"]
+            else:
+                name = label(command, "history.commands")
+            command_type = type(command).__name__
+            if not command_type or len(command_type.encode("utf-8")) > 128:
+                raise CaptureIssue("resource_limit", "history.commands", "Inspect command types of 1 to 128 UTF-8 bytes.")
+            entry = dict(name=name, command_type=command_type)
+            operation = getattr(command, "rufa_operation_id", None)
+            if operation is not None:
+                entry["replacement_operation_id"] = operation
+            entries.append(entry)
+        history["commands"] = entries
     if steps_enabled:
         for direction, command in (("undo", undo), ("redo", redo)):
             target = history_target(command, direction, index, len(commands))
@@ -1061,7 +1079,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                                                            "capture_crystal_fit_order", "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "inspect_tab_notes",
-                                                           "inspect_tab_notes_label"])
+                                                           "inspect_tab_notes_label", "inspect_history_commands"])
                     if history_steps:
                         result["capabilities"].extend(("inspect_history_targets", "step_replacement_history"))
                     if caracal_copy:
@@ -1082,6 +1100,8 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                     result["selection"] = fit_selection.select(request["command"], app, wx, profile, cancelled)
                 elif request["method"] == "inspect_live_history":
                     result["history"] = inspect_live_history(app)
+                elif request["method"] == "inspect_history_commands":
+                    result["history"] = inspect_live_history(app, history_steps, include_commands=True)
                 elif request["method"] == "inspect_history_targets" and history_steps:
                     result["history"] = inspect_live_history(app, True)
                 elif request["method"] == "step_replacement_history":
@@ -1158,8 +1178,13 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
         try:
             encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
             if len(encoded) > MAX_REPLY_LINE:
-                error = (notes_reply_limit().issue if request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label") else {
-                    "code": "resource_limit", "field": "fit", "detail": "The desktop response exceeds its frame limit."})
+                if request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label"):
+                    error = notes_reply_limit().issue
+                elif request["method"] == "inspect_history_commands":
+                    error = {"code": "resource_limit", "field": "history.commands",
+                             "detail": "Command history exceeds the 16 KiB desktop reply limit. Omit include_commands for the summary."}
+                else:
+                    error = {"code": "resource_limit", "field": "fit", "detail": "The desktop response exceeds its frame limit."}
                 reply = {"version": 1, "id": request["id"], "error": error}
                 encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
             writer.write(encoded)

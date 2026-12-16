@@ -1145,6 +1145,16 @@ The first scope covers the filled four-Scourge Kestrel loadout and the bare Hera
 
 Retry with the same token and fit ID if the reply is lost. The launcher keeps the most recent consumed outcome in memory. A replay returns the notebook observed during that action. Call `inspect_live_tabs` to see the current selection or recover from an unconfirmed presentation. On reopen, Pyfa selects the last fitted tab it restores from the saved notebook order.
 
+### Check the selected fit's Undo history
+
+When `attach_profile` reports `access.live_fit_history`, call `inspect_live_history` with the attached profile and generation for the next Undo and Redo names. When `access.live_history_commands` is true, add `include_commands` to see the full list, oldest first.
+
+```json
+{"profile":1,"profile_generation":"<attached generation>","include_commands":true}
+```
+
+Use `current_index` as the zero-based position of the current command. A null index means that all stored commands are ahead of the cursor. Two replacements can both read “Replace first launcher charge”. Match the `replacement_operation_id` to your save receipt. A desktop edit can have the same name. Only the adjacent `undo_target` and `redo_target` supply tokens for `step_live_history`. If the list exceeds the desktop reply limit, omit `include_commands` to read the summary.
+
 ## Forking and searching fits
 
 Fork a supported revision into an independent workspace with `derive_fit`:
