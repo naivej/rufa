@@ -306,7 +306,7 @@ impl Preview {
                 RevisionSource::Created
                     | RevisionSource::Eft(_)
                     | RevisionSource::Dna(_)
-                    | RevisionSource::Esi(_)
+                    | RevisionSource::Esi { .. }
                     | RevisionSource::Xml(_)
                     | RevisionSource::XmlFile { .. }
                     | RevisionSource::EftCfg(_)

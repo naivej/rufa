@@ -35,7 +35,7 @@ pub(super) fn validate(
         | RevisionSource::Dna(_)
         | RevisionSource::Xml(_)
         | RevisionSource::XmlFile { .. }
-        | RevisionSource::Esi(_)
+        | RevisionSource::Esi { .. }
         | RevisionSource::Created
         | RevisionSource::Saved(_) => true,
         RevisionSource::Typed => has_mwd(&revision.fit),

@@ -17,16 +17,19 @@ use crate::{
     CargoStack, DroneStack, Fit, Module, ModuleState, Slot, TypeId,
     catalog::CatalogError,
     refine_data::{
-        AFTERBURNER_10MN_II, APPLICATION_T2_MODULES, COMPACT_5MN_MICROWARPDRIVE, DRAKE, KESTREL,
-        MAGNATE, MJOLNIR_ROCKET, MODULES, ModuleSupport, SMALL_CORE_DEFENSE_FIELD_EXTENDER_I,
-        TEMPEST, VEXOR, VULTURE, archived_eft_modules, find_module, is_local_rig,
+        AFTERBURNER_10MN_II, APPLICATION_T2_MODULES, CARACAL, COMPACT_5MN_MICROWARPDRIVE, DRAKE,
+        KESTREL, MAGNATE, MJOLNIR_ROCKET, MODULES, ModuleSupport,
+        SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, TEMPEST, VEXOR, VULTURE, archived_eft_modules,
+        find_module, is_local_rig,
     },
     refine_tengu::{MAX_SUBSYSTEM_POSITIONS, SUBSYSTEM_CAPACITY, TENGU, subsystem_kind},
 };
 
 pub(super) const MAX_CACHED_IMPORTS: usize = 16;
 pub(super) const ARCHIVED_HULLS: [TypeId; 5] = [DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR];
-const EFT_HULLS: [TypeId; 7] = [KESTREL, DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR, TENGU];
+const EFT_HULLS: [TypeId; 8] = [
+    KESTREL, CARACAL, DRAKE, VULTURE, MAGNATE, TEMPEST, VEXOR, TENGU,
+];
 type CachedImport = Result<Arc<ImportedFit>, ImportIssue>;
 
 pub(super) fn archived_module_type_ids() -> impl Iterator<Item = TypeId> {
@@ -689,7 +692,7 @@ impl EftCatalog {
                     "unsupported_ship",
                     header_line,
                     format!(
-                        "Ship '{ship}' is outside the supported Kestrel, Drake, Vulture, Magnate, Tempest, Vexor and Tengu EFT scope."
+                        "Ship '{ship}' is outside the supported Kestrel, Caracal, Drake, Vulture, Magnate, Tempest, Vexor and Tengu EFT scope."
                     ),
                 ));
             }
@@ -819,7 +822,7 @@ impl EftCatalog {
                     });
                     continue;
                 }
-                if hull != KESTREL {
+                if !matches!(hull, KESTREL | CARACAL) {
                     return Err(issue(
                         "unsupported_item",
                         line_no,
@@ -832,9 +835,7 @@ impl EftCatalog {
                 if offline
                     || charge.is_some()
                     || !amount.bytes().all(|digit| digit.is_ascii_digit())
-                    || !MODULES
-                        .iter()
-                        .any(|module| module.charges.contains(&type_id))
+                    || !super::ordinary_ammunition(hull, type_id)
                 {
                     return Err(issue(
                         "unsupported_item",
@@ -982,6 +983,8 @@ impl EftCatalog {
         }
         let support = if tengu_launcher {
             Some(&crate::refine_data::TENGU_CHARGED_LAUNCHER)
+        } else if hull == CARACAL {
+            super::ordinary_modules(hull).find(|spec| spec.id == type_id)
         } else if hull != KESTREL {
             archived_module_support(hull, type_id)
         } else {
@@ -994,7 +997,7 @@ impl EftCatalog {
             Some(support) => (
                 support.slot(),
                 fitted_default_state(hull, support),
-                support.charges,
+                super::editing_charges(hull, support),
             ),
             None if supports_rig(hull, type_id) => (Slot::Rig, ModuleState::Online, &[][..]),
             None if hull == TENGU => (Slot::Subsystem, ModuleState::Online, &[][..]),
@@ -1234,6 +1237,8 @@ mod tests {
             xml_files: Default::default(),
             names: [
                 ("Kestrel", KESTREL),
+                ("Caracal", CARACAL),
+                ("Mjolnir Rocket", MJOLNIR_ROCKET),
                 ("Light Missile Launcher I", 499),
                 ("Rocket Launcher I", 10629),
                 ("Scourge Light Missile", 210),
@@ -1287,6 +1292,35 @@ mod tests {
                 (499, Some(3))
             ]
         );
+    }
+
+    #[test]
+    fn rocket_charges_follow_the_imported_hull_and_preserve_sparse_slots() {
+        let mut catalog = catalog();
+        catalog
+            .compatible_charges
+            .insert(10629, vec![266, MJOLNIR_ROCKET]);
+        let raw = "[Caracal, Trial]\nRocket Launcher I\n[Empty High slot]\nRocket Launcher I, Mjolnir Rocket /offline\n\nMjolnir Rocket x7\nMjolnir Rocket x3";
+        let imported = catalog.import(raw).unwrap();
+        assert!(imported.issues.is_empty());
+        let fit = &imported.fit;
+        assert_eq!(fit.modules[0].charge_type_id, None);
+        let offline = &fit.modules[1];
+        assert_eq!(offline.slot_index, Some(2));
+        assert_eq!(offline.state, Some(ModuleState::Offline));
+        assert_eq!(offline.charge_type_id, Some(MJOLNIR_ROCKET));
+        assert_eq!(fit.cargo.len(), 1);
+        assert_eq!(
+            (fit.cargo[0].type_id, fit.cargo[0].quantity),
+            (MJOLNIR_ROCKET, 10)
+        );
+        for (hull, charge) in [("Kestrel", "Mjolnir Rocket"), ("Caracal", "Scourge Rocket")] {
+            let raw = format!("[{hull}, Wrong]\nRocket Launcher I, {charge}");
+            assert_eq!(
+                catalog.import(&raw).err().unwrap().code,
+                "unsupported_charge"
+            );
+        }
     }
 
     #[test]

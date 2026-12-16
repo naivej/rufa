@@ -460,7 +460,7 @@ impl Scheduler {
                                 if include_modifiers {
                                     crate::refine_fitted_ammunition::MODIFIER_SCOPE
                                 } else {
-                                    "Use all_5 for a workspace Kestrel or constructed Caracal, or captured for a qualified capture."
+                                    "Use all_5 for a workspace Kestrel or rocket Caracal, or captured for a qualified capture."
                                 },
                             ));
                         }

@@ -9,9 +9,9 @@ use serde::{
 
 use super::{EftCatalog, Issue, ParsedImport, Revision, RevisionSource, append_imported_module};
 use crate::{
-    CargoStack, DroneStack, FighterStack, Fit, Module, Slot, TypeId,
+    CargoStack, DroneStack, FighterStack, Fit, Module, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
-    refine_data::{self, ANTIMATTER_CHARGE_M, KESTREL, VEXOR},
+    refine_data::{self, ANTIMATTER_CHARGE_M, CARACAL, KESTREL, VEXOR},
     refine_drones::HOBGOBLIN_I,
     refine_fighters::{self, FIRBOLG_I, FIRBOLG_MAX_QUANTITY, THANATOS},
 };
@@ -49,7 +49,8 @@ enum Placement {
     Fitted,
 }
 
-fn placement(flag: &Flag, vexor: bool, field: &str) -> Result<Placement, Issue> {
+fn placement(flag: &Flag, hull: TypeId, field: &str) -> Result<Placement, Issue> {
+    let vexor = hull == VEXOR;
     let bad_flag = match flag {
         Flag::Numeric(CARGO_FLAG) => return Ok(Placement::Cargo),
         Flag::Named(name) if name == "Cargo" => return Ok(Placement::Cargo),
@@ -64,7 +65,7 @@ fn placement(flag: &Flag, vexor: bool, field: &str) -> Result<Placement, Issue> 
             ));
         }
         // Keep Pyfa's permissive fitted-row fallback for existing Kestrel inputs.
-        Flag::Numeric(number) if !vexor || (11..=34).contains(number) => {
+        Flag::Numeric(number) if hull == KESTREL || (11..=34).contains(number) => {
             return Ok(Placement::Fitted);
         }
         Flag::Named(name)
@@ -81,7 +82,7 @@ fn placement(flag: &Flag, vexor: bool, field: &str) -> Result<Placement, Issue> 
     let supported = if vexor {
         "Cargo, DroneBay or a high, medium or low fitted-slot flag"
     } else {
-        "Cargo or a supported Kestrel fitted-slot flag"
+        "Cargo or a high, medium or low fitted-slot flag"
     };
     Err(Issue::new(
         "unsupported_esi_flag",
@@ -131,16 +132,17 @@ pub(super) fn import(
     }
     let Object(payload): Object<Payload> = serde_json::from_str(&raw)
         .map_err(|error| Issue::new("invalid_esi", &input, error.to_string(), false))?;
-    if !matches!(payload.ship_type_id, KESTREL | VEXOR | THANATOS) {
+    if !matches!(payload.ship_type_id, KESTREL | CARACAL | VEXOR | THANATOS) {
         return Err(Issue::new(
             "unsupported_ship",
             format!("{input}.ship_type_id"),
-            "ESI import supports scoped Kestrel (602), Vexor (626), and Thanatos (23911) fits.",
+            "ESI import supports scoped Kestrel (602), Caracal (621), Vexor (626) and Thanatos (23911) fits.",
             false,
         ));
     }
     let vexor = payload.ship_type_id == VEXOR;
-    if !payload.description.is_empty() {
+    let caracal = payload.ship_type_id == CARACAL;
+    if !caracal && !payload.description.is_empty() {
         return Err(Issue::new(
             "unsupported_esi",
             format!("{input}.description"),
@@ -172,11 +174,8 @@ pub(super) fn import(
     if payload.ship_type_id == THANATOS {
         return import_thanatos(&input, payload.name, raw, items);
     }
-    let (hull, capacities): (&str, &[(Slot, usize)]) = if vexor {
-        ("Vexor", &refine_data::VEXOR_RACKS)
-    } else {
-        ("Kestrel", &super::KESTREL_RACKS)
-    };
+    let hull = catalog.export_name(payload.ship_type_id);
+    let capacities = super::fleet::racks(payload.ship_type_id);
     let mut racks: [Vec<Module>; 3] = Default::default();
     let mut cargo = Vec::new();
     let mut drones = Vec::new();
@@ -204,17 +203,16 @@ pub(super) fn import(
         let ammunition = if vexor {
             item.type_id == ANTIMATTER_CHARGE_M
         } else {
-            refine_data::MODULES
-                .iter()
-                .any(|m| m.charges.contains(&item.type_id))
+            super::ordinary_ammunition(payload.ship_type_id, item.type_id)
         };
         let named = matches!(item.flag, Flag::Named(_));
-        match placement(&item.flag, vexor, &field)? {
+        match placement(&item.flag, payload.ship_type_id, &field)? {
             Placement::Cargo => {
                 let supported = if vexor {
                     ammunition || item.type_id == HOBGOBLIN_I
                 } else {
-                    ammunition || refine_data::find_module(item.type_id, false).is_some()
+                    ammunition
+                        || (!caracal && refine_data::find_module(item.type_id, false).is_some())
                 };
                 if !supported {
                     return Err(issue(
@@ -264,19 +262,21 @@ pub(super) fn import(
                 ));
             }
             Placement::Fitted => {
-                let spec = refine_data::find_module(item.type_id, vexor)
-                    .filter(|_| {
-                        !vexor || refine_data::archived_eft_modules(VEXOR).contains(&item.type_id)
-                    })
-                    .ok_or_else(|| {
-                        issue(
-                            "unsupported_item",
-                            format!(
-                                "Type {} is outside the supported {hull} ESI modules.",
-                                item.type_id
-                            ),
-                        )
-                    })?;
+                let spec = if vexor {
+                    super::eft::archived_module_support(VEXOR, item.type_id)
+                } else {
+                    super::ordinary_modules(payload.ship_type_id)
+                        .find(|spec| spec.id == item.type_id)
+                }
+                .ok_or_else(|| {
+                    issue(
+                        "unsupported_item",
+                        format!(
+                            "Type {} is outside the supported {hull} ESI modules.",
+                            item.type_id
+                        ),
+                    )
+                })?;
                 if let Some(issue) = append_imported_module(
                     &mut racks,
                     capacities,
@@ -301,7 +301,10 @@ pub(super) fn import(
         Revision::new(
             None,
             payload.name.into(),
-            RevisionSource::Esi(raw),
+            RevisionSource::Esi {
+                raw,
+                notes: caracal.then(|| payload.description.into()),
+            },
             Arc::new(fit),
         )?,
         issues,
@@ -436,7 +439,12 @@ fn import_thanatos(
         ));
     }
     let mut parsed = ParsedImport::new(
-        Revision::new(None, name.into(), RevisionSource::Esi(raw), Arc::new(fit))?,
+        Revision::new(
+            None,
+            name.into(),
+            RevisionSource::Esi { raw, notes: None },
+            Arc::new(fit),
+        )?,
         Vec::new(),
     );
     parsed.warnings = warnings;

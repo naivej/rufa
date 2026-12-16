@@ -734,7 +734,7 @@ impl Preview {
                     "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "Request metrics=warp_scramblers for an All 5 Kestrel with one or two Warp Scrambler II (448) in the medium rack, up to one converted to Abyssal Warp Scrambler (47732) with Unstable Warp Scrambler Mutaplasmid (47730). Use active, online or offline. The result gives each physical slot, fitted state, optimal_m and scramble_strength. Supply only attribute 54 in the mutation map. An inline roll that clips reports the requested and applied meters under mutation_clamp in its fitting_diagnostics. Use set_module_mutation to convert or change a fitted scrambler, an empty attribute map to reset to default rolls, and mutation null to revert to the base type. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg I (23059) squadrons of 1 to 6 fighters. Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit typed squadrons with add_fighter, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. Inline fits and ESI revisions with a qualified squadron can also carry up to 128 Firbolg I cargo stacks. The fitting result reports their volume separately and adds cargo_m3 to fitting_issues above capacity. Use set_fighter_active on an ESI revision. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
-                    "Compare All 5 Caracal (621) and Rifter (587) rocket fits with Rocket Launcher I (10629) in active, online or offline state. Load Mjolnir Rocket (2512) or leave launchers unloaded. For unloaded launchers, fit only these launchers and optional Mjolnir Rocket cargo. Specify a physical slot on every launcher for a sparse rack, up to five on Caracal or three on Rifter. Compact inline fits also report an overage for a Caracal with six launchers or a Rifter with three launchers. Derive charge and state edits from a constructed revision to compare its resource use and paper damage. ",
+                    "Compare All 5 Caracal (621) and Rifter (587) rocket fits with Rocket Launcher I (10629) in active, online or offline state. Load Mjolnir Rocket (2512) or leave launchers unloaded. For unloaded launchers, fit only these launchers and optional Mjolnir Rocket cargo. Specify a physical slot on every launcher for a sparse rack, up to five on Caracal or three on Rifter. Compact inline fits also report an overage for a Caracal with six launchers or a Rifter with three launchers. Compare charge or state edits with a constructed revision or a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI. ",
                     "An otherwise empty Rifter supports one Small Shield Extender I (377), one Large Shield Extender I (3839), or one of each, online or offline with All 5. Compare inline fits and revisions, including powergrid overages. A powergrid diagnostic reports required and available MW. ",
                     "Drake EFT supports Multispectrum Shield Hardener II, Heavy Missile Launcher II with Scourge Fury, Missile Guidance Computer II with the range script, 10MN Afterburner II, Type-D Restrained Shield Power Relay, EM Shield Amplifier II and Medium Thermal Shield Reinforcer II. Vulture EFT supports Heavy Missile Launcher I with Scourge Heavy Missile. Magnate EFT supports Warp Core Stabilizer I or II, Nanofiber Internal Structure II and the 5MN Y-T8 Compact Microwarpdrive. Compare at All 0 or All 5. ",
                     "Tempest EFT supports Large Armor Repairer II and 1400mm Howitzer Artillery II with optional EMP L. Compare at All 0 or All 5 for powergrid, damage and effective armor repair. An import can retain an overage. Offlining equipment on a child can repair the fit. ",
@@ -1411,7 +1411,7 @@ impl Preview {
             RevisionSource::Dna(_) | RevisionSource::Xml(_) | RevisionSource::EftCfg(_) => {
                 cargo_format.is_some()
             }
-            RevisionSource::Esi(_) => supports_esi_origin,
+            RevisionSource::Esi { .. } => supports_esi_origin,
             RevisionSource::Purchase(_) => matches!(request.format, ExportFormat::MultiBuy),
             RevisionSource::Saved(_) => {
                 dna || matches!(
@@ -2147,7 +2147,7 @@ impl Preview {
         let rupture_armor = refine_data::rupture::applies(&original.fit);
         let typed_thanatos = original.is_typed_thanatos();
         let thanatos_import = original.fit.ship_type_id == refine_fighters::THANATOS
-            && matches!(original.source, RevisionSource::Esi(_));
+            && matches!(original.source, RevisionSource::Esi { .. });
         if thanatos_import
             && let Some((field, detail)) = refine_fighters::local_fitting_shape_issue(&original.fit)
         {
@@ -2181,7 +2181,7 @@ impl Preview {
         let vexor_import = original.fit.ship_type_id == refine_data::VEXOR
             && matches!(
                 original.source,
-                RevisionSource::Eft(_) | RevisionSource::Esi(_)
+                RevisionSource::Eft(_) | RevisionSource::Esi { .. }
             );
         let mut changes = Vec::with_capacity(edits.len());
         let mut warnings = Vec::new();
@@ -4238,7 +4238,10 @@ enum RevisionSource {
         raw: Arc<str>,
         notes: Arc<str>,
     },
-    Esi(Arc<str>),
+    Esi {
+        raw: Arc<str>,
+        notes: Option<Arc<str>>,
+    },
     Created,
     Typed,
     Purchase(Arc<purchase_revision::PurchaseRevisionSource>),
@@ -4660,7 +4663,13 @@ impl Revision {
                 return Ok((metrics, None));
             }
             let eligible = if self.fit.ship_type_id == refine_data::CARACAL {
-                matches!(&self.source, RevisionSource::Created)
+                matches!(
+                    &self.source,
+                    RevisionSource::Created
+                        | RevisionSource::Eft(_)
+                        | RevisionSource::Dna(_)
+                        | RevisionSource::Esi { .. }
+                )
             } else {
                 matches!(&self.source, RevisionSource::Eft(_))
             };
@@ -4668,7 +4677,7 @@ impl Revision {
                 return Err(Issue::new(
                     "unsupported_fitted_ammunition_revision",
                     "revision",
-                    "Import the qualified Kestrel EFT, create a Caracal, use capture_fit with combat_profiles=true for a saved Kestrel or Caracal, or use capture_live_fit for a qualified active Caracal.",
+                    "Import a qualified Kestrel EFT or rocket Caracal, create a Caracal, use capture_fit with combat_profiles=true for a saved Kestrel or Caracal, or use capture_live_fit for a qualified active Caracal.",
                     false,
                 ));
             }
@@ -4975,7 +4984,9 @@ impl Revision {
         }
         let (notes, notes_issue) = match &self.source {
             RevisionSource::XmlFile { notes, .. } => (Some(notes.to_string()), None),
-            RevisionSource::EftCfgFile { notes, .. } => (notes.as_deref().map(str::to_owned), None),
+            RevisionSource::EftCfgFile { notes, .. } | RevisionSource::Esi { notes, .. } => {
+                (notes.as_deref().map(str::to_owned), None)
+            }
             RevisionSource::Saved(source) => match &source.notes {
                 Ok(notes) => (notes.clone(), None),
                 Err(issue) => (None, Some(issue.clone())),
@@ -5025,7 +5036,7 @@ impl Revision {
                 RevisionSource::XmlFile { raw, .. } => RevisionOrigin::XmlFile {
                     decoded_bytes: raw.len(),
                 },
-                RevisionSource::Esi(text) => RevisionOrigin::Esi { bytes: text.len() },
+                RevisionSource::Esi { raw, .. } => RevisionOrigin::Esi { bytes: raw.len() },
                 RevisionSource::Created => RevisionOrigin::Created,
                 RevisionSource::Typed => RevisionOrigin::Typed,
                 RevisionSource::Purchase(source) => RevisionOrigin::Purchase {
@@ -5181,7 +5192,7 @@ impl Revision {
                 } else if captured_ammunition {
                     "Use captured to compare ammunition with the Pyfa pilot recorded in the capture."
                 } else {
-                    "Use all_5 for a workspace Kestrel or constructed Caracal."
+                    "Use all_5 for a workspace Kestrel or rocket Caracal."
                 },
                 false,
             ));
@@ -6229,7 +6240,7 @@ fn edit_cargo(
     let supported = (in_memory
         && ((hull == refine_data::KESTREL && matches!(type_id, 439 | 499 | CORE_SCANNER_PROBE_I))
             || crate::refine_cargo::workspace_variation(hull, type_id)))
-        || ordinary_modules(hull).any(|spec| editing_charges(hull, spec).contains(&type_id));
+        || ordinary_ammunition(hull, type_id);
     let ordinary_rack = || {
         fit.modules
             .iter()
@@ -6488,6 +6499,10 @@ fn ordinary_modules(
                 .flatten()
                 .filter_map(move |&id| eft::archived_module_support(hull, id)),
         )
+}
+
+fn ordinary_ammunition(hull: crate::TypeId, type_id: crate::TypeId) -> bool {
+    ordinary_modules(hull).any(|spec| editing_charges(hull, spec).contains(&type_id))
 }
 
 fn editing_charges(hull: crate::TypeId, spec: &refine_data::ModuleSupport) -> &[crate::TypeId] {

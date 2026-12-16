@@ -75,9 +75,8 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     if alternate.is_none() && (text.is_empty() || super::eft::lines(text).nth(1).is_some()) {
         return Err(invalid("DNA must be a nonempty single line."));
     }
-    let default_title = "Kestrel - DNA Imported";
     let (body, title) = if let Some(data) = alternate {
-        (data, default_title)
+        (data, None)
     } else if let Some(rest) = text.strip_prefix("<url=fitting:") {
         let (dna, title) = rest
             .split_once('>')
@@ -93,13 +92,13 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
         (
             dna.strip_suffix("::")
                 .ok_or_else(|| invalid("DNA must end in ::."))?,
-            title,
+            Some(title),
         )
     } else {
         (
             text.strip_suffix("::")
                 .ok_or_else(|| invalid("DNA must end in ::."))?,
-            default_title,
+            None,
         )
     };
     let mut parts = body.split(':');
@@ -113,14 +112,19 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
             .map_err(|_| invalid("ID or quantity exceeds the supported u32 range."))
     };
     let hull = number(parts.next().unwrap_or_default())?;
-    if hull != refine_data::KESTREL {
+    if !matches!(hull, refine_data::KESTREL | refine_data::CARACAL) {
         return Err(Issue::new(
             "unsupported_hull",
             "ship_type_id",
-            format!("Ship type {hull} is outside the Kestrel DNA import scope."),
+            format!("Ship type {hull} is outside the Kestrel and rocket Caracal DNA import scope."),
             false,
         ));
     }
+    let name = if hull == refine_data::CARACAL {
+        "Caracal"
+    } else {
+        "Kestrel"
+    };
     let mut racks: [Vec<Module>; 3] = Default::default();
     let mut cargo = Vec::new();
     let mut seen = HashSet::new();
@@ -134,7 +138,7 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
         };
         let id = number(id)?;
         let quantity = number(quantity)?;
-        if let Some(spec) = refine_data::MODULES.iter().find(|spec| spec.id == id) {
+        if let Some(spec) = super::ordinary_modules(hull).find(|spec| spec.id == id) {
             let rack = match spec.slot() {
                 Slot::High => 0,
                 Slot::Med => 1,
@@ -156,12 +160,12 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
                     false,
                 ));
             }
-            let remaining = super::KESTREL_RACKS[rack].1 - racks[rack].len();
+            let remaining = super::fleet::racks(hull)[rack].1 - racks[rack].len();
             if quantity as usize > remaining {
                 return Err(Issue::new(
                     "unsupported_rack",
                     "text",
-                    format!("Module type {id} exceeds the Kestrel rack capacity."),
+                    format!("Module type {id} exceeds the {name} rack capacity."),
                     false,
                 ));
             }
@@ -177,10 +181,7 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
                     mutation: None,
                 });
             }
-        } else if refine_data::MODULES
-            .iter()
-            .any(|spec| spec.charges.contains(&id))
-        {
+        } else if super::ordinary_ammunition(hull, id) {
             if cargo.len() >= MAX_CARGO_STACKS {
                 return Err(Issue::new(
                     "resource_limit",
@@ -204,7 +205,12 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     }
     let mut fit = Fit::from_modules(hull, racks.into_iter().rev().flatten().collect());
     fit.cargo = cargo;
-    Ok((title.to_owned(), fit))
+    Ok((
+        title
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("{name} - DNA Imported")),
+        fit,
+    ))
 }
 
 pub(super) fn validate_export<'a>(
