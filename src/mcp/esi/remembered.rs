@@ -144,7 +144,7 @@ impl Esi {
             })
             .await
         {
-            Ok(grant) if grant.identity.id == saved.character_id => grant,
+            Ok(grant) if grant.identity.id == saved.character_id && !grant.fitting_writes => grant,
             Err(error) if !dispatched => return Err(error),
             _ => return Err(reauthorize()),
         };

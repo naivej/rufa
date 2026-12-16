@@ -442,7 +442,7 @@ impl Server {
 #[tool_router(router = windows_tool_router)]
 impl Server {
     #[tool(
-        description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose Continue, and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. Consent is limited to reading skills and saved fittings."
+        description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose access and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The default request reads skills and saved fittings. If the operator enables fitting changes, the player can choose that additional access on the local page."
     )]
     fn begin_esi_connection(&self) -> Result<Json<esi::BeginResult>, Json<Issue>> {
         self.esi()?.begin().map(Json).map_err(Json)
@@ -481,6 +481,23 @@ impl Server {
         Parameters(request): Parameters<esi::ReadRequest>,
     ) -> Result<Json<esi::ReadResult>, Json<Issue>> {
         self.esi()?.read(request).await.map(Json).map_err(Json)
+    }
+
+    #[tool(
+        input_schema = object_schema::<esi::FittingAction>(),
+        output_schema = object_schema::<esi::FittingOutcome>(),
+        description = r#"Create a saved fitting in EVE Online for a character with esi-fittings.write_fittings.v1. Select the connection and character ID with get_esi_connection. Preview with {"action":"preview_post","connection":"<handle>","character_id":123,"workspace":1,"revision":1,"loaded_charges":true}. Use an ESI-exportable revision. The JSON body uses named EVE locations. Review the character, name, description, equipment and quantities with the player. Only with their approval send {"action":"post","connection":"<handle>","character_id":123,"confirmation":"<preview handle>"}. The preview expires after five minutes. Retry only the same confirmation to recover its result in this session. If the outcome is unknown, check the character’s saved fittings before any new request. No Pyfa credentials or profile writes."#
+    )]
+    async fn manage_esi_fittings(
+        &self,
+        Parameters(request): Parameters<esi::FittingAction>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<esi::FittingOutcome>, Json<Issue>> {
+        self.esi()?
+            .manage_fittings(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
     }
 
     #[tool(
@@ -1885,6 +1902,9 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             #[cfg(feature = "esi-development-vault")]
             if esi_remember.is_some() {
                 router.merge(Server::development_esi_router());
+            }
+            if !matches!(&esi, Some(Ok(client)) if client.allow_fitting_writes) {
+                router.remove_route("manage_esi_fittings");
             }
             if esi.is_none() {
                 for tool in ESI_TOOLS {

@@ -29,8 +29,13 @@ pub(super) fn router(esi: Arc<Esi>) -> Router {
 async fn start_page(
     State(esi): State<Arc<Esi>>,
     Path(start): Path<String>,
+    axum::extract::RawQuery(query): axum::extract::RawQuery,
     headers: HeaderMap,
 ) -> Response {
+    // A form with no action inherits any query on the URL the player opened.
+    if query.is_some() {
+        return unavailable();
+    }
     let Some(start) = Uuid::parse_str(&start)
         .ok()
         .filter(|_| trusted_host(&esi, &headers))
@@ -53,10 +58,10 @@ async fn start_page(
             ),
         )
     } else {
-        session_start_page()
+        session_start_page(esi.allow_fitting_writes)
     };
     #[cfg(not(feature = "esi-development-vault"))]
-    let mut response = session_start_page();
+    let mut response = session_start_page(esi.allow_fitting_writes);
     // `no-referrer` makes browsers submit this form with `Origin: null`.
     // Keep the origin for this loopback POST and suppress cross-origin referrals.
     response.headers_mut().insert(
@@ -66,7 +71,20 @@ async fn start_page(
     response
 }
 
-fn session_start_page() -> Response {
+fn session_start_page(allow_writes: bool) -> Response {
+    if allow_writes {
+        return page(
+            StatusCode::OK,
+            concat!(
+                "<h1>Connect an EVE character to Rufa</h1>",
+                "<p>Choose the access for this MCP session. You will select the character on EVE Online.</p>",
+                "<form method=post action=\"?fitting_writes=false\"><button type=submit>Read skills and saved fittings</button></form>",
+                "<p>Rufa can create fittings for this character. EVE’s fitting write permission also covers deletion. ",
+                "Allow it only if you trust the agent to make changes you approve. Rufa keeps the grant in this process.</p>",
+                "<form method=post action=\"?fitting_writes=true\"><button type=submit>Also allow fitting changes</button></form>",
+            ),
+        );
+    }
     page(
         StatusCode::OK,
         concat!(
@@ -78,8 +96,16 @@ fn session_start_page() -> Response {
     )
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Consent {
+    #[serde(default)]
+    fitting_writes: bool,
+}
+
 async fn start(
     State(esi): State<Arc<Esi>>,
+    selection: Result<Query<Consent>, QueryRejection>,
     Path(start): Path<String>,
     headers: HeaderMap,
 ) -> Response {
@@ -95,10 +121,13 @@ async fn start(
             "<h1>Open the sign-in link from Rufa</h1>",
         );
     }
-    match Uuid::parse_str(&start)
-        .ok()
-        .and_then(|start| esi.start_authorization(start).ok())
-    {
+    let Ok(Query(selection)) = selection else {
+        return unavailable();
+    };
+    match Uuid::parse_str(&start).ok().and_then(|start| {
+        esi.start_authorization(start, selection.fitting_writes)
+            .ok()
+    }) {
         Some(url) => protected(Redirect::to(url.as_str()).into_response()),
         None => unavailable(),
     }

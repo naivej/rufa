@@ -259,7 +259,7 @@ For the qualified committed archived Vexor, capture with `combat_profiles: true`
 
 To preview **Export fit to EVE**, call `export_fit` with `{"workspace":1,"revision":2,"format":"esi","loaded_charges":true}` using the revision you want to share. The Kestrel and saved Vexor exports append one cargo row per loaded charge type in first encounter order, after loose cargo and before the drone bay. Offline modules count too. Four loaded Light Missile Launcher I modules add 160 missiles. Seven loose missiles of the same type stay in their own stack. Omit the option or set it to false for Copy Fit. The importer treats the extra rows as cargo and applies its usual input limits.
 
-Call `inspect_pyfa_preferences` with `{"profile":1,"include_esi_settings":true}` to read the saved Pyfa choices. Pass `esi_settings.export_charges.value` as `loaded_charges`. The export window defaults all three checkboxes on. The supported fits have no implants or boosters. Rufa returns the JSON without posting it.
+Call `inspect_pyfa_preferences` with `{"profile":1,"include_esi_settings":true}` to read the saved Pyfa choices. Pass `esi_settings.export_charges.value` as `loaded_charges`. The export window defaults all three checkboxes on. The supported fits have no implants or boosters. `export_fit` returns the JSON without posting it. [Post a fitting with player consent](#post-a-fitting-with-player-consent)
 
 The same read distinguishes Auto-login from whether Pyfa would start a local server. Only Tranquility supports automatic login. Pyfa’s expiration checkbox reopens checked even when `enforce_jwt_expiration.value` is false. Rufa reports both choices offline and uses its own connection settings.
 
@@ -1393,7 +1393,7 @@ Retry the same recovery request with the same operation ID. If opening was reque
 
 ## EVE account connection on Windows
 
-To connect an EVE character for read-only skills and saved fittings, register a Rufa application with CCP. Give Rufa a JSON file containing its public client ID and the exact registered loopback callback. Replace both placeholders with the registered values.
+To read skills and saved fittings for an EVE character, register a Rufa application with CCP. Give Rufa a JSON file containing its public client ID and the exact registered loopback callback. Replace both placeholders with the registered values.
 
 ```json
 {"client_id":"<Rufa client ID>","redirect_uri":"http://127.0.0.1:<registered-port>/esi/callback"}
@@ -1405,13 +1405,31 @@ The registration file has no client secret. Start the server with `--esi-registr
 rufa mcp --eve-db PATH --esi-registration PATH
 ```
 
-Call `begin_esi_connection` and present its `sign_in_url` to the player. On the computer running Rufa, the player opens that page, chooses Continue and signs in on EVE Online. The player enters EVE account credentials on CCP's site. Use `get_esi_connection` with the returned `attempt` to check progress. The attempt expires after five minutes. Use `cancel_esi_connection` to cancel an unfinished attempt.
+Call `begin_esi_connection` and present its `sign_in_url` to the player. On the computer running Rufa, the player opens that page, chooses the access to grant and signs in on EVE Online. The player enters EVE account credentials on CCP's site. Use `get_esi_connection` with the returned `attempt` to check progress. The attempt expires after five minutes. Use `cancel_esi_connection` to cancel an unfinished attempt.
 
 To find a connected character without an attempt handle, call `get_esi_connection` with `{"operation":"list"}`. The `connections` list shows each active handle in this session with its character ID, name, server and granted scopes. Match by ID. Two sign-ins for the same character have separate handles. Listing makes no EVE request. A read can require a new sign-in.
 
-After consent, use the returned `connection` with `read_esi_character` and choose `skills`, `fittings` or `security_status`. The requested scopes are `esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`. Skills include trained and active levels. Use trained levels for fit skill requirements. The opt-in `security_status` resource returns the connected character's unrounded remote value in `data.security_status`. It does not update the saved Pyfa character. With the default configuration, tokens stay in memory for that Rufa process. `release_esi_connection` removes the local connection and its tokens. The player can revoke consent through EVE Online.
+After consent, use the returned `connection` with `read_esi_character` and choose `skills`, `fittings` or `security_status`. The default scopes are `esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`. Skills include trained and active levels. Use trained levels for fit skill requirements. The opt-in `security_status` resource returns the connected character's unrounded remote value in `data.security_status`. It does not update the saved Pyfa character. With the default configuration, tokens stay in memory for that Rufa process. `release_esi_connection` removes the local connection and its tokens. The player can revoke consent through EVE Online.
 
 A character with no saved fittings returns an empty list. To compare an existing fitting, select the character that owns it during sign-in. Use `derive_fit` for a supported Kestrel, Vexor or Thanatos. [Offline ESI import](#in-memory-mcp-preview)
+
+### Post a fitting with player consent
+
+The example registration above gives read access only. To allow changes, enable `esi-fittings.write_fittings.v1` for the Rufa application and add `"allow_fitting_writes": true` to its JSON file. Restart the server. The player can still choose **Read skills and saved fittings**. Choose **Also allow fitting changes** to grant write access for this session. EVE's permission also covers deleting fittings.
+
+Use `get_esi_connection` to check the character ID, handle and granted scopes. Call `manage_esi_fittings` with an ESI-exportable revision. Set `loaded_charges` to include or omit loaded ammunition.
+
+```json
+{"action":"preview_post","connection":"<handle>","character_id":123,"workspace":1,"revision":1,"loaded_charges":true}
+```
+
+Review the character, name, description and items with the player. The preview uses EVE location names such as `HiSlot0` and `Cargo`. Only after approval, send the returned confirmation on the same connection within five minutes.
+
+```json
+{"action":"post","connection":"<handle>","character_id":123,"confirmation":"<preview handle>"}
+```
+
+Check `status: "created"` and the returned `fitting_id`. To recover a missed reply, repeat the same confirmation while it is valid. If the outcome is unknown or the confirmation has expired, check the character’s saved fittings in EVE before preparing another request.
 
 ### Compare projected targeting modules
 

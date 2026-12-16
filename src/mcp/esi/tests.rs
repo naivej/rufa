@@ -21,6 +21,8 @@ use rmcp::{RoleServer, ServiceExt, transport::async_rw::AsyncRwTransport};
 use rufa::preview::Preview;
 
 mod dynamic_items;
+mod fitting_consent;
+mod post_fitting;
 mod security_status;
 
 type Reply<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
@@ -33,6 +35,7 @@ const SELECTED_THANATOS_CARGO_FITTING: &str = include_str!("selected_thanatos_ca
 struct FakeEve {
     exchanges: AtomicUsize,
     refreshes: AtomicUsize,
+    grant_writes: AtomicBool,
     pause_exchange: AtomicBool,
     pause_read: AtomicBool,
     pause_refresh_discovery: AtomicBool,
@@ -57,6 +60,7 @@ struct StaleRead {
 
 fn grant(access: &str, refresh: &str, lifetime: u64) -> Grant {
     Grant {
+        fitting_writes: false,
         identity: Character {
             id: 123,
             name: "Fixture Pilot".into(),
@@ -68,6 +72,10 @@ fn grant(access: &str, refresh: &str, lifetime: u64) -> Grant {
 }
 
 impl EsiProvider for FakeEve {
+    fn post_fitting<'a>(&'a self, _: u64, _: &'a str, _: &'a str) -> Reply<'a, u64> {
+        panic!("a read-only fixture must not post a fitting")
+    }
+
     fn exchange<'a>(&'a self, code: &'a str, verifier: &'a str) -> Reply<'a, Grant> {
         Box::pin(async move {
             assert_eq!(code, "test-authorization-code");
@@ -84,7 +92,10 @@ impl EsiProvider for FakeEve {
                 self.exchange_started.notify_one();
                 self.finish_exchange.notified().await;
             }
-            Ok(grant("fixture-access-token", "fixture-original-refresh", 2))
+            Ok(Grant {
+                fitting_writes: self.grant_writes.load(Ordering::SeqCst),
+                ..grant("fixture-access-token", "fixture-original-refresh", 2)
+            })
         })
     }
 
@@ -125,7 +136,10 @@ impl EsiProvider for FakeEve {
             } else {
                 "fixture-active-token"
             };
-            Ok(grant(access, "fixture-rotated-refresh", 600))
+            Ok(Grant {
+                fitting_writes: self.grant_writes.load(Ordering::SeqCst),
+                ..grant(access, "fixture-rotated-refresh", 600)
+            })
         })
     }
 
@@ -401,7 +415,7 @@ fn setup(port: u16, provider: Arc<FakeEve>) -> Arc<Esi> {
 fn browser_start(esi: &Esi, begin: &BeginResult) -> String {
     let start = Uuid::parse_str(begin.sign_in_url.rsplit('/').next().unwrap()).unwrap();
     assert!(esi.start_page_is_pending(start));
-    let url = esi.start_authorization(start).unwrap();
+    let url = esi.start_authorization(start, false).unwrap();
     assert!(!esi.start_page_is_pending(start));
     url.query_pairs()
         .find(|(key, _)| key == "state")

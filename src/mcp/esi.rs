@@ -1,8 +1,10 @@
-//! Local Rufa-owned ESI consent and read-only character access.
+//! Local Rufa-owned ESI consent and character access.
 
 mod browser;
+mod fittings;
 mod http;
 mod provider;
+pub(super) use fittings::{FittingAction, FittingOutcome};
 #[cfg(feature = "esi-development-vault")]
 mod remembered;
 #[cfg(feature = "esi-development-vault")]
@@ -45,6 +47,8 @@ const CALLBACK_PATH: &str = "/esi/callback";
 pub(super) struct Registration {
     client_id: String,
     redirect_uri: String,
+    #[serde(default)]
+    allow_fitting_writes: bool,
 }
 
 impl Registration {
@@ -135,7 +139,7 @@ pub(super) struct SessionConnection {
     connection: String,
     character: Character,
     server: &'static str,
-    granted_scopes: [&'static str; 2],
+    granted_scopes: &'static [&'static str],
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -164,7 +168,7 @@ pub(super) enum AttemptStatus {
     Connected {
         connection: String,
         character: Character,
-        granted_scopes: [&'static str; 2],
+        granted_scopes: &'static [&'static str],
     },
     Denied,
     Cancelled,
@@ -187,6 +191,7 @@ enum Stage {
     Authorizing {
         state: String,
         verifier: Zeroizing<String>,
+        fitting_writes: bool,
     },
     Exchanging,
     Terminal(AttemptStatus),
@@ -210,6 +215,8 @@ struct Connection {
     id: Uuid,
     character: Character,
     tokens: AsyncMutex<Option<Grant>>,
+    fitting_writes: bool,
+    changes: fittings::Confirmations,
     reads: RwLock<()>,
     closed: CancellationToken,
 }
@@ -224,12 +231,15 @@ impl Store {
     fn connect(&mut self, grant: Grant) -> AttemptStatus {
         let connection = Uuid::new_v4();
         let character = grant.identity.clone();
+        let fitting_writes = grant.fitting_writes;
         self.connections.insert(
             connection,
             Arc::new(Connection {
                 id: connection,
                 character: character.clone(),
                 tokens: AsyncMutex::new(Some(grant)),
+                fitting_writes,
+                changes: Default::default(),
                 reads: RwLock::new(()),
                 closed: CancellationToken::new(),
             }),
@@ -237,7 +247,7 @@ impl Store {
         AttemptStatus::Connected {
             connection: connection.to_string(),
             character,
-            granted_scopes: provider::SCOPES,
+            granted_scopes: provider::scopes(fitting_writes),
         }
     }
 
@@ -262,6 +272,7 @@ pub(super) struct Esi {
     store: Mutex<Store>,
     provider: Arc<dyn EsiProvider>,
     readers: Semaphore,
+    pub(super) allow_fitting_writes: bool,
     listener_closed: CancellationToken,
     #[cfg(feature = "esi-development-vault")]
     remembered: Option<remembered::Remembered>,
@@ -321,6 +332,15 @@ impl Esi {
                 false,
             )
         })?;
+        #[cfg(feature = "esi-development-vault")]
+        if registration.allow_fitting_writes && remember.is_some() {
+            return Err(issue(
+                "esi_registration",
+                "registration",
+                "Remembered EVE grants are read-only. Omit --esi-remember for a session that can change fittings.",
+                false,
+            ));
+        }
         let provider = Arc::new(EveProvider::new(
             registration.client_id.clone(),
             registration.redirect_uri.clone(),
@@ -337,12 +357,13 @@ impl Esi {
                 true,
             )
         })?;
-        let esi = Self::new(
+        let mut esi = Self::new(
             registration.client_id,
             registration.redirect_uri,
             port,
             provider,
         );
+        esi.allow_fitting_writes = registration.allow_fitting_writes;
         #[cfg(feature = "esi-development-vault")]
         let esi = Self { remembered, ..esi };
         let esi = Arc::new(esi);
@@ -368,6 +389,7 @@ impl Esi {
             store: Mutex::new(Store::default()),
             provider,
             readers: Semaphore::new(4),
+            allow_fitting_writes: false,
             listener_closed: CancellationToken::new(),
             #[cfg(feature = "esi-development-vault")]
             remembered: None,
@@ -483,7 +505,7 @@ impl Esi {
                         connection: entry.id.to_string(),
                         character: entry.character.clone(),
                         server: "Tranquility",
-                        granted_scopes: provider::SCOPES,
+                        granted_scopes: provider::scopes(entry.fitting_writes),
                     })
                     .collect();
                 connections.sort_unstable_by(|a, b| {
@@ -536,14 +558,18 @@ impl Esi {
         Ok(ReleaseResult { released: true })
     }
 
-    pub(super) async fn read(&self, request: ReadRequest) -> Result<ReadResult, Issue> {
-        let id = handle(&request.connection, "connection")?;
-        let connection = self
-            .store()?
+    fn connection(&self, raw: &str) -> Result<Arc<Connection>, Issue> {
+        let id = handle(raw, "connection")?;
+        self.store()?
             .connections
             .get(&id)
             .cloned()
-            .ok_or_else(|| unknown("connection"))?;
+            .ok_or_else(|| unknown("connection"))
+    }
+
+    pub(super) async fn read(&self, request: ReadRequest) -> Result<ReadResult, Issue> {
+        let connection = self.connection(&request.connection)?;
+        let id = connection.id;
         let _permit = self.readers.try_acquire().map_err(|_| {
             issue(
                 "esi_busy",
@@ -667,7 +693,12 @@ impl Esi {
             })
             .await
         {
-            Ok(next) if next.identity.id == connection.character.id => next,
+            Ok(next)
+                if next.identity.id == connection.character.id
+                    && next.fitting_writes == connection.fitting_writes =>
+            {
+                next
+            }
             Err(error) if !guard.discard => return Err(error),
             _ => return Err(reauthorize()),
         };
@@ -694,7 +725,14 @@ impl Esi {
         })
     }
 
-    fn start_authorization(&self, start: Uuid) -> Result<reqwest::Url, Issue> {
+    fn start_authorization(
+        &self,
+        start: Uuid,
+        fitting_writes: bool,
+    ) -> Result<reqwest::Url, Issue> {
+        if fitting_writes && !self.allow_fitting_writes {
+            return Err(unknown("attempt"));
+        }
         let mut store = self.store()?;
         let attempt = store
             .attempts
@@ -717,17 +755,21 @@ impl Esi {
             ("response_type", "code"),
             ("redirect_uri", &self.redirect_uri),
             ("client_id", &self.client_id),
-            ("scope", &provider::SCOPES.join(" ")),
+            ("scope", &provider::scopes(fitting_writes).join(" ")),
             ("state", &state),
             ("code_challenge", &challenge),
             ("code_challenge_method", "S256"),
         ]);
-        attempt.stage = Stage::Authorizing { state, verifier };
+        attempt.stage = Stage::Authorizing {
+            state,
+            verifier,
+            fitting_writes,
+        };
         Ok(url)
     }
 
     async fn callback(&self, state: &str, callback: ConsentCallback<'_>) -> Result<bool, Issue> {
-        let (id, verifier, code) = {
+        let (id, verifier, code, fitting_writes) = {
             let mut store = self.store()?;
             let (id, attempt) = store.attempts.iter_mut().find(|(_, attempt)|
                 matches!(&attempt.stage, Stage::Authorizing { state: expected, .. } if expected == state)
@@ -754,12 +796,15 @@ impl Esi {
                     return Ok(false);
                 }
             };
-            let Stage::Authorizing { verifier, .. } =
-                std::mem::replace(&mut attempt.stage, Stage::Exchanging)
+            let Stage::Authorizing {
+                verifier,
+                fitting_writes,
+                ..
+            } = std::mem::replace(&mut attempt.stage, Stage::Exchanging)
             else {
                 unreachable!()
             };
-            (*id, verifier, code)
+            (*id, verifier, code, fitting_writes)
         };
         let _exchange = ExchangeGuard {
             esi: self,
@@ -775,6 +820,17 @@ impl Esi {
             return Ok(false);
         }
         let grant = match grant {
+            Ok(grant) if grant.fitting_writes != fitting_writes => {
+                attempt.stage = Stage::Terminal(AttemptStatus::Failed {
+                    issue: issue(
+                        "esi_scope_mismatch",
+                        "attempt",
+                        "EVE returned different permissions from those the player chose. No connection was opened. Check application permissions and sign in again.",
+                        false,
+                    ),
+                });
+                return Ok(false);
+            }
             Ok(grant) if grant.refresh_token.is_some() => grant,
             Ok(_) => {
                 attempt.stage = Stage::Terminal(AttemptStatus::Failed {
@@ -844,7 +900,7 @@ fn reauthorize() -> Issue {
     issue(
         "esi_reauth_required",
         "connection",
-        "Start a new EVE sign-in for the character.",
+        "Rufa could not retain a valid grant for this character and its selected permissions. Start a new EVE sign-in.",
         false,
     )
 }

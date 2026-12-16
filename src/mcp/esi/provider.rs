@@ -1,4 +1,4 @@
-//! Bounded read-only EVE SSO and ESI provider. No token or response is logged.
+//! Bounded EVE SSO and ESI provider. No token or response is logged.
 use std::{
     future::Future,
     pin::Pin,
@@ -18,6 +18,16 @@ use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
 pub(crate) const SCOPES: [&str; 2] = ["esi-skills.read_skills.v1", "esi-fittings.read_fittings.v1"];
+const FITTING_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "esi-fittings.write_fittings.v1"];
+
+pub(super) fn scopes(fitting_writes: bool) -> &'static [&'static str] {
+    if fitting_writes {
+        &FITTING_SCOPES
+    } else {
+        &SCOPES
+    }
+}
+
 const DISCOVERY: &str = "https://login.eveonline.com/.well-known/oauth-authorization-server";
 const TOKEN: &str = "https://login.eveonline.com/v2/oauth/token";
 const JWKS: &str = "https://login.eveonline.com/oauth/jwks";
@@ -79,6 +89,7 @@ pub(crate) enum ReadResult {
 }
 
 pub(crate) struct Grant {
+    pub fitting_writes: bool,
     pub identity: Character,
     pub access_token: Zeroizing<String>,
     pub refresh_token: Option<Zeroizing<String>>,
@@ -103,6 +114,12 @@ pub(crate) trait EsiProvider: Send + Sync {
         access_token: &'a str,
         resource: ReadResource,
     ) -> ProviderFuture<'a, ReadResult>;
+    fn post_fitting<'a>(
+        &'a self,
+        character_id: u64,
+        access_token: &'a str,
+        body: &'a str,
+    ) -> ProviderFuture<'a, u64>;
 }
 
 pub(crate) struct EveProvider {
@@ -111,7 +128,7 @@ pub(crate) struct EveProvider {
     redirect_uri: String,
     jwks: Mutex<Option<(Instant, Arc<JwkSet>)>>,
     #[cfg(test)]
-    read_fixture_port: Option<u16>,
+    esi_fixture_port: Option<u16>,
 }
 
 #[derive(Deserialize)]
@@ -221,7 +238,7 @@ impl EveProvider {
             redirect_uri,
             jwks: Mutex::new(None),
             #[cfg(test)]
-            read_fixture_port: None,
+            esi_fixture_port: None,
         })
     }
 
@@ -290,7 +307,11 @@ impl EveProvider {
         Ok(keys)
     }
 
-    fn validate_with_keys(&self, token: &str, keys: &JwkSet) -> Result<(Character, u64), Issue> {
+    fn validate_with_keys(
+        &self,
+        token: &str,
+        keys: &JwkSet,
+    ) -> Result<(Character, u64, bool), Issue> {
         if token.is_empty() || token.len() > 16384 {
             return Err(invalid_token());
         }
@@ -355,8 +376,10 @@ impl EveProvider {
             ScopeClaim::Array(values) => values.iter().map(String::as_str).collect(),
             ScopeClaim::Text(value) => value.split_whitespace().collect(),
         };
-        if scopes.len() != SCOPES.len() || SCOPES.iter().any(|required| !scopes.contains(required))
-        {
+        // The consent and refresh paths also require an exact match with the selected grant.
+        let fitting_writes = scopes.contains(&FITTING_SCOPES[2]);
+        let required = self::scopes(fitting_writes);
+        if scopes.len() != required.len() || required.iter().any(|scope| !scopes.contains(scope)) {
             return Err(invalid_token());
         }
         let id = claims
@@ -374,6 +397,7 @@ impl EveProvider {
                 name: claims.name,
             },
             claims.exp,
+            fitting_writes,
         ))
     }
 
@@ -439,7 +463,7 @@ impl EveProvider {
             return Err(invalid_token());
         }
         let result = self.validate_with_keys(&access_token, &keys);
-        let (identity, exp) = match result {
+        let (identity, exp, fitting_writes) = match result {
             Ok(value) => value,
             Err(_) => {
                 let refreshed = self.fetch_keys(Some(&keys)).await?;
@@ -460,6 +484,7 @@ impl EveProvider {
             .ok_or_else(invalid_token)?;
         Ok(Grant {
             identity,
+            fitting_writes,
             access_token,
             refresh_token,
             expires_at,
@@ -467,7 +492,75 @@ impl EveProvider {
     }
 }
 
+fn fittings_url(character_id: u64) -> String {
+    format!("{ESI}/v2/characters/{character_id}/fittings/?datasource=tranquility")
+}
+
 impl EsiProvider for EveProvider {
+    fn post_fitting<'a>(
+        &'a self,
+        character_id: u64,
+        access_token: &'a str,
+        body: &'a str,
+    ) -> ProviderFuture<'a, u64> {
+        Box::pin(async move {
+            let request = self
+                .client
+                .post(fittings_url(character_id))
+                .bearer_auth(access_token)
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(body.to_owned());
+            #[cfg(test)]
+            let request = self.route_fixture(request)?;
+            // The shared client disables redirects and retries. A lost reply is not proof of failure.
+            let response = request
+                .send()
+                .await
+                .map_err(|_| super::fittings::unconfirmed())?;
+            match response.status() {
+                StatusCode::CREATED => {
+                    #[derive(Deserialize)]
+                    struct Created {
+                        fitting_id: i64,
+                    }
+                    let result: Created = self
+                        .json(response, 4096)
+                        .await
+                        .map_err(|_| super::fittings::unconfirmed())?;
+                    u64::try_from(result.fitting_id)
+                        .ok()
+                        .filter(|id| *id > 0)
+                        .ok_or_else(super::fittings::unconfirmed)
+                }
+                StatusCode::UNAUTHORIZED => Err(issue(
+                    "esi_access_denied",
+                    "connection",
+                    "EVE rejected the access token. No fitting was created. Sign in again and review a new preview.",
+                    false,
+                )),
+                StatusCode::FORBIDDEN => Err(issue(
+                    "permission_denied",
+                    "connection",
+                    "EVE denied fitting changes for this character. No fitting was created. Check the character and write permission.",
+                    false,
+                )),
+                StatusCode::TOO_MANY_REQUESTS => Err(issue(
+                    "esi_rate_limited",
+                    "provider",
+                    "EVE refused the fitting because the request limit was reached. Wait before creating a new preview.",
+                    false,
+                )),
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => Err(issue(
+                    "esi_fitting_rejected",
+                    "revision",
+                    "EVE rejected the fitting. No fitting was created. Check the items and available fitting slots before preparing a new request.",
+                    false,
+                )),
+                _ => Err(super::fittings::unconfirmed()),
+            }
+        })
+    }
+
     fn exchange<'a>(&'a self, code: &'a str, verifier: &'a str) -> ProviderFuture<'a, Grant> {
         Box::pin(async move {
             if code.is_empty() || code.len() > 4096 || !(43..=128).contains(&verifier.len()) {
@@ -543,16 +636,14 @@ impl EsiProvider for EveProvider {
                 ReadResource::Skills => {
                     format!("{ESI}/v4/characters/{character_id}/skills/?datasource=tranquility")
                 }
-                ReadResource::Fittings => {
-                    format!("{ESI}/v2/characters/{character_id}/fittings/?datasource=tranquility")
-                }
+                ReadResource::Fittings => fittings_url(character_id),
                 ReadResource::SecurityStatus => {
                     format!("{ESI}/v5/characters/{character_id}/?datasource=tranquility")
                 }
             };
             let request = self.client.get(path).bearer_auth(access_token);
             #[cfg(test)]
-            let request = self.route_fixture_read(request)?;
+            let request = self.route_fixture(request)?;
             let response = request.send().await.map_err(|_| upstream())?;
             match response.status() {
                 StatusCode::UNAUTHORIZED => {
@@ -591,7 +682,7 @@ impl EsiProvider for EveProvider {
 
 #[cfg(test)]
 impl EveProvider {
-    pub(super) fn with_read_fixture(mut self, port: u16) -> Self {
+    pub(super) fn with_esi_fixture(mut self, port: u16) -> Self {
         self.client = Client::builder()
             .no_proxy()
             .redirect(Policy::none())
@@ -599,15 +690,15 @@ impl EveProvider {
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap();
-        self.read_fixture_port = Some(port);
+        self.esi_fixture_port = Some(port);
         self
     }
 
-    fn route_fixture_read(
+    fn route_fixture(
         &self,
         builder: reqwest::RequestBuilder,
     ) -> Result<reqwest::RequestBuilder, Issue> {
-        let Some(port) = self.read_fixture_port else {
+        let Some(port) = self.esi_fixture_port else {
             return Ok(builder);
         };
         let (client, request) = builder.build_split();
@@ -656,7 +747,16 @@ mod tests {
             .as_secs();
         let claims = json!({"sub": "CHARACTER:EVE:12345", "name": "Synthetic pilot", "iss": "login.eveonline.com", "aud": ["fixture-client", "EVE Online"], "azp": "fixture-client", "exp": now + 3600, "scp": SCOPES});
         let valid = token(&key, "fixture-key", &claims);
-        let (character, _) = provider.validate_with_keys(&valid, &keys).unwrap();
+        let (character, _, writes) = provider.validate_with_keys(&valid, &keys).unwrap();
+        assert!(!writes);
+        let mut writable = claims.clone();
+        writable["scp"] = json!(FITTING_SCOPES.join(" "));
+        assert!(
+            provider
+                .validate_with_keys(&token(&key, "fixture-key", &writable), &keys)
+                .unwrap()
+                .2
+        );
         assert_eq!(character.id, 12345);
         assert_eq!(character.name, "Synthetic pilot");
         let mut already_valid = claims.clone();
@@ -674,6 +774,8 @@ mod tests {
             ("exp", json!(now - 1)),
             ("nbf", json!(now + 3600)),
             ("scp", json!([SCOPES[0]])),
+            ("scp", json!([SCOPES[0], FITTING_SCOPES[2]])),
+            ("scp", json!([SCOPES[1], SCOPES[1], FITTING_SCOPES[2]])),
             ("scp", json!([SCOPES[0], SCOPES[1], "extra.scope"])),
             ("sub", json!("CHARACTER:EVE:0")),
             ("azp", json!("wrong-client")),

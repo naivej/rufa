@@ -1225,6 +1225,40 @@ impl Preview {
         request: ExportFit,
         cancellation: &CancellationToken,
     ) -> Result<ExportResult, Issue> {
+        self.export_with_locations(request, cancellation, esi::Locations::Pyfa)
+            .await
+    }
+
+    /// Render the approved revision using the named locations required by EVE.
+    #[cfg(windows)]
+    pub async fn prepare_esi_post(
+        &self,
+        workspace: u64,
+        revision: u64,
+        loaded_charges: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<String, Issue> {
+        let request = ExportFit {
+            workspace,
+            revision,
+            loaded_charges: Some(loaded_charges),
+            format: ExportFormat::Esi,
+            path: None,
+            pilot: None,
+            include_cargo: None,
+        };
+        let result = self
+            .export_with_locations(request, cancellation, esi::Locations::Eve)
+            .await?;
+        Ok(result.text.expect("ESI export always returns text"))
+    }
+
+    async fn export_with_locations(
+        &self,
+        request: ExportFit,
+        cancellation: &CancellationToken,
+        locations: esi::Locations,
+    ) -> Result<ExportResult, Issue> {
         if request.path.is_some() {
             if !matches!(request.format, ExportFormat::Xml) {
                 return Err(Issue::new(
@@ -1337,7 +1371,7 @@ impl Preview {
                 false,
             ));
         }
-        let text = self.export_interchange(&request, &revision)?;
+        let text = self.export_interchange(&request, &revision, locations)?;
         let (text, file) = if let Some(path) = request.path {
             let file = fit_file_backup::export_fit_xml_file(path, text, cancellation).await?;
             (None, Some(file))
@@ -1357,6 +1391,7 @@ impl Preview {
         &self,
         request: &ExportFit,
         revision: &Revision,
+        locations: esi::Locations,
     ) -> Result<String, Issue> {
         if let ExportFormat::MutatedDrone(selection) = request.format {
             return mutated_drone::export(
@@ -1558,6 +1593,7 @@ impl Preview {
                         .loaded_charges
                         .unwrap_or(false)
                         .then_some(quantities),
+                    locations,
                 )?
             }
             ExportFormat::HtmlSafe => report_html::render(

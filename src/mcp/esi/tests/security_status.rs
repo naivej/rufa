@@ -44,6 +44,10 @@ struct FixtureProvider {
 }
 
 impl EsiProvider for FixtureProvider {
+    fn post_fitting<'a>(&'a self, _: u64, _: &'a str, _: &'a str) -> Reply<'a, u64> {
+        panic!("a security read must not post a fitting")
+    }
+
     fn exchange<'a>(&'a self, _: &'a str, _: &'a str) -> Reply<'a, Grant> {
         panic!("this fixture starts with synthetic connections")
     }
@@ -115,12 +119,13 @@ fn remote_security_status_matches_controlled_responses_over_mcp() {
         let client_id = "fixture-client".to_string();
         let redirect_uri = "http://127.0.0.1:34567/esi/callback".to_string();
         let provider = Arc::new(FixtureProvider {
-            eve: EveProvider::new(client_id.clone(), redirect_uri.clone()).unwrap().with_read_fixture(port),
+            eve: EveProvider::new(client_id.clone(), redirect_uri.clone()).unwrap().with_esi_fixture(port),
             refreshes: AtomicUsize::new(0),
         });
         let esi = Arc::new(Esi::new(client_id, redirect_uri, 34567, provider.clone()));
         let connect = |id, bearer: &str, refresh: Option<&str>| {
             let grant = Grant {
+                fitting_writes: false,
                 identity: Character { id, name: "Fixture Pilot".into() },
                 access_token: Zeroizing::new(String::from(bearer)),
                 refresh_token: refresh.map(|value: &str| Zeroizing::new(value.to_string())),

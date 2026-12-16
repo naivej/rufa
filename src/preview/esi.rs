@@ -1,4 +1,4 @@
-//! Offline fitting JSON from Pyfa's Copy and Export to EVE dialogs.
+//! Fitting JSON for Pyfa’s Copy and Export to EVE dialogs and EVE’s named locations.
 
 use std::{borrow::Cow, collections::HashMap, fmt::Write};
 
@@ -9,18 +9,35 @@ pub(super) const CARGO_FLAG: u32 = 5;
 pub(super) const DRONE_BAY_FLAG: u32 = 87;
 const FIRST_MODULE_FLAGS: [u32; 3] = [11, 19, 27];
 
+#[derive(Clone, Copy)]
+pub(super) enum Locations {
+    Pyfa,
+    #[cfg(windows)]
+    Eve,
+}
+
 pub(super) fn export(
     admitted: &[(Slot, &Module)],
     fit: &Fit,
     title: &str,
     notes: &str,
     magazines: Option<&HashMap<(TypeId, TypeId), u32>>,
+    locations: Locations,
 ) -> Result<String, Issue> {
     if admitted.is_empty() && fit.cargo.is_empty() && fit.drones.is_empty() {
         return Err(Issue::new(
             "unsupported_export_fit",
             "fit",
             "ESI export requires at least one fitted module, cargo stack or drone bay stack.",
+            false,
+        ));
+    }
+    #[cfg(windows)]
+    if matches!(locations, Locations::Eve) && title.trim().is_empty() {
+        return Err(Issue::new(
+            "invalid_fitting",
+            "revision",
+            "Choose a fitting with a nonempty name before posting to EVE.",
             false,
         ));
     }
@@ -82,11 +99,28 @@ pub(super) fn export(
         if index != 0 {
             text.push_str(", ");
         }
-        write!(
-            text,
-            "{{\"flag\": {flag}, \"quantity\": {quantity}, \"type_id\": {type_id}}}"
-        )
-        .expect("writing to String cannot fail");
+        text.push_str("{\"flag\": ");
+        match locations {
+            Locations::Pyfa => write!(text, "{flag}"),
+            #[cfg(windows)]
+            Locations::Eve => {
+                if quantity == 0 || index >= 512 {
+                    return Err(Issue::new("invalid_fitting", "revision",
+                        "EVE posting supports up to 512 item rows with positive quantities. Remove empty stacks or reduce the fit.", false));
+                }
+                match flag {
+                    CARGO_FLAG => write!(text, "\"Cargo\""),
+                    DRONE_BAY_FLAG => write!(text, "\"DroneBay\""),
+                    11..=18 => write!(text, "\"LoSlot{}\"", flag - FIRST_MODULE_FLAGS[0]),
+                    19..=26 => write!(text, "\"MedSlot{}\"", flag - FIRST_MODULE_FLAGS[1]),
+                    27..=34 => write!(text, "\"HiSlot{}\"", flag - FIRST_MODULE_FLAGS[2]),
+                    _ => return Err(Issue::new("invalid_fitting", "revision",
+                        "The fitting contains a location that cannot be posted to EVE.", false)),
+                }
+            }
+        }.expect("writing to String cannot fail");
+        write!(text, ", \"quantity\": {quantity}, \"type_id\": {type_id}}}")
+            .expect("writing to String cannot fail");
     }
     text.push_str("]}");
     Ok(text)
