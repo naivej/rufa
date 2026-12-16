@@ -116,6 +116,7 @@ enum MetricKey {
     BoosterEffects { include_fitted_boosters: bool },
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
+    StoredEcm([u8; 32]),
     IncomingTargeting(TargetingProjections),
     OwnedIncomingTargeting(TargetingProjections),
     LocalShieldRepair,
@@ -165,8 +166,8 @@ impl MetricKey {
                 }
             }
             ComparisonRequest::C5Pulsar => Self::C5Pulsar,
-            ComparisonRequest::RevisionIncomingEcm {} => {
-                unreachable!("revision drones resolve to incoming_ecm before scheduling")
+            ComparisonRequest::RevisionIncomingEcm { sources } => {
+                Self::StoredEcm(content_hash(sources, "revision_incoming_ecm")?.into())
             }
             ComparisonRequest::IncomingEcm {
                 active_drones,
@@ -578,16 +579,25 @@ impl Scheduler {
                         .compare_c5_pulsar(fit, &scenario)
                         .map(|result| Arc::new(ComparisonMetrics::C5Pulsar(result)));
                 }
-                if let ComparisonRequest::IncomingEcm {
-                    active_drones,
-                    range_m,
-                } = metrics
-                {
+                let temporary;
+                let ecm = match &metrics {
+                    ComparisonRequest::IncomingEcm {
+                        active_drones,
+                        range_m,
+                    } => {
+                        temporary =
+                            crate::refine_incoming_ecm::Sources::hornets(*active_drones, *range_m);
+                        Some(&temporary)
+                    }
+                    ComparisonRequest::RevisionIncomingEcm { sources } => Some(sources),
+                    _ => None,
+                };
+                if let Some(sources) = ecm {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
                         return Err(EvaluationError::new(
                             "unsupported_incoming_ecm_pilot",
                             "pilots",
-                            "Use All 5 for incoming Hornet EC-300 comparison.",
+                            "Use All 5 to compare incoming ECM.",
                         ));
                     }
                     crate::refine_incoming_ecm::check_kestrel(fit)?;
@@ -603,7 +613,7 @@ impl Scheduler {
                         .known_scenario(LOCAL_SETTINGS)
                         .expect("All 5 preset");
                     return evaluator
-                        .evaluate_incoming_ecm(fit, &scenario, active_drones, range_m)
+                        .evaluate_incoming_ecm(fit, &scenario, sources)
                         .map(|result| Arc::new(ComparisonMetrics::IncomingEcm(result)));
                 }
                 let targeting = match &metrics {

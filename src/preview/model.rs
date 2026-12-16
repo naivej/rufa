@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use super::combat_profiles::{CapturedCombatProfiles, CombatProfileRequest, ResolvedProfiles};
 use super::pilot_security;
+use crate::refine_incoming_ecm::{ProjectedDrones, ProjectedFighter, Sources};
 
 use crate::{
     Build, CapacitorEvaluation, CapacitorTrace, CargoStack, Evaluation, EvaluationError, Fit,
@@ -459,10 +460,46 @@ pub enum FitEdit {
         slot: Slot,
         slot_index: u32,
     },
-    /// Replace the projected Hornet EC-300 stack on an imported or registered capacitor Kestrel.
+    /// Replace the projected ECM drone stack on an imported or registered capacitor Kestrel.
     SetProjectedDrones(ProjectedDrones),
-    /// Remove the projected stack and return to an ordinary revision.
+    /// Change the existing drone type. A replacement clears its distance.
+    SetProjectedDroneVariation {
+        type_id: TypeId,
+    },
+    /// Remove the projected drone stack. Any Scarabs remain.
     RemoveProjectedDrones {},
+    /// Append an active three-fighter squadron using ECM to the capacitor Kestrel.
+    AddProjectedFighter {
+        /// Scarab I (40345), Scarab II (40569) or Caldari Navy Scarab (83592).
+        type_id: TypeId,
+    },
+    /// Resize a projected squadron. Zero removes it. Values above three clip to three.
+    SetProjectedFighterQuantity {
+        stack_index: usize,
+        quantity: u32,
+    },
+    /// Enable or disable the selected squadrons without losing their ability selections.
+    SetProjectedFighterActive {
+        stack_indices: Vec<usize>,
+        active: bool,
+    },
+    /// Change the selected squadrons' distance to the Kestrel. Null restores unset.
+    SetProjectedFighterRange {
+        stack_indices: Vec<usize>,
+        range_m: Option<f64>,
+    },
+    /// Replace selected Scarabs in descending position order. Each replacement moves to the end with unset range.
+    SetProjectedFighterVariation {
+        stack_indices: Vec<usize>,
+        type_id: TypeId,
+    },
+    /// Set all selected squadrons to the inverse of the first selection's ability.
+    ToggleProjectedFighterAbility {
+        /// Distinct positions in projected_fighters. Put the clicked squadron first.
+        stack_indices: Vec<usize>,
+        /// ECM (6437) or Microwarpdrive (6441). Only ECM affects the recipient.
+        effect_id: u32,
+    },
     /// Append a targeting module to an EFT-imported or registered capacitor Kestrel.
     AddProjectedModule {
         type_id: TypeId,
@@ -669,6 +706,27 @@ pub enum ModuleMutation {
 }
 
 impl FitEdit {
+    pub(super) fn is_projected_drone(&self) -> bool {
+        matches!(
+            self,
+            Self::SetProjectedDrones(_)
+                | Self::SetProjectedDroneVariation { .. }
+                | Self::RemoveProjectedDrones {}
+        )
+    }
+
+    pub(super) fn is_projected_fighter(&self) -> bool {
+        matches!(
+            self,
+            Self::AddProjectedFighter { .. }
+                | Self::SetProjectedFighterQuantity { .. }
+                | Self::SetProjectedFighterActive { .. }
+                | Self::SetProjectedFighterRange { .. }
+                | Self::SetProjectedFighterVariation { .. }
+                | Self::ToggleProjectedFighterAbility { .. }
+        )
+    }
+
     pub(super) fn is_projected_module(&self) -> bool {
         matches!(
             self,
@@ -742,8 +800,11 @@ pub enum ComparisonRequest {
         #[schemars(range(min = 0))]
         range_m: f64,
     },
-    /// Compare stored Hornet projections. An unprojected Kestrel reports zero drones at zero meters.
-    RevisionIncomingEcm {},
+    /// Compare the ECM drones and Scarab squadrons on each Kestrel revision.
+    RevisionIncomingEcm {
+        #[serde(skip)]
+        sources: Sources,
+    },
     /// Compare incoming targeting effects at 10 km on the capacitor example Kestrel at All 5.
     IncomingTargeting {
         /// Supply the qualified projected modules in order. Use an empty list for the ordinary fit.
@@ -1470,22 +1531,19 @@ pub struct RevisionView {
     /// The active projected stack, separate from the local drone bay.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub projected_drones: Option<ProjectedDrones>,
+    /// Projected Scarab squadrons in collection order, separate from local fighters.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projected_fighters: Vec<ProjectedFighter>,
     /// Targeting modules in the revision's collection order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projected_modules: Vec<ProjectedTargetingModule>,
     pub source: RevisionOrigin,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectedDrones {
-    /// Hornet EC-300 (23707).
-    pub type_id: TypeId,
-    #[schemars(range(min = 1, max = 5))]
-    pub active_drones: u8,
-    /// Distance in meters from each drone to the Kestrel.
-    #[schemars(range(min = 0))]
-    pub range_m: f64,
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FighterReplacement {
+    pub stack_index: usize,
+    pub result_index: usize,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
@@ -1697,6 +1755,12 @@ pub enum Change {
     ProjectedDrones {
         projected_drones_before: Option<ProjectedDrones>,
         projected_drones_after: Option<ProjectedDrones>,
+    },
+    ProjectedFighters {
+        projected_fighters_before: Vec<ProjectedFighter>,
+        projected_fighters_after: Vec<ProjectedFighter>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        replacements: Vec<FighterReplacement>,
     },
     ProjectedModule {
         module_index: usize,

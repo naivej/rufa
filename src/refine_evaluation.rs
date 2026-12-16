@@ -57,10 +57,7 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     C5Pulsar,
     #[cfg(feature = "mcp-preview")]
-    IncomingEcm {
-        active_drones: u8,
-        range_m: f64,
-    },
+    IncomingEcm(&'a crate::refine_incoming_ecm::Sources),
     #[cfg(feature = "mcp-preview")]
     IncomingTargeting(crate::refine_incoming_targeting::TargetingProjections),
     #[cfg(feature = "mcp-preview")]
@@ -787,17 +784,13 @@ impl RefineEvaluator {
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        active_drones: u8,
-        range_m: f64,
+        sources: &crate::refine_incoming_ecm::Sources,
     ) -> Result<crate::IncomingEcmEvaluation, EvaluationError> {
         match self.evaluate_with_pilot(
             fit,
             scenario,
             false,
-            CalculationRequest::IncomingEcm {
-                active_drones,
-                range_m,
-            },
+            CalculationRequest::IncomingEcm(sources),
         )? {
             CalculatedResults::IncomingEcm(result) => Ok(result),
             _ => unreachable!("requested incoming ECM"),
@@ -1903,7 +1896,7 @@ impl RefineEvaluator {
             extra_skills.insert(skill);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::IncomingEcm { .. }) {
+        if matches!(request, CalculationRequest::IncomingEcm(_)) {
             extra_skills.insert(crate::refine_incoming_ecm::GRAVIMETRIC_COMPENSATION);
         }
         let tank_skills = match request {
@@ -2339,19 +2332,10 @@ impl RefineEvaluator {
                 .map(CalculatedResults::C5Pulsar);
         }
         #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::IncomingEcm {
-            active_drones,
-            range_m,
-        } = request
-        {
+        if let CalculationRequest::IncomingEcm(sources) = request {
             let recipient = calculation.get_fit_id();
-            return crate::refine_incoming_ecm::measure(
-                &mut sol,
-                recipient,
-                active_drones,
-                range_m,
-            )
-            .map(CalculatedResults::IncomingEcm);
+            return crate::refine_incoming_ecm::measure(&mut sol, recipient, sources)
+                .map(CalculatedResults::IncomingEcm);
         }
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::IncomingTargeting(projections) = request {

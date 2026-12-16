@@ -6,62 +6,7 @@ use crate::{
     },
 };
 
-use super::{
-    Change, FitEdit, Issue,
-    model::{ProjectedDrones, ProjectedTargetingModule},
-};
-
-pub(super) fn apply_drones(
-    current: &mut Option<ProjectedDrones>,
-    edit: FitEdit,
-    index: usize,
-) -> Result<Change, Issue> {
-    let invalid = |code, field: &str, detail| {
-        Issue::new(code, format!("edits[{index}].{field}"), detail, false)
-    };
-    let after = match edit {
-        FitEdit::SetProjectedDrones(stack) => {
-            if stack.type_id != crate::refine_incoming_ecm::HORNET_EC_300 {
-                return Err(invalid(
-                    "unsupported_projected_drone",
-                    "type_id",
-                    "Use Hornet EC-300 (23707).",
-                ));
-            }
-            if !(1..=5).contains(&stack.active_drones) {
-                return Err(invalid(
-                    "invalid_incoming_ecm_count",
-                    "active_drones",
-                    "Use one to five active drones or remove_projected_drones.",
-                ));
-            }
-            if let Err(error) =
-                crate::refine_incoming_ecm::validate_request(stack.active_drones, stack.range_m)
-            {
-                return Err(Issue::new(
-                    error.code,
-                    format!("edits[{index}].range_m"),
-                    error.detail,
-                    false,
-                ));
-            }
-            Some(stack)
-        }
-        FitEdit::RemoveProjectedDrones {} if current.is_some() => None,
-        FitEdit::RemoveProjectedDrones {} => {
-            return Err(invalid(
-                "unknown_projected_drone",
-                "edit",
-                "This revision has no projected stack.",
-            ));
-        }
-        _ => unreachable!("selected projected-drone edit"),
-    };
-    Ok(Change::ProjectedDrones {
-        projected_drones_before: std::mem::replace(current, after),
-        projected_drones_after: after,
-    })
-}
+use super::{Change, FitEdit, Issue, model::ProjectedTargetingModule};
 
 pub(super) fn view(
     projections: impl IntoIterator<Item = TargetingProjection>,

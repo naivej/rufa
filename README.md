@@ -1383,13 +1383,29 @@ For a single comparison, use `evaluate_fits` with `{"kind":"incoming_ecm","activ
 {"operation":"edit","workspace":1,"base":2,"edits":[{"edit":"set_projected_drones","type_id":23707,"active_drones":5,"range_m":7500.01}]}
 ```
 
-Each edit replaces the entire projected stack of one to five active Hornet EC-300s. Check `revision.projected_drones` and call `evaluate_fits` with the parent and both children.
+Each edit replaces the one stack of one to five active ECM drones. Choose Hornet EC-300 (23707), Vespa EC-600 (23705) or Wasp EC-900 (23473). Omit `range_m` for an unset distance. Use `{"edit":"set_projected_drone_variation","type_id":23705}` to change type and keep the count. A type change clears the distance. Check `revision.projected_drones` and call `evaluate_fits` with the parent and both children.
 
 ```json
 {"workspace":1,"revisions":[1,2,3],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_ecm"}}
 ```
 
-The first and last revisions both give zero jam chance. The parent reports zero drones and zero meters. The last child still has five drones. Only the middle revision gives about 32.56%. Use `{"edit":"remove_projected_drones"}` to clear the stack before changing the local fit, exporting it or using another comparison. The stack stays in the workspace and cannot be saved to Pyfa. As in Pyfa, `inspect_pyfa_character.fit_requirements` checks the recipient’s own equipment and excludes incoming drones.
+The first and last revisions both give zero jam chance. The parent reports zero drones and zero meters. The last child still has five drones. Only the middle revision gives about 32.56%. Use `{"edit":"remove_projected_drones"}` to clear the stack.
+
+### Add projected Scarab squadrons
+
+Start with the same Kestrel or a child with ECM drones. This example adds a full Scarab I squadron, reduces it to two fighters and sets its distance to 5 km.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"add_projected_fighter","type_id":40345},{"edit":"set_projected_fighter_quantity","stack_index":0,"quantity":2},{"edit":"set_projected_fighter_range","stack_indices":[0],"range_m":5000}]}
+```
+
+Use `revision_incoming_ecm` and All 5 as above. Two Scarab Is in one squadron give about 36.36% jam chance against the clean Kestrel. Two separate squadrons with one fighter each give about 33.06%.
+
+- Add up to eight squadrons of Scarab I (40345), Scarab II (40569) or Caldari Navy Scarab (83592). Each starts active with three fighters and ECM selected. A quantity over three gives a warning and uses three. Zero removes the squadron.
+- Read zero-based positions in `revision.projected_fighters`. Use `{"edit":"toggle_projected_fighter_ability","stack_indices":[0],"effect_id":6437}` to switch ECM. The first selected row determines the new setting for all selected rows. Microwarpdrive (6441) does not jam the recipient. Use `set_projected_fighter_active` to stop or restart a squadron without changing its selections.
+- Use `{"edit":"set_projected_fighter_variation","stack_indices":[0],"type_id":40569}` to change type. Changed rows move to the end with their quantities and ability choices. Check `replacements` for new positions and set their distances again.
+
+Use the original Kestrel or remove all projected fighters and drones before local edits or export. The projections stay in the workspace. `inspect_pyfa_character.fit_requirements` checks the Kestrel and its own equipment.
 
 ## License
 

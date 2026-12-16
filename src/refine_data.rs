@@ -1250,6 +1250,7 @@ impl ed::EveDataHandlerCore for Handler {
                 .any(|&(id, _)| id == crate::refine_incoming_ecm::HORNET_EC_300 as i32)
             {
                 compact.include_incoming_ecm();
+                crate::refine_incoming_ecm::add_abilities(&mut data);
             }
             #[cfg(feature = "mcp-preview")]
             if e.catalog_item_effects
@@ -2593,10 +2594,20 @@ fn prepare_slice_inner(
         }
     }
     #[cfg(feature = "mcp-preview")]
-    let incoming_ecm_types = [
-        crate::refine_incoming_ecm::HORNET_EC_300,
-        crate::refine_incoming_ecm::GRAVIMETRIC_COMPENSATION,
-    ];
+    let incoming_ecm_types = {
+        use crate::refine_incoming_ecm::{DRONES, GRAVIMETRIC_COMPENSATION, SCARABS};
+        let [hornet, vespa, wasp] = DRONES;
+        let [scarab, scarab_ii, navy] = SCARABS;
+        [
+            hornet,
+            vespa,
+            wasp,
+            scarab,
+            scarab_ii,
+            navy,
+            GRAVIMETRIC_COMPENSATION,
+        ]
+    };
     #[cfg(feature = "mcp-preview")]
     if local_mcp_effects {
         ids.extend(incoming_ecm_types);
@@ -2749,6 +2760,10 @@ fn prepare_slice_inner(
                     || crate::refine_activation::CATALOG_TYPES.contains(&id)
                     || id == crate::refine_structure_service::MANUFACTURING_PLANT
                     || crate::refine_structure_targeting::CATALOG_TYPES.contains(&id));
+        let fighter = id == refine_fighters::FIRBOLG_I;
+        #[cfg(feature = "mcp-preview")]
+        let fighter =
+            fighter || local_mcp_effects && crate::refine_incoming_ecm::SCARABS.contains(&id);
         for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
             let effect = effect?;
             if catalog_effects
@@ -2787,7 +2802,7 @@ fn prepare_slice_inner(
                     refine_fighters::MISSILES
                         | refine_fighters::MICROWARPDRIVE
                         | refine_fighters::PRIMARY_ATTACK
-                ) && id != refine_fighters::FIRBOLG_I)
+                ) && !fighter)
             {
                 continue;
             }

@@ -166,7 +166,7 @@ impl CatalogDogma {
     #[cfg(feature = "mcp-preview")]
     pub(super) fn include_incoming_ecm(&mut self) {
         let ecm: Self = serde_json::from_str(include_str!("../catalog_incoming_ecm_dogma.json"))
-            .expect("valid pinned Hornet EC-300 and gravimetric skill metadata");
+            .expect("valid pinned drone, Scarab and gravimetric skill metadata");
         self.effects.extend(ecm.effects);
         self.defaults.extend(ecm.defaults);
     }
