@@ -9,8 +9,8 @@ use crate::{EvaluationError, Fit, Module, TypeId, refine_data, refine_scenario};
 pub(crate) const PAINTER: TypeId = 19806;
 pub(crate) const DAMPENER: TypeId = 1969;
 pub(crate) const DAMPENERS: [TypeId; 6] = [1968, DAMPENER, 5299, 5301, 5302, 22945];
-pub(crate) const PAINTERS: [TypeId; 9] = [
-    12709, PAINTER, 19810, 19812, 19814, 21540, 31944, 32414, 84742,
+pub(crate) const PAINTERS: [TypeId; 10] = [
+    12709, PAINTER, 19810, 19812, 19814, 21540, 31944, 32414, 84742, 98709,
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
