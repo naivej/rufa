@@ -2208,7 +2208,7 @@ impl RefineEvaluator {
             &mut calculation,
             &fit.drones,
             bay_survival.then_some(&mut drone_row_ids),
-        );
+        )?;
 
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::BaySurvival(is_cancelled) = request {

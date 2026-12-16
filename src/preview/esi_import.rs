@@ -246,6 +246,7 @@ pub(super) fn import(
                     ));
                 }
                 drones.push(DroneStack {
+                    mutation: None,
                     type_id: item.type_id,
                     quantity: quantity("Drone bay")?,
                     active_quantity: 0,

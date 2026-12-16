@@ -77,6 +77,7 @@ impl Revision {
             .modules
             .iter()
             .any(|module| module.mutation.is_some())
+            || self.fit.drones.iter().any(|s| s.mutation.is_some())
         {
             return Err(unsupported());
         }

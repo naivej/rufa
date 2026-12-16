@@ -57,7 +57,16 @@ fn validate_dominix(fit: &Fit, allow_empty: bool) -> Result<u64, Issue> {
     }
     let mut total = 0;
     for (index, stack) in fit.drones.iter().enumerate() {
-        check_type(stack.type_id, || format!("fit.drones.{index}.type_id"))?;
+        if stack.mutation.is_some() {
+            if stack.type_id != refine_drones::mutation::RESULT {
+                return Err(unsupported(
+                    format!("fit.drones.{index}.type_id"),
+                    "Use type 60478 for a rolled light drone.",
+                ));
+            }
+        } else {
+            check_type(stack.type_id, || format!("fit.drones.{index}.type_id"))?;
+        }
         if stack.active_quantity > stack.quantity {
             return Err(unsupported(
                 format!("fit.drones.{index}.active_quantity"),
@@ -87,19 +96,28 @@ fn check_type(type_id: TypeId, field: impl FnOnce() -> String) -> Result<[TypeId
 pub(super) fn add(
     fit: &mut Fit,
     type_id: TypeId,
+    mutation: Option<crate::Mutation>,
     quantity: Option<u32>,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
     let total = validate_bay(fit)?;
-    check_type(type_id, || field("type_id"))?;
-    let quantity = quantity.unwrap_or(MARKET_STACK_SIZE);
+    if mutation.is_none() {
+        check_type(type_id, || field("type_id"))?;
+    }
+    let quantity = quantity.unwrap_or(if mutation.is_some() {
+        1
+    } else {
+        MARKET_STACK_SIZE
+    });
     check_positive(quantity, &field)?;
     check_total(total + u64::from(quantity), || field("quantity"))?;
-    if let Some((stack_index, stack)) = fit.drones.iter_mut().enumerate().find(|(_, stack)| {
-        stack.type_id == type_id
-            && stack.active_quantity == 0
-            && stack.quantity + quantity <= MARKET_STACK_SIZE
-    }) {
+    if mutation.is_none()
+        && let Some((stack_index, stack)) = fit.drones.iter_mut().enumerate().find(|(_, stack)| {
+            stack.type_id == type_id
+                && stack.active_quantity == 0
+                && stack.quantity + quantity <= MARKET_STACK_SIZE
+        })
+    {
         let before = Some(stack.clone());
         stack.quantity += quantity;
         return Ok(Change::DroneStack(DroneStackChange {
@@ -111,6 +129,7 @@ pub(super) fn add(
     append(
         fit,
         DroneStack {
+            mutation,
             type_id,
             quantity,
             active_quantity: 0,
@@ -214,7 +233,11 @@ pub(super) fn set_variation(
     let mut replacements = Vec::with_capacity(stack_indices.len());
     for (offset, stack_index) in stack_indices.into_iter().enumerate() {
         let before = fit.drones.remove(stack_index);
-        let after = DroneStack { type_id, ..before };
+        let after = DroneStack {
+            type_id,
+            mutation: None,
+            ..before
+        };
         fit.drones.push(after.clone());
         replacements.push(DroneReplacement {
             stack_index,
@@ -306,13 +329,17 @@ fn resize(
 pub(super) fn stow(
     fit: &mut Fit,
     type_id: TypeId,
+    mutation: Option<crate::Mutation>,
     quantity: u32,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
-    check_type(type_id, || field("type_id"))?;
+    if mutation.is_none() {
+        check_type(type_id, || field("type_id"))?;
+    }
     let stack_index = fit.drones.len();
     super::check_length(&field("type_id"), stack_index + 1, MAX_STACKS)?;
     let stack = DroneStack {
+        mutation,
         type_id,
         quantity,
         active_quantity: 0,
@@ -343,6 +370,7 @@ pub(super) fn split(
     }
     super::check_length("fit.drones", fit.drones.len() + 1, MAX_STACKS)?;
     let split = DroneStack {
+        mutation: stack.mutation.clone(),
         type_id: stack.type_id,
         quantity,
         active_quantity: stack.active_quantity.min(quantity),
@@ -407,7 +435,11 @@ pub(super) fn merge(
     })
 }
 
-fn get(stacks: &[DroneStack], index: usize, field: String) -> Result<&DroneStack, Issue> {
+pub(super) fn get(
+    stacks: &[DroneStack],
+    index: usize,
+    field: String,
+) -> Result<&DroneStack, Issue> {
     stacks.get(index).ok_or_else(|| {
         Issue::new(
             "unknown_drone_stack",
@@ -424,7 +456,9 @@ pub(super) fn set_active_quantity(
     active_quantity: u32,
     field: impl Fn(&str) -> String,
 ) -> Result<Change, Issue> {
-    if fit.ship_type_id != crate::refine_data::VEXOR {
+    if fit.ship_type_id == DOMINIX {
+        validate_bay(fit)?;
+    } else if fit.ship_type_id != crate::refine_data::VEXOR {
         refine_drones::check_helios(fit)?;
     } else if let Some((name, detail)) = crate::refine_data::vexor_eft_scope_issue(fit) {
         return Err(unsupported(name, detail));
@@ -453,6 +487,7 @@ pub(super) fn observed_stack(fit: &Fit) -> Option<&DroneStack> {
             refine_drones::HELIOS,
             [
                 stack @ DroneStack {
+                    mutation: None,
                     type_id: refine_drones::HOBGOBLIN_I,
                     quantity: 1,
                     active_quantity: 1,
@@ -562,6 +597,7 @@ mod tests {
     fn drone_variations_append_distinct_stacks_in_reverse_position_order() {
         let mut fit = Fit::from_modules(DOMINIX, Vec::new());
         let stack = |type_id, quantity, active_quantity| DroneStack {
+            mutation: None,
             type_id,
             quantity,
             active_quantity,

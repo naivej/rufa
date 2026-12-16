@@ -49,6 +49,7 @@ mod market_search;
 mod market_tree;
 mod model;
 mod multi_buy;
+mod mutated_drone;
 mod mutated_module;
 #[cfg(windows)]
 mod offline_mcp;
@@ -330,6 +331,7 @@ impl ImportFormat {
 
 /// One client's in-memory workspaces, verified game data, and bounded evaluator.
 pub struct Preview {
+    drone_rolls: &'static refine_drones::mutation::Rolls,
     scrambler_bounds: crate::refine_scrambler::OptimalBounds,
     scrambler_clipboard: mutated_module::ScramblerClipboard,
     catalog: EftCatalog,
@@ -359,6 +361,7 @@ impl Preview {
         let browse_index = catalog_browse::BrowseIndex::load(&db)?;
         let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
         Ok(Self {
+            drone_rolls: refine_drones::mutation::Rolls::load(&db)?,
             scrambler_bounds: crate::refine_scrambler::OptimalBounds::load(&db)?,
             scrambler_clipboard: mutated_module::ScramblerClipboard::load(&db, &browse_index)?,
             catalog: EftCatalog::from_verified(&db, browse_index.names())?,
@@ -722,7 +725,7 @@ impl Preview {
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
                     "For Pacifier (44993) shield_repair use All 5, Uniform and one active Small Shield Booster I (399) in medium slot zero. Set pilot_security.character to the character status or omit pilot_security for 5. A registered set_pilot_security edit overrides the character. A candidate override supersedes that edit and null restores character inheritance. Compare the checked menu entry, effective status and effective_shield_repair_hp_per_s. For a committed Pacifier, use capture_fit with combat_profiles=true and compare shield_repair with evaluate_fits and captured. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
-                    "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488), or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
+                    "Request metrics=bay_survival with All 5 for an inline or registered drone-only Dominix (645) carrying Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488), including their Light Mutated Drone (60478) rolls, or a Thanatos (23911) carrying only Firbolg I (23059). Empty bays return no rows. Read bay_survival by zero-based stack_index, with fitted HP, EHP, peak shield regeneration in HP/s and EHP/s, and maximum velocity in m/s for one unit. Drone rows include optimal_m, falloff_m and normalized_tracking (the Miscellanea score). The result includes counts and distinguishes selected fighter abilities from running abilities. Per-candidate incoming_damage_weights default to [25,25,25,25]. Supply finite, nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. Keep local defaults for security and reload. ",
                     "Request metrics=activation for an All 5 Bifrost (37480) with one Micro Jump Field Generator (37479) in medium slot zero or an Orca (28606) with one Large Industrial Core I (58945) in high slot zero. Supply either module on a Kestrel (602) to inspect a wrong-hull state. Use offline, online or active. Supplied modules default to active when state is omitted. Set system_security per candidate to hisec or nullsec. Omit it for the local hisec default. The result gives fitted state, cycle, fuel, speed, signature, mass, warp scramble status, hull fit and system security activation restriction. Register a supported fit and use set_state to edit its fitted state. To install on the qualified hull, register it bare and use install_module. ",
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
@@ -1345,6 +1348,14 @@ impl Preview {
         request: &ExportFit,
         revision: &Revision,
     ) -> Result<String, Issue> {
+        if let ExportFormat::MutatedDrone(selection) = request.format {
+            return mutated_drone::export(
+                &self.browse_index,
+                self.drone_rolls,
+                revision,
+                selection,
+            );
+        }
         if let ExportFormat::MutatedModule(selection) = request.format {
             return self.scrambler_clipboard.export(revision, selection);
         }
@@ -1550,7 +1561,9 @@ impl Preview {
                 ),
             )?,
             ExportFormat::Stats | ExportFormat::Efs => unreachable!("calculated report"),
-            ExportFormat::MutatedModule(_) => unreachable!("selected module export"),
+            ExportFormat::MutatedModule(_) | ExportFormat::MutatedDrone(_) => {
+                unreachable!("selected item export")
+            }
         })
     }
 
@@ -1690,8 +1703,9 @@ impl Preview {
                 } else if report::has_mwd(&fit) {
                     report::normalize_mwd(*fit)?
                 } else if drone_stacks::applies(&fit) || drone_stacks::is_bare_dominix(&fit) {
-                    drone_stacks::validate_bay(&fit)?;
-                    *fit
+                    let mut fit = *fit;
+                    mutated_drone::normalize_input(self.drone_rolls, &mut fit, &mut warnings)?;
+                    fit
                 } else if fit.modules.len() > 2
                     && fit
                         .modules
@@ -1831,7 +1845,7 @@ impl Preview {
         pane: addition_paste::Pane,
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
-        let paste = addition_paste::parse(&self.catalog, text, pane)?;
+        let paste = addition_paste::parse(&self.catalog, self.drone_rolls, text, pane)?;
         let mut result = self
             .edit(
                 workspace,
@@ -1842,12 +1856,12 @@ impl Preview {
             )
             .await
             .map_err(|mut issue| {
-                addition_paste::locate(&mut issue, &paste.source_lines, pane);
+                paste.source_lines.locate(&mut issue, pane);
                 issue
             })?;
         if let DeriveResult::Edit { warnings, .. } = &mut result {
             for warning in warnings.iter_mut() {
-                addition_paste::locate(warning, &paste.source_lines, pane);
+                paste.source_lines.locate(warning, pane);
             }
             warnings.extend(paste.omissions);
         }
@@ -2463,6 +2477,7 @@ impl Preview {
             if !projected_modules.is_empty() {
                 return Err(owned_targeting_scope(format!("edits[{index}].edit")));
             }
+            mutated_drone::prepare(self.drone_rolls, &fit, &mut edit, index, &mut warnings)?;
             if let FitEdit::SetModuleMutation { mutation, .. } = &mut edit {
                 if !matches!(
                     original.source,
@@ -2731,6 +2746,16 @@ impl Preview {
                         });
                 }
             }
+            if let Change::DroneMerge { source, target, .. } = &change
+                && source.mutation != target.mutation
+            {
+                warnings.push(Issue::new(
+                    "drone_mutation_replaced",
+                    format!("edits[{index}].source_index"),
+                    "The stacks merged. All drones now use the target stack's base type, mutaplasmid and values. See source.mutation in this merge change for the replaced roll.",
+                    false,
+                ));
+            }
             if let Change::DroneStow { stack, .. } = &change {
                 drones_in_bay += u64::from(stack.quantity);
                 drone_stacks::check_total(drones_in_bay, || format!("edits[{index}].quantity"))?;
@@ -2795,7 +2820,8 @@ impl Preview {
                 && refine_fighters::launched_squadrons(&fit)
                     > refine_fighters::THANATOS_LIGHT_SLOTS;
             let grid_increases = powergrid_limits::increases_use(&fit, &change);
-            if drone_launch || fighter_overage || grid_increases {
+            let dominix_launch = drone_launch && fit.ship_type_id == drone_stacks::DOMINIX;
+            if (drone_launch && !dominix_launch) || fighter_overage || grid_increases {
                 let fit_hash = content_hash(fit.as_ref(), "fit")?.into();
                 let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
                 check_derive_cancellation(cancellation, "edits")?;
@@ -2817,32 +2843,38 @@ impl Preview {
                 }
                 checked_hash = Some(fit_hash);
             }
-            if let (Some(field), Change::DroneStack(change)) = (drone_limit_field, &change)
-                && let Some(after) = &change.after
+            let growth = match (drone_limit_field, &change) {
+                (Some(field), Change::DroneStack(change)) => change.after.as_ref().map(|after| {
+                    (
+                        field,
+                        after.quantity > change.before.as_ref().map_or(0, |s| s.quantity),
+                        after.active_quantity
+                            > change.before.as_ref().map_or(0, |s| s.active_quantity),
+                    )
+                }),
+                _ if dominix_launch => Some(("active_quantity", false, true)),
+                _ => None,
+            };
+            if let Some((field, bay_increases, active_increases)) = growth
+                && (bay_increases || active_increases)
             {
-                let bay_increases =
-                    after.quantity > change.before.as_ref().map_or(0, |s| s.quantity);
-                let active_increases =
-                    after.active_quantity > change.before.as_ref().map_or(0, |s| s.active_quantity);
-                if bay_increases || active_increases {
-                    let (fitting, has_empty_stack) = drone_stacks::without_empty_stacks(&fit);
-                    let hash = content_hash(fitting.as_ref(), "fit")?.into();
-                    let metrics = self.all_five_fitting(&fitting, hash, cancellation).await?;
-                    check_derive_cancellation(cancellation, "edits")?;
-                    for issue in drone_stacks::growth_issues(
-                        fitting_metrics(&metrics),
-                        bay_increases,
-                        active_increases,
-                        || format!("edits[{index}].{field}"),
-                    ) {
-                        if enforce_rufa_limits {
-                            return Err(issue);
-                        }
-                        warnings.push(issue);
+                let (fitting, has_empty_stack) = drone_stacks::without_empty_stacks(&fit);
+                let hash = content_hash(fitting.as_ref(), "fit")?.into();
+                let metrics = self.all_five_fitting(&fitting, hash, cancellation).await?;
+                check_derive_cancellation(cancellation, "edits")?;
+                for issue in drone_stacks::growth_issues(
+                    fitting_metrics(&metrics),
+                    bay_increases,
+                    active_increases,
+                    || format!("edits[{index}].{field}"),
+                ) {
+                    if enforce_rufa_limits {
+                        return Err(issue);
                     }
-                    if !has_empty_stack {
-                        checked_hash = Some(hash);
-                    }
+                    warnings.push(issue);
+                }
+                if !has_empty_stack {
+                    checked_hash = Some(hash);
                 }
             }
             changes.push(change);
@@ -2883,6 +2915,7 @@ impl Preview {
                 }
                 Change::Booster { before, after, .. } if only_booster_variations => before == after,
                 Change::DroneVariation { replacements, .. } => replacements.is_empty(),
+                Change::DroneMutation(change) => change.before.mutation == change.after.mutation,
                 Change::DroneStack(change) => matches!((&change.before, &change.after),
                     (Some(before), Some(after)) if before.quantity == after.quantity),
                 Change::SystemSecurity {
@@ -2911,7 +2944,13 @@ impl Preview {
         if let Some(index) = last_drone_addition {
             // A paste groups the stowed rows in one action. Its last positive
             // addition introduces or increases any resulting bay overage.
-            let metrics = self.all_five_fitting(&fit, fit_hash, cancellation).await?;
+            let (fitting, has_empty_stack) = drone_stacks::without_empty_stacks(&fit);
+            let hash = if has_empty_stack {
+                content_hash(fitting.as_ref(), "fit")?.into()
+            } else {
+                fit_hash
+            };
+            let metrics = self.all_five_fitting(&fitting, hash, cancellation).await?;
             check_derive_cancellation(cancellation, "edits")?;
             if let Some(issue) = drone_stacks::volume_issue(
                 fitting_metrics(&metrics),
@@ -3698,19 +3737,24 @@ impl Preview {
                     true,
                 ));
             }
-            let (fit, known_hash, stored_security, stored_pilot_security, reactive_armor_pattern) =
-                match input {
-                    Ok(input) => input,
-                    Err(issue) => {
-                        variants.push(LocalVariant::Failed {
-                            index,
-                            pilot,
-                            source,
-                            issue,
-                        });
-                        continue;
-                    }
-                };
+            let (
+                mut fit,
+                known_hash,
+                stored_security,
+                stored_pilot_security,
+                reactive_armor_pattern,
+            ) = match input {
+                Ok(input) => input,
+                Err(issue) => {
+                    variants.push(LocalVariant::Failed {
+                        index,
+                        pilot,
+                        source,
+                        issue,
+                    });
+                    continue;
+                }
+            };
             if request.spool.is_some()
                 && (!matches!(request.metrics, LocalFitMetrics::Fitting)
                     || !crate::refine_scenario::has_vedmak_disintegrator(&fit))
@@ -3881,6 +3925,23 @@ impl Preview {
                 });
                 continue;
             }
+            let mut roll_diagnostics = Vec::new();
+            if source.is_none()
+                && fit.drones.iter().any(|stack| stack.mutation.is_some())
+                && let Err(issue) = mutated_drone::normalize_input(
+                    self.drone_rolls,
+                    Arc::make_mut(&mut fit),
+                    &mut roll_diagnostics,
+                )
+            {
+                variants.push(LocalVariant::Failed {
+                    index,
+                    pilot,
+                    source,
+                    issue,
+                });
+                continue;
+            }
             let fit_hash = match known_hash {
                 Some(hash) => hash,
                 None => content_hash(fit.as_ref(), "fit")?.into(),
@@ -3928,7 +3989,7 @@ impl Preview {
             }
             variants.push(match outcome {
                 Ok(result) => {
-                    let (metrics, fitting_diagnostics) = match result.as_ref() {
+                    let (metrics, mut fitting_diagnostics) = match result.as_ref() {
                         ComparisonMetrics::Mining(metrics) => {
                             (LocalMetrics::Mining(metrics.clone()), Vec::new())
                         }
@@ -3984,6 +4045,7 @@ impl Preview {
                             )
                         }
                     };
+                    fitting_diagnostics.extend(roll_diagnostics);
                     LocalVariant::Complete {
                         index,
                         pilot,
@@ -5481,7 +5543,7 @@ fn mutation_clamp_issue(field: &str, (requested_m, applied_m): (f64, f64)) -> Is
         format!("Requested {requested_m} m. The mutaplasmid uses {applied_m} m."),
         false,
     );
-    issue.mutation_clamp = Some(Box::new(MutationClamp {
+    issue.mutation_clamp = Some(Box::new(MutationClamp::Range {
         requested_m,
         applied_m,
     }));
@@ -5706,8 +5768,18 @@ fn apply_edit(
             stack_indices,
             type_id,
         } => return drone_stacks::set_variation(fit, stack_indices, type_id, field),
-        FitEdit::AddDrone { type_id, quantity } => {
-            return drone_stacks::add(fit, type_id, quantity, field);
+        FitEdit::SetDroneMutation {
+            stack_index,
+            mutation,
+        } => {
+            return mutated_drone::set(fit, stack_index, mutation, field);
+        }
+        FitEdit::AddDrone {
+            type_id,
+            mutation,
+            quantity,
+        } => {
+            return drone_stacks::add(fit, type_id, mutation, quantity, field);
         }
         FitEdit::SetDroneQuantity {
             stack_index,
@@ -5738,9 +5810,15 @@ fn apply_edit(
         } => {
             return drone_stacks::set_active_quantity(fit, stack_index, active_quantity, field);
         }
-        FitEdit::StowBayStack { type_id, quantity } => {
+        FitEdit::StowBayStack {
+            type_id,
+            quantity,
+            mutation,
+        } => {
             return match fit.ship_type_id {
-                drone_stacks::DOMINIX => drone_stacks::stow(fit, type_id, quantity, field),
+                drone_stacks::DOMINIX => {
+                    drone_stacks::stow(fit, type_id, mutation, quantity, field)
+                }
                 refine_fighters::THANATOS if quantity > 0 => append_firbolg(
                     fit,
                     type_id,
@@ -5972,6 +6050,7 @@ fn apply_edit(
         | FitEdit::ToggleImplantStates { .. }
         | FitEdit::SetImplantVariation { .. }
         | FitEdit::SetDroneVariation { .. }
+        | FitEdit::SetDroneMutation { .. }
         | FitEdit::AddDrone { .. }
         | FitEdit::SetDroneQuantity { .. }
         | FitEdit::CloneDroneStack { .. }
@@ -7181,7 +7260,7 @@ mod tests {
                 },
                 DeriveFit::Edit {
                     workspace: dominix_workspace, base: dominix.id, enforce_rufa_limits: true,
-                    edits: FitEdits::Typed(vec![FitEdit::AddDrone { type_id: 2454, quantity: Some(1) }]),
+                    edits: FitEdits::Typed(vec![FitEdit::AddDrone { type_id: 2454, mutation: None, quantity: Some(1) }]),
                 },
             ] {
                 let started = Arc::new(tokio::sync::Notify::new());

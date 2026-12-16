@@ -210,6 +210,7 @@ fn import_section<'a>(
                 match type_id(name) {
                     Some(refine_drones::HOBGOBLIN_I) if quantity == 1 && drones.is_empty() => {
                         drones.push(DroneStack {
+                            mutation: None,
                             type_id: refine_drones::HOBGOBLIN_I,
                             quantity,
                             active_quantity: u32::from(active),

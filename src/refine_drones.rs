@@ -1,3 +1,5 @@
+pub(crate) mod mutation;
+
 use std::collections::{BTreeSet, HashMap, HashSet};
 
 use refine_core::{Fit as RefineFit, ItemCommon, ItemId, Lender, MinionState};
@@ -122,6 +124,7 @@ pub(crate) fn check_helios(fit: &Fit) -> Result<[u32; 3], EvaluationError> {
         []
         | [
             DroneStack {
+                mutation: None,
                 type_id: HOBGOBLIN_I,
                 quantity: 1,
                 active_quantity: 0 | 1,
@@ -252,6 +255,14 @@ pub(crate) fn collect_skills(
                 format!("The local comparison supports up to {limit} drones"),
             ));
         }
+        mutation::check_stack(fit, index, pilot, catalog_profile)?;
+        if stack.type_id == mutation::RESULT && stack.mutation.is_none() {
+            return Err(EvaluationError::new(
+                "unsupported_drone",
+                field("type_id"),
+                "Supply the base drone type, mutaplasmid and rolls for a Light Mutated Drone.",
+            ));
+        }
         let required = requirements.get(&stack.type_id).ok_or_else(|| {
             EvaluationError::new(
                 "unsupported_drone",
@@ -261,7 +272,7 @@ pub(crate) fn collect_skills(
         })?;
         if stack.active_quantity > 0 {
             if !(catalog_profile || supports_active_drones(fit.ship_type_id) || ordinary_fit)
-                || !ACTIVE_TYPES.contains(&stack.type_id)
+                || !(ACTIVE_TYPES.contains(&stack.type_id) || stack.mutation.is_some())
             {
                 return Err(EvaluationError::new(
                     "unsupported_active_drone",
@@ -289,16 +300,24 @@ pub(crate) fn add(
     fit: &mut RefineFit<'_>,
     drones: &[DroneStack],
     mut row_ids: Option<&mut Vec<ItemId>>,
-) {
-    for stack in drones {
-        let item = item_id(stack.type_id);
+) -> Result<(), EvaluationError> {
+    for (row, stack) in drones.iter().enumerate() {
+        let item = item_id(
+            stack
+                .mutation
+                .as_ref()
+                .map_or(stack.type_id, |m| m.base_type_id),
+        );
         for index in 0..stack.quantity {
             let state = if index < stack.active_quantity {
                 MinionState::Engaging
             } else {
                 MinionState::InBay
             };
-            let drone = fit.add_drone(item, state, None, None);
+            let mut drone = fit.add_drone(item, state, None, None);
+            if let Some(mutation) = &stack.mutation {
+                mutation::apply(&mut drone, mutation, row)?;
+            }
             if index == 0
                 && let Some(ids) = row_ids.as_deref_mut()
             {
@@ -306,4 +325,5 @@ pub(crate) fn add(
             }
         }
     }
+    Ok(())
 }

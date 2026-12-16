@@ -28,9 +28,17 @@ pub struct Issue {
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
-pub struct MutationClamp {
-    pub requested_m: f64,
-    pub applied_m: f64,
+#[serde(untagged)]
+pub enum MutationClamp {
+    Range {
+        requested_m: f64,
+        applied_m: f64,
+    },
+    Drone {
+        attribute_id: u32,
+        requested: f64,
+        applied: f64,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -208,6 +216,17 @@ pub enum ExportFormat {
     Efs,
     /// Pyfa clipboard text for a selected Abyssal scrambler on an in-memory Kestrel.
     MutatedModule(ExportModuleSlot),
+    /// Pyfa clipboard text for one rolled stack in a registered Dominix.
+    MutatedDrone(ExportDroneStack),
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ExportDroneStack {
+    pub stack_index: usize,
+    /// True copies the carried quantity. Omit for a single mutated drone.
+    #[serde(default)]
+    pub include_quantity: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
@@ -482,6 +501,7 @@ pub enum FitEdit {
     #[schemars(skip)]
     StowBayStack {
         type_id: TypeId,
+        mutation: Option<crate::Mutation>,
         quantity: u32,
     },
     /// Replace the quantity of the first carried stack of this type. Zero removes the stack.
@@ -548,10 +568,18 @@ pub enum FitEdit {
         /// Hobgoblin I or II (2454, 2456) or Warrior I or II (2486, 2488).
         type_id: TypeId,
     },
-    /// Add a stowed Hobgoblin or Warrior (I or II) to a drone-only Dominix.
+    /// Apply a mutaplasmid, edit absolute rolls in place or supply null to revert.
+    /// Conversion and reversion move the selected stack to the end of the Dominix bay.
+    SetDroneMutation {
+        stack_index: usize,
+        mutation: ModuleMutation,
+    },
+    /// Add a stowed Hobgoblin or Warrior (I or II) or a rolled light drone to a drone-only Dominix.
     AddDrone {
         type_id: TypeId,
-        /// Use 1 for a normal addition. Omit to use the Dominix's five-drone Market stack.
+        /// Required only for Light Mutated Drone (60478). Always creates a separate stack.
+        mutation: Option<crate::Mutation>,
+        /// Omit for one mutated drone or a five-drone ordinary Market stack.
         quantity: Option<u32>,
     },
     /// Set a Dominix drone stack's size. Preserve the stowed count where possible.
@@ -576,7 +604,7 @@ pub enum FitEdit {
         stack_index: usize,
         quantity: u32,
     },
-    /// Move a nonempty source into a different same-type target using the original zero-based indices.
+    /// Merge into a different same-type target. The target roll replaces any different source roll.
     MergeDroneStacks {
         source_index: usize,
         target_index: usize,
@@ -1720,6 +1748,7 @@ pub enum Change {
         stack: crate::DroneStack,
     },
     DroneStack(DroneStackChange),
+    DroneMutation(DroneReplacement),
     DroneVariation {
         /// Changed stacks, in Pyfa's descending source order.
         replacements: Vec<DroneReplacement>,

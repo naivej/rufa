@@ -99,6 +99,9 @@ pub struct CargoStack {
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DroneStack {
+    /// For Light Mutated Drone (60478), identify its base, mutaplasmid and absolute rolls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mutation: Option<Mutation>,
     pub type_id: TypeId,
     pub quantity: u32,
     #[serde(default)]

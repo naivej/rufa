@@ -842,6 +842,20 @@ To apply Pyfa’s Variations menu, put the clicked stack first in `stack_indices
 
 The Warrior stack moves to position 0. Pyfa appends the stowed Hobgoblins at 1 and the partially deployed stack at 2. Each replacement preserves the quantity and active count, even if another stack could hold the drones. Check `replacements` for each old `stack_index` and new `result_index`. `other_family_indices` and `already_selected_indices` explain skipped positions. If every selected stack is skipped, the edit returns the original revision. Use the new positions for later edits.
 
+To compare a mutated drone, start from the original Dominix above. This edit applies the Exigent Light Drone Firepower Mutaplasmid to the first Hobgoblin I stack and sets its damage multiplier to 1.8.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"set_drone_mutation","stack_index":0,"mutation":{"base_type_id":2454,"mutaplasmid_type_id":60461,"attribute_values":{"64":1.8}}}]}
+```
+
+The three drones move to position 2 with two still deployed. Read `result_index` and the eight absolute values in `revision.drones[2].mutation`. To change a roll in place, use the same base and mutaplasmid and send only the attributes to change. An empty map keeps the current values. To revert, set `mutation` to `null` at that position. The base stack moves to the end. For example, use this call on the edited revision to copy one drone.
+
+```json
+{"workspace":1,"revision":2,"format":{"mutated_drone":{"stack_index":2}}}
+```
+
+Paste the resulting `text` into a Dominix with `derive_fit` and `edits.bay_text`. To copy the whole stack, add `"include_quantity":true` inside `mutated_drone`. Each paste adds a separate stowed stack. Deploy it with `set_drone_active_quantity` and compare the two revisions in `evaluate_local_fits` using All 5. Merging two Light Mutated Drone stacks keeps the target’s base, mutaplasmid and values.
+
 ```json
 {"metrics":"bay_survival","candidates":[{"fit":{"ship_type_id":645,"modules":[],"drones":[{"type_id":2488,"quantity":3,"active_quantity":0},{"type_id":2454,"quantity":5,"active_quantity":0},{"type_id":2454,"quantity":2,"active_quantity":1}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
 ```

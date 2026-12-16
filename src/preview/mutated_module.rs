@@ -151,45 +151,19 @@ impl ScramblerClipboard {
         line: &str,
         omissions: &mut Vec<Issue>,
     ) -> Result<BTreeMap<u32, f64>, Issue> {
-        if line.is_empty() {
-            return Ok(BTreeMap::new());
-        }
-        let pairs = line.split(',');
-        if pairs.clone().take(MAX_ATTRIBUTE_PAIRS + 1).count() > MAX_ATTRIBUTE_PAIRS {
-            return Err(paste_issue(
-                "resource_limit",
-                format!(
-                    "Use up to {MAX_ATTRIBUTE_PAIRS} comma-separated attribute pairs on line 3."
-                ),
-            ));
-        }
-        // Port.parseMutantAttrs retains the last successfully parsed value for each attribute.
-        let mut parsed = BTreeMap::new();
-        for (index, pair) in pairs.enumerate() {
-            let number = index + 1;
-            let Some((name, value)) = parse_pair(pair) else {
-                omissions.push(paste_issue(
-                    "omitted_mutation_attribute",
-                    format!("Line 3, pair {number}. Pyfa skips malformed attribute pairs."),
-                ));
-                continue;
-            };
-            if let Some(attribute) = self
+        let parsed = parse_values(line, 3, PASTE_FIELD, omissions, |name| {
+            self.attributes
+                .iter()
+                .find(|a| a.name == name)
+                .map(|a| a.id)
+        })?;
+        let mut attribute_values = BTreeMap::new();
+        for (id, (value, number)) in parsed {
+            let attribute = self
                 .attributes
                 .iter()
-                .find(|attribute| attribute.name == name)
-            {
-                parsed.insert(attribute.id, (attribute, value, number));
-            } else {
-                omissions.push(paste_issue(
-                    "omitted_mutation_attribute",
-                    format!("Line 3, pair {number}. {name:?} does not apply to this mutaplasmid."),
-                ));
-            }
-        }
-
-        let mut attribute_values = BTreeMap::new();
-        for (id, (attribute, value, number)) in parsed {
+                .find(|a| a.id == id)
+                .expect("matched attribute");
             if !value.is_finite() {
                 return Err(paste_issue(
                     "invalid_mutation_value",
@@ -358,6 +332,49 @@ fn paste_issue(code: &'static str, detail: impl Into<String>) -> Issue {
     Issue::new(code, PASTE_FIELD, detail, false)
 }
 
+/// Pyfa's parseMutantAttrs keeps the last successfully parsed value per attribute.
+pub(super) fn parse_values(
+    line: &str,
+    line_no: usize,
+    field: &'static str,
+    omissions: &mut Vec<Issue>,
+    lookup: impl Fn(&str) -> Option<u32>,
+) -> Result<BTreeMap<u32, (f64, usize)>, Issue> {
+    let mut parsed = BTreeMap::new();
+    if !line.is_empty() {
+        for (index, pair) in line.split(',').enumerate() {
+            let number = index + 1;
+            if number > MAX_ATTRIBUTE_PAIRS {
+                return Err(Issue::new(
+                    "resource_limit",
+                    field,
+                    format!(
+                        "Use up to {MAX_ATTRIBUTE_PAIRS} comma-separated attribute pairs on line {line_no}."
+                    ),
+                    false,
+                ));
+            }
+            let detail = match parse_pair(pair) {
+                Some((name, value)) => {
+                    if let Some(id) = lookup(name) {
+                        parsed.insert(id, (value, number));
+                        continue;
+                    }
+                    format!("{name:?} does not apply to this mutaplasmid.")
+                }
+                None => "Pyfa skips malformed attribute pairs.".into(),
+            };
+            omissions.push(Issue::new(
+                "omitted_mutation_attribute",
+                field,
+                format!("Line {line_no}, pair {number}. {detail}"),
+                false,
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
 fn parse_pair(pair: &str) -> Option<(&str, f64)> {
     let (name, value) = pair.trim_matches(eft::is_pyfa_whitespace).split_once(' ')?;
     if value.contains(' ') {
@@ -387,8 +404,8 @@ fn parse_pair(pair: &str) -> Option<(&str, f64)> {
     Some((name.trim_matches(eft::is_pyfa_whitespace), value))
 }
 
-fn clipboard_value(value: f64) -> String {
-    // Match floatUnerr on the qualified scrambler values, then keep Python's decimal point.
+pub(super) fn clipboard_value(value: f64) -> String {
+    // Match floatUnerr on the qualified module and drone values, then keep Python's decimal point.
     let places = (7.0 - value.abs().log10().ceil()) as usize;
     let mut rounded = format!("{value:.places$}");
     let trimmed = rounded.trim_end_matches('0');

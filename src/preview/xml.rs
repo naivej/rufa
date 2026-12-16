@@ -378,6 +378,7 @@ fn import_fitting(
                 )
             })?;
             drones.push(DroneStack {
+                mutation: None,
                 type_id: id,
                 quantity,
                 active_quantity: 0,

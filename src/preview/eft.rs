@@ -205,6 +205,7 @@ impl ImportPlacement {
                     &mut stack.quantity
                 } else {
                     fit.drones.push(DroneStack {
+                        mutation: None,
                         type_id: row.type_id,
                         quantity: 0,
                         active_quantity: 0,

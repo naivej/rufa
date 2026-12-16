@@ -60,7 +60,7 @@ impl OptimalBounds {
     }
 }
 
-fn round_multiplier(value: f64) -> f64 {
+pub(crate) fn round_multiplier(value: f64) -> f64 {
     // Pyfa rounds the catalog multiplier before applying it to the base value.
     (value * 1000.0).round_ties_even() / 1000.0
 }

@@ -27,6 +27,7 @@ pub(super) fn check_archived_shape(fit: &Fit) -> Result<(), Issue> {
     if !matches!(
         fit.drones.as_slice(),
         [DroneStack {
+            mutation: None,
             type_id: HOBGOBLIN_I,
             quantity: 5,
             active_quantity: 0 | 5,

@@ -157,6 +157,7 @@ mod mining {
         if !(1..=2).contains(&fit.drones.len())
             || fit.drones.iter().any(|stack| {
                 stack.type_id != MINING_DRONE
+                    || stack.mutation.is_some()
                     || !(1..=5).contains(&stack.quantity)
                     || stack.active_quantity > stack.quantity
             })
@@ -235,7 +236,7 @@ mod mining {
                 stack.active_quantity = stack.quantity;
             }
         }
-        refine_drones::add(&mut fit, &mining_drones, None);
+        refine_drones::add(&mut fit, &mining_drones, None)?;
         let mut mining = |kind| -> OreRate {
             fit.stats()
                 .get_stat_mps(kind, Default::default(), StatMiningResourceKind::Regular)

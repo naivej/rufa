@@ -1569,6 +1569,7 @@ fn read_vexor_drones(db: &Connection, fit_id: i64) -> Result<Vec<DroneStack>, Is
     };
     let type_id: i64 = row.get(0).map_err(db_error)?;
     let stack = DroneStack {
+        mutation: None,
         type_id: TypeId::try_from(type_id).map_err(|_| {
             problem(
                 "unsupported_fit_shape",

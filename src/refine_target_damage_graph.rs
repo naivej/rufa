@@ -264,6 +264,7 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<GraphFit, EvaluationError> {
     }
     let [
         DroneStack {
+            mutation: None,
             type_id: OGRE_II,
             quantity: 5,
             active_quantity,

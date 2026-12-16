@@ -22,7 +22,7 @@ impl Pane {
 pub(super) struct Paste {
     pub edits: Vec<FitEdit>,
     pub omissions: Vec<Issue>,
-    pub source_lines: Vec<usize>,
+    pub source_lines: SourceLines,
 }
 
 fn decimal_digits(text: &str) -> bool {
@@ -49,7 +49,12 @@ pub(super) fn has_dynamic_item_link(raw: &str) -> bool {
     })
 }
 
-pub(super) fn parse(catalog: &EftCatalog, raw: &str, pane: Pane) -> Result<Paste, Issue> {
+pub(super) fn parse(
+    catalog: &EftCatalog,
+    rolls: &crate::refine_drones::mutation::Rolls,
+    raw: &str,
+    pane: Pane,
+) -> Result<Paste, Issue> {
     let field = pane.field();
     let (name, invalid, unsupported, omitted, line_limit) = match pane {
         Pane::Cargo => (
@@ -93,6 +98,11 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str, pane: Pane) -> Result<Paste
             format!("Linked dynamic items are outside the supported {name} scope."),
             false,
         ));
+    }
+    if matches!(pane, Pane::Bay)
+        && let Some(paste) = super::mutated_drone::parse(catalog, rolls, raw)?
+    {
+        return Ok(paste);
     }
     let mut stacks: Vec<(TypeId, u32)> = Vec::new();
     let mut source_lines = Vec::new();
@@ -176,25 +186,48 @@ pub(super) fn parse(catalog: &EftCatalog, raw: &str, pane: Pane) -> Result<Paste
         .into_iter()
         .map(|(type_id, quantity)| match pane {
             Pane::Cargo => FitEdit::AddCargo { type_id, quantity },
-            Pane::Bay => FitEdit::StowBayStack { type_id, quantity },
+            Pane::Bay => FitEdit::StowBayStack {
+                type_id,
+                mutation: None,
+                quantity,
+            },
         })
         .collect();
     Ok(Paste {
         edits,
         omissions,
-        source_lines,
+        source_lines: SourceLines::Items(source_lines),
     })
 }
 
-/// Point a typed-edit rejection at the corresponding line in the caller's paste.
-pub(super) fn locate(issue: &mut Issue, lines: &[usize], pane: Pane) {
-    if let Some(number) = issue
-        .field
-        .strip_prefix("edits[")
-        .and_then(|rest| rest.split_once(']'))
-        .and_then(|(index, _)| index.parse::<usize>().ok())
-        .and_then(|index| lines.get(index))
-    {
+pub(super) enum SourceLines {
+    Items(Vec<usize>),
+    Mutation { attributes: usize },
+}
+
+impl SourceLines {
+    /// Point typed edit issues back to the item, quantity header or roll that caused them.
+    pub(super) fn locate(&self, issue: &mut Issue, pane: Pane) {
+        let Some((index, field)) = issue
+            .field
+            .strip_prefix("edits[")
+            .and_then(|s| s.split_once(']'))
+        else {
+            return;
+        };
+        let number = match self {
+            Self::Items(lines) => {
+                let Some(&line) = index.parse::<usize>().ok().and_then(|i| lines.get(i)) else {
+                    return;
+                };
+                line
+            }
+            Self::Mutation { attributes } => match field {
+                ".mutation.mutaplasmid_type_id" => attributes - 1,
+                field if field.starts_with(".mutation.attribute_values.") => *attributes,
+                _ => 1,
+            },
+        };
         issue.field = pane.field().into();
         issue.detail = format!("Line {number}. {}", issue.detail);
     }

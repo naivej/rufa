@@ -1839,6 +1839,7 @@ pub(crate) fn vexor_eft_scope_issue(fit: &crate::Fit) -> Option<(&'static str, &
         fit.drones.as_slice(),
         [] | [crate::DroneStack {
             type_id: HOBGOBLIN_I,
+            mutation: None,
             ..
         }]
     ) {
@@ -2561,6 +2562,13 @@ fn prepare_slice_inner(
         ids.insert(crate::refine_propulsion::ROGUE_NAVIGATION);
     }
     if local_catalog_effects {
+        let result = refine_drones::mutation::RESULT;
+        let mut relevant = BTreeSet::new();
+        collect_required_skills(&mut req, &mut requirements, vec![result], &mut relevant)?;
+        ids.extend(&relevant);
+        ids.insert(result);
+        drones.insert(result, relevant.into_iter().collect());
+        ids.extend(refine_drones::mutation::MUTATORS);
         ids.extend([
             crate::refine_scrambler::ABYSSAL,
             crate::refine_scrambler::MUTAPLASMID,
@@ -2762,10 +2770,12 @@ fn prepare_slice_inner(
             }
             if (effect == 10
                 && !refine_drones::ACTIVE_TYPES.contains(&id)
+                && id != refine_drones::mutation::RESULT
                 && !(projected_damage_graph && id == 2446)
                 && !scout::uses_intrinsic_turret_damage(id))
                 || (matches!(effect, 146 | 1730)
                     && !refine_drones::DAMAGE_SKILLS.contains(&id)
+                    && !(local_catalog_effects && id == 60515)
                     && !(projected_damage_graph && id == 3441))
                 // AIR uses the same passive agility and capacitor recharge modifiers as rigs.
                 // The catalog loader skips effects already defined in common::EFFECTS.
@@ -2958,6 +2968,9 @@ fn prepare_slice_inner(
         export
             .mutation_attrs
             .push((mutator, HULL_HP, 0.0, f64::from(MAX_TARGET_HP)));
+    }
+    if local_catalog_effects {
+        refine_drones::mutation::Rolls::load(db)?.add_dogma(&mut export);
     }
     let scrambler_bounds = local_catalog_effects
         .then(|| crate::refine_scrambler::add_dogma(db, &mut export))

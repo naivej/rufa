@@ -346,6 +346,7 @@ fn snapshot_fits(
             .query_map([id, xml::MAX_DRONE_STACKS as i64 + 1], |row| {
                 Ok((
                     DroneStack {
+                        mutation: None,
                         type_id: row.get(0)?,
                         quantity: row.get(1)?,
                         active_quantity: 0,
