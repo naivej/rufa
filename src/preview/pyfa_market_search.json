@@ -240,6 +240,7 @@
     "rsb": ["rsb", "remote shield booster", "shield maintenance bot", "remote sensor booster", "(targeting range|scan resolution|eccm) script"],
     "rsd": ["rsd", "sensor dampener", "sd-\\d00", "(targeting range|scan resolution) dampening script"],
     "rsebo": ["rsebo", "remote sensor booster", "(targeting range|scan resolution|eccm) script"],
+    "rsh": ["rsh", "reactive shield hardener"],
     "rtc": ["rtc", "remote tracking computer", "(optimal range|tracking speed) script"],
     "rtl": ["rtl", "rapid torpedo (launcher|bay)", "remote tracking computer", "(optimal range|tracking speed) script"],
     "sa": ["signal amplifier"],

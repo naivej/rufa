@@ -29,23 +29,25 @@ LEASE = "rufa-profile.lease"
 # Keep this block valid JSON. Cargo and the development tools read the same
 # pin that the installed launcher uses before importing Pyfa.
 PYFA_PIN = {
-    "release": "v2.70.1",
-    "commit": "7e6b50c096e73da9bd9ef3e2a2f6075412e643b3",
-    "client_build": 3724492,
-    "dump_time": 1795370001,
+    "release": "v2.71.0",
+    "commit": "3cc02d7950dae3059b32614212d889277d332d65",
+    "client_build": 3798390,
+    "dump_time": 1796740075,
     "db_schema": 4,
-    "db_bytes": 102629376,
-    "db_sha256": "cb29f0c57704e886ecf07485740cf4d36398b20cddf92aadc6549b53dde0ad23",
-    "oracle_source_sha256": "233f479c20c4045f08546e7f3ea8a240b4279f9a3c7224788074c0a41a9758bb",
-    "desktop_source_sha256": "ea15b272a48edf5167a037ae9643ae3ccd98526947fd3f752aa7433f7739771e",
-    "windows_zip_sha256": "da7566e9d0e286665dcd0471eef150d22a2aa986af8e76c68688c880d0da074c",
-    "windows_exe_sha256": "5786bc65155eebd790312ef2b2894083f901b9e50d81bf2c058849f6ed07031d",
+    "db_bytes": 103518208,
+    "db_sha256": "e3423404553e706cb8d63c2a10310cea4cb262953e4ef25bccd497f970f1c52f",
+    "source_zip_sha256": "86bc35e811ecfbe89342e5c0a9b825009a784243e6ddc1b0310f34303cc7245e",
+    "source_zip_files": 5584,
+    "oracle_source_sha256": "549680a6f77403b668a3be570f659abcbf87f749ac8bafa27965592ab8cd62f3",
+    "desktop_source_sha256": "dd762620fdc2a95860423f10e00845fc743a5008af1dce69385cd9f09ab57bce",
+    "windows_zip_sha256": "d9a40fce796246e1b78111d581c7523af5f0aee789066c81b6167245649f345e",
+    "windows_exe_sha256": "2d474eb7239fcd6fcff3f17c8102cd73d5eec4ea189a279d01d311ab07d89eee",
     "static_sha256": {
         "typedogma.0.json": "2340e3b8eed58b75f4600b0d21a46ce8137b5e4cd533161e37bc1d4a6b78177e",
         "typedogma.1.json": "11d15eaa82135f4e816e8af134cb865b850f1835f04b86fe1fc2b5007d1ddc22",
-        "typedogma.2.json": "c2c9028f0bc1654cb71cd47ad835d67b5d15450439f27dd1da7c8164cc6e5228",
-        "dogmaeffects.0.json": "fb0fa84348bd9e66c5f409b0e5def143b2b2c700fee22ab313556bd735bdba11",
-        "dogmaattributes.0.json": "e794ac543883696326b80cff049fb021f6b5f06a81e89874d2a753813fa154a9"
+        "typedogma.2.json": "1f499e9fc642be11b8cb7c018f64bab2197050d685f16a5a14d662ba51251914",
+        "dogmaeffects.0.json": "a9e02235bf9d7e8ccb548163cf6c9cceb559c29dfedbeceab9b21bc5d28a68f7",
+        "dogmaattributes.0.json": "3aee3e3f02936132da7f6bef539f1cc6acc3c51a20343a132504ec4f3430e6b2"
     }
 }
 

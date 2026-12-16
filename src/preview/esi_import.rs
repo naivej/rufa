@@ -314,7 +314,7 @@ pub(super) fn import(
         parsed.warnings.push(Issue::new(
             "esi_named_cargo_preserved",
             format!("{input}.items"),
-            "Kept named Cargo rows with their supplied quantities. Pyfa v2.70.1 takes them as fitted items and can omit ammunition or fit spare equipment.",
+            format!("Kept named Cargo rows with their supplied quantities. Pyfa {} takes them as fitted items and can omit ammunition or fit spare equipment.", crate::PYFA_BUILD.pyfa_release),
             false,
         ));
     }
@@ -322,7 +322,7 @@ pub(super) fn import(
         parsed.warnings.push(Issue::new(
             "esi_named_drone_bay_preserved",
             format!("{input}.items"),
-            "Kept named DroneBay rows as stowed drones with their supplied quantities. Pyfa v2.70.1 treats these rows as fitted items and drops them.",
+            format!("Kept named DroneBay rows as stowed drones with their supplied quantities. Pyfa {} treats these rows as fitted items and drops them.", crate::PYFA_BUILD.pyfa_release),
             false,
         ));
     }
@@ -399,14 +399,14 @@ fn import_thanatos(
                 warnings.push(Issue::new(
                     "esi_named_fighter_bay_preserved",
                     format!("{field}.flag"),
-                    "Kept this named FighterBay row with its supplied quantity and Pyfa's default fighter deployment and attacks. Pyfa v2.70.1 drops the named row.",
+                    format!("Kept this named FighterBay row with its supplied quantity and Pyfa's default fighter deployment and attacks. Pyfa {} drops the named row.", crate::PYFA_BUILD.pyfa_release),
                     false,
                 ));
             } else if quantity != FIRBOLG_MAX_QUANTITY {
                 warnings.push(Issue::new(
                     "esi_fighter_quantity_preserved",
                     format!("{field}.quantity"),
-                    format!("Kept the supplied quantity {quantity}. Pyfa v2.70.1 imports this numeric fighter flag as a full squadron of {FIRBOLG_MAX_QUANTITY}."),
+                    format!("Kept the supplied quantity {quantity}. Pyfa {} imports this numeric fighter flag as a full squadron of {FIRBOLG_MAX_QUANTITY}.", crate::PYFA_BUILD.pyfa_release),
                     false,
                 ));
             }
@@ -449,7 +449,10 @@ fn import_thanatos(
                 warnings.push(Issue::new(
                     "esi_named_cargo_preserved",
                     format!("{field}.flag"),
-                    "Kept this named Cargo row as spare fighters. Pyfa v2.70.1 drops the named row.",
+                    format!(
+                        "Kept this named Cargo row as spare fighters. Pyfa {} drops the named row.",
+                        crate::PYFA_BUILD.pyfa_release
+                    ),
                     false,
                 ));
             }
