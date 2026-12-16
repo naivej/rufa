@@ -1190,6 +1190,16 @@ impl CoordinatedOfflineProfile {
             }
             Some(replacement_charge(&tx, source_fit_id, before, after)?)
         } else {
+            saved_fit::reject_standalone_triggers(&tx, "unsupported_save")?;
+            // The admitted ten modules fill the low, medium and high racks.
+            // Missing empty rigs may be displayed but cannot be copied as saved rows.
+            if loaded.module_positions.export_order(crate::Slot::Rig, 2).0 == u8::MAX {
+                return Err(problem(
+                    "unsupported_save",
+                    "candidate",
+                    "The source must have all 13 ordered module and empty slot rows.",
+                ));
+            }
             None
         };
         let before_history = undo_fit_revision(command.source_fit_id, &loaded, &settings)?;
@@ -1204,18 +1214,34 @@ impl CoordinatedOfflineProfile {
             cancellation,
         )?;
         check_cancel(cancellation)?;
-        let saved = match &charge {
-            Some(charge) => {
-                replace_charge(&tx, source_fit_id, charge)?;
-                source_fit_id
-            }
-            None => write_fit(&tx, source_fit_id, &command.name)?,
+        let before_write = tx.total_changes();
+        let (saved, edit) = if let Some(change) = &charge {
+            (source_fit_id, change.clone())
+        } else {
+            let saved = saved_fit::insert_copy(
+                &tx,
+                source_fit_id,
+                &command.name,
+                recovery_graph::KESTREL_MODULE_ROWS,
+                None,
+            )?;
+            let (position, _, _) = loaded.module_positions.export_order(crate::Slot::High, 0);
+            (
+                saved,
+                ReplacedCharge {
+                    position: u32::from(position),
+                    before_type_id: before,
+                    after_type_id: after,
+                },
+            )
         };
+        replace_charge(&tx, saved, &edit)?;
         let saved_fit_id = u64::try_from(saved).map_err(storage_error)?;
         let written =
             super::read_versioned_fit(&tx, saved, super::FitRead::Fit, replacement.is_some())?;
         if written.title != command.name
             || written.pilot_id != loaded.pilot_id
+            || written.notes.as_ref().ok() != loaded.notes.as_ref().ok()
             || content_hash(&written.fit, "saved_fit")?
                 != content_hash(&command.candidate, "candidate")?
         {
@@ -1249,6 +1275,17 @@ impl CoordinatedOfflineProfile {
             new_fit: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
+        // One new fit, its modules, the launcher and fit date edits, and one receipt.
+        if replacement.is_none()
+            && tx.total_changes().checked_sub(before_write)
+                != Some(recovery_graph::KESTREL_MODULE_ROWS as u64 + 4)
+        {
+            return Err(problem(
+                "save_failed",
+                "candidate",
+                "The copy changed rows outside the new fit, its modules and receipt.",
+            ));
+        }
         check_commit(tx.commit(), &db)?;
         // Model a lost acknowledgement after the durable transaction, only in the focused test.
         #[cfg(test)]
@@ -2395,7 +2432,7 @@ fn replace_charge(tx: &Connection, fit_id: i64, change: &ReplacedCharge) -> Resu
     let timestamp = pyfa_modified_now(tx)?;
     let changed = tx
         .execute(
-            "UPDATE modules SET chargeID=?1, modified=?2
+            "UPDATE OR ABORT modules SET chargeID=?1, modified=?2
          WHERE fitID=?3 AND position=?4 AND itemID=499 AND projected=0 AND chargeID=?5",
             params![
                 change.after_type_id,
@@ -2409,7 +2446,7 @@ fn replace_charge(tx: &Connection, fit_id: i64, change: &ReplacedCharge) -> Resu
     if changed != 1
         || tx
             .execute(
-                "UPDATE fits SET modified=?1 WHERE ID=?2",
+                "UPDATE OR ABORT fits SET modified=?1 WHERE ID=?2",
                 params![timestamp, fit_id],
             )
             .map_err(storage_error)?
@@ -2486,39 +2523,6 @@ fn acquire_lease(profile: &Path) -> Result<File, Issue> {
         )),
         Err(error) => Err(storage_error(error)),
     }
-}
-
-fn write_fit(tx: &Connection, source: i64, title: &str) -> Result<i64, Issue> {
-    let roots = tx.execute(
-        "INSERT INTO fits (ownerID, shipID, name, timestamp, characterID, damagePatternID, builtinDamagePatternID, booster, targetResistsID, builtinTargetResistsID, modeID, implantLocation, notes, ignoreRestrictions, created, modified, systemSecurity, pilotSecurity)
-         SELECT ownerID, shipID, ?1, timestamp, characterID, damagePatternID, builtinDamagePatternID, booster, targetResistsID, builtinTargetResistsID, modeID, implantLocation, notes, ignoreRestrictions, created, modified, systemSecurity, pilotSecurity
-         FROM fits WHERE ID=?2",
-        params![title, source],
-    ).map_err(storage_error)?;
-    if roots != 1 {
-        return Err(problem(
-            "source_conflict",
-            "source_fit_id",
-            "The source fit disappeared during save.",
-        ));
-    }
-    let id = tx.last_insert_rowid();
-    let rows = tx.execute(
-        "INSERT INTO modules (fitID, itemID, baseItemID, mutaplasmidID, dummySlot, chargeID, state, projected, position, created, modified, spoolType, spoolAmount, projectionRange)
-         SELECT ?1, itemID, baseItemID, mutaplasmidID, dummySlot,
-                CASE WHEN ID=(SELECT ID FROM modules WHERE fitID=?2 AND itemID=499 ORDER BY position, ID LIMIT 1) THEN 211 ELSE chargeID END,
-                state, projected, position, created, modified, spoolType, spoolAmount, projectionRange
-         FROM modules WHERE fitID=?2 ORDER BY position, ID",
-        params![id, source],
-    ).map_err(storage_error)?;
-    if rows != 13 {
-        return Err(problem(
-            "unsupported_save",
-            "candidate",
-            "The source must have all 13 ordered module and empty slot rows.",
-        ));
-    }
-    Ok(id)
 }
 
 fn lookup_receipt(db: &Connection, key: &str) -> Result<Option<OfflineSaveReceipt>, Issue> {

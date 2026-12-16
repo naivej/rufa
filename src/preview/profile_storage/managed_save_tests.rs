@@ -1409,22 +1409,11 @@ fn verify_managed_save(journal: &str) {
     drop(held_backup);
 
     // Receipt insertion failure must roll back the fit in the same transaction.
-    initial.execute_batch("CREATE TRIGGER reject_receipt BEFORE INSERT ON miscdata WHEN NEW.fieldName GLOB 'rufa.operation.v1/*' BEGIN SELECT RAISE(ABORT, 'injected receipt failure'); END;").unwrap();
-    assert_eq!(
-        coordinated
-            .create(&command, &cancellation)
-            .unwrap_err()
-            .code,
-        "save_failed"
-    );
-    assert_eq!(count_fits(&initial), 1);
-    assert_eq!(receipt_count(&initial), 0);
-    initial.execute("DROP TRIGGER reject_receipt", []).unwrap();
-
+    // A partial unique index fails at the write. Custom triggers are refused before backup.
     initial
         .execute_batch(
-            "CREATE TRIGGER reject_new_module BEFORE INSERT ON modules
-         WHEN NEW.fitID <> 42 BEGIN SELECT RAISE(ABORT, 'injected test rollback'); END;",
+            "CREATE UNIQUE INDEX reject_receipt ON miscdata((1))
+        WHERE fieldName GLOB 'rufa.operation.v1/*' OR fieldName='rufa.test.before'",
         )
         .unwrap();
     assert_eq!(
@@ -1436,9 +1425,21 @@ fn verify_managed_save(journal: &str) {
     );
     assert_eq!(count_fits(&initial), 1);
     assert_eq!(receipt_count(&initial), 0);
+    initial.execute("DROP INDEX reject_receipt", []).unwrap();
+
     initial
-        .execute("DROP TRIGGER reject_new_module", [])
+        .execute_batch("CREATE UNIQUE INDEX reject_new_module ON modules(fitID) WHERE fitID <> 42")
         .unwrap();
+    assert_eq!(
+        coordinated
+            .create(&command, &cancellation)
+            .unwrap_err()
+            .code,
+        "save_failed"
+    );
+    assert_eq!(count_fits(&initial), 1);
+    assert_eq!(receipt_count(&initial), 0);
+    initial.execute("DROP INDEX reject_new_module", []).unwrap();
     if journal == "delete" {
         let mut blocker = connect(&profile_dir).unwrap();
         let snapshot = blocker.transaction().unwrap();

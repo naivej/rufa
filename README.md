@@ -1241,7 +1241,7 @@ For the scoped character-source Crystal Kestrel, attach to a registered offline 
 
 To present that Vexor, start managed Pyfa on the same profile and check `access.live_vexor_copy_presentation` from `attach_profile`. Finish pending edits and use local pilot and damage choices. Call `recover_save_receipt` with the original operation ID, the managed profile and generation, and `apply_to_desktop: true`. Pyfa selects the verified copy when `open_after_save` was true. Otherwise it refreshes the Vexor browser and preserves the selected tab. A changed copy requires verification before presentation.
 
-Call `attach_profile` for the registered profile, then capture the source with `capture_fit`. Change its first launcher charge from type 210 to 211 or edit the loose missiles offline with `derive_fit`. Use the returned workspace and revision, the captured `saved_fit_revision` and `pilot_revision`, and `access.profile_generation` from attachment. Supply a unique `operation_id` and the name for the new fit. The source fit remains intact.
+Call `attach_profile` for the registered profile, then capture the source with `capture_fit`. Change its first launcher charge from type 210 to 211 or edit the loose missiles offline with `derive_fit`. Use the returned workspace and revision, the captured `saved_fit_revision` and `pilot_revision`, and `access.profile_generation` from attachment. Supply a unique `operation_id` and the name for the new fit. The source fit remains intact. A named Kestrel copy gets new creation dates for the fit and its modules and uses Uniform incoming damage.
 
 The four-launcher Kestrel may also carry loose Scourge and Inferno Light Missiles. Use the registered offline profile, all 13 saved positions and the local default level 3 pilot with Missile Launcher Operation IV. Use `add_cargo` to increase the first matching stack or append a missing type. Use `set_cargo_quantity` to change the first matching stack or remove it with zero. Other stacks keep their quantities and relative order. Each save can include up to 256 cargo changes since capture, including changes carried through forks. The hold can start or finish empty.
 
@@ -1258,6 +1258,8 @@ Call `save_fit` with these fields. Read `persistence`, `desktop_visibility` and 
 ```
 
 Call `recover_save_receipt` with these fields to verify the stored revision and reapply its durable open choice to the registered desktop. Recovery does not need a workspace or repeat the write. Omit `apply_to_desktop` for read-only recovery, including while the desktop is busy. If presentation is pending, the response retains the committed receipt and explains what remains.
+
+When Pyfa first opens an upgraded profile, it can add missing skills at each pilot’s default level. A committed Kestrel copy can then report `saved_revision_changed` even if its damage is unchanged. Use `capture_fit` with the receipt’s `saved_fit_id` to check the current fit and pilot before making another edit.
 
 ### Duplicate a saved fit
 
