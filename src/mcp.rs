@@ -69,6 +69,10 @@ struct ProfileAccessResponse {
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_projected_targeting_capture: Option<bool>,
+    /// Select a local Kestrel with Inferno in its first launcher, explicit Uniform or both.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_kestrel_copy_selection: Option<bool>,
     /// Read the ordered command list for the active fit.
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -97,6 +101,8 @@ impl From<AttachResult> for AttachProfileResponse {
                 live_crystal_implant_capture: None,
                 #[cfg(windows)]
                 live_projected_targeting_capture: None,
+                #[cfg(windows)]
+                live_kestrel_copy_selection: None,
                 #[cfg(windows)]
                 live_history_commands: None,
                 #[cfg(windows)]
@@ -678,7 +684,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Select a fit in managed Pyfa when live_fit_selection is true. Supply profile, profile_generation, fit_id and selection_token from inspect_live_tabs and the saved browser. Supports a bare Herald or the filled Kestrel with active 1MN Afterburner I, Small Shield Booster I and four Light Missile Launcher I loaded with Scourge. Its Ballistic Control System I, Damage Control I, Cap Recharger I and Small Shield Extender I are online and its rigs are empty. Both use a saved default-3 pilot without implants or Alpha caps. Pyfa selects an existing tab or opens a new one. The active fit needs no dispatch. To switch, finish pending editors and disable global pilot and damage pattern overrides. Selection refuses a NULL notes rewrite. Retry the same token and fit ID after a lost reply. For a stale token or unconfirmed presentation, call inspect_live_tabs."
+        description = "Select a fit in managed Pyfa when live_fit_selection is true. Supply profile, profile_generation, fit_id and selection_token from inspect_live_tabs and the saved browser. Supports a bare Herald or the filled Kestrel with active 1MN Afterburner I, Small Shield Booster I and four Light Missile Launcher I loaded with Scourge. Its Ballistic Control System I, Damage Control I, Cap Recharger I and Small Shield Extender I are online and its rigs are empty. With access.live_kestrel_copy_selection, a Kestrel without projections may also use Inferno in its first launcher, an explicit Uniform damage pattern or both. Use receipt.saved_fit_id to open a saved copy. Both hulls use a saved default-3 pilot without implants or Alpha caps. Pyfa selects an existing tab or opens a new one. The active fit needs no dispatch. To switch, finish pending editors and disable global pilot and damage pattern overrides. Selection refuses a NULL notes rewrite. Retry the same token and fit ID after a lost reply. For a stale token or unconfirmed presentation, call inspect_live_tabs."
     )]
     async fn select_live_fit(
         &self,
@@ -1161,6 +1167,8 @@ Optional category_id, group_id and published filters select raw fields within th
             if matches!(result.access.access, ProfileAccess::ManagedLive { .. }) {
                 result.access.live_crystal_implant_capture =
                     Some(desktop.live_crystal_implant_capture());
+                result.access.live_kestrel_copy_selection =
+                    Some(desktop.live_kestrel_copy_selection());
                 result.access.live_history_commands = Some(desktop.live_history_commands());
                 result.access.live_logging = Some(desktop.live_logging());
                 result.access.startup_language = desktop.startup_language();

@@ -224,6 +224,7 @@ pub struct LiveClient {
     replace_enabled: bool,
     live_tab_inventory: bool,
     fit_selection_enabled: bool,
+    kestrel_copy_selection: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_fit_history: bool,
@@ -453,6 +454,7 @@ impl LiveClient {
             replace_enabled: false,
             live_tab_inventory: false,
             fit_selection_enabled: false,
+            kestrel_copy_selection: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,
@@ -514,6 +516,8 @@ impl LiveClient {
         client.fit_selection_enabled = client.live_tab_inventory
             && supports("inspect_tab_selection")
             && supports("select_live_fit");
+        client.kestrel_copy_selection =
+            client.fit_selection_enabled && supports("select_kestrel_copy");
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
         client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
         client.live_fit_history = supports("inspect_live_history");
@@ -599,6 +603,10 @@ impl LiveClient {
     }
     pub(super) fn fit_selection_enabled(&self) -> bool {
         self.fit_selection_enabled
+    }
+
+    pub(super) fn kestrel_copy_selection(&self) -> bool {
+        self.kestrel_copy_selection
     }
 
     pub(super) fn live_tab_notes(&self) -> bool {
@@ -1114,6 +1122,7 @@ mod tests {
             replace_enabled: false,
             live_tab_inventory: false,
             fit_selection_enabled: false,
+            kestrel_copy_selection: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,
@@ -1198,6 +1207,7 @@ for line in sys.stdin.buffer:
             replace_enabled: false,
             live_tab_inventory: true,
             fit_selection_enabled: false,
+            kestrel_copy_selection: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: true,
@@ -1283,6 +1293,7 @@ for line in sys.stdin.buffer:
             replace_enabled: false,
             live_tab_inventory: false,
             fit_selection_enabled: false,
+            kestrel_copy_selection: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_fit_history: false,

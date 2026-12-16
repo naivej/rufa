@@ -142,6 +142,7 @@ pub struct LiveDesktop {
     replace_enabled: bool,
     live_tab_inventory: bool,
     fit_selection_enabled: bool,
+    kestrel_copy_selection: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_fit_history: bool,
@@ -557,6 +558,7 @@ impl LiveDesktop {
             replace_enabled: client.replace_enabled(),
             live_tab_inventory: client.live_tab_inventory(),
             fit_selection_enabled: client.fit_selection_enabled(),
+            kestrel_copy_selection: client.kestrel_copy_selection(),
             live_tab_notes: client.live_tab_notes(),
             live_tab_notes_label: client.live_tab_notes_label(),
             live_fit_history: client.live_fit_history(),
@@ -617,6 +619,10 @@ impl LiveDesktop {
 
     pub fn startup_language(&self) -> Option<super::live_client::StartupLanguage> {
         self.language.clone()
+    }
+
+    pub fn live_kestrel_copy_selection(&self) -> bool {
+        self.kestrel_copy_selection
     }
 
     pub fn live_history_commands(&self) -> bool {

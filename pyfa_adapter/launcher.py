@@ -704,9 +704,11 @@ SELECTION_KESTREL = (
     *((499, 210, 1, None),) * 4,
     *((None, None, 0, 4),) * 3,
 )
+SELECTION_KESTREL_INFERNO = (*SELECTION_KESTREL[:6], (499, 211, 1, None), *SELECTION_KESTREL[7:])
 SELECTION_HERALD = tuple((None, None, 0, slot) for slot in (1,) * 5 + (2,) * 5 + (3,) * 2 + (4,) * 2)
-SELECTION_LAYOUT = ("Use the filled 13-slot Kestrel with four active Light Missile Launcher I loaded "
-                    "with Scourge and empty rigs, or the filled bare Herald. Inspect the tool's supported layout.")
+SELECTION_LAYOUT = ("Use a filled bare Herald or the filled 13-slot Kestrel with four active Light Missile Launcher I, "
+                    "Scourge and empty rigs. A Kestrel without projections may use Inferno in the first "
+                    "launcher, an explicit Uniform damage pattern or both.")
 SELECTION_NOTE_BYTES = 65_536
 
 
@@ -725,17 +727,18 @@ def selection_note_round_trips(database, fit_id):
     return "\r" not in note and "\0" not in note and len(note.encode("utf-8")) <= SELECTION_NOTE_BYTES
 
 
-def selection_local_layout(database, fit_id, hull):
+def selection_local_layout(database, fit_id, hull, *, local_kestrel=False):
     fit = database.execute(
         """
         SELECT f.characterID FROM fits f JOIN characters c ON c.ID = f.characterID
         WHERE f.ID = ? AND f.shipID = ? AND f.modeID IS NULL AND NOT f.booster
           AND f.ignoreRestrictions IS NOT TRUE AND f.implantLocation = 1
-          AND f.damagePatternID IS NULL AND f.builtinDamagePatternID IS NULL
+          AND f.damagePatternID IS NULL
+          AND (f.builtinDamagePatternID IS NULL OR (? AND f.builtinDamagePatternID = -1))
           AND f.targetResistsID IS NULL AND f.builtinTargetResistsID IS NULL
           AND c.defaultLevel = 3 AND c.alphaCloneID IS NULL
           AND NOT EXISTS (SELECT 1 FROM charImplants WHERE charID = c.ID)
-        """, (fit_id, hull)).fetchone()
+        """, (fit_id, hull, local_kestrel)).fetchone()
     if fit is None or any(database.execute(f"SELECT 1 FROM {table} WHERE fitID=? LIMIT 1", (fit_id,)).fetchone()
                           for table in ("cargo", "drones", "fighters", "boosters", "fitImplants", "commandLinks")):
         return False
@@ -751,15 +754,19 @@ def selection_local_layout(database, fit_id, hull):
         FROM modules WHERE fitID=? LIMIT ?
         """, (fit_id, len(expected) + 1)).fetchall()
     rows.sort(key=lambda row: row[0] if type(row[0]) is int else -1)
+    if local_kestrel and len(rows) == len(expected) and rows[6][2] == 211:
+        expected = SELECTION_KESTREL_INFERNO
     return rows == [(position, *module, 0) for position, module in enumerate(expected)]
 
 
 def selection_layout_is_qualified(database, fit_id, hull):
-    if not selection_local_layout(database, fit_id, hull) or database.execute("SELECT 1 FROM overrides LIMIT 1").fetchone():
+    if database.execute("SELECT 1 FROM overrides LIMIT 1").fetchone():
         return False
     projected = database.execute(
         "SELECT sourceID, amount, active, projectionRange FROM projectedFits WHERE victimID=? LIMIT 2",
         (fit_id,)).fetchall()
+    if not selection_local_layout(database, fit_id, hull, local_kestrel=hull == 602 and not projected):
+        return False
     if not projected:
         return True
     # The saved Kestrel can keep the same inactive bare Herald projection
@@ -1177,7 +1184,8 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                                                            "capture_vexor_drones", "capture_kestrel_heat", "capture_crystal_implants",
                                                            "capture_crystal_fit_order", "capture_projected_targeting",
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
-                                                           "inspect_tab_selection", "select_live_fit", "inspect_tab_notes",
+                                                           "inspect_tab_selection", "select_live_fit", "select_kestrel_copy",
+                                                           "inspect_tab_notes",
                                                            "inspect_tab_notes_label", "inspect_history_commands",
                                                            "inspect_logging"])
                     if allow_log_dump:
