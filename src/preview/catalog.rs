@@ -1105,6 +1105,19 @@ impl BrowseIndex {
             })
     }
 
+    pub(super) fn synchronizer_module_count(
+        &self,
+        rig_id: u32,
+        fitted: &HashMap<u32, u64>,
+    ) -> Result<u64, Issue> {
+        let set = self.replacements.fitted_sets(&[rig_id])?;
+        Ok(fitted
+            .iter()
+            .filter(|(id, _)| self.replacements.membership(**id, set) != 0)
+            .map(|(_, quantity)| quantity)
+            .sum())
+    }
+
     pub(super) fn purchase_alternatives(
         &self,
         id: u32,

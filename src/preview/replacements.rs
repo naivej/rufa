@@ -119,19 +119,21 @@ impl ReplacementIndex {
         })
     }
 
+    pub(super) fn membership(&self, id: TypeId, fitted_sets: u16) -> u16 {
+        self.module_sets.get(&id).copied().unwrap_or_default() & fitted_sets
+    }
+
     pub(super) fn candidates(
         &self,
         id: TypeId,
         fitted_sets: u16,
     ) -> impl Iterator<Item = TypeId> + '_ {
-        let membership =
-            move |id: &TypeId| self.module_sets.get(id).copied().unwrap_or_default() & fitted_sets;
-        let source = membership(&id);
+        let source = self.membership(id, fitted_sets);
         self.ordered
             .get(&id)
             .into_iter()
             .flatten()
             .copied()
-            .filter(move |candidate| membership(candidate) == source)
+            .filter(move |candidate| self.membership(*candidate, fitted_sets) == source)
     }
 }

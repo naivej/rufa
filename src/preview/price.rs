@@ -12,7 +12,7 @@ use super::{
         SavedModuleAdmission, check_schema, connect, db_error, read_cargo_rows, read_module_rows,
     },
     profiles::Attachment,
-    purchase_plan::{FACTION_BALLISTIC_CONTROLS, SMALL_CALDARI_SYNCHRONIZER},
+    purchase_plan::{FACTION_BALLISTIC_CONTROLS, SMALL_SYNCHRONIZERS},
 };
 use crate::{CargoStack, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 
@@ -228,7 +228,7 @@ pub(super) fn supported(id: TypeId) -> bool {
 }
 
 pub(super) fn saved_passive_slot(id: TypeId) -> Option<Slot> {
-    if id == SMALL_CALDARI_SYNCHRONIZER {
+    if SMALL_SYNCHRONIZERS.contains(&id) {
         Some(Slot::Rig)
     } else {
         FACTION_BALLISTIC_CONTROLS

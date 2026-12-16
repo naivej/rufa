@@ -24,7 +24,9 @@ use crate::{CargoStack, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_data};
 const CALDARI_NAVY_BALLISTIC_CONTROL: TypeId = 15681;
 // The pinned Price.findCheaperReplacements call uses a two-hour success window.
 const REPLACEMENT_VALIDITY_SECONDS: f64 = 7_200.0;
-pub(super) const SMALL_CALDARI_SYNCHRONIZER: TypeId = 96139;
+pub(super) const SMALL_SYNCHRONIZERS: [TypeId; 9] = [
+    95809, 96130, 96136, 96139, 96541, 96587, 96625, 96696, 96723,
+];
 // Faction modules accepted by the qualified saved Kestrel purchase workflow.
 pub(super) const FACTION_BALLISTIC_CONTROLS: [TypeId; 5] =
     [CALDARI_NAVY_BALLISTIC_CONTROL, 13937, 15683, 28563, 13935];
@@ -32,7 +34,7 @@ pub(super) const FACTION_BALLISTIC_CONTROLS: [TypeId; 5] =
 pub(super) fn supports_quote(id: TypeId) -> bool {
     price::supported(id)
         || FACTION_BALLISTIC_CONTROLS.contains(&id)
-        || id == SMALL_CALDARI_SYNCHRONIZER
+        || SMALL_SYNCHRONIZERS.contains(&id)
 }
 
 #[derive(JsonSchema)]
@@ -98,6 +100,9 @@ pub struct SavedFitPurchase {
     loaded_charges: bool,
     include_cargo: bool,
     fitted_synchronizer_type_id: Option<TypeId>,
+    /// Fitted set members, including offline modules. Cargo never boosts a rig.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fitted_synchronizer_module_count: Option<u64>,
     original: PurchaseOrder,
     proposed: PurchaseOrder,
     decisions: Vec<PurchaseDecision>,
@@ -162,6 +167,7 @@ impl Preview {
         let profile = self.profiles()?.get(selection.profile)?;
         let PurchaseSnapshot {
             inventory,
+            fitted_synchronizer_module_count,
             eligible,
             cache,
             draft,
@@ -192,9 +198,14 @@ impl Preview {
             *proposed_counts.entry(proposed).or_default() += quantity;
         }
         let original = PurchaseOrder::new(&self.catalog, inventory.counts);
+        // Preserve the unrigged snapshot. A rigged order can move a contributing
+        // module into cargo without changing a single MultiBuy quantity.
+        let set_input = fitted_synchronizer_module_count
+            .map(serde_json::Value::from)
+            .unwrap_or(serde_json::Value::Bool(false));
         let inputs = (
             &original.items,
-            inventory.synchronizer,
+            set_input,
             selection.loaded_charges,
             selection.include_cargo,
         );
@@ -247,9 +258,8 @@ impl Preview {
             },
             loaded_charges: selection.loaded_charges,
             include_cargo: selection.include_cargo,
-            fitted_synchronizer_type_id: inventory
-                .synchronizer
-                .then_some(SMALL_CALDARI_SYNCHRONIZER),
+            fitted_synchronizer_type_id: inventory.synchronizer,
+            fitted_synchronizer_module_count,
             original,
             proposed: PurchaseOrder::new(&self.catalog, proposed_counts),
             decisions,
@@ -304,11 +314,12 @@ fn decide(
 
 struct PurchaseInventory {
     counts: HashMap<TypeId, u64>,
-    synchronizer: bool,
+    synchronizer: Option<TypeId>,
 }
 
 struct PurchaseSnapshot {
     inventory: PurchaseInventory,
+    fitted_synchronizer_module_count: Option<u64>,
     eligible: Vec<(TypeId, Vec<TypeId>)>,
     cache: Option<CacheSnapshot>,
     draft: Option<PurchaseDraft>,
@@ -333,7 +344,7 @@ impl Attachment {
                 .materialize_revision
                 .then(|| PurchaseDraft::read(db, fit_id, charge_quantities))
                 .transpose()?;
-            let inventory = match &draft {
+            let mut inventory = match &draft {
                 Some(draft) => {
                     let mut inventory = PurchaseInventory::new();
                     for module in &draft.fit.modules {
@@ -343,12 +354,23 @@ impl Attachment {
                             charge_quantities,
                         )?;
                     }
-                    inventory.add_cargo(&draft.fit.cargo)?;
                     inventory
                 }
-                None => read_purchase_inventory(db, fit_id, request, charge_quantities)?,
+                None => {
+                    read_purchase_fittings(db, fit_id, request.loaded_charges, charge_quantities)?
+                }
             };
-            let rig = inventory.synchronizer.then_some(SMALL_CALDARI_SYNCHRONIZER);
+            // The set is known only after the last fitted row. Resolve membership
+            // from the catalog before merging stacks into the bounded type totals.
+            let rig = inventory.synchronizer;
+            let fitted_synchronizer_module_count = rig
+                .map(|id| catalog.synchronizer_module_count(id, &inventory.counts))
+                .transpose()?;
+            if let Some(draft) = &draft {
+                inventory.add_cargo(&draft.fit.cargo)?;
+            } else if request.include_cargo {
+                inventory.add_cargo(&read_cargo_rows(db, fit_id)?)?;
+            }
             let eligible = FACTION_BALLISTIC_CONTROLS
                 .into_iter()
                 .filter(|id| inventory.counts.contains_key(id))
@@ -363,6 +385,7 @@ impl Attachment {
                 .transpose()?;
             Ok(PurchaseSnapshot {
                 inventory,
+                fitted_synchronizer_module_count,
                 eligible,
                 cache,
                 draft,
@@ -394,10 +417,10 @@ fn candidate_price_ids(eligible: &[(TypeId, Vec<TypeId>)]) -> BTreeSet<TypeId> {
         .collect()
 }
 
-fn read_purchase_inventory(
+fn read_purchase_fittings(
     db: &Connection,
     fit_id: i64,
-    request: &PurchaseSelection,
+    loaded_charges: bool,
     charge_quantities: &HashMap<(TypeId, TypeId), u32>,
 ) -> Result<PurchaseInventory, Issue> {
     let (hull, has_drone_or_fighter): (TypeId, bool) = db
@@ -418,11 +441,7 @@ fn read_purchase_inventory(
             "Use a committed Kestrel with no local drones or fighters.",
         ));
     }
-    let mut inventory = read_fitted_items(db, fit_id, request.loaded_charges, charge_quantities)?;
-    if request.include_cargo {
-        inventory.add_cargo(&read_cargo_rows(db, fit_id)?)?;
-    }
-    Ok(inventory)
+    read_fitted_items(db, fit_id, loaded_charges, charge_quantities)
 }
 
 fn read_fitted_items(
@@ -471,7 +490,7 @@ impl PurchaseInventory {
     fn new() -> Self {
         Self {
             counts: HashMap::new(),
-            synchronizer: false,
+            synchronizer: None,
         }
     }
 
@@ -481,8 +500,14 @@ impl PurchaseInventory {
         charge: Option<TypeId>,
         charge_quantities: &HashMap<(TypeId, TypeId), u32>,
     ) -> Result<(), Issue> {
-        if id == SMALL_CALDARI_SYNCHRONIZER {
-            self.synchronizer = true;
+        if SMALL_SYNCHRONIZERS.contains(&id) {
+            if self.synchronizer.is_some_and(|rig| rig != id) {
+                return Err(unsupported(
+                    "fit.modules",
+                    "Purchase planning supports a single Small Synchronizer type per fit.",
+                ));
+            }
+            self.synchronizer = Some(id);
         } else if !FACTION_BALLISTIC_CONTROLS.contains(&id)
             && refine_data::find_module(id, false).is_none()
         {

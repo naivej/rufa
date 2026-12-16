@@ -317,7 +317,7 @@ To price a workspace revision using caller-supplied quotes, try this request.
 
 The result reports known ship, fittings and cargo subtotals, the selected total, missing quote IDs and combined lines. An omitted quote or a null `unit_isk` marks a price unavailable. Zero is a known caller price. Set `include_cargo` to `false` to exclude cargo from the total. Offline modules count. Charges count when they are in cargo, and zero-quantity cargo needs no quote.
 
-For a committed saved Kestrel, use `profile` from `attach_profile` and `fit_id` from `browse_saved_fits`. Saved estimates also price fitted and carried faction Ballistic Control Systems and fitted Small Caldari Navy Synchronizers. Loaded magazines are accounted for in MultiBuy when requested. The Price estimate counts ammunition in cargo.
+For a committed saved Kestrel, use `profile` from `attach_profile` and `fit_id` from `browse_saved_fits`. Saved estimates also price fitted and carried faction Ballistic Control Systems and all nine Small Synchronizers when fitted. Loaded magazines are accounted for in MultiBuy when requested. The Price estimate counts ammunition in cargo.
 
 ```json
 {"profile":1,"fit_id":3,"quotes":[{"type_id":602,"unit_isk":1000000}]}
@@ -335,7 +335,9 @@ The cache is read offline. Each item shows its stored value, status and last upd
 
 Use `validity_override_seconds` to inspect successful cached quotes with a different freshness period. Pyfa defaults to 86,400 seconds and considers a quote valid through the stored timestamp plus the chosen period, including that instant. Set zero to expire at the stored timestamp. Failed fetches and timeouts have separate retry windows of 14,400 and 900 seconds.
 
-Use `plan_saved_fit_purchase` to compare original and optimized MultiBuy text for a committed Kestrel with faction Ballistic Control Systems. Supply the same saved fit IDs and fixed quotes. The proposal accounts for a fitted Small Caldari Navy Synchronizer and reports the eligible alternatives and any lowest-price tie. Missing, null and zero quotes are treated as unavailable when choosing a replacement. Loaded charges and cargo are included by default. The receipt includes the original order and the committed source of the proposal.
+Use `plan_saved_fit_purchase` to compare original and optimized MultiBuy text for a committed Kestrel with faction Ballistic Control Systems. Supply the same saved fit IDs and fixed quotes. The proposal reports the eligible alternatives and any lowest-price tie. A fitted Small Synchronizer restricts replacements to preserve faction sets. Use one Synchronizer type per fit. Missing, null and zero quotes are treated as unavailable when choosing a replacement. Loaded charges and cargo are included by default. The receipt includes the original order and the committed source of the proposal.
+
+With a rig, compare `fitted_synchronizer_type_id` and `fitted_synchronizer_module_count` with the fitted rig and its Miscellanea cell in Pyfa. Offline modules count. Modules in cargo never count, even when the MultiBuy totals are identical. A rig with no matching modules returns zero. An unrigged fit omits the count.
 
 After reviewing a proposal, call `plan_saved_fit_purchase` again with `materialize_revision` set to true. Keep loaded charges and cargo included. If there are replacements, the response supplies the original and optimized revisions in a fresh workspace, with hashes for the physical fitting and quotes. The physical child follows Pyfa’s ordered rebase and can retain a cargo row that the grouped purchase proposal replaces. Inspect the fitted and cargo changes, compare the revisions in `estimate_fit_price` using the same quotes, or call `export_fit` with `format` set to `multi_buy`. The parent retains the exact original rows. An unchanged result includes no workspace.
 

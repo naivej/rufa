@@ -427,7 +427,7 @@ impl EftCatalog {
                 )
             }))
             .chain(super::purchase_plan::FACTION_BALLISTIC_CONTROLS)
-            .chain([super::purchase_plan::SMALL_CALDARI_SYNCHRONIZER])
+            .chain(super::purchase_plan::SMALL_SYNCHRONIZERS)
             .chain(
                 MODULES
                     .iter()
