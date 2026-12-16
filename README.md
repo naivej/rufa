@@ -293,11 +293,19 @@ For a Caracal, fit up to five Rocket Launcher I with Mjolnir Rocket or no charge
 {"workspace":1,"revision":2,"format":"efs","pilot":"captured"}
 ```
 
-For a Kestrel, use a bare hull, one active Light Missile Launcher I in high slot 0 or the fit in `describe_environment.capacitor.example_eft`. Load every launcher with Scourge Light Missile or unload every launcher. The afterburner and shield booster may be active or online. These shapes support created revisions, effective EFT, XML, EFT Config, ESI and DNA imports, ordinary saved-fit captures, and their edits and forks. To use a saved fit’s incoming damage pattern and target resistances, call `capture_fit` with `combat_profiles` set to `true` and export the returned revision. Stats and EFS apply the selected profiles to the ship totals. EFS lists each weapon’s paper damage. If Pyfa uses a desktop-wide damage pattern, turn off **Use global damage pattern** in fitting preferences, confirm this fit’s pattern and capture again. The captured Kestrel pilot must have default level 3 and Missile Launcher Operation level 4 or 5. EFS includes the saved character name and uses the Target Management and Drone Avionics skills, including their advanced versions. Other skills loaded by the Kestrel report evaluator must be level 3. To report the Microwarpdrive version, register the example with an active 5MN Microwarpdrive I (434) in medium slot 0.
+For a Kestrel, use a bare hull, one active Light Missile Launcher I in high slot 0 or the fit in `describe_environment.capacitor.example_eft`. Load every launcher with Scourge Light Missile or unload every launcher. The afterburner and shield booster may be active or online. These shapes support created revisions, effective EFT, XML, EFT Config, ESI and DNA imports, ordinary saved-fit captures, and their edits and forks. To use a saved fit’s incoming damage pattern and target resistances, call `capture_fit` with `combat_profiles` set to `true` and export the returned revision. Stats and EFS apply the selected profiles to the ship totals. EFS lists each weapon’s paper damage. The captured Kestrel pilot must have default level 3 and Missile Launcher Operation level 4 or 5. EFS includes the saved character name and uses the Target Management and Drone Avionics skills, including their advanced versions. Other skills loaded by the Kestrel report evaluator must be level 3. To report the Microwarpdrive version, register the example with an active 5MN Microwarpdrive I (434) in medium slot 0.
 
 ```json
 {"workspace":1,"revision":2,"format":"stats","pilot":"all_5"}
 ```
+
+If `revision.source.capture.combat_profiles.global_incoming_damage` is true, supply Pyfa’s current global pattern to `export_fit` as `incoming_damage_weights` in EM, thermal, kinetic and explosive order. The fit’s saved weights can be stale. Stats and EFS keep the captured target’s resistances. This example uses EM damage.
+
+```json
+{"workspace":1,"revision":2,"format":"stats","pilot":"captured","incoming_damage_weights":[1,0,0,0]}
+```
+
+Omit the weights for per-fit captures and other formats. If the global pattern is unknown, confirm it in Pyfa before exporting. Rust callers that construct `preview::ExportFit` directly can use `incoming_damage_weights: None` for existing requests.
 
 Use `export_saved_html` with an attached Pyfa profile to export its committed collection. Full mode groups up to 32 qualified Kestrel or empty-rack Rifter fits by ship name and includes escaped EFT with supported ammunition or Hobgoblin I stacks. Minimal mode lists the title and plain Ship DNA of each fit. Pyfa’s minimal exporter drops every fit when it calls its DNA exporter without options. Without a path, the response returns the text. Pass an absolute local path to publish a new file with a byte count and SHA-256. Existing destinations are protected.
 

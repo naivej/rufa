@@ -251,6 +251,10 @@ pub struct ExportFit {
     /// Required for Stats and EFS. Select all_0, all_5 or the captured pilot on a supported saved Kestrel or Caracal.
     #[serde(default)]
     pub pilot: Option<PilotPreset>,
+    /// For saved Kestrel Stats and EFS with global_incoming_damage=true, supply the current
+    /// global weights in EM, thermal, kinetic, explosive order. The target stays as captured.
+    #[serde(default)]
+    pub incoming_damage_weights: Option<[f64; 4]>,
     /// Include fitted charges. Defaults to true for EFT and MultiBuy, false for offline ESI JSON.
     #[serde(default, deserialize_with = "deserialize_export_toggle")]
     #[schemars(with = "bool")]

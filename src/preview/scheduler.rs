@@ -1687,20 +1687,29 @@ impl Scheduler {
         revision: &super::Revision,
         pilot: PilotPreset,
         efs: bool,
+        incoming_damage_weights: Option<[f64; 4]>,
         request: &CancellationToken,
     ) -> Result<Arc<crate::refine_report::FitReport>, Issue> {
         let (pilot, _) = revision.pilot(pilot, None)?;
         let saved = revision.saved_combat_profiles();
-        if saved.global_incoming_damage {
+        if incoming_damage_weights.is_some() && !saved.global_incoming_damage {
             return Err(Issue::new(
-                "unresolved_global_damage_pattern",
-                "revision",
-                "The capture uses the desktop's global damage pattern. In Pyfa fitting preferences, turn off Use global damage pattern, confirm the fit's damage pattern, then capture the fit again.",
+                "unsupported_export_option",
+                "incoming_damage_weights",
+                "This revision does not use a global damage pattern. Omit incoming_damage_weights to use its own pattern.",
                 false,
             ));
         }
-        let profiles =
-            super::combat_profiles::CombatProfileRequest::default().resolve(saved, "revision")?;
+        let field = if incoming_damage_weights.is_some() {
+            "incoming_damage_weights"
+        } else {
+            "revision"
+        };
+        let profiles = super::combat_profiles::CombatProfileRequest {
+            incoming_damage_weights,
+            target: None,
+        }
+        .resolve(saved, field)?;
         let profile_key = CombatProfileKey::new(profiles.incoming_damage_weights, profiles.target);
         let options = crate::refine_report::ReportOptions {
             efs,
