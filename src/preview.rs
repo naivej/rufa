@@ -56,6 +56,7 @@ mod mutated_drone;
 mod mutated_module;
 #[cfg(windows)]
 mod offline_mcp;
+mod override_comparison;
 #[cfg(windows)]
 mod override_csv;
 mod pilot_security;
@@ -215,6 +216,7 @@ pub use offline_mcp::{
     SelectSavedFitCombatProfiles, SelectSavedFitCombatProfilesResult, SelectSavedFitPilot,
     SelectSavedFitPilotResult,
 };
+pub use override_comparison::AttributeOverrideComparison;
 pub use preferences::{
     AdditionsTabLabels, EsiPreferences, InspectPyfaPreferences, MarketMetaChoice,
     NetworkAccessPreferences, ProxyMode, ProxySettings, PyfaEsiServer, PyfaPreferences,
@@ -355,7 +357,7 @@ pub struct Preview {
     offline_registration: Option<offline_mcp::OfflineRegistration>,
     #[cfg(windows)]
     library_imports: Arc<Semaphore>,
-    propulsion_captures: Arc<Semaphore>,
+    saved_capture_reads: Arc<Semaphore>,
 }
 
 impl Preview {
@@ -385,7 +387,7 @@ impl Preview {
             offline_registration: None,
             #[cfg(windows)]
             library_imports: Arc::new(Semaphore::new(2)),
-            propulsion_captures: Arc::new(Semaphore::new(2)),
+            saved_capture_reads: Arc::new(Semaphore::new(2)),
         })
     }
 
@@ -1113,16 +1115,8 @@ impl Preview {
         self.publish_saved_capture(loaded, request.workspace, None)
     }
 
-    pub async fn capture_propulsion_fit(
-        self: &Arc<Self>,
-        profile: u64,
-        fit_id: u64,
-        workspace: Option<u64>,
-        cancellation: &CancellationToken,
-    ) -> Result<CaptureResult, Issue> {
-        check_capture_cancelled(Some(cancellation))?;
-        let permit = self
-            .propulsion_captures
+    fn saved_capture_permit(&self) -> Result<tokio::sync::OwnedSemaphorePermit, Issue> {
+        self.saved_capture_reads
             .clone()
             .try_acquire_owned()
             .map_err(|_| {
@@ -1132,7 +1126,18 @@ impl Preview {
                     "Two saved fit captures are running. Retry capture.",
                     true,
                 )
-            })?;
+            })
+    }
+
+    pub async fn capture_propulsion_fit(
+        self: &Arc<Self>,
+        profile: u64,
+        fit_id: u64,
+        workspace: Option<u64>,
+        cancellation: &CancellationToken,
+    ) -> Result<CaptureResult, Issue> {
+        check_capture_cancelled(Some(cancellation))?;
+        let permit = self.saved_capture_permit()?;
         let preview = self.clone();
         let cancellation = cancellation.clone();
         tokio::task::spawn_blocking(move || {

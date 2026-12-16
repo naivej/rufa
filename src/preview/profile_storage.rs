@@ -66,6 +66,7 @@ pub(super) enum SnapshotScope<'a> {
 enum FitRead<'a> {
     // Ordinary capture and its protected copy can retain loose ammunition.
     KestrelWithCargo,
+    CompareOverrides,
     Fit,
     // The Pacifier is read-only. Managed operations use CombatProfiles directly.
     CaptureWithProfiles,
@@ -467,14 +468,37 @@ fn check_equipment_tables(
             "SELECT EXISTS(SELECT 1 FROM mutators JOIN modules ON modules.ID=mutators.moduleID WHERE modules.fitID=?1)",
             "module mutations",
         ),
-        (
-            "SELECT EXISTS(SELECT 1 FROM overrides WHERE ?1 IS NOT NULL)",
-            "game data overrides",
-        ),
     ] {
         reject_rows(db, sql, id, label)?;
     }
+    if !matches!(scope, FitRead::CompareOverrides) {
+        reject_rows(
+            db,
+            "SELECT EXISTS(SELECT 1 FROM overrides WHERE ?1 IS NOT NULL)",
+            id,
+            "game data overrides",
+        )?;
+    }
     Ok(())
+}
+
+// Only the comparison reads the complete override list in the same transaction.
+// Do not admit this read mode to a workspace, a managed save or a live capture.
+pub(super) fn override_comparison(
+    db: &Connection,
+    fit_id: u64,
+    cancellation: CancellationToken,
+) -> Result<(PersistedFit, Vec<super::market_overrides::StoredItem>), Issue> {
+    let id = i64::try_from(fit_id).map_err(|_| {
+        problem(
+            "fit_not_found",
+            "fit_id",
+            "Fit ID is outside the SQLite integer range.",
+        )
+    })?;
+    let values = super::market_overrides::comparison_rows(db, cancellation)?;
+    let fit = read_fit(db, id, FitRead::CompareOverrides)?;
+    Ok((fit, values))
 }
 
 fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit, Issue> {

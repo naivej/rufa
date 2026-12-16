@@ -111,6 +111,7 @@ impl CombatProfileKey {
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum MetricKey {
     Fitting,
+    AttributeOverrides([u8; 32]),
     RackHeat,
     FittedAmmunition { include_modifiers: bool },
     BoosterEffects { include_fitted_boosters: bool },
@@ -1695,6 +1696,48 @@ impl Scheduler {
         {
             Product::RemoteTimeGraph(result) => Ok(result),
             _ => unreachable!("remote time graph key returns graph"),
+        }
+    }
+
+    pub(super) async fn evaluate_overrides(
+        &self,
+        engine: Arc<RefineEvaluator>,
+        fit: Arc<Fit>,
+        pilot: ScheduledPilot,
+        values: Vec<crate::refine_data::AttributeValue>,
+        request: &CancellationToken,
+    ) -> Result<(Arc<ComparisonMetrics>, Arc<ComparisonMetrics>), Issue> {
+        let hash = content_hash(&*fit, "fit")?.into();
+        let disabled = self
+            .evaluate(
+                fit.clone(),
+                hash,
+                pilot.clone(),
+                ComparisonRequest::Fitting,
+                request,
+            )
+            .await?;
+        if values.is_empty() {
+            return Ok((disabled.clone(), disabled));
+        }
+        let key = Key::Fit(
+            hash,
+            pilot.key(),
+            MetricKey::AttributeOverrides(content_hash(&values, "attribute_overrides")?.into()),
+        );
+        let ScheduledPilot::Saved { scenario, .. } = pilot else {
+            unreachable!("override comparisons use the saved pilot")
+        };
+        let enabled = self
+            .schedule(key, request, move |cancel| {
+                engine
+                    .evaluate_with_overrides(&fit, &scenario, &values, cancel)
+                    .map(|metrics| Product::Fit(Arc::new(ComparisonMetrics::Fitting(metrics))))
+            })
+            .await?;
+        match enabled {
+            Product::Fit(enabled) => Ok((disabled, enabled)),
+            _ => unreachable!("override key returns fitting results"),
         }
     }
 

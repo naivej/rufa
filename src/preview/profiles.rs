@@ -164,22 +164,10 @@ impl Attachment {
             #[cfg(windows)]
             SnapshotScope::Replacement { .. } => None,
         };
-        let read_settings = || ProfileSettings::read_for_capture(self.storage.directory(), capture);
-        self.check_identity()?;
-        let before = read_settings()?;
-        let mut loaded = self.storage.capture_scoped(fit_id, scope)?;
+        let (mut loaded, before) =
+            self.with_settings(capture, || self.storage.capture_scoped(fit_id, scope))?;
         if let Some(profiles) = &mut loaded.combat_profiles {
             profiles.values.global_incoming_damage = before.global_incoming_damage;
-        }
-        let after = read_settings()?;
-        self.check_identity()?;
-        if before != after {
-            return Err(Issue::new(
-                "profile_busy",
-                "profile.settings",
-                "The persisted settings changed during capture. Retry capture.",
-                true,
-            ));
         }
         if loaded.crystal_implants.is_some() && before.factor_reload {
             return Err(Issue::new(
@@ -309,6 +297,28 @@ impl Attachment {
                 scenario_hash,
             }),
         })
+    }
+
+    pub(super) fn with_settings<T>(
+        &self,
+        capture: Option<CaptureSettings>,
+        read: impl FnOnce() -> Result<T, Issue>,
+    ) -> Result<(T, ProfileSettings), Issue> {
+        let read_settings = || ProfileSettings::read_for_capture(self.storage.directory(), capture);
+        self.check_identity()?;
+        let before = read_settings()?;
+        let loaded = read()?;
+        let after = read_settings()?;
+        self.check_identity()?;
+        if before != after {
+            return Err(Issue::new(
+                "profile_busy",
+                "profile.settings",
+                "The persisted settings changed during capture. Retry capture.",
+                true,
+            ));
+        }
+        Ok((loaded, before))
     }
 
     pub(super) fn directory_checked(&self) -> Result<&Path, Issue> {

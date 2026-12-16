@@ -45,7 +45,17 @@ To match a round trip from that group to Charges and back, read `market_meta_fil
 
 Add `"include_item_columns":true` to `browse_market_items` or `inspect_catalog_item` for the Market row’s Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf. The English name is already in `name`. Pyfa leaves the powergrid or CPU cell blank for a missing or zero requirement. Rufa returns null when absent and preserves an explicit zero. Hull fitting capacity comes from the fit's own stats.
 
-To inspect saved Attribute Editor entries, call `browse_market_items` with `{"attribute_overrides":{"profile":1},"include_item_columns":true}` using the handle from `attach_profile`. Each item's `overrides` pairs the saved value with its base and the grid's `modified` flag. Both comparison fields are null when the item lacks that attribute. Check `attribute_overrides.unresolved` for unknown IDs. Entries are read in type ID order from one committed snapshot per call, regardless of Pyfa's process-local switch. The limit counts stored types before filtering. Follow a non-null cursor even on an empty page. Pages hold up to 4096 records and keep each type together. Inspection leaves unresolved rows in place. `capture_fit` still rejects profiles containing overrides.
+To inspect saved Attribute Editor entries, call `browse_market_items` with `{"attribute_overrides":{"profile":1},"include_item_columns":true}` using the handle from `attach_profile`. Each item's `overrides` pairs the saved value with its base and the grid's `modified` flag. Both comparison fields are null when the item lacks that attribute. Check `attribute_overrides.unresolved` for unknown IDs. Entries are read in type ID order from one committed snapshot per call, regardless of Pyfa's process-local switch. The limit counts stored types before filtering. Follow a non-null cursor even on an empty page. Pages hold up to 4096 records and keep each type together. Inspection leaves unresolved rows in place.
+
+To see what the saved changes do, use the same profile and saved fit ID with `capture_fit`.
+
+```json
+{"profile":1,"fit_id":1,"compare_attribute_overrides":true}
+```
+
+Compare `disabled` with `enabled`. Each gives the fit's resources, DPS and volley with the same saved pilot. `overrides[].fitted_count` counts the fitted modules or loaded charges that use each value. For example, with Inferno in the first launcher, a Scourge damage change applies to the other three.
+
+This comparison covers the four-launcher Kestrel with the saved default III pilot, Missile Launcher Operation IV or V, nullsec, no implants and Factor Reload off. It covers Light Missile Launcher I CPU and power, 1MN Afterburner I CPU, 1MN Afterburner II power and Scourge Light Missile kinetic damage. Keep the other saved attributes at their defaults. Rufa reads one committed snapshot. It leaves Pyfa's switch alone and creates no workspace revision. Ordinary capture requires an empty override list.
 
 On Windows, use `edit_attribute_overrides` for a protected offline change. For example, preview changing Light Missile Launcher I CPU usage to 16 tf.
 

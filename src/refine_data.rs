@@ -93,7 +93,50 @@ pub struct EffectRow {
 struct Handler(Arc<GameData>);
 
 #[derive(Debug)]
-struct PyfaMissileHandler(Handler);
+struct PyfaMissileHandler(Handler, Vec<AttributeValue>);
+
+/// Base values applied before Refine calculates fitted resources and damage.
+pub(crate) type AttributeValue = (TypeId, u32, f64);
+
+#[cfg(feature = "mcp-preview")]
+struct AppliedSource {
+    values: Vec<AttributeValue>,
+    source: Arc<Src>,
+}
+
+/// Retain the compact verified input only. Fits with the same effective values
+/// can share one prepared source even when the ammunition or pilot changes.
+#[cfg(feature = "mcp-preview")]
+pub(crate) struct OverrideSources {
+    export: Arc<GameData>,
+    last: std::sync::Mutex<Option<AppliedSource>>,
+}
+
+#[cfg(feature = "mcp-preview")]
+impl OverrideSources {
+    pub(crate) fn resolve(&self, values: &[AttributeValue]) -> Result<Arc<Src>, CatalogError> {
+        let mut last = self.last.lock().map_err(|_| {
+            CatalogError::Refine("The Attribute Editor comparison is unavailable.".to_string())
+        })?;
+        if let Some(applied) = &*last
+            && applied.values == values
+        {
+            return Ok(applied.source.clone());
+        }
+        let handler = ed::EveDataHandler::from(PyfaMissileHandler(
+            Handler(self.export.clone()),
+            values.to_vec(),
+        ));
+        let source = Arc::new(
+            Src::new(&handler, None).map_err(|error| CatalogError::Refine(format!("{error:?}")))?,
+        );
+        *last = Some(AppliedSource {
+            values: values.to_vec(),
+            source: source.clone(),
+        });
+        Ok(source)
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 pub enum MissileEffects {
@@ -1308,7 +1351,29 @@ impl ed::EveDataHandlerCore for PyfaMissileHandler {
     }
 
     fn get_data(&self) -> Result<ed::EData, EveDataHandlerError> {
-        self.0.get_data()
+        let mut data = self.0.get_data()?;
+        if !self.1.is_empty() {
+            // Only CPU, power and charge damage change. These values feed
+            // Refine as base attributes and do not define effect metadata.
+            let mut pending = self.1.clone();
+            for row in &mut data.item_attrs.data {
+                if let Some(index) = pending.iter().position(|&(item, attribute, _)| {
+                    row.item_id == db_item_id(item as i32)
+                        && row.attr_id == attr_id(attribute as i32)
+                }) {
+                    row.value = float(pending.swap_remove(index).2);
+                    if pending.is_empty() {
+                        break;
+                    }
+                }
+            }
+            if !pending.is_empty() {
+                return Err(EveDataHandlerError::new(std::io::Error::other(
+                    "A saved attribute is missing from the verified fitting data.",
+                )));
+            }
+        }
+        Ok(data)
     }
 
     fn use_built_in_effect_update(&self, effect_id: ed::EEffectId) -> bool {
@@ -1327,7 +1392,7 @@ fn make_source(
 ) -> Result<Src, CatalogError> {
     let handler = Handler(export);
     let handler = match missile_effects {
-        MissileEffects::Pyfa => ed::EveDataHandler::from(PyfaMissileHandler(handler)),
+        MissileEffects::Pyfa => ed::EveDataHandler::from(PyfaMissileHandler(handler, Vec::new())),
         MissileEffects::Refine => ed::EveDataHandler::from(handler),
     };
     Src::new(&handler, None).map_err(|error| CatalogError::Refine(format!("{error:?}")))
@@ -2142,6 +2207,8 @@ fn add_missile_sweep_targets(db: &Connection, export: &mut GameData) -> Result<(
 
 pub(crate) struct PreparedLocal {
     pub source: Src,
+    #[cfg(feature = "mcp-preview")]
+    pub override_sources: Option<OverrideSources>,
     pub skills: Vec<TypeId>,
     #[cfg(feature = "mcp-preview")]
     pub fleet_skills: Vec<TypeId>,
@@ -3005,8 +3072,14 @@ fn prepare_slice_inner(
     let scrambler_bounds = local_catalog_effects
         .then(|| crate::refine_scrambler::add_dogma(db, &mut export))
         .transpose()?;
-    let source = make_source(Arc::new(export), MissileEffects::Pyfa)?;
+    let export = Arc::new(export);
+    let source = make_source(export.clone(), MissileEffects::Pyfa)?;
     Ok(PreparedLocal {
+        #[cfg(feature = "mcp-preview")]
+        override_sources: fleet.then(|| OverrideSources {
+            export,
+            last: std::sync::Mutex::new(None),
+        }),
         ordinary_drone_hulls,
         source,
         skills: skills.into_iter().collect(),

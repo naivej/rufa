@@ -163,6 +163,8 @@ impl CalculatedResults {
 /// Open once for a verified game database. Each evaluation uses independent fit and pilot state.
 pub struct RefineEvaluator {
     source: Src,
+    #[cfg(feature = "mcp-preview")]
+    override_sources: Option<refine_data::OverrideSources>,
     skills: Vec<TypeId>,
     #[cfg(feature = "mcp-preview")]
     fleet_skills: Vec<TypeId>,
@@ -302,6 +304,8 @@ impl RefineEvaluator {
         let prepared = refine_data::prepare(db)?;
         Ok(Self {
             source: prepared.source,
+            #[cfg(feature = "mcp-preview")]
+            override_sources: prepared.override_sources,
             skills: prepared.skills,
             #[cfg(feature = "mcp-preview")]
             fleet_skills: prepared.fleet_skills,
@@ -355,6 +359,8 @@ impl RefineEvaluator {
         let local_types = LocalTypeCatalog::load(&db)?;
         let refine_data::PreparedLocal {
             source,
+            #[cfg(feature = "mcp-preview")]
+            override_sources,
             skills,
             #[cfg(feature = "mcp-preview")]
                 fleet_skills: _,
@@ -376,6 +382,8 @@ impl RefineEvaluator {
         };
         Ok(Self {
             source,
+            #[cfg(feature = "mcp-preview")]
+            override_sources,
             skills,
             #[cfg(feature = "mcp-preview")]
             fleet_skills: Vec::new(),
@@ -659,6 +667,40 @@ impl RefineEvaluator {
         }
         self.evaluate_with_pilot(fit, scenario, true, CalculationRequest::Fitting(None))
             .map(|result| result.fitting().0)
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_with_overrides(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        values: &[refine_data::AttributeValue],
+        cancellation: &tokio_util::sync::CancellationToken,
+    ) -> Result<Evaluation, EvaluationError> {
+        self.check_captured_fitting(fit, scenario)?;
+        let source = self
+            .override_sources
+            .as_ref()
+            .expect("compact fitting source")
+            .resolve(values)
+            .map_err(|err| {
+                EvaluationError::new("evaluation_failed", "attribute_overrides", err.to_string())
+            })?;
+        if cancellation.is_cancelled() {
+            return Err(EvaluationError::new(
+                "cancelled",
+                "evaluation",
+                "The Attribute Editor comparison was cancelled.",
+            ));
+        }
+        self.evaluate_on_source(
+            fit,
+            scenario,
+            true,
+            CalculationRequest::Fitting(None),
+            &source,
+        )
+        .map(|result| result.fitting().0)
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -1236,6 +1278,17 @@ impl RefineEvaluator {
         scenario: &Scenario,
         captured: bool,
         request: CalculationRequest<'_>,
+    ) -> Result<CalculatedResults, EvaluationError> {
+        self.evaluate_on_source(fit, scenario, captured, request, &self.source)
+    }
+
+    fn evaluate_on_source(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        captured: bool,
+        request: CalculationRequest<'_>,
+        source: &Src,
     ) -> Result<CalculatedResults, EvaluationError> {
         #[cfg(feature = "mcp-preview")]
         let ewar_series = match request {
@@ -1997,9 +2050,9 @@ impl RefineEvaluator {
         };
         let mut sol = if self.catalog_profile || fighter_reload || fighter_range_graph || rack_heat
         {
-            SolOwned::new_with_pyfa_compatibility(&self.source)
+            SolOwned::new_with_pyfa_compatibility(source)
         } else {
-            SolOwned::new_with_pyfa_fitting_rounding(&self.source)
+            SolOwned::new_with_pyfa_fitting_rounding(source)
         };
         sol.set_sec_zone(match (request, scenario.system_security) {
             #[cfg(feature = "mcp-preview")]

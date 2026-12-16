@@ -52,9 +52,27 @@ pub struct SavedOverride {
     pub modified: Option<bool>,
 }
 
-struct StoredItem {
-    id: TypeId,
-    values: Vec<(u32, f64)>,
+pub(super) struct StoredItem {
+    pub(super) id: TypeId,
+    pub(super) values: Vec<(u32, f64)>,
+}
+
+pub(super) fn comparison_rows(
+    db: &Connection,
+    cancellation: CancellationToken,
+) -> Result<Vec<StoredItem>, Issue> {
+    // The comparison covers four type IDs. A page boundary means some
+    // stored input would be omitted, including filtered or unresolved rows.
+    let (rows, next) = read_page(db, None, 4, cancellation)?;
+    if next.is_some() {
+        return Err(Issue::new(
+            "unsupported_attribute_override",
+            FIELD,
+            "The saved overrides include more than the four supported item types. Inspect all rows with browse_market_items before comparing the fit.",
+            false,
+        ));
+    }
+    Ok(rows)
 }
 
 fn cancelled() -> Issue {
