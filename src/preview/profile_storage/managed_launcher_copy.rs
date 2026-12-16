@@ -1,4 +1,4 @@
-//! Launcher copies and saved Kestrel browser edits that preserve ordered cargo.
+//! Launcher copies and saved-fit operations that preserve ordered cargo.
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Fit, Issue, ManagedBackup,
     OfflineSaveCommand, OfflineSaveReceipt, PersistedFit, check_cancel, check_kestrel_save_pilot,
@@ -18,7 +18,7 @@ use crate::{
 };
 use tokio_util::sync::CancellationToken;
 
-const CARACAL_MODULE_ROWS: usize = 17;
+pub(super) const CARACAL_MODULE_ROWS: usize = 17;
 
 // Check every table reconstructed from explicit columns. A profile extension
 // must not disappear from an otherwise verified Kestrel copy.
@@ -75,7 +75,7 @@ pub(super) fn check_launcher_tables(db: &Connection) -> Result<(), Issue> {
 }
 
 pub(super) fn read(db: &Connection, id: i64, hull: TypeId) -> Result<PersistedFit, Issue> {
-    use super::super::{FitRead, read_versioned_fit};
+    use super::super::FitRead;
     let (scope, count, name) = match hull {
         CARACAL => (FitRead::CaracalCopy, CARACAL_MODULE_ROWS, "Caracal"),
         KESTREL => {
@@ -90,7 +90,32 @@ pub(super) fn read(db: &Connection, id: i64, hull: TypeId) -> Result<PersistedFi
             ));
         }
     };
-    let loaded = read_versioned_fit(db, id, scope, false)?;
+    read_layout(db, id, scope, hull, count, name)
+}
+
+// Deletion and restoration preserve both the high-security layout and Pyfa's
+// new-fit defaults. Named copies have a narrower write contract.
+pub(super) fn read_saved_caracal(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
+    check_launcher_tables(db)?;
+    read_layout(
+        db,
+        id,
+        super::super::FitRead::CombatProfiles,
+        CARACAL,
+        CARACAL_MODULE_ROWS,
+        "Caracal",
+    )
+}
+
+fn read_layout(
+    db: &Connection,
+    id: i64,
+    scope: super::super::FitRead<'_>,
+    hull: TypeId,
+    count: usize,
+    name: &str,
+) -> Result<PersistedFit, Issue> {
+    let loaded = super::super::read_versioned_fit(db, id, scope, false)?;
     if loaded.fit.ship_type_id != hull {
         return Err(problem(
             "source_conflict",

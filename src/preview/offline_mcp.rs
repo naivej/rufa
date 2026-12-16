@@ -36,7 +36,7 @@ pub(super) fn manual_kestrel_open(receipt: &OfflineSaveReceipt) -> &'static str 
     }
 }
 
-pub(super) const OPEN_NEW_CARACAL: &str = "Open the saved Caracal from Pyfa's Ship Browser.";
+pub(super) const OPEN_SAVED_CARACAL: &str = "Open the saved Caracal from Pyfa's Ship Browser.";
 
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -230,7 +230,7 @@ pub struct RecoverDeletedFit {
     pub profile_generation: String,
     pub original_operation_id: String,
     pub operation_id: String,
-    /// Set false for a Vexor. For a Kestrel, choose whether to open it after desktop restart.
+    /// Set false for Caracal or Vexor. For a Kestrel, choose whether to open it after desktop restart.
     pub open_after_save: bool,
 }
 #[derive(Debug, Serialize, JsonSchema)]
@@ -355,7 +355,7 @@ impl SaveResult<ScopedSaveReceipt> {
             let detail = if !verified {
                 "The save committed. Verify the current saved revision before opening it."
             } else if receipt.new_fit.is_some() {
-                OPEN_NEW_CARACAL
+                OPEN_SAVED_CARACAL
             } else if receipt.crystal_implant_source.is_some() {
                 OPEN_SAVED_CRYSTAL
             } else if scope == ReceiptScope::RestoredKestrelCargo {
@@ -1103,8 +1103,12 @@ impl Preview {
                     OPEN_RESTORED_VEXOR,
                     false,
                 )
-            } else if scope == ReceiptScope::NewCaracal {
-                ("desktop_presentation_unsupported", OPEN_NEW_CARACAL, false)
+            } else if scope == ReceiptScope::ManualCaracal {
+                (
+                    "desktop_presentation_unsupported",
+                    OPEN_SAVED_CARACAL,
+                    false,
+                )
             } else if scope == ReceiptScope::RestoredKestrelCargo {
                 ("desktop_unavailable", PRESENT_RESTORED_KESTREL, true)
             } else if scope == ReceiptScope::KestrelCargoCopy {

@@ -597,20 +597,16 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         };
         return Err(problem("unsupported_ship", "fit.ship", detail));
     }
-    let local_default_profiles = hisec_fit_implants
-        && damage.is_none()
+    let default_profiles = damage.is_none()
         && matches!(builtin_damage, None | Some(-1))
         && target.is_none()
         && builtin_target.is_none();
-    let default_caracal = matches!(scope, FitRead::CombatProfiles)
-        && caracal
-        && security.is_none()
-        && implants == 1
-        && damage.is_none()
-        && matches!(builtin_damage, None | Some(-1))
-        && target.is_none()
-        && builtin_target.is_none();
-    if (caracal || vexor || pacifier) && !local_default_profiles && !default_caracal {
+    let local_default_profiles = hisec_fit_implants && default_profiles;
+    let new_caracal_settings =
+        matches!(scope, FitRead::CombatProfiles) && caracal && security.is_none() && implants == 1;
+    if (caracal || vexor || pacifier)
+        && !(default_profiles && (hisec_fit_implants || new_caracal_settings))
+    {
         #[cfg(windows)]
         if matches!(scope, FitRead::CaracalCopy) {
             return Err(problem(
@@ -619,10 +615,10 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
                 "A named Caracal copy requires high security, fit implants, Uniform damage and no target. To save another fit from an import, use save_fit in create_new mode with the imported revision.",
             ));
         }
-        let mismatch = if security != Some(0) {
-            "uses a security setting other than high security"
-        } else if implants != 0 {
-            "uses character implants"
+        let mismatch = if !new_caracal_settings && security != Some(0) {
+            "uses an unsupported security and implant combination"
+        } else if !new_caracal_settings && implants != 0 {
+            "uses an unsupported implant source for high security"
         } else if damage.is_some() || !matches!(builtin_damage, None | Some(-1)) {
             "uses a different incoming damage pattern"
         } else {
@@ -635,11 +631,16 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         } else {
             "Caracal"
         };
+        let settings = if caracal {
+            "high security with fit implants or Pyfa's new-fit defaults"
+        } else {
+            "high security with fit implants"
+        };
         return Err(problem(
             "unsupported_fit_settings",
             "fit.settings",
             format!(
-                "The saved {hull} {mismatch}. This comparison supports high security, fit implants and the default damage pattern and target."
+                "The saved {hull} {mismatch}. Use {settings}, Uniform incoming damage and no target."
             ),
         ));
     }
@@ -692,7 +693,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     }
     // Pyfa resolves the two reserved pilot names before consulting stored skill levels.
     let builtin_level = match CharacterPreset::for_name(&pilot_name) {
-        Some(preset) if hisec_fit_implants || default_caracal || capture_kestrel => {
+        Some(preset) if hisec_fit_implants || new_caracal_settings || capture_kestrel => {
             Some(preset.level())
         }
         Some(_) => {

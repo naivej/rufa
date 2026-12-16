@@ -19,8 +19,8 @@ use super::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
     },
     offline_mcp::{
-        DesktopVisibility, OPEN_NEW_CARACAL, OPEN_RESTORED_VEXOR, OpenAction, SaveFit, SaveOutcome,
-        SavedRevisionStatus, join_error, manual_kestrel_open,
+        DesktopVisibility, OPEN_RESTORED_VEXOR, OPEN_SAVED_CARACAL, OpenAction, SaveFit,
+        SaveOutcome, SavedRevisionStatus, join_error, manual_kestrel_open,
     },
     profile_storage::managed_save::{
         OPEN_SAVED_CRYSTAL, ReceiptScope, ScopedSaveReceipt, crystal_copy_offline_only,
@@ -1467,7 +1467,7 @@ impl LiveDesktop {
                     scope,
                     ReceiptScope::RestoredVexor
                         | ReceiptScope::KestrelCargo
-                        | ReceiptScope::NewCaracal
+                        | ReceiptScope::ManualCaracal
                         | ReceiptScope::CrystalCopy
                 ))
         {
@@ -1482,8 +1482,8 @@ impl LiveDesktop {
                 "The pilot selection committed. Recapture the fit to verify its saved pilot."
             } else if scope == ReceiptScope::RestoredVexor {
                 OPEN_RESTORED_VEXOR
-            } else if scope == ReceiptScope::NewCaracal {
-                OPEN_NEW_CARACAL
+            } else if scope == ReceiptScope::ManualCaracal {
+                OPEN_SAVED_CARACAL
             } else if scope == ReceiptScope::KestrelCargo {
                 manual_kestrel_open(&stored.receipt)
             } else if scope == ReceiptScope::CrystalCopy {

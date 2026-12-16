@@ -1455,7 +1455,7 @@ On the registered offline profile, call `capture_fit` for the saved ID you want 
 
 The independent Kestrel uses the same 13 positions and local pilot as duplication. The hold can be empty or contain up to 128 Scourge and Inferno Light Missile stacks. Rufa verifies a protected backup before deleting the fit, its modules and every cargo row. The receipt records the deleted ID, name and revision. After a lost response, use `recover_save_receipt` to check that the fit is still absent.
 
-To restore this fit, use `recover_deleted_fit` with the **deletion** operation ID as `original_operation_id`. Keep the same profile generation and supply a fresh operation ID.
+To restore this Kestrel, use `recover_deleted_fit` with the **deletion** operation ID as `original_operation_id`. Keep the same profile generation and supply a fresh operation ID.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","original_operation_id":"delete-variant","operation_id":"restore-variant","open_after_save":true}
@@ -1465,13 +1465,17 @@ Recovery restores the original row IDs, launcher charges and ordered stacks, inc
 
 For a Kestrel with loose missiles, attach to managed Pyfa on this profile and check `access.live_restored_kestrel_presentation`. Call `recover_save_receipt` with the **restore** operation ID and `apply_to_desktop: true`. An open request uses the [same tab and Notes rules as a saved copy](#saving-a-fit). Otherwise Pyfa refreshes the browser and keeps the selected tab. Check the active ID with `inspect_live_tabs` and compare `capture_live_fit` with `capture_fit`.
 
+For a saved Caracal, use `capture_fit` with `combat_profiles: true`. Select the exact ID even when a copy shares its name. Use built-in All 5, Uniform incoming damage and no target. Rufa accepts high security with fit implants and the [new-fit defaults](#saving-a-fit). Keep all 17 positions. Use an empty hull or fit only Rocket Launcher I with optional Mjolnir Rockets. The hold can contain up to 128 Mjolnir Rocket stacks.
+
+Use the same deletion fields as for the Kestrel. A creation or copy receipt cannot restore a deleted fit. Check the original ID, launcher states, loaded rockets, separate stacks and notes with a new capture. Open the restored fit from Pyfa's Ship Browser.
+
 The registered offline profile also supports deleting the authentic archived All 5 Vexor with its qualified 16 physical module rows, loaded rail, cargo and one five-Hobgoblin group. Capture it with `combat_profiles: true`, then supply the captured source and pilot revisions with the same fields shown for copying. Rufa checks the saved graph, pilot, settings and relationships before deletion.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","fit_id":1,"expected_source_revision":"<saved_fit_revision>","expected_pilot_revision":"<pilot_revision>","operation_id":"vexor-delete-1"}
 ```
 
-For this Vexor, only its deletion receipt authorizes selective recovery. Use the delete operation ID and request no automatic opening.
+For either the Caracal or Vexor, use the deletion operation ID and request no automatic opening.
 
 ```json
 {"profile":1,"profile_generation":"<generation>","original_operation_id":"vexor-delete-1","operation_id":"vexor-restore-1","open_after_save":false}

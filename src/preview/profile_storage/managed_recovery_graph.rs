@@ -5,7 +5,7 @@ use super::{
     PersistedFit, ProfileSettings, backup_error, check_cancel, launcher_copy, problem,
     read_fit_with_revisions, saved_fit, storage_error, unknown_outcome, vexor_copy,
 };
-use crate::refine_data::{KESTREL, VEXOR};
+use crate::refine_data::{CARACAL, KESTREL, VEXOR};
 use rusqlite::{
     Transaction, params_from_iter,
     types::{Value, ValueRef},
@@ -18,6 +18,7 @@ pub(super) const KESTREL_MODULE_ROWS: usize = 13;
 pub(super) enum RecoveryShape {
     Kestrel,
     KestrelCargo,
+    Caracal,
     Vexor,
 }
 
@@ -67,7 +68,9 @@ impl RecoveryShape {
                 |row| row.get(0),
             )
             .map_err(storage_error)?;
-        if hull == Some(i64::from(VEXOR)) {
+        if hull == Some(i64::from(CARACAL)) {
+            Ok(Self::Caracal)
+        } else if hull == Some(i64::from(VEXOR)) {
             Ok(Self::Vexor)
         } else {
             Ok(Self::kestrel(
@@ -84,6 +87,10 @@ impl RecoveryShape {
         }
     }
 
+    pub(super) fn is_kestrel(self) -> bool {
+        matches!(self, Self::Kestrel | Self::KestrelCargo)
+    }
+
     pub(super) fn read(
         self,
         db: &Connection,
@@ -91,40 +98,41 @@ impl RecoveryShape {
         unsupported: &'static str,
     ) -> Result<PersistedFit, Issue> {
         match self {
-            Self::Kestrel => read_fit_with_revisions(db, id),
-            Self::KestrelCargo => launcher_copy::read(db, id, KESTREL).map_err(|issue| {
-                if issue.code == "unsupported_save" {
-                    problem(unsupported, &issue.field, issue.detail)
-                } else {
-                    issue
-                }
-            }),
-            Self::Vexor => vexor_copy::read(db, id).map_err(|issue| {
-                if issue.code != "unsupported_save" {
-                    issue
-                } else if issue.field == "fit.notes" {
-                    problem(
-                        unsupported,
-                        "fit.notes",
-                        "The committed notes are outside the archived Vexor scope.",
-                    )
-                } else {
-                    problem(unsupported, &issue.field, issue.detail)
-                }
-            }),
+            Self::Kestrel => return read_fit_with_revisions(db, id),
+            Self::KestrelCargo => launcher_copy::read(db, id, KESTREL),
+            Self::Caracal => launcher_copy::read_saved_caracal(db, id),
+            Self::Vexor => vexor_copy::read(db, id),
         }
+        .map_err(|issue| {
+            if issue.code != "unsupported_save" {
+                issue
+            } else if self == Self::Vexor && issue.field == "fit.notes" {
+                problem(
+                    unsupported,
+                    "fit.notes",
+                    "The committed notes are outside the archived Vexor scope.",
+                )
+            } else {
+                problem(unsupported, &issue.field, issue.detail)
+            }
+        })
     }
 
     // The versioned read has already bounded the physical cargo rows. Keep repeated and zero stacks.
     fn tables(self, loaded: &PersistedFit) -> impl DoubleEndedIterator<Item = Table> {
+        let hold = (!loaded.fit.cargo.is_empty()).then_some(Table {
+            count: loaded.fit.cargo.len(),
+            ..CARGO
+        });
         let (modules, cargo, drones) = match self {
             Self::Kestrel => (KESTREL_MODULES, None, None),
-            Self::KestrelCargo => (
-                KESTREL_MODULES,
-                Some(Table {
-                    count: loaded.fit.cargo.len(),
-                    ..CARGO
-                }),
+            Self::KestrelCargo => (KESTREL_MODULES, hold, None),
+            Self::Caracal => (
+                Table {
+                    count: launcher_copy::CARACAL_MODULE_ROWS,
+                    ..KESTREL_MODULES
+                },
+                hold,
                 None,
             ),
             Self::Vexor => (VEXOR_MODULES, Some(CARGO), Some(DRONES)),
@@ -138,7 +146,7 @@ impl RecoveryShape {
 
     pub(super) fn reject_triggers(self, db: &Connection, code: &'static str) -> Result<(), Issue> {
         saved_fit::reject_standalone_triggers(db, code)?;
-        if self == Self::KestrelCargo {
+        if matches!(self, Self::KestrelCargo | Self::Caracal) {
             return launcher_copy::reject_cargo_triggers(db, code);
         }
         if self == Self::Vexor
@@ -222,7 +230,7 @@ impl RecoveryShape {
                 let (name, attestation) = profile.backup(db, guard, settings, cancellation)?;
                 Ok((name, attestation, None))
             }
-            Self::KestrelCargo | Self::Vexor => {
+            Self::KestrelCargo | Self::Caracal | Self::Vexor => {
                 let (name, attestation, backup) =
                     profile.prepare_backup(db, guard, settings, cancellation)?;
                 Ok((name, attestation, Some(backup)))

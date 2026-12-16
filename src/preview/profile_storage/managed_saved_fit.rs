@@ -113,7 +113,7 @@ impl CoordinatedOfflineProfile {
                 (graph, graph.read(&tx, source, action.unsupported())?)
             }
         };
-        if graph != RecoveryShape::Vexor {
+        if graph.is_kestrel() {
             check_captured_fit(&loaded.fit).map_err(Issue::from)?;
             if !supported_captured_pilot(
                 &loaded.pilot,
@@ -192,30 +192,20 @@ impl CoordinatedOfflineProfile {
             ));
         }
         graph.reject_triggers(&tx, action.unsupported())?;
-        if graph == RecoveryShape::KestrelCargo && loaded.notes.is_err() {
+        if matches!(graph, RecoveryShape::KestrelCargo | RecoveryShape::Caracal)
+            && loaded.notes.is_err()
+        {
             return Err(problem(
                 action.unsupported(),
                 "fit.notes",
                 "The committed notes are outside the supported saved-note scope.",
             ));
         }
-        let guard = match graph {
-            RecoveryShape::KestrelCargo => BackupGuard::LauncherCopy {
-                hull: crate::refine_data::KESTREL,
-                source,
-                fit_revision: &fit_revision,
-                pilot_revision: &pilot_revision,
-            },
-            RecoveryShape::Kestrel => BackupGuard::Existing {
-                source,
-                fit_revision: &fit_revision,
-                pilot_revision: &pilot_revision,
-            },
-            RecoveryShape::Vexor => BackupGuard::Vexor {
-                source,
-                fit_revision: &fit_revision,
-                pilot_revision: &pilot_revision,
-            },
+        let guard = BackupGuard::Recovery {
+            shape: graph,
+            source,
+            fit_revision: &fit_revision,
+            pilot_revision: &pilot_revision,
         };
         let (backup_id, backup_attestation, staged_backup) =
             graph.stage_backup(self, &tx, guard, &settings, cancellation)?;
