@@ -1761,6 +1761,12 @@ pub struct LiveSkillEdit {
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct PilotFallback {
+    /// The saved fit's missing character reference. Null means Pyfa cleared it.
+    pub stored_character_id: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct SavedProvenance {
     pub source_state: &'static str,
     pub profile: u64,
@@ -1770,6 +1776,8 @@ pub struct SavedProvenance {
     pub pilot_id: u64,
     pub pilot_name: String,
     pub pilot_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pilot_fallback: Option<PilotFallback>,
     pub pilot: Pilot,
     pub settings_files: BTreeMap<String, Option<String>>,
     pub settings: Settings,

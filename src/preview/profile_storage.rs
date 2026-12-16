@@ -17,7 +17,8 @@ use super::{
         builtin_target,
     },
     model::{
-        CapturedPropulsionContext, Issue, SavedFitRestrictionInspection, SavedFitRestrictionSlot,
+        CapturedPropulsionContext, Issue, PilotFallback, SavedFitRestrictionInspection,
+        SavedFitRestrictionSlot,
     },
     pilot_security,
     skill_text::SkillIndex,
@@ -64,7 +65,8 @@ pub(super) enum SnapshotScope<'a> {
 
 #[derive(Clone, Copy)]
 enum FitRead<'a> {
-    // Ordinary capture and its protected copy can retain loose ammunition.
+    // Only an ordinary read may resolve a missing pilot. Protected copies need an assignment.
+    CaptureKestrel,
     KestrelWithCargo,
     CompareOverrides,
     Fit,
@@ -92,6 +94,7 @@ pub(super) struct PersistedFit {
     pub(super) pilot: Pilot,
     pub(super) pilot_id: u64,
     pub(super) pilot_name: String,
+    pub(super) pilot_fallback: Option<PilotFallback>,
     pub(super) raw_fit_revision: String,
     pub(super) raw_pilot_revision: String,
     pub(super) undo_rows: Option<(String, String)>,
@@ -197,9 +200,7 @@ impl ProfileStorage {
             SnapshotScope::Propulsion { skills, .. } => {
                 read_versioned_fit(&tx, fit_id, FitRead::Propulsion(skills), false)?
             }
-            SnapshotScope::Fit => {
-                read_versioned_fit(&tx, fit_id, FitRead::KestrelWithCargo, false)?
-            }
+            SnapshotScope::Fit => read_versioned_fit(&tx, fit_id, FitRead::CaptureKestrel, false)?,
             SnapshotScope::CombatProfiles => {
                 read_versioned_fit(&tx, fit_id, FitRead::CaptureWithProfiles, false)?
             }
@@ -503,10 +504,11 @@ pub(super) fn override_comparison(
 
 fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit, Issue> {
     let capture_with_profiles = matches!(scope, FitRead::CaptureWithProfiles);
-    let scope = if capture_with_profiles {
-        FitRead::CombatProfiles
-    } else {
-        scope
+    let capture_kestrel = matches!(scope, FitRead::CaptureKestrel);
+    let scope = match scope {
+        FitRead::CaptureWithProfiles => FitRead::CombatProfiles,
+        FitRead::CaptureKestrel => FitRead::KestrelWithCargo,
+        scope => scope,
     };
     let include_profiles = match scope {
         FitRead::CombatProfiles => true,
@@ -662,13 +664,8 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
             "The fit has an unsupported local profile, mode, implant source, restriction, security, or booster setting.",
         ));
     }
-    let pilot_id = pilot_id.filter(|v| *v > 0).ok_or_else(|| {
-        problem(
-            "unsupported_pilot",
-            "fit.pilot",
-            "The fit does not reference a supported saved pilot.",
-        )
-    })?;
+    let (pilot_id, (pilot_name, default, alpha), pilot_fallback) =
+        resolve_fit_pilot(db, pilot_id, capture_kestrel)?;
     check_equipment_tables(db, id, ship as TypeId, scope, false)?;
     if !crystal_implants && !propulsion {
         reject_rows(
@@ -686,7 +683,6 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
             "pilot implants",
         )?;
     }
-    let (pilot_name, default, alpha) = read_character_header(db, pilot_id)?;
     if alpha.is_some() && !propulsion {
         return Err(problem(
             "unsupported_pilot",
@@ -696,7 +692,9 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     }
     // Pyfa resolves the two reserved pilot names before consulting stored skill levels.
     let builtin_level = match CharacterPreset::for_name(&pilot_name) {
-        Some(preset) if hisec_fit_implants || default_caracal => Some(preset.level()),
+        Some(preset) if hisec_fit_implants || default_caracal || capture_kestrel => {
+            Some(preset.level())
+        }
         Some(_) => {
             return Err(problem(
                 "unsupported_pilot",
@@ -710,14 +708,15 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     // characters table, whose integer primary key is the rowid.
     let canonical_all_five = (ship == i64::from(KESTREL) || pacifier)
         && builtin_level == Some(5)
-        && db
-            .query_row(
-                "SELECT ID FROM characters WHERE name = ?1 ORDER BY ID LIMIT 1",
-                [&pilot_name],
-                |row| row.get::<_, i64>(0),
-            )
-            .map_err(db_error)?
-            == pilot_id;
+        && first_preset_id(db, CharacterPreset::All5)? == pilot_id;
+    if capture_kestrel && builtin_level.is_some() && !canonical_all_five && pilot_fallback.is_none()
+    {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "Use a custom pilot or Pyfa's first All 5 pilot for this saved Kestrel.",
+        ));
+    }
     let kestrel_ammunition_pilot = ship == i64::from(KESTREL) && canonical_all_five;
     if pacifier && builtin_level.is_some() && !canonical_all_five {
         return Err(problem(
@@ -950,6 +949,7 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
         pilot,
         pilot_id: pilot_id as u64,
         pilot_name,
+        pilot_fallback,
         raw_fit_revision: String::new(),
         raw_pilot_revision: String::new(),
         undo_rows: None,
@@ -1002,11 +1002,75 @@ fn read_pacifier_pilot(
     })
 }
 
-fn read_character_header(
+type CharacterHeader = (String, Option<i64>, Option<i64>);
+
+// Pyfa follows the relationship on a fresh Fit read. Startup repairs the stored
+// ID separately. Never invent a row in the saved profile or repair it here.
+fn resolve_fit_pilot(
     db: &Connection,
-    id: i64,
-) -> Result<(String, Option<i64>, Option<i64>), Issue> {
-    let (name, default, alpha, name_too_long) = db
+    stored: Option<i64>,
+    allow_fallback: bool,
+) -> Result<(i64, CharacterHeader, Option<PilotFallback>), Issue> {
+    if let Some(id) = stored.filter(|&id| id > 0) {
+        if let Some(header) = find_character_header(db, id)? {
+            return Ok((id, header, None));
+        }
+        if !allow_fallback {
+            return Err(missing_pilot());
+        }
+    } else if !allow_fallback || stored.is_some() {
+        return Err(problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            "The fit does not reference a supported saved pilot.",
+        ));
+    }
+    let id = first_preset_id(db, CharacterPreset::All0)?;
+    let header = read_character_header(db, id)?;
+    Ok((
+        id,
+        header,
+        Some(PilotFallback {
+            stored_character_id: stored.map(|id| id as u64),
+        }),
+    ))
+}
+
+fn first_preset_id(db: &Connection, preset: CharacterPreset) -> Result<i64, Issue> {
+    db.query_row(
+        "SELECT ID FROM characters WHERE name = ?1 COLLATE BINARY ORDER BY ID LIMIT 1",
+        [preset.name()],
+        |row| row.get::<_, i64>(0),
+    )
+    .optional()
+    .map_err(db_error)?
+    .filter(|&id| id > 0)
+    .ok_or_else(|| {
+        problem(
+            "unsupported_pilot",
+            "fit.pilot",
+            format!(
+                "The profile has no usable {} pilot. Open the profile in Pyfa and capture again.",
+                preset.name()
+            ),
+        )
+    })
+}
+
+fn missing_pilot() -> Issue {
+    problem(
+        "unsupported_pilot",
+        "fit.pilot",
+        "The referenced pilot does not exist.",
+    )
+}
+
+fn read_character_header(db: &Connection, id: i64) -> Result<CharacterHeader, Issue> {
+    find_character_header(db, id)?.ok_or_else(missing_pilot)
+}
+
+fn find_character_header(db: &Connection, id: i64) -> Result<Option<CharacterHeader>, Issue> {
+    let Some((name, default, alpha, name_too_long)) = db
         .query_row(
             "SELECT CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END,
                     defaultLevel, alphaCloneID, length(CAST(name AS BLOB)) > ?2
@@ -1016,18 +1080,14 @@ fn read_character_header(
         )
         .optional()
         .map_err(db_error)?
-        .ok_or_else(|| {
-            problem(
-                "unsupported_pilot",
-                "fit.pilot",
-                "The referenced pilot does not exist.",
-            )
-        })?;
-    Ok((
+    else {
+        return Ok(None);
+    };
+    Ok(Some((
         bounded_name(name, name_too_long, "pilot.name")?,
         default,
         alpha,
-    ))
+    )))
 }
 
 fn read_pilot_levels(
@@ -2190,6 +2250,42 @@ mod tests {
         })
         .unwrap();
         assert_eq!(ids, [2]);
+    }
+
+    #[test]
+    fn a_missing_pilot_requires_an_existing_exact_all_zero_and_a_read_only_capture() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE characters (ID INTEGER PRIMARY KEY, name TEXT COLLATE NOCASE, defaultLevel INTEGER, alphaCloneID INTEGER);
+             INSERT INTO characters VALUES (1, 'ALL 0', 0, NULL), (3, 'Local', 3, NULL);",
+        ).unwrap();
+        assert_eq!(
+            resolve_fit_pilot(&db, None, true).unwrap_err().code,
+            "unsupported_pilot"
+        );
+        db.execute("INSERT INTO characters VALUES (2, 'All 0', NULL, NULL)", [])
+            .unwrap();
+        for stored in [None, Some(999)] {
+            assert_eq!(
+                resolve_fit_pilot(&db, stored, false).unwrap_err().code,
+                "unsupported_pilot"
+            );
+            let (id, _, fallback) = resolve_fit_pilot(&db, stored, true).unwrap();
+            assert_eq!(id, 2);
+            assert_eq!(
+                fallback.unwrap().stored_character_id,
+                stored.map(|id| id as u64)
+            );
+        }
+        for stored in [0, -1] {
+            assert_eq!(
+                resolve_fit_pilot(&db, Some(stored), true).unwrap_err().code,
+                "unsupported_pilot"
+            );
+        }
+        let (id, _, fallback) = resolve_fit_pilot(&db, Some(3), true).unwrap();
+        assert_eq!(id, 3);
+        assert!(fallback.is_none());
     }
 
     #[test]

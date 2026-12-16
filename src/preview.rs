@@ -5573,6 +5573,18 @@ impl Revision {
                 Some(source.provenance.pilot_revision.clone()),
             ));
         }
+        if fitting && let Some(preset) = source.ordinary_preset {
+            // Recheck derived revisions. Their loadout can differ from the original capture.
+            crate::refine_evaluation::check_saved_skill_fit(&self.fit).map_err(Issue::from)?;
+            let pilot = match preset {
+                CharacterPreset::All0 => PilotPreset::All0,
+                CharacterPreset::All5 => PilotPreset::All5,
+            };
+            return Ok((
+                ScheduledPilot::Preset(pilot),
+                Some(source.provenance.pilot_revision.clone()),
+            ));
+        }
         if matches!(comparison, Some(ComparisonRequest::Profiles { .. }))
             && source.provenance.combat_profiles.is_some()
             && source.all_five

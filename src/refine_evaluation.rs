@@ -3071,6 +3071,23 @@ pub(crate) fn check_saved_skill_comparison(
             "Use the qualified default-zero pilot with nonzero levels in Missile Launcher Operation, Light Missiles or Drones.",
         ));
     }
+    check_saved_skill_fit(fit)?;
+    if scenario.factor_reload
+        || scenario.damage_pattern != [25.0; 4]
+        || scenario.implant_source != ImplantSource::Character
+        || scenario.system_security != SystemSecurity::Nullsec
+    {
+        return Err(EvaluationError::new(
+            "unsupported_captured_settings",
+            "scenario",
+            "Use nullsec, the character implant source, uniform incoming damage and Factor Reload off for the default-zero pilot.",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn check_saved_skill_fit(fit: &Fit) -> Result<(), EvaluationError> {
     if check_captured_fit(fit).is_err()
         || fit
             .modules
@@ -3082,17 +3099,6 @@ pub(crate) fn check_saved_skill_comparison(
             "unsupported_captured_fit",
             "fit.modules",
             "Use the qualified Kestrel with Scourge Light Missiles in all four launchers and no additional equipment.",
-        ));
-    }
-    if scenario.factor_reload
-        || scenario.damage_pattern != [25.0; 4]
-        || scenario.implant_source != ImplantSource::Character
-        || scenario.system_security != SystemSecurity::Nullsec
-    {
-        return Err(EvaluationError::new(
-            "unsupported_captured_settings",
-            "scenario",
-            "Use nullsec, the character implant source, uniform incoming damage and Factor Reload off for the default-zero pilot.",
         ));
     }
     Ok(())

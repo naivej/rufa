@@ -99,6 +99,7 @@ pub(super) struct SavedSource {
     pub all_five: bool,
     pub kestrel_local_settings: bool,
     pub kestrel_ammunition_pilot: bool,
+    pub ordinary_preset: Option<super::characters::CharacterPreset>,
     pub captured_overheat: bool,
     pub notes: Result<Option<String>, Issue>,
     pub provenance: SavedProvenance,
@@ -248,7 +249,20 @@ impl Attachment {
             saved_revisions(fit_id, &loaded, &before)?
         };
         let mut scenario = settings.scenario(loaded.pilot.clone());
-        if !settings.strict_skill_levels {
+        let ordinary_preset = matches!(scope, SnapshotScope::Fit)
+            .then(|| super::characters::CharacterPreset::for_name(&loaded.pilot_name))
+            .flatten();
+        if ordinary_preset.is_some() {
+            if settings != SETTINGS || before.global_incoming_damage {
+                return Err(Issue::new(
+                    "unsupported_fit_settings",
+                    "fit.settings",
+                    "Use default settings, Strict Skill Levels on, global overrides and Factor Reload off to capture this Kestrel with a built-in pilot.",
+                    false,
+                ));
+            }
+            crate::refine_evaluation::check_saved_skill_fit(&loaded.fit).map_err(Issue::from)?;
+        } else if !settings.strict_skill_levels {
             crate::refine_evaluation::check_saved_skill_comparison(&loaded.fit, &scenario)
                 .map_err(Issue::from)?;
         }
@@ -277,6 +291,7 @@ impl Attachment {
                     && loaded.pilot.skill_levels.values().all(|&v| v == 5),
                 kestrel_local_settings,
                 kestrel_ammunition_pilot: loaded.kestrel_ammunition_pilot,
+                ordinary_preset,
                 captured_overheat,
                 notes: loaded.notes,
                 provenance: SavedProvenance {
@@ -287,6 +302,7 @@ impl Attachment {
                     saved_fit_revision,
                     pilot_id: loaded.pilot_id,
                     pilot_name: loaded.pilot_name,
+                    pilot_fallback: loaded.pilot_fallback,
                     pilot_revision,
                     pilot: loaded.pilot,
                     settings_files: before.files,
