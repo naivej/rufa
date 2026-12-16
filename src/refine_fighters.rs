@@ -130,12 +130,9 @@ fn shape_issue(fit: &Fit, allow_carried_firbolgs: bool) -> Option<(String, &'sta
         if let Some(index) = fit
             .cargo
             .iter()
-            .position(|stack| stack.type_id != FIRBOLG_I)
+            .position(|stack| !FIRBOLGS.contains(&stack.type_id))
         {
-            return Some((
-                format!("fit.cargo[{index}].type_id"),
-                "Use Firbolg I (23059) in cargo.",
-            ));
+            return Some((format!("fit.cargo[{index}].type_id"), FIRBOLG_TYPES));
         }
     }
     let module = match fit.modules.as_slice() {

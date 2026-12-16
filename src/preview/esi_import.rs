@@ -13,7 +13,7 @@ use crate::{
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{self, ANTIMATTER_CHARGE_M, CARACAL, KESTREL, VEXOR},
     refine_drones::HOBGOBLIN_I,
-    refine_fighters::{self, FIRBOLG_I, FIRBOLG_MAX_QUANTITY, THANATOS},
+    refine_fighters::{self, FIRBOLG_MAX_QUANTITY, FIRBOLG_TYPES, FIRBOLGS, THANATOS},
 };
 
 pub(super) const MAX_BYTES: usize = 8192;
@@ -142,7 +142,7 @@ pub(super) fn import(
     }
     let vexor = payload.ship_type_id == VEXOR;
     let caracal = payload.ship_type_id == CARACAL;
-    if !caracal && !payload.description.is_empty() {
+    if !caracal && payload.ship_type_id != THANATOS && !payload.description.is_empty() {
         return Err(Issue::new(
             "unsupported_esi",
             format!("{input}.description"),
@@ -172,7 +172,7 @@ pub(super) fn import(
     }
     items.sort_by(|(_, Object(left)), (_, Object(right))| left.flag.cmp(&right.flag));
     if payload.ship_type_id == THANATOS {
-        return import_thanatos(&input, payload.name, raw, items);
+        return import_thanatos(&input, payload.name, payload.description, raw, items);
     }
     let hull = catalog.export_name(payload.ship_type_id);
     let capacities = super::fleet::racks(payload.ship_type_id);
@@ -329,9 +329,19 @@ pub(super) fn import(
     Ok(parsed)
 }
 
+fn thanatos_low_slot(flag: &Flag) -> bool {
+    match flag {
+        Flag::Numeric(number) => (11..=16).contains(number),
+        Flag::Named(name) => name
+            .strip_prefix("LoSlot")
+            .is_some_and(|slot| matches!(slot.as_bytes(), [b'0'..=b'5'])),
+    }
+}
+
 fn import_thanatos(
     input: &str,
     name: String,
+    description: String,
     raw: Arc<str>,
     items: Vec<(usize, Object<Item>)>,
 ) -> Result<ParsedImport, Issue> {
@@ -340,6 +350,20 @@ fn import_thanatos(
     for (row, Object(item)) in items {
         let field = format!("{input}.items[{row}]");
         let named = matches!(item.flag, Flag::Named(_));
+        if thanatos_low_slot(&item.flag) {
+            if item.type_id != refine_data::DRONE_DAMAGE_AMPLIFIER_II || !fit.modules.is_empty() {
+                return Err(Issue::new(
+                    "unsupported_item",
+                    format!("{field}.type_id"),
+                    "Fit at most one Drone Damage Amplifier II (4405) in a Thanatos low slot.",
+                    false,
+                ));
+            }
+            // Port assigns one module per fitted row and fills the first free slot.
+            let spec = refine_data::find_module(item.type_id, true).expect("qualified amplifier");
+            fit.modules.push(super::imported_module(spec, 0, None));
+            continue;
+        }
         let fighter_bay = match item.flag {
             Flag::Numeric(FIGHTER_BAY_FLAG) => true,
             Flag::Named(ref flag) if flag == "FighterBay" => true,
@@ -349,16 +373,16 @@ fn import_thanatos(
                 return Err(Issue::new(
                     "unsupported_esi_flag",
                     format!("{field}.flag"),
-                    "Use FighterBay or Cargo for a scoped Thanatos ESI fitting.",
+                    "Use FighterBay (158), Cargo (5) or LoSlot0 through LoSlot5 (11 through 16) on the Thanatos.",
                     false,
                 ));
             }
         };
-        if item.type_id != FIRBOLG_I {
+        if !FIRBOLGS.contains(&item.type_id) {
             return Err(Issue::new(
                 "unsupported_item",
                 format!("{field}.type_id"),
-                "Use Firbolg I (23059) in Thanatos FighterBay or Cargo.",
+                FIRBOLG_TYPES,
                 false,
             ));
         }
@@ -366,7 +390,7 @@ fn import_thanatos(
             Issue::new(
                 "invalid_quantity",
                 format!("{field}.quantity"),
-                format!("Firbolg I quantity must be at most {}.", u32::MAX),
+                format!("Firbolg quantity must be at most {}.", u32::MAX),
                 false,
             )
         })?;
@@ -425,7 +449,7 @@ fn import_thanatos(
                 warnings.push(Issue::new(
                     "esi_named_cargo_preserved",
                     format!("{field}.flag"),
-                    "Kept this named Cargo row as carried Firbolg I. Pyfa v2.70.1 drops the named row.",
+                    "Kept this named Cargo row as spare fighters. Pyfa v2.70.1 drops the named row.",
                     false,
                 ));
             }
@@ -435,7 +459,7 @@ fn import_thanatos(
         return Err(Issue::new(
             "unsupported_esi",
             format!("{input}.items"),
-            "Use a Thanatos with at least one Firbolg I FighterBay row.",
+            "Use a Thanatos with at least one Firbolg FighterBay row.",
             false,
         ));
     }
@@ -443,7 +467,10 @@ fn import_thanatos(
         Revision::new(
             None,
             name.into(),
-            RevisionSource::Esi { raw, notes: None },
+            RevisionSource::Esi {
+                raw,
+                notes: (!description.is_empty()).then(|| description.into()),
+            },
             Arc::new(fit),
         )?,
         Vec::new(),

@@ -32,6 +32,8 @@ const SELECTED_FITTING: &str = include_str!("selected_fitting.json");
 const SELECTED_VEXOR_FITTING: &str = include_str!("selected_vexor_fitting.json");
 const SELECTED_THANATOS_FITTING: &str = include_str!("selected_thanatos_fitting.json");
 const SELECTED_THANATOS_CARGO_FITTING: &str = include_str!("selected_thanatos_cargo_fitting.json");
+const SELECTED_THANATOS_EQUIPPED_FITTING: &str =
+    include_str!("selected_thanatos_equipped_fitting.json");
 
 #[derive(Default)]
 struct FakeEve {
@@ -802,6 +804,7 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
                 SELECTED_VEXOR_FITTING,
                 SELECTED_THANATOS_FITTING,
                 SELECTED_THANATOS_CARGO_FITTING,
+                SELECTED_THANATOS_EQUIPPED_FITTING,
             ],
             ..Default::default()
         });
@@ -1124,12 +1127,13 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
     };
     let bay_only = select(2391101_u64);
     let mixed = select(2391102_u64);
+    let equipped = select(2391103_u64);
     let mut full = bay_only.clone();
     full["items"][0]["flag"] = json!(158);
     full["items"][0]["quantity"] = json!(6);
     let mut unsupported = mixed.clone();
     unsupported["items"][1]["flag"] = json!("DroneBay");
-    let raw = [bay_only, mixed, &full, &unsupported].map(Value::to_string);
+    let raw = [bay_only, mixed, &full, &unsupported, equipped].map(Value::to_string);
     let result = call_tool(
         read,
         write,
@@ -1184,6 +1188,20 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
     assert_eq!(entries[3]["issue"]["code"], "unsupported_esi_flag");
     assert_eq!(entries[3]["issue"]["field"], "inputs[3].items[1].flag");
 
+    // Equal cargo volumes cannot detect a swapped squadron or spare type. Check both
+    // holds on the actual provider record, plus the compacted low slot and its notes.
+    assert_eq!(entries[4]["outcome"], "accepted", "{}", entries[4]);
+    let amplified = &entries[4]["revision"];
+    assert_eq!(amplified["notes"], equipped["description"]);
+    assert_eq!(amplified["title"], equipped["name"]);
+    assert_eq!(
+        amplified["fighters"],
+        json!([{"type_id":40558,"quantity":3,"active":true,"active_effect_ids":[6431,6465]}])
+    );
+    assert_eq!(amplified["cargo"], json!([{"type_id":83583,"quantity":2}]));
+    assert_eq!(amplified["racks"]["low"][0]["type_id"], 4405);
+    assert_eq!(amplified["racks"]["low"][0]["state"], "online");
+    assert!(amplified["racks"]["low"][5].is_null());
     let mixed_revision = &entries[1]["revision"];
     let base = &mixed_revision["id"];
     let stowed = call_tool(
@@ -1207,6 +1225,7 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
         (&entries[2]["revision"]["id"], 5),
         (&stowed["id"], 5),
         (base, 0),
+        (&amplified["id"], 5),
     ]
     .map(|(revision, level)| {
         json!({"workspace":workspace,"revision":revision,
@@ -1221,6 +1240,13 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
     )
     .await;
     let variants = &evaluated["structuredContent"]["variants"];
+    assert_eq!(variants[5]["outcome"], "complete", "{}", variants[5]);
+    assert_eq!(variants[5]["source"]["revision"], amplified["id"]);
+    assert_eq!(variants[5]["metrics"]["modules"][0]["type_id"], 4405);
+    assert_eq!(
+        variants[5]["metrics"]["fighter_squadrons"][0]["type_id"],
+        40558
+    );
     assert_eq!(variants[4]["outcome"], "failed");
     assert_eq!(variants[4]["issue"]["code"], "unsupported_fighter");
     assert_eq!(
@@ -1257,6 +1283,7 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
             variants[1]["metrics"][metric]
         );
         assert_eq!(total(3), 0.0);
+        assert!(total(5) > total(1));
     }
     assert_eq!(
         variants[1]["metrics"]["fighter_squadrons"][0]["effective_active_effect_ids"],
@@ -1275,7 +1302,7 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
         json!({"workspace":workspace}),
     )
     .await;
-    assert_eq!(released["structuredContent"]["released_revisions"], 4);
+    assert_eq!(released["structuredContent"]["released_revisions"], 5);
 }
 
 #[cfg(feature = "esi-development-vault")]
