@@ -952,6 +952,8 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         assert_eq!(revision["source"], json!({"kind":"esi","bytes":raw.len()}));
         assert_eq!(revision["ship_type_id"], 602);
         assert_eq!(revision["title"], fitting["name"]);
+        assert!(fitting["description"].as_str().unwrap().contains('\n'));
+        assert_eq!(revision["notes"], fitting["description"]);
         assert_eq!(revision["racks"]["low"][0]["type_id"], 2046);
         assert_eq!(revision["racks"]["med"][0]["type_id"], 439);
         let high: Vec<_> = revision["racks"]["high"]
@@ -999,6 +1001,8 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         assert_eq!(revision["source"], json!({"kind":"esi","bytes":raw.len()}));
         assert_eq!(revision["ship_type_id"], 626);
         assert_eq!(revision["title"], vexor["name"]);
+        assert!(vexor["description"].as_str().unwrap().contains('\n'));
+        assert_eq!(revision["notes"], vexor["description"]);
         assert_eq!(revision["racks"]["low"][0]["type_id"], 2046);
         assert_eq!(revision["racks"]["med"][0]["type_id"], 12056);
         assert_eq!(revision["racks"]["high"][0]["type_id"], 567);

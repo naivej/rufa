@@ -142,14 +142,6 @@ pub(super) fn import(
     }
     let vexor = payload.ship_type_id == VEXOR;
     let caracal = payload.ship_type_id == CARACAL;
-    if !caracal && payload.ship_type_id != THANATOS && !payload.description.is_empty() {
-        return Err(Issue::new(
-            "unsupported_esi",
-            format!("{input}.description"),
-            "Fit notes are outside this ESI import scope. Use an empty description.",
-            false,
-        ));
-    }
 
     // Pyfa sorts by flag stably, then assigns a module to its actual rack.
     let mut items: Vec<_> = payload.items.into_iter().enumerate().collect();
@@ -304,7 +296,8 @@ pub(super) fn import(
             payload.name.into(),
             RevisionSource::Esi {
                 raw,
-                notes: caracal.then(|| payload.description.into()),
+                notes: (caracal || !payload.description.is_empty())
+                    .then(|| payload.description.into()),
             },
             Arc::new(fit),
         )?,
