@@ -1,4 +1,4 @@
-//! Ship DNA for the bounded Kestrel equipment slice.
+//! Ship DNA import and validation for workspace interchange.
 use std::{
     collections::{HashMap, HashSet},
     fmt::Write,
@@ -221,7 +221,7 @@ pub(super) fn validate_export<'a>(
     let kestrel = hull == refine_data::KESTREL;
     let saved_caracal = hull == refine_data::CARACAL
         && saved_positions.is_some()
-        && matches!(format, ExportFormat::Eft | ExportFormat::MultiBuy);
+        && (eft || dna || esi || matches!(format, ExportFormat::MultiBuy));
     let vexor = hull == refine_data::VEXOR
         && (eft
             || (saved_positions.is_some()
@@ -237,9 +237,11 @@ pub(super) fn validate_export<'a>(
     };
     if !(kestrel || saved_caracal || vexor || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
         let scope = if eft {
-            "Kestrel, Drake, Vulture, Magnate, Tempest and Vexor"
-        } else if esi {
-            "Kestrel and committed Vexor"
+            "Kestrel, Drake, Vulture, Magnate, Tempest, Vexor and committed rocket Caracal"
+        } else if esi || matches!(format, ExportFormat::MultiBuy) {
+            "Kestrel, committed rocket Caracal and committed Vexor"
+        } else if dna {
+            "Kestrel and committed rocket Caracal"
         } else {
             "Kestrel"
         };
@@ -275,6 +277,7 @@ pub(super) fn validate_export<'a>(
         ));
     }
     if dna
+        && !saved_caracal
         && let Some(stack) = fit.cargo.iter().find(|stack| {
             !refine_data::MODULES
                 .iter()

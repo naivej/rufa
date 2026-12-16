@@ -1255,9 +1255,8 @@ impl Preview {
             return Err(live_kestrel_heat_scope("revision"));
         }
         let saved = matches!(&revision.source, RevisionSource::Saved(_));
-        let saved_interchange = saved && supports_toggles;
-        let saved_vexor_export = saved && supports_magazines;
-        if revision.is_captured_vexor() && !saved_vexor_export {
+        let saved_interchange = saved && supports_magazines;
+        if revision.is_captured_vexor() && !saved_interchange {
             return Err(Issue::new(
                 "unsupported_capture_scope",
                 "revision",
@@ -1265,11 +1264,17 @@ impl Preview {
                 false,
             ));
         }
-        if revision.is_captured_caracal() && !saved_interchange {
+        let saved_caracal_export = saved_interchange
+            || saved
+                && matches!(
+                    request.format,
+                    ExportFormat::Xml | ExportFormat::Dna | ExportFormat::ChatLink
+                );
+        if revision.is_captured_caracal() && !saved_caracal_export {
             return Err(Issue::new(
                 "unsupported_capture_scope",
                 "revision",
-                "Caracal export supports EFT and MultiBuy for a committed fit captured with combat_profiles:true. The committed fit can differ from unsaved edits in Pyfa.",
+                "Caracal export supports EFT, MultiBuy, XML, DNA, fitting links and offline ESI JSON for a committed fit captured with combat_profiles:true. The committed fit can differ from unsaved edits in Pyfa.",
                 false,
             ));
         }
@@ -1424,14 +1429,14 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports. EFT, MultiBuy, XML and ESI support captured saved Kestrels and their edits and forks."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports. For saved Kestrels and rocket Caracals, use capture_fit for EFT, MultiBuy, XML and ESI. Saved Vexors support EFT, MultiBuy and ESI."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
-                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports captured saved Kestrels."
+                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports captured saved Kestrels, rocket Caracals and Vexors."
                     )
                 } else {
-                    "DNA export supports ordinary Kestrel EFT imports and saved captures, including their edits and forks.".to_owned()
+                    "DNA export supports ordinary Kestrel EFT imports and saved Kestrel and rocket Caracal captures, including their edits and forks.".to_owned()
                 },
                 false,
             ));
