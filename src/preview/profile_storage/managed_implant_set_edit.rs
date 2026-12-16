@@ -122,7 +122,7 @@ pub(in crate::preview) fn preview_implant_set_edit(
     check_cancel(cancellation)?;
     check_edit_schema(db, cancellation)?;
     let plan = plan_edit(db, generation, edit, None, catalog, cancellation)?;
-    Ok(plan.result(ImplantSetEditOutcome::Preview, None))
+    Ok(plan.preview())
 }
 
 impl CoordinatedOfflineProfile {
@@ -192,6 +192,11 @@ impl CoordinatedOfflineProfile {
             catalog,
             cancellation,
         )?;
+        if plan.unchanged() {
+            self.check_identity()?;
+            check_cancel(cancellation)?;
+            return Ok(plan.result(ImplantSetEditOutcome::Unchanged, None));
+        }
         let (backup_id, backup_sha256, backup) =
             self.attest_library_backup(&tx, cancellation, |db| {
                 plan_edit(
@@ -305,11 +310,14 @@ fn plan_edit(
     catalog: &BrowseIndex,
     cancellation: &CancellationToken,
 ) -> Result<EditPlan, Issue> {
-    let (set_id, raw_name, removed_implant) = match edit {
+    let (set_id, raw_name, selected_implant) = match edit {
         ImplantSetEdit::Copy { set_id, name } | ImplantSetEdit::Rename { set_id, name } => {
             (*set_id, Some(name.as_str()), None)
         }
-        ImplantSetEdit::RemoveImplant { set_id, implant_id } => (*set_id, None, Some(*implant_id)),
+        ImplantSetEdit::RemoveImplant { set_id, implant_id }
+        | ImplantSetEdit::SetActive {
+            set_id, implant_id, ..
+        } => (*set_id, None, Some(*implant_id)),
         ImplantSetEdit::AddImplant { set_id, .. } | ImplantSetEdit::Delete { set_id } => {
             (*set_id, None, None)
         }
@@ -321,7 +329,7 @@ fn plan_edit(
             "Use a positive saved set ID.",
         ));
     }
-    if removed_implant.is_some_and(|id| id <= 0) {
+    if selected_implant.is_some_and(|id| id <= 0) {
         return Err(problem(
             "invalid_implant_id",
             "edit.implant_id",
@@ -470,7 +478,7 @@ fn plan_edit(
         }
         None => {}
     }
-    if let Some(implant_id) = removed_implant {
+    if let Some(implant_id) = selected_implant {
         let position = after
             .implants
             .iter()
@@ -482,7 +490,11 @@ fn plan_edit(
                     "Choose a physical implant ID from this set's inspection.",
                 )
             })?;
-        removed_implants.push(after.implants.remove(position).id);
+        if let ImplantSetEdit::SetActive { active, .. } = *edit {
+            after.implants[position].active = Some(i64::from(active));
+        } else {
+            removed_implants.push(after.implants.remove(position).id);
+        }
     }
     Ok(EditPlan {
         before,
@@ -685,6 +697,19 @@ fn implant_referenced(db: &Connection, id: i64) -> Result<bool, Issue> {
 }
 
 impl EditPlan {
+    fn unchanged(&self) -> bool {
+        self.after.as_ref() == Some(&self.before)
+    }
+
+    fn preview(&self) -> EditedSavedImplantSet {
+        let outcome = if self.unchanged() {
+            ImplantSetEditOutcome::Unchanged
+        } else {
+            ImplantSetEditOutcome::Preview
+        };
+        self.result(outcome, None)
+    }
+
     fn result(
         &self,
         outcome: ImplantSetEditOutcome,
@@ -776,6 +801,25 @@ fn apply_edit(db: &Connection, edit: &ImplantSetEdit, plan: &mut EditPlan) -> Re
             insert_implant(db, implant, pyfa_modified_now(db)?)?;
             link_implant(db, after.id, implant.id)?;
             2
+        }
+        (ImplantSetEdit::SetActive { implant_id, .. }, Some(after)) => {
+            let implant = after
+                .implants
+                .iter_mut()
+                .find(|row| row.id == *implant_id)
+                .ok_or_else(unexpected_rows)?;
+            implant.modified = Some(pyfa_modified_now(db)?);
+            if db
+                .execute(
+                    "UPDATE OR ABORT implants SET active=?1, modified=?2 WHERE ID=?3",
+                    params![implant.active, implant.modified, implant.id],
+                )
+                .map_err(storage_error)?
+                != 1
+            {
+                return Err(unexpected_rows());
+            }
+            1
         }
         (ImplantSetEdit::RemoveImplant { .. }, Some(_)) | (ImplantSetEdit::Delete { .. }, None) => {
             0
@@ -927,6 +971,59 @@ mod tests {
             Connection::open_with_flags(eve_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap();
         BrowseIndex::load(&eve_db).unwrap()
+    }
+
+    #[test]
+    fn enabling_a_saved_implant_preserves_its_row_and_rejects_stale_or_foreign_ids() {
+        let db = saved_set_db();
+        let catalog = catalog();
+        let token = CancellationToken::new();
+        let enable = ImplantSetEdit::SetActive {
+            set_id: 2,
+            implant_id: 4,
+            active: true,
+        };
+        let original = read_set(&db, 2).unwrap().unwrap();
+        let peer = read_set(&db, 1).unwrap();
+        let mut plan = plan_edit(&db, "generation", &enable, None, &catalog, &token).unwrap();
+        let preview = plan.preview();
+        assert_eq!(preview.outcome, ImplantSetEditOutcome::Preview);
+        assert_eq!(preview.after.implants[0].implant_id, Some(4));
+        assert!(preview.after.implants[0].active);
+        assert_eq!(read_set(&db, 2).unwrap().as_ref(), Some(&original));
+        assert_eq!(apply_edit(&db, &enable, &mut plan).unwrap(), 1);
+        verify_edit(&db, &plan).unwrap();
+        let mut expected = original;
+        let saved = read_set(&db, 2).unwrap().unwrap();
+        assert!(saved.implants[0].modified.is_some());
+        expected.implants[0]
+            .modified
+            .clone_from(&saved.implants[0].modified);
+        expected.implants[0].active = Some(1);
+        assert_eq!(saved, expected);
+        assert_eq!(read_set(&db, 1).unwrap(), peer);
+
+        let repeat =
+            preview_implant_set_edit(&db, "generation", &enable, &catalog, &token).unwrap();
+        assert_eq!(repeat.outcome, ImplantSetEditOutcome::Unchanged);
+        assert_eq!(repeat.before, repeat.after);
+        let stale = plan_edit(
+            &db,
+            "generation",
+            &enable,
+            Some(&preview.library_revision),
+            &catalog,
+            &token,
+        );
+        assert_eq!(stale.err().unwrap().code, "library_conflict");
+        let foreign = ImplantSetEdit::SetActive {
+            set_id: 2,
+            implant_id: 3,
+            active: false,
+        };
+        let error =
+            preview_implant_set_edit(&db, "generation", &foreign, &catalog, &token).unwrap_err();
+        assert_eq!(error.code, "implant_not_found");
     }
 
     #[test]

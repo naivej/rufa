@@ -48,6 +48,13 @@ pub enum ImplantSetEdit {
         /// A catalog implant type ID for slots 1 through 10.
         type_id: TypeId,
     },
+    SetActive {
+        set_id: i64,
+        /// Read this physical ID from inspect_saved_implant_set for this set.
+        implant_id: i64,
+        /// Saved enabled state. Apply inserts absent implants enabled.
+        active: bool,
+    },
     RemoveImplant {
         set_id: i64,
         /// A physical implant ID from inspect_saved_implant_set for this set.
@@ -61,6 +68,8 @@ pub enum ImplantSetEdit {
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum ImplantSetEditOutcome {
+    /// The selected implant already has the requested state. No write or backup.
+    Unchanged,
     Preview,
     Committed,
 }
