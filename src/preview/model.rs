@@ -515,8 +515,15 @@ pub enum FitEdit {
         profile: u64,
         set_id: i64,
     },
-    /// Add an active Standard Blue Pill Booster to the example Kestrel or Merlin with no selected side effects.
+    /// Add a Blue Pill or AIR Overclocker III active without side effects. Replaces a different booster in slot 1.
     AddBooster {
+        type_id: TypeId,
+    },
+    /// Change the fitted Blue Pill, keeping activation and side effects shared with the new type.
+    SetBoosterVariation {
+        /// Type ID of the fitted Blue Pill on the example Kestrel or Merlin.
+        main_type_id: TypeId,
+        /// Choose a variation_type_ids member from inspect_catalog_item.
         type_id: TypeId,
     },
     /// Remove the selected fitted booster.
@@ -641,6 +648,7 @@ impl FitEdit {
         matches!(
             self,
             Self::AddBooster { .. }
+                | Self::SetBoosterVariation { .. }
                 | Self::RemoveBooster { .. }
                 | Self::SetBoosterActive { .. }
                 | Self::SetBoosterSideEffect { .. }

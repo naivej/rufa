@@ -142,7 +142,7 @@ pub struct FitImplant {
     pub active: Option<bool>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct FitBooster {

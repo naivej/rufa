@@ -21,8 +21,25 @@ const SIDE_EFFECTS: [(u32, i32, &str); 4] = [
     (2749, 1147, "Missile Explosion Velocity"),
 ];
 
-pub(crate) fn supports_side_effect(effect_id: u32) -> bool {
-    SIDE_EFFECTS.iter().any(|&(id, _, _)| id == effect_id)
+fn side_effects(type_id: TypeId) -> &'static [(u32, i32, &'static str)] {
+    match type_id {
+        9950 | 10155 | 10156 => &SIDE_EFFECTS,
+        _ => &[],
+    }
+}
+
+pub(crate) fn supports_side_effect(type_id: TypeId, effect_id: u32) -> bool {
+    side_effects(type_id)
+        .iter()
+        .any(|&(id, _, _)| id == effect_id)
+}
+
+pub(crate) fn effect_choices(type_id: TypeId) -> &'static str {
+    if side_effects(type_id).is_empty() {
+        "This booster has no selectable side effects."
+    } else {
+        "Select distinct effect IDs from 2737, 2739, 2745 and 2749."
+    }
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -46,7 +63,7 @@ pub struct BoosterTurretEvaluation {
 pub struct FittedBoosterEvaluation<T> {
     #[serde(flatten)]
     pub metrics: T,
-    /// The fitted Standard Blue Pill row, or an empty list.
+    /// The fitted booster row, or an empty list.
     pub fitted_boosters: Vec<FittedBooster>,
 }
 
@@ -107,7 +124,7 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<CheckedBoosterFit<'_>, EvaluationEr
     {
         return Err(issue(
             field,
-            "Remove this equipment for the Standard Blue Pill comparison.",
+            "Remove this equipment for the booster comparison.",
         ));
     }
     let booster_fit_error = |error: EvaluationError| {
@@ -130,27 +147,27 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<CheckedBoosterFit<'_>, EvaluationEr
     }
     match fit.boosters.as_slice() {
         [] => Ok(checked),
-        [booster] if booster.type_id == refine_data::STANDARD_BLUE_PILL => {
-            if booster.active_side_effect_ids.len() > SIDE_EFFECTS.len()
+        [booster] if refine_data::COMPARISON_BOOSTERS.contains(&booster.type_id) => {
+            if booster.active_side_effect_ids.len() > side_effects(booster.type_id).len()
                 || !booster
                     .active_side_effect_ids
                     .iter()
                     .enumerate()
                     .all(|(index, id)| {
-                        supports_side_effect(*id)
+                        supports_side_effect(booster.type_id, *id)
                             && !booster.active_side_effect_ids[..index].contains(id)
                     })
             {
                 return Err(issue(
                     "fit.boosters[0].active_side_effect_ids",
-                    "Select distinct Standard Blue Pill effect IDs 2737, 2739, 2745 and 2749.",
+                    effect_choices(booster.type_id),
                 ));
             }
             Ok(checked)
         }
         _ => Err(issue(
             "fit.boosters",
-            "Use at most one Standard Blue Pill Booster (9950).",
+            "Use at most one Blue Pill Booster or AIR Overclocker Booster III (63821).",
         )),
     }
 }
@@ -293,7 +310,8 @@ fn fitted_boosters(
     let Some(mut booster) = boosters.next() else {
         return Ok(Vec::new());
     };
-    let side_effects = SIDE_EFFECTS
+    let type_id = booster.get_type_id().into_i32() as TypeId;
+    let side_effects = side_effects(type_id)
         .iter()
         .map(|&(effect_id, penalty_attr, display_name)| {
             let effect = EffectId::Dogma(DogmaEffectId::from_i32(effect_id as i32));
@@ -313,7 +331,7 @@ fn fitted_boosters(
         })
         .collect::<Result<Vec<_>, EvaluationError>>()?;
     Ok(vec![FittedBooster {
-        type_id: booster.get_type_id().into_i32() as TypeId,
+        type_id,
         active: booster.get_state(),
         slot: booster
             .get_slot()

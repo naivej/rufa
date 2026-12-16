@@ -1234,7 +1234,7 @@ impl ed::EveDataHandlerCore for Handler {
             };
             if e.catalog_item_effects
                 .iter()
-                .any(|&(type_id, _)| type_id == STANDARD_BLUE_PILL as i32)
+                .any(|&(type_id, _)| COMPARISON_BOOSTERS.contains(&(type_id as TypeId)))
             {
                 compact.include_blue_pill();
             }
@@ -1624,7 +1624,10 @@ pub(crate) const MOROS: TypeId = 19724;
 pub(crate) const MUTADAPTIVE_ARMOR_REPAIRER: TypeId = 49770;
 pub(crate) const SIEGE_MODULE_I: TypeId = 20280;
 pub(crate) const CAPITAL_ARMOR_REPAIRER_I: TypeId = 20701;
-pub(crate) const STANDARD_BLUE_PILL: TypeId = 9950;
+// Slot 1 choices offered by Pyfa from a Blue Pill. AIR has no reverse menu.
+pub(crate) const AIR_OVERCLOCKER_III: TypeId = 63821;
+pub(crate) const COMPARISON_BOOSTERS: [TypeId; 6] =
+    [9950, 10155, 10156, 28670, 32248, AIR_OVERCLOCKER_III];
 // Target Navigation Prediction gives the charge's baseline velocity. Neurotoxin
 // Control modifies the selected penalties before they are applied.
 pub(crate) const BLUE_PILL_SKILLS: [TypeId; 2] = [20314, 25538];
@@ -2569,7 +2572,8 @@ fn prepare_slice_inner(
         ids.insert(golem::SCOURGE_FURY);
     }
     if local_mcp_effects {
-        ids.extend([STANDARD_BLUE_PILL, C5_PULSAR, THERMODYNAMICS, BIOLOGY]);
+        ids.extend(COMPARISON_BOOSTERS);
+        ids.extend([C5_PULSAR, THERMODYNAMICS, BIOLOGY]);
         ids.extend(BLUE_PILL_SKILLS);
         ids.extend([2109, 2575, 29005, 37546, 40334, 19761, 19767, 19922]);
         #[cfg(feature = "mcp-preview")]
@@ -2727,7 +2731,8 @@ fn prepare_slice_inner(
                     || crate::refine_procurer::catalog_types()
                         .any(|mining_type| mining_type == id))
             || local_mcp_effects
-                && (matches!(id, STANDARD_BLUE_PILL | C5_PULSAR | BIOLOGY)
+                && (matches!(id, C5_PULSAR | BIOLOGY)
+                    || COMPARISON_BOOSTERS.contains(&id)
                     || BLUE_PILL_SKILLS.contains(&id));
         #[cfg(feature = "mcp-preview")]
         let catalog_effects = catalog_effects
@@ -2762,7 +2767,11 @@ fn prepare_slice_inner(
                 || (matches!(effect, 146 | 1730)
                     && !refine_drones::DAMAGE_SKILLS.contains(&id)
                     && !(projected_damage_graph && id == 3441))
-                || (matches!(effect, 394 | 395 | 446 | 485) && !is_local_rig(id))
+                // AIR uses the same passive agility and capacitor recharge modifiers as rigs.
+                // The catalog loader skips effects already defined in common::EFFECTS.
+                || (matches!(effect, 394 | 395 | 446 | 485)
+                    && !is_local_rig(id)
+                    && !(local_mcp_effects && id == AIR_OVERCLOCKER_III && matches!(effect, 395 | 485)))
                 || (matches!(
                     effect,
                     refine_fighters::MISSILES

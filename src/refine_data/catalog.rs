@@ -150,7 +150,7 @@ impl CatalogDogma {
 
     pub(super) fn include_blue_pill(&mut self) {
         let booster: Self = serde_json::from_str(include_str!("../catalog_blue_pill_dogma.json"))
-            .expect("valid pinned Standard Blue Pill catalog metadata");
+            .expect("valid pinned booster catalog metadata");
         self.effects.extend(booster.effects);
         self.defaults.extend(booster.defaults);
         self.modules.extend(booster.modules);

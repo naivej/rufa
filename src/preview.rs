@@ -2192,6 +2192,7 @@ impl Preview {
         let mut warnings = Vec::new();
         let mut checked_hash = Some(original.content_hash);
         let mut last_drone_addition = None;
+        let mut only_booster_variations = true;
         let only_mutations = edits
             .iter()
             .all(|edit| matches!(edit, FitEdit::SetModuleMutation { .. }));
@@ -2624,6 +2625,7 @@ impl Preview {
                 continue;
             }
             let booster_edit = edit.is_booster();
+            only_booster_variations &= matches!(edit, FitEdit::SetBoosterVariation { .. });
             if booster_edit && original.has_captured_context() {
                 return Err(Issue::new(
                     "unsupported_booster_edit",
@@ -2879,6 +2881,7 @@ impl Preview {
                 {
                     before == after
                 }
+                Change::Booster { before, after, .. } if only_booster_variations => before == after,
                 Change::DroneVariation { replacements, .. } => replacements.is_empty(),
                 Change::DroneStack(change) => matches!((&change.before, &change.after),
                     (Some(before), Some(after)) if before.quantity == after.quantity),
@@ -3332,7 +3335,7 @@ impl Preview {
                 },
                 ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects => {
                     Implementation {
-                        coverage: "The example All 5 Kestrel or the All 0 or All 5 Merlin railgun schedule fit with no booster or one Standard Blue Pill Booster",
+                        coverage: "The example All 5 Kestrel or the All 0 or All 5 Merlin railgun schedule fit with no booster, one Blue Pill Booster or AIR Overclocker Booster III",
                         ..implementation()
                     }
                 }
@@ -5494,22 +5497,23 @@ fn edit_booster(
         .map_err(|error| Issue::new(error.code, field("edit"), error.detail, false))?;
     let type_id = match &edit {
         FitEdit::AddBooster { type_id }
+        | FitEdit::SetBoosterVariation { type_id, .. }
         | FitEdit::RemoveBooster { type_id }
         | FitEdit::SetBoosterActive { type_id, .. }
         | FitEdit::SetBoosterSideEffect { type_id, .. } => *type_id,
         _ => unreachable!("dispatched a booster edit"),
     };
-    if type_id != refine_data::STANDARD_BLUE_PILL {
+    if !refine_data::COMPARISON_BOOSTERS.contains(&type_id) {
         return Err(Issue::new(
             "unsupported_booster_type",
             field("type_id"),
-            "Use Standard Blue Pill Booster (9950).",
+            "Use a Blue Pill Booster (9950, 10155, 10156, 28670, 32248) or AIR Overclocker Booster III (63821).",
             false,
         ));
     }
     let before = fit.boosters.first().cloned();
     if matches!(edit, FitEdit::AddBooster { .. }) {
-        if before.is_some() {
+        if before.as_ref().is_some_and(|row| row.type_id == type_id) {
             return Err(Issue::new(
                 "duplicate_booster",
                 field("type_id"),
@@ -5517,31 +5521,52 @@ fn edit_booster(
                 false,
             ));
         }
+        fit.boosters.clear();
         fit.boosters.push(crate::FitBooster {
             type_id,
             active: true,
             active_side_effect_ids: Vec::new(),
         });
     } else {
-        let booster = fit.boosters.first_mut().ok_or_else(|| {
-            Issue::new(
-                "missing_booster",
-                field("type_id"),
-                "Add this booster before changing or removing it.",
-                false,
-            )
-        })?;
+        let (main_type_id, key) = match &edit {
+            FitEdit::SetBoosterVariation { main_type_id, .. } => (*main_type_id, "main_type_id"),
+            _ => (type_id, "type_id"),
+        };
+        let booster = fit.boosters.first_mut()
+            .filter(|row| row.type_id == main_type_id)
+            .ok_or_else(|| {
+                Issue::new(
+                    "missing_booster",
+                    field(key),
+                    format!("Booster {main_type_id} is absent from this revision. Check its fitted type ID."),
+                    false,
+                )
+            })?;
         match edit {
+            FitEdit::SetBoosterVariation { .. } => {
+                if main_type_id == refine_data::AIR_OVERCLOCKER_III {
+                    return Err(Issue::new(
+                        "unsupported_booster_variation",
+                        field(key),
+                        "AIR Overclocker Booster III has no Variations menu. Use add_booster to replace it.",
+                        false,
+                    ));
+                }
+                booster.type_id = type_id;
+                booster
+                    .active_side_effect_ids
+                    .retain(|&id| crate::refine_booster::supports_side_effect(type_id, id));
+            }
             FitEdit::RemoveBooster { .. } => fit.boosters.clear(),
             FitEdit::SetBoosterActive { active, .. } => booster.active = active,
             FitEdit::SetBoosterSideEffect {
                 effect_id, active, ..
             } => {
-                if !crate::refine_booster::supports_side_effect(effect_id) {
+                if !crate::refine_booster::supports_side_effect(type_id, effect_id) {
                     return Err(Issue::new(
                         "unsupported_booster_side_effect",
                         field("effect_id"),
-                        "Select effect ID 2737, 2739, 2745 or 2749.",
+                        crate::refine_booster::effect_choices(type_id),
                         false,
                     ));
                 }
@@ -5668,6 +5693,7 @@ fn apply_edit(
             return edit_cargo(fit, type_id, quantity, false, in_memory, field);
         }
         FitEdit::AddBooster { .. }
+        | FitEdit::SetBoosterVariation { .. }
         | FitEdit::RemoveBooster { .. }
         | FitEdit::SetBoosterActive { .. }
         | FitEdit::SetBoosterSideEffect { .. } => unreachable!("applied a booster edit"),
@@ -5931,6 +5957,7 @@ fn apply_edit(
         | FitEdit::RemoveProjectedModule { .. }
         | FitEdit::AddCargo { .. }
         | FitEdit::AddBooster { .. }
+        | FitEdit::SetBoosterVariation { .. }
         | FitEdit::RemoveBooster { .. }
         | FitEdit::SetBoosterActive { .. }
         | FitEdit::SetBoosterSideEffect { .. }
