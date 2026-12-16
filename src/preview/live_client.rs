@@ -228,6 +228,7 @@ pub struct LiveClient {
     kestrel_missile_cargo: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
+    live_damage_patterns: bool,
     live_fit_history: bool,
     history_commands: bool,
     pub(super) logging: Option<LoggingOptions>,
@@ -459,6 +460,7 @@ impl LiveClient {
             kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
+            live_damage_patterns: false,
             live_fit_history: false,
             history_commands: false,
             logging: None,
@@ -526,6 +528,8 @@ impl LiveClient {
             && supports("kestrel_missile_cargo");
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
         client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
+        client.live_damage_patterns =
+            client.fit_selection_enabled && supports("tab_damage_patterns");
         client.live_fit_history = supports("inspect_live_history");
         client.history_commands = client.live_fit_history && supports("inspect_history_commands");
         client.history_step_enabled =
@@ -619,6 +623,10 @@ impl LiveClient {
         self.kestrel_missile_cargo
     }
 
+    pub(super) fn live_damage_patterns(&self) -> bool {
+        self.live_damage_patterns
+    }
+
     pub(super) fn live_tab_notes(&self) -> bool {
         self.live_tab_notes
     }
@@ -662,6 +670,7 @@ impl LiveClient {
     pub(super) fn inspect(
         &mut self,
         observation: DesktopObservation,
+        include_damage_patterns: bool,
         timeout: Duration,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
@@ -684,7 +693,18 @@ impl LiveClient {
             DesktopObservation::History if self.history_step_enabled => "inspect_history_targets",
             _ => observation.method(),
         };
-        self.exchange(json!({"method": method}), timeout, cancellation)
+        let mut request = json!({"method": method});
+        if include_damage_patterns {
+            if !self.live_damage_patterns {
+                return Err(problem(
+                    "desktop_unavailable",
+                    "The registered launcher does not support live damage pattern inspection.",
+                    false,
+                ));
+            }
+            request["include_damage_patterns"] = Value::Bool(true);
+        }
+        self.exchange(request, timeout, cancellation)
     }
 
     pub(super) fn manage_logging(
@@ -1139,6 +1159,7 @@ mod tests {
             kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
+            live_damage_patterns: false,
             live_fit_history: false,
             history_commands: false,
             logging: None,
@@ -1225,6 +1246,7 @@ for line in sys.stdin.buffer:
             kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
+            live_damage_patterns: false,
             live_fit_history: true,
             history_commands: false,
             logging: None,
@@ -1256,6 +1278,7 @@ for line in sys.stdin.buffer:
         let error = client
             .inspect(
                 DesktopObservation::History,
+                false,
                 Duration::from_secs(3),
                 &cancellation,
             )
@@ -1264,6 +1287,7 @@ for line in sys.stdin.buffer:
         let reply = client
             .inspect(
                 DesktopObservation::Tabs,
+                false,
                 Duration::from_secs(3),
                 &CancellationToken::new(),
             )
@@ -1312,6 +1336,7 @@ for line in sys.stdin.buffer:
             kestrel_missile_cargo: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
+            live_damage_patterns: false,
             live_fit_history: false,
             history_commands: false,
             logging: None,

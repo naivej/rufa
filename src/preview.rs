@@ -1258,8 +1258,24 @@ impl Preview {
         request: ExportFit,
         cancellation: &CancellationToken,
     ) -> Result<ExportResult, Issue> {
-        self.export_with_locations(request, cancellation, esi::Locations::Pyfa)
+        self.export_fit_with_global_pattern(request, None, cancellation)
             .await
+    }
+
+    /// Supply the current global weights only for reports on a saved global capture.
+    pub async fn export_fit_with_global_pattern(
+        &self,
+        request: ExportFit,
+        incoming_damage_weights: Option<[f64; 4]>,
+        cancellation: &CancellationToken,
+    ) -> Result<ExportResult, Issue> {
+        self.export_with_locations(
+            request,
+            incoming_damage_weights,
+            cancellation,
+            esi::Locations::Pyfa,
+        )
+        .await
     }
 
     /// Render the approved revision using the named locations required by EVE.
@@ -1275,14 +1291,13 @@ impl Preview {
             workspace,
             revision,
             loaded_charges: Some(loaded_charges),
-            incoming_damage_weights: None,
             format: ExportFormat::Esi,
             path: None,
             pilot: None,
             include_cargo: None,
         };
         let result = self
-            .export_with_locations(request, cancellation, esi::Locations::Eve)
+            .export_with_locations(request, None, cancellation, esi::Locations::Eve)
             .await?;
         Ok(result.text.expect("ESI export always returns text"))
     }
@@ -1290,6 +1305,7 @@ impl Preview {
     async fn export_with_locations(
         &self,
         request: ExportFit,
+        incoming_damage_weights: Option<[f64; 4]>,
         cancellation: &CancellationToken,
         locations: esi::Locations,
     ) -> Result<ExportResult, Issue> {
@@ -1308,7 +1324,7 @@ impl Preview {
             )?;
         }
         let is_report = matches!(request.format, ExportFormat::Stats | ExportFormat::Efs);
-        if request.incoming_damage_weights.is_some() && !is_report {
+        if incoming_damage_weights.is_some() && !is_report {
             return Err(Issue::new(
                 "unsupported_export_option",
                 "incoming_damage_weights",
@@ -1404,7 +1420,7 @@ impl Preview {
                     &revision,
                     pilot,
                     efs,
-                    request.incoming_damage_weights,
+                    incoming_damage_weights,
                     cancellation,
                 )
                 .await?;
@@ -7745,7 +7761,6 @@ mod tests {
             format: ExportFormat::Stats,
             path: None,
             pilot: Some(PilotPreset::All5),
-            incoming_damage_weights: None,
             loaded_charges: None,
             include_cargo: None,
         };

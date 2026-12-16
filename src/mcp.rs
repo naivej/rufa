@@ -77,6 +77,10 @@ struct ProfileAccessResponse {
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_kestrel_missile_cargo: Option<bool>,
+    /// Read the service selection and the active fit's own damage pattern in one tab observation.
+    #[cfg(windows)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    live_damage_patterns: Option<bool>,
     /// Read the ordered command list for the active fit.
     #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -112,12 +116,36 @@ impl From<AttachResult> for AttachProfileResponse {
                 #[cfg(windows)]
                 live_history_commands: None,
                 #[cfg(windows)]
+                live_damage_patterns: None,
+                #[cfg(windows)]
                 live_logging: None,
                 #[cfg(windows)]
                 startup_language: None,
             },
         }
     }
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct ExportFitRequest {
+    #[serde(flatten)]
+    fit: ExportFit,
+    /// For a saved Kestrel with global_incoming_damage=true, supply the current weights in
+    /// EM, thermal, kinetic, explosive order. Stats and EFS retain the captured target.
+    #[serde(default)]
+    incoming_damage_weights: Option<[f64; 4]>,
+}
+
+#[cfg(windows)]
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct InspectLiveTabsRequest {
+    #[serde(flatten)]
+    tabs: InspectLiveTabs,
+    /// Include Pyfa's damage pattern selection and the active fit's effective pattern.
+    #[serde(default)]
+    include_damage_patterns: bool,
 }
 
 #[cfg(windows)]
@@ -667,11 +695,11 @@ impl Server {
     }
 
     #[tool(
-        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from the attach_profile access result when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. When access.live_tab_notes_label is true, also set include_notes_label:true to compare notes_label.extra_text for the current draft with displayed_extra_text on the Notes tab. They can differ until Pyfa saves. character_count counts Unicode code points. A blank tab omits notes_label. The full private response fits within 16 KiB."
+        description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from the attach_profile access result when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. When access.live_tab_notes_label is true, also set include_notes_label:true to compare notes_label.extra_text for the current draft with displayed_extra_text on the Notes tab. They can differ until Pyfa saves. character_count counts Unicode code points. A blank tab omits notes_label. With access.live_damage_patterns, set include_damage_patterns:true. Read damage_patterns.active for the selected fit or null on a blank tab. Selected Ammo can differ from damage_patterns.service, the running selection Pyfa applies when switching fits with use_global_damage_pattern enabled. A null service means no pattern is selected. For a saved Kestrel report with global_incoming_damage=true copy incoming_damage_weights from the desired pattern. The full private response fits within 16 KiB."
     )]
     async fn inspect_live_tabs(
         &self,
-        Parameters(request): Parameters<InspectLiveTabs>,
+        Parameters(request): Parameters<InspectLiveTabsRequest>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<LiveTabs>, Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
@@ -683,7 +711,12 @@ impl Server {
             ))
         })?;
         desktop
-            .inspect_tabs(&self.preview, request, &context.ct)
+            .inspect_tabs_with_damage_patterns(
+                &self.preview,
+                request.tabs,
+                request.include_damage_patterns,
+                &context.ct,
+            )
             .await
             .map(Json)
             .map_err(Json)
@@ -1178,6 +1211,7 @@ Optional category_id, group_id and published filters select raw fields within th
                 result.access.live_kestrel_missile_cargo =
                     Some(desktop.live_kestrel_missile_cargo());
                 result.access.live_history_commands = Some(desktop.live_history_commands());
+                result.access.live_damage_patterns = Some(desktop.live_damage_patterns());
                 result.access.live_logging = Some(desktop.live_logging());
                 result.access.startup_language = desktop.startup_language();
                 result.access.live_projected_targeting_capture =
@@ -1609,15 +1643,19 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
     }
 
     #[tool(
-        description = "Export one effective workspace revision. To copy a mutated drone from a registered Dominix, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_drone\":{\"stack_index\":2}}}. The text represents one drone. Set include_quantity inside mutated_drone to true for the entire stack. Paste the text in Pyfa or use edits.bay_text in derive_fit. For the Pyfa clipboard text of a fitted Abyssal Warp Scrambler on a created or registered Kestrel, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_module\":{\"slot\":\"med\",\"slot_index\":3}}}. Select the zero-based physical slot from revision.racks. Paste the returned text into an active Pyfa fit with an available medium slot. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. Omit loaded_charges for Copy Fit or pass true to append fitted magazines as separate cargo rows grouped by charge type in first-use order. To follow Pyfa’s Export fit to EVE choice, use esi_settings.export_charges.value from inspect_pyfa_preferences with include_esi_settings=true. No account request is sent. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML covers ordinary Caracal, Rifter and Kestrel XML-file revisions and saved Kestrel and rocket Caracal captures. XML keeps notes, compacts racks in stored order and combines magazines with loose cargo. For saved Kestrel EFT, MultiBuy or ESI, first call capture_fit. Export its revision or an edited or forked child. Kestrel ESI includes captured or ESI-imported notes and workspace cargo. For a saved Caracal with only Rocket Launcher I and optional Mjolnir Rocket, call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}, then export the revision as eft, multi_buy, xml, dna, chat_link or esi. These formats also accept a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI, including edits and forks of the import or capture. ESI and XML carry the description. ESI keeps loose stacks separate. A reloaded launcher adds a new magazine when loaded_charges is true. EFT preserves rack positions and offline state. MultiBuy groups included magazines and carried rockets. In EFT and MultiBuy both options default to true and notes are omitted. Use the same capture for EFT and MultiBuy on a saved All 5 Vexor with Damage Control I, 10MN Afterburner I, Dual 150mm Railgun I and optional Hobgoblin I. EFT lists the bay separately from carried Hobgoblin I and Antimatter Charge M stacks. MultiBuy includes the full bay quantity regardless of deployment. The committed archived Vexor capture, supported deployment edit and forks also export as ESI. It preserves stored global module order with compact per-rack flags, separate ordered cargo stacks under flag 5 and the full drone bay under flag 87 regardless of deployment. ESI omits module states and truncates titles over 50 Unicode characters to the first 47 plus an ellipsis, and notes over 400 to the first 397 plus an ellipsis. Reimport the Vexor JSON with its description, unloaded modules and stowed drones. Vexor ESI imports and live captures cannot be exported as ESI. Use a committed capture or its workspace child for both ships. MultiBuy combines item quantities without market prices. The dna and chat_link formats also accept saved Kestrels and their children. They consolidate loaded charges with workspace ammunition and omit module positions, states and notes. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. A rocket Caracal can report up to five active, online or offline Rocket Launcher I with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. Use a created or imported revision, or the saved capture above with pilot captured for its All 5 character. EFS keeps physical slot gaps and lists one item ID per cargo stack. Reports also cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For the saved fit’s damage pattern and target resistances, first call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}. Export its returned workspace and revision. Kestrel reports accept pilot captured for default level 3 and Missile Launcher Operation 4 or 5. EFS uses the saved character name, targeting skills and drone control skills. Other skills loaded by the Kestrel report evaluator must be level 3. Reports use reload off. Ordinary captures use uniform damage and an ideal target. If the capture has global_incoming_damage=true, supply incoming_damage_weights from Pyfa's current global pattern in EM, thermal, kinetic, explosive order, e.g. [1,0,0,0] for EM. The saved fit's weights can be stale. Stats and EFS keep the captured target. Omit this option for all other exports. For a saved collection use backup_saved_fits or export_saved_html."
+        description = "Export one effective workspace revision. To copy a mutated drone from a registered Dominix, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_drone\":{\"stack_index\":2}}}. The text represents one drone. Set include_quantity inside mutated_drone to true for the entire stack. Paste the text in Pyfa or use edits.bay_text in derive_fit. For the Pyfa clipboard text of a fitted Abyssal Warp Scrambler on a created or registered Kestrel, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_module\":{\"slot\":\"med\",\"slot_index\":3}}}. Select the zero-based physical slot from revision.racks. Paste the returned text into an active Pyfa fit with an available medium slot. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. Omit loaded_charges for Copy Fit or pass true to append fitted magazines as separate cargo rows grouped by charge type in first-use order. To follow Pyfa’s Export fit to EVE choice, use esi_settings.export_charges.value from inspect_pyfa_preferences with include_esi_settings=true. No account request is sent. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML covers ordinary Caracal, Rifter and Kestrel XML-file revisions and saved Kestrel and rocket Caracal captures. XML keeps notes, compacts racks in stored order and combines magazines with loose cargo. For saved Kestrel EFT, MultiBuy or ESI, first call capture_fit. Export its revision or an edited or forked child. Kestrel ESI includes captured or ESI-imported notes and workspace cargo. For a saved Caracal with only Rocket Launcher I and optional Mjolnir Rocket, call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}, then export the revision as eft, multi_buy, xml, dna, chat_link or esi. These formats also accept a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI, including edits and forks of the import or capture. ESI and XML carry the description. ESI keeps loose stacks separate. A reloaded launcher adds a new magazine when loaded_charges is true. EFT preserves rack positions and offline state. MultiBuy groups included magazines and carried rockets. In EFT and MultiBuy both options default to true and notes are omitted. Use the same capture for EFT and MultiBuy on a saved All 5 Vexor with Damage Control I, 10MN Afterburner I, Dual 150mm Railgun I and optional Hobgoblin I. EFT lists the bay separately from carried Hobgoblin I and Antimatter Charge M stacks. MultiBuy includes the full bay quantity regardless of deployment. The committed archived Vexor capture, supported deployment edit and forks also export as ESI. It preserves stored global module order with compact per-rack flags, separate ordered cargo stacks under flag 5 and the full drone bay under flag 87 regardless of deployment. ESI omits module states and truncates titles over 50 Unicode characters to the first 47 plus an ellipsis, and notes over 400 to the first 397 plus an ellipsis. Reimport the Vexor JSON with its description, unloaded modules and stowed drones. Vexor ESI imports and live captures cannot be exported as ESI. Use a committed capture or its workspace child for both ships. MultiBuy combines item quantities without market prices. The dna and chat_link formats also accept saved Kestrels and their children. They consolidate loaded charges with workspace ammunition and omit module positions, states and notes. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. A rocket Caracal can report up to five active, online or offline Rocket Launcher I with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. Use a created or imported revision, or the saved capture above with pilot captured for its All 5 character. EFS keeps physical slot gaps and lists one item ID per cargo stack. Reports also cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For the saved fit’s damage pattern and target resistances, first call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}. Export its returned workspace and revision. Kestrel reports accept pilot captured for default level 3 and Missile Launcher Operation 4 or 5. EFS uses the saved character name, targeting skills and drone control skills. Other skills loaded by the Kestrel report evaluator must be level 3. Reports use reload off. Ordinary captures use uniform damage and an ideal target. If the capture has global_incoming_damage=true, supply incoming_damage_weights from Pyfa's current global pattern in EM, thermal, kinetic, explosive order, e.g. [1,0,0,0] for EM. The saved fit's weights can be stale. With managed Pyfa use inspect_live_tabs with include_damage_patterns:true and read damage_patterns.service for the next switch or damage_patterns.active for the current fit. Stats and EFS keep the captured target. Omit this option for all other exports. For a saved collection use backup_saved_fits or export_saved_html."
     )]
     async fn export_fit(
         &self,
-        Parameters(request): Parameters<ExportFit>,
+        Parameters(request): Parameters<ExportFitRequest>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<ExportResult>, Json<Issue>> {
         self.preview
-            .export_fit(request, &context.ct)
+            .export_fit_with_global_pattern(
+                request.fit,
+                request.incoming_damage_weights,
+                &context.ct,
+            )
             .await
             .map(Json)
             .map_err(Json)

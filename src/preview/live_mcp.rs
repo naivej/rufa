@@ -146,6 +146,7 @@ pub struct LiveDesktop {
     kestrel_missile_cargo: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
+    live_damage_patterns: bool,
     live_fit_history: bool,
     history_commands: bool,
     logging: Option<super::live_client::LoggingOptions>,
@@ -202,6 +203,8 @@ pub struct LiveTabs {
     /// Present for a requested Notes label when a fit is active.
     #[serde(skip_serializing_if = "Option::is_none")]
     notes_label: Option<LiveNotesLabel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    damage_patterns: Option<LiveDamagePatterns>,
     #[serde(flatten)]
     tabs: TabSnapshot,
 }
@@ -285,12 +288,67 @@ fn valid_notes_suffix(value: &str) -> bool {
             .map_or_else(|| digits(number), |(a, b)| digits(a) && digits(b))
 }
 
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LiveDamagePattern {
+    /// Negative for a built-in, positive for a saved row, null for an unsaved choice.
+    #[serde(deserialize_with = "Option::deserialize")]
+    id: Option<i64>,
+    #[serde(deserialize_with = "Option::deserialize")]
+    raw_name: Option<String>,
+    /// EM, thermal, kinetic and explosive amounts before normalization.
+    incoming_damage_weights: [f64; 4],
+}
+
+impl LiveDamagePattern {
+    fn valid(&self) -> bool {
+        self.raw_name
+            .as_ref()
+            .is_none_or(|s| s.len() <= super::implant_library::NAME_BYTES)
+            && self
+                .incoming_damage_weights
+                .iter()
+                .all(|w| w.is_finite() && *w >= 0.0)
+    }
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+struct ActiveDamagePattern {
+    fit_id: i64,
+    #[serde(flatten)]
+    pattern: LiveDamagePattern,
+}
+
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LiveDamagePatterns {
+    use_global_damage_pattern: bool,
+    /// Current service selection. Pyfa can start without one.
+    #[serde(deserialize_with = "Option::deserialize")]
+    service: Option<LiveDamagePattern>,
+    /// Effective pattern on the selected fit, including Selected Ammo. Null on a blank tab.
+    #[serde(deserialize_with = "Option::deserialize")]
+    active: Option<ActiveDamagePattern>,
+}
+
+impl LiveDamagePatterns {
+    fn agrees_with(&self, tabs: &TabSnapshot) -> bool {
+        self.active.as_ref().map(|active| active.fit_id) == tabs.active_fit_id
+            && self
+                .active
+                .as_ref()
+                .is_none_or(|active| active.pattern.valid())
+            && self.service.as_ref().is_none_or(LiveDamagePattern::valid)
+    }
+}
+
 #[derive(Deserialize)]
 struct TabsReply {
     tabs: Option<TabSnapshot>,
     selection_token: Option<String>,
     notes: Option<LiveTabNotes>,
     notes_label: Option<LiveNotesLabel>,
+    damage_patterns: Option<LiveDamagePatterns>,
     error: Option<DesktopIssue>,
 }
 
@@ -563,6 +621,7 @@ impl LiveDesktop {
             kestrel_missile_cargo: client.kestrel_missile_cargo(),
             live_tab_notes: client.live_tab_notes(),
             live_tab_notes_label: client.live_tab_notes_label(),
+            live_damage_patterns: client.live_damage_patterns(),
             live_fit_history: client.live_fit_history(),
             history_commands: client.history_commands(),
             logging: client.logging.clone(),
@@ -631,6 +690,10 @@ impl LiveDesktop {
         self.kestrel_missile_cargo
     }
 
+    pub fn live_damage_patterns(&self) -> bool {
+        self.live_damage_patterns
+    }
+
     pub fn live_history_commands(&self) -> bool {
         self.history_commands
     }
@@ -657,6 +720,7 @@ impl LiveDesktop {
         profile: u64,
         generation: String,
         observation: DesktopObservation,
+        include_damage_patterns: bool,
         cancellation: &CancellationToken,
     ) -> Result<Value, Issue> {
         let deadline = Instant::now() + CAPTURE_TIMEOUT;
@@ -699,6 +763,7 @@ impl LiveDesktop {
                 desktop.check(&attachment, &generation)?;
                 let value = client.inspect(
                     observation,
+                    include_damage_patterns,
                     deadline.saturating_duration_since(Instant::now()),
                     &cancellation,
                 )?;
@@ -713,6 +778,17 @@ impl LiveDesktop {
         &self,
         preview: &Preview,
         request: InspectLiveTabs,
+        cancellation: &CancellationToken,
+    ) -> Result<LiveTabs, Issue> {
+        self.inspect_tabs_with_damage_patterns(preview, request, false, cancellation)
+            .await
+    }
+
+    pub async fn inspect_tabs_with_damage_patterns(
+        &self,
+        preview: &Preview,
+        request: InspectLiveTabs,
+        include_damage_patterns: bool,
         cancellation: &CancellationToken,
     ) -> Result<LiveTabs, Issue> {
         let observation = if request.include_notes_label {
@@ -736,6 +812,7 @@ impl LiveDesktop {
                 request.profile,
                 request.profile_generation,
                 observation,
+                include_damage_patterns,
                 cancellation,
             )
             .await?;
@@ -743,7 +820,9 @@ impl LiveDesktop {
             Issue::new(
                 "desktop_error",
                 observation.field(),
-                if request.include_notes {
+                if include_damage_patterns {
+                    "The desktop returned invalid tab or damage pattern details."
+                } else if request.include_notes {
                     "The desktop returned an invalid Notes observation."
                 } else {
                     "The desktop returned an invalid tab inventory."
@@ -758,6 +837,11 @@ impl LiveDesktop {
             _ => return Err(invalid_reply()),
         };
         if !tabs.valid()
+            || reply.damage_patterns.is_some() != include_damage_patterns
+            || reply
+                .damage_patterns
+                .as_ref()
+                .is_some_and(|damage| !damage.agrees_with(&tabs))
             || reply.notes.is_some() != request.include_notes
             || reply.notes_label.is_some()
                 != (request.include_notes_label && tabs.active_fit_id.is_some())
@@ -784,6 +868,7 @@ impl LiveDesktop {
             selection_token: reply.selection_token,
             notes: reply.notes,
             notes_label: reply.notes_label,
+            damage_patterns: reply.damage_patterns,
             tabs,
         })
     }
@@ -907,6 +992,7 @@ impl LiveDesktop {
                 request.profile,
                 request.profile_generation,
                 observation,
+                false,
                 cancellation,
             )
             .await?;
@@ -2258,6 +2344,7 @@ impl DesktopIssue {
             "profile_changed" => "profile_changed",
             "operation_id_conflict" => "operation_id_conflict",
             "invalid_input" => "invalid_input",
+            "invalid_damage_pattern" => "invalid_damage_pattern",
             "invalid_operation_id" => "invalid_operation_id",
             "invalid_title" => "invalid_title",
             "backup_unavailable" => "backup_unavailable",
@@ -2337,6 +2424,39 @@ mod tests {
         history.commands = None;
         assert!(!history.valid(true));
         assert!(history.valid(false));
+    }
+
+    #[test]
+    fn live_damage_patterns_reject_inconsistent_tabs_and_unusable_weights() {
+        let mut tabs = super::TabSnapshot {
+            tab_fit_ids: vec![Some(1), Some(2)],
+            selected_index: Some(0),
+            active_fit_id: Some(1),
+        };
+        let mut state: super::LiveDamagePatterns = serde_json::from_value(json!({
+            "use_global_damage_pattern": true,
+            "service": {"id": -2, "raw_name":"[Generic]EM","incoming_damage_weights":[1,0,0,0]},
+            "active":{"fit_id":1, "id":1, "raw_name":"Selected Ammo","incoming_damage_weights":[0,83,0,0]},
+        })).unwrap();
+        assert!(state.agrees_with(&tabs));
+        tabs.active_fit_id = Some(2);
+        assert!(!state.agrees_with(&tabs));
+        tabs.active_fit_id = Some(1);
+        state.service.as_mut().unwrap().incoming_damage_weights[0] = -1.0;
+        assert!(!state.agrees_with(&tabs));
+        state.service = None;
+        assert!(state.agrees_with(&tabs));
+        state
+            .active
+            .as_mut()
+            .unwrap()
+            .pattern
+            .incoming_damage_weights[1] = f64::NAN;
+        assert!(!state.agrees_with(&tabs));
+        state.active = None;
+        assert!(!state.agrees_with(&tabs));
+        tabs.active_fit_id = None;
+        assert!(state.agrees_with(&tabs));
     }
 
     #[test]

@@ -640,6 +640,42 @@ def inspect_live_tabs(app):
     return dict(tab_fit_ids=tab_fit_ids, selected_index=selected_index, active_fit_id=active_fit_id)
 
 
+def inspect_damage_patterns(tabs):
+    """Read the running service and already loaded fit on the same wx callback."""
+    import math
+    import eos.db
+    from eos.saveddata.fit import Fit as SavedFit
+    from service.fit import Fit
+
+    def pattern(value):
+        weights = [getattr(value, axis + "Amount") for axis in ("em", "thermal", "kinetic", "explosive")]
+        if any(type(w) not in (float, int) or not math.isfinite(w) or w < 0 for w in weights):
+            raise CaptureIssue("invalid_damage_pattern", "damage_patterns",
+                               "Pyfa's incoming damage weights must be finite and nonnegative.")
+        name = value.rawName
+        if name is not None and not isinstance(name, str):
+            raise CaptureIssue("invalid_damage_pattern", "damage_patterns", "Pyfa's damage pattern name must be text.")
+        if name is not None and (len(name) > 4096 or len(name.encode("utf-8")) > 4096):
+            raise CaptureIssue("resource_limit", "damage_patterns", "A damage pattern name exceeds 4096 UTF-8 bytes.")
+        return dict(id=value.ID, raw_name=name, incoming_damage_weights=weights)
+
+    fit_id = tabs["active_fit_id"]
+    session = eos.db.saveddata_session
+    with eos.db.sd_lock, session.no_autoflush:
+        service = Fit.getInstance()
+        active = None
+        if fit_id is not None:
+            # getFit can initialize a fit or remove an invalid one. Never activate
+            # a tab or call switchFit, which can persist the service selection.
+            fit = session.identity_map.get(session.identity_key(SavedFit, fit_id))
+            if fit is None or fit.ID != fit_id or not fit.calculated:
+                raise CaptureIssue("desktop_busy", "damage_patterns",
+                                   "The active fit is updating. Retry inspection.", True)
+            active = dict(fit_id=fit_id, **pattern(fit.damagePattern))
+        return dict(use_global_damage_pattern=service.serviceFittingOptions["useGlobalDamagePattern"],
+                    service=None if service.pattern is None else pattern(service.pattern), active=active)
+
+
 def notes_reply_limit():
     return CaptureIssue("resource_limit", "notes", "The Notes observation exceeds the 16 KiB managed reply limit.")
 
@@ -1135,6 +1171,11 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         if request[capability] is not True:
                             raise ValueError("Invalid read-only capture request")
                         fields.add(capability)
+            if (request.get("method") in ("inspect_tab_selection", "inspect_tab_notes", "inspect_tab_notes_label")
+                    and "include_damage_patterns" in request):
+                if request["include_damage_patterns"] is not True:
+                    raise ValueError("Invalid damage pattern request")
+                fields.add("include_damage_patterns")
             if request.get("method") in ("select_live_fit", "capture_active_fit") and "include_kestrel_cargo" in request:
                 if request["include_kestrel_cargo"] is not True:
                     raise ValueError("Invalid Kestrel cargo request")
@@ -1219,7 +1260,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                                                            "replace_active_fit", "inspect_live_tabs", "inspect_live_history",
                                                            "inspect_tab_selection", "select_live_fit", "select_kestrel_copy",
                                                            "kestrel_missile_cargo",
-                                                           "inspect_tab_notes",
+                                                           "inspect_tab_notes", "tab_damage_patterns",
                                                            "inspect_tab_notes_label", "inspect_history_commands",
                                                            "inspect_logging"])
                     if allow_log_dump:
@@ -1232,13 +1273,14 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
                         result["capabilities"].append("present_vexor_copy")
                 elif request["method"] == "inspect_live_tabs":
                     result["tabs"] = inspect_live_tabs(app)
-                elif request["method"] == "inspect_tab_selection":
-                    result.update(fit_selection.inspect(app))
-                elif request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label"):
+                elif request["method"] in ("inspect_tab_selection", "inspect_tab_notes", "inspect_tab_notes_label"):
                     observation = fit_selection.inspect(app)
-                    observation["notes"] = inspect_tab_notes(app, profile, observation["tabs"])
-                    if request["method"] == "inspect_tab_notes_label" and observation["notes"]["state"] == "active":
-                        observation["notes_label"] = inspect_notes_label(app, observation["notes"])
+                    if request.get("include_damage_patterns"):
+                        observation["damage_patterns"] = inspect_damage_patterns(observation["tabs"])
+                    if request["method"] != "inspect_tab_selection":
+                        observation["notes"] = inspect_tab_notes(app, profile, observation["tabs"])
+                        if request["method"] == "inspect_tab_notes_label" and observation["notes"]["state"] == "active":
+                            observation["notes_label"] = inspect_notes_label(app, observation["notes"])
                     result.update(observation)
                 elif request["method"] == "select_live_fit":
                     result["selection"] = fit_selection.select(
@@ -1327,7 +1369,10 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
         try:
             encoded = json.dumps(reply, separators=(",", ":")).encode("utf-8") + b"\n"
             if len(encoded) > MAX_REPLY_LINE:
-                if request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label"):
+                if request.get("include_damage_patterns"):
+                    error = {"code": "resource_limit", "field": "damage_patterns", "retryable": False,
+                             "detail": "Tab details exceed 16 KiB. Request fewer details or shorten the pattern names."}
+                elif request["method"] in ("inspect_tab_notes", "inspect_tab_notes_label"):
                     error = notes_reply_limit().issue
                 elif request["method"] == "dump_logs":
                     error = {"code": "outcome_unknown", "field": "logging", "retryable": False,

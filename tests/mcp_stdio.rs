@@ -70,6 +70,32 @@ fn downstream_callers_can_construct_explicit_incoming_targeting() {
     );
 }
 
+#[test]
+fn downstream_callers_can_still_construct_a_report_without_global_weights() {
+    let request = rufa::preview::ExportFit {
+        workspace: 1,
+        revision: 2,
+        format: serde_json::from_value(json!("stats")).unwrap(),
+        path: None,
+        pilot: serde_json::from_value(json!("captured")).unwrap(),
+        loaded_charges: None,
+        include_cargo: None,
+    };
+    assert!(request.pilot.is_some());
+}
+
+#[cfg(windows)]
+#[test]
+fn downstream_callers_can_still_inspect_tabs_without_patterns() {
+    let request = rufa::preview::InspectLiveTabs {
+        profile: 1,
+        profile_generation: "test-generation".into(),
+        include_notes: true,
+        include_notes_label: true,
+    };
+    assert!(request.include_notes_label);
+}
+
 #[cfg(windows)]
 #[test]
 fn managed_live_profile_access_retains_public_constructor() {

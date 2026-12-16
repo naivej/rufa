@@ -305,7 +305,7 @@ If `revision.source.capture.combat_profiles.global_incoming_damage` is true, sup
 {"workspace":1,"revision":2,"format":"stats","pilot":"captured","incoming_damage_weights":[1,0,0,0]}
 ```
 
-Omit the weights for per-fit captures and other formats. If the global pattern is unknown, confirm it in Pyfa before exporting. Rust callers that construct `preview::ExportFit` directly can use `incoming_damage_weights: None` for existing requests.
+Omit the weights for per-fit captures and other formats. On a [managed desktop](#selecting-a-saved-fit-in-live-pyfa), read the pattern from `inspect_live_tabs`. Otherwise confirm it in Pyfa. Rust callers can keep using `Preview::export_fit` or pass the weights separately to `Preview::export_fit_with_global_pattern`.
 
 Use `export_saved_html` with an attached Pyfa profile to export its committed collection. Full mode groups up to 32 qualified Kestrel or empty-rack Rifter fits by ship name and includes escaped EFT with supported ammunition or Hobgoblin I stacks. Minimal mode lists the title and plain Ship DNA of each fit. Pyfa’s minimal exporter drops every fit when it calls its DNA exporter without options. Without a path, the response returns the text. Pass an absolute local path to publish a new file with a byte count and SHA-256. Existing destinations are protected.
 
@@ -1199,13 +1199,21 @@ When attachment reports `access.live_vexor_drone_capture`, select the archived V
 
 When attachment reports `access.live_fit_selection`, call `inspect_live_tabs` for the current notebook and its `selection_token`. Pass the token, profile, generation and saved fit ID to `select_live_fit`. Pyfa selects the existing page or opens a new one alongside the existing pages, including any blank tab.
 
+When `access.live_damage_patterns` is true, call `inspect_live_tabs` with the attached profile and generation.
+
+```json
+{"profile":1,"profile_generation":"<attached generation>","include_damage_patterns":true}
+```
+
+To match the selected fit, check `damage_patterns.active.fit_id` and copy `damage_patterns.active.incoming_damage_weights`. A blank tab returns `active: null`. With `use_global_damage_pattern` on, Pyfa uses `damage_patterns.service` when switching fits. That selection can be empty even when the active fit uses Uniform. Choosing **Selected Ammo** can change the active pattern while the service keeps EM. Read both again after switching fits.
+
 When `access.live_tab_notes` is true, add `include_notes: true` to read the active Notes editor, its committed value and whether Pyfa has scheduled a save. When `access.live_tab_notes_label` is also true, request both fields together.
 
 ```json
 {"profile":1,"profile_generation":"<attached generation>","include_notes":true,"include_notes_label":true}
 ```
 
-Use `notes_label.character_count` for the number of Unicode code points in the current draft. The live General setting `mode` can be `none`, `active` or `all`. The latter two show a count for nonempty Notes. While Pyfa waits to save, the current suffix `extra_text` can read `" (28)"` while `displayed_extra_text` on the tab still reads `" (12)"`. Check `notes.differs_from_committed` and `notes.save_scheduled` before changing tabs. A blank page has no `notes_label`. If the launcher lacks label support, request just the Notes editor. Both reads share a 16 KiB private reply limit.
+Use `notes_label.character_count` for the number of Unicode code points in the current draft. The live General setting `mode` can be `none`, `active` or `all`. The latter two show a count for nonempty Notes. While Pyfa waits to save, the current suffix `extra_text` can read `" (28)"` while `displayed_extra_text` on the tab still reads `" (12)"`. Check `notes.differs_from_committed` and `notes.save_scheduled` before changing tabs. A blank page has no `notes_label`. If the launcher lacks label support, request just the Notes editor. The tab details share a 16 KiB private reply limit. Request Notes and damage patterns separately if the combined reply is too large.
 
 Select the filled four-Scourge Kestrel or the bare Herald with a saved default-level-3 pilot. When `access.live_kestrel_copy_selection` is true, a Kestrel without projections can also have Inferno in its first launcher, an explicit Uniform damage pattern or both. Pass `receipt.saved_fit_id` from `save_fit` to open the copy. Check the active ID and use `capture_live_fit` to compare its loaded charges with the source.
 
