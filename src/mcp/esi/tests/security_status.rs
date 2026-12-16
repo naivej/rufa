@@ -146,6 +146,12 @@ fn remote_security_status_matches_controlled_responses_over_mcp() {
         assert!(tool["description"].as_str().unwrap().contains("data.security_status"));
         assert!(tool["outputSchema"].to_string().contains("security_status"));
 
+        let rows = connections(&mut read, &mut write, 100).await;
+        assert_eq!(rows, [listed(&primary, PRIMARY_ID, "Fixture Pilot"),
+                         listed(&secondary, SECONDARY_ID, "Fixture Pilot")]);
+        let primary = rows[0]["connection"].as_str().unwrap();
+        let secondary = rows[1]["connection"].as_str().unwrap();
+
         let spoofed = call_tool(&mut read, &mut write, 3, "read_esi_character", json!({
             "connection": primary, "resource": "security_status", "character_id": SECONDARY_ID,
         })).await;
@@ -155,7 +161,7 @@ fn remote_security_status_matches_controlled_responses_over_mcp() {
         let mut next_id = 4;
         let mut observed = Vec::new();
         for case in &cases {
-            let connection = if case.character_id == PRIMARY_ID { &primary } else { &secondary };
+            let connection = if case.character_id == PRIMARY_ID { primary } else { secondary };
             let response = call_tool(&mut read, &mut write, next_id, "read_esi_character", json!({
                 "connection": connection, "resource": "security_status",
             })).await;

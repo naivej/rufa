@@ -107,6 +107,38 @@ pub(super) struct AttemptRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(
+    untagged,
+    deny_unknown_fields,
+    expecting = "supply an attempt handle or set operation to list, separately"
+)]
+pub(super) enum ConnectionQuery {
+    Attempt(AttemptRequest),
+    Session { operation: SessionOperation },
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum SessionOperation {
+    List,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+pub(super) enum ConnectionResult {
+    Attempt(AttemptStatus),
+    Session { connections: Vec<SessionConnection> },
+}
+
+#[derive(Serialize, JsonSchema)]
+pub(super) struct SessionConnection {
+    connection: String,
+    character: Character,
+    server: &'static str,
+    granted_scopes: [&'static str; 2],
+}
+
+#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReadRequest {
     pub(super) connection: String,
@@ -431,6 +463,38 @@ impl Esi {
             #[cfg(feature = "esi-development-vault")]
             remember_grant: self.remembers_grant(),
         })
+    }
+
+    pub(super) fn query(&self, query: ConnectionQuery) -> Result<ConnectionResult, Issue> {
+        match query {
+            ConnectionQuery::Attempt(request) => self
+                .status(&request.attempt, false)
+                .map(ConnectionResult::Attempt),
+            ConnectionQuery::Session {
+                operation: SessionOperation::List,
+            } => {
+                // Resumed grants have no sign-in attempt. Use the active handle store,
+                // without refreshing tokens or waiting for an in-flight provider call.
+                let mut connections: Vec<_> = self
+                    .store()?
+                    .connections
+                    .values()
+                    .map(|entry| SessionConnection {
+                        connection: entry.id.to_string(),
+                        character: entry.character.clone(),
+                        server: "Tranquility",
+                        granted_scopes: provider::SCOPES,
+                    })
+                    .collect();
+                connections.sort_unstable_by(|a, b| {
+                    a.character
+                        .id
+                        .cmp(&b.character.id)
+                        .then_with(|| a.connection.cmp(&b.connection))
+                });
+                Ok(ConnectionResult::Session { connections })
+            }
+        }
     }
 
     pub(super) fn status(&self, id: &str, cancel: bool) -> Result<AttemptStatus, Issue> {

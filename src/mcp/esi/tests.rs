@@ -610,6 +610,152 @@ async fn mcp_fixture(
     (read, write, task)
 }
 
+async fn connections<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
+    read: &mut BufReader<R>,
+    write: &mut W,
+    id: u32,
+) -> Vec<Value> {
+    let listing = call_tool(
+        read,
+        write,
+        id,
+        "get_esi_connection",
+        json!({"operation":"list"}),
+    )
+    .await;
+    assert_eq!(listing["isError"], false, "{listing}");
+    let data = &listing["structuredContent"];
+    assert_eq!(data.as_object().unwrap().len(), 1);
+    data["connections"].as_array().unwrap().clone()
+}
+
+fn listed(handle: &str, id: u64, name: &str) -> Value {
+    json!({"character":{"id":id,"name":name},"server":"Tranquility",
+           "connection":handle,"granted_scopes":provider::SCOPES})
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+fn listing_uses_live_handles_without_reading_or_refreshing_their_grants() {
+    test_runtime().block_on(async {
+        let provider = Arc::new(FakeEve::default());
+        let esi = setup(12345, provider.clone());
+        let (mut read, mut write, task) = mcp_fixture(esi.clone()).await;
+        let connect = |id, name: &str, seconds| {
+            let mut grant = grant("fixture-active-token", "fixture-original-refresh", seconds);
+            grant.identity = Character {
+                id,
+                name: name.into(),
+            };
+            let AttemptStatus::Connected { connection, .. } = esi.store().unwrap().connect(grant)
+            else {
+                unreachable!()
+            };
+            listed(&connection, id, name)
+        };
+
+        assert!(connections(&mut read, &mut write, 2).await.is_empty());
+        // The second account needs a refresh. It is still a selectable connection.
+        let expired = connect(124, "Fixture Invalid Grant", 0);
+        let pilot = connect(123, "Fixture Pilot", 600);
+        let both = connections(&mut read, &mut write, 3).await;
+        assert_eq!(both, [pilot.clone(), expired.clone()]);
+        let no_selection = call_tool(
+            &mut read,
+            &mut write,
+            4,
+            "release_esi_connection",
+            json!({}),
+        )
+        .await;
+        assert_eq!(no_selection["isError"], true);
+        assert_eq!(connections(&mut read, &mut write, 5).await, both);
+        let released = call_tool(
+            &mut read,
+            &mut write,
+            6,
+            "release_esi_connection",
+            json!({"connection":both[1]["connection"]}),
+        )
+        .await;
+        assert_eq!(released["structuredContent"]["released"], true);
+        let remaining = connections(&mut read, &mut write, 7).await;
+        assert_eq!(remaining, std::slice::from_ref(&pilot));
+        let skills = call_tool(
+            &mut read,
+            &mut write,
+            8,
+            "read_esi_character",
+            json!({"connection":remaining[0]["connection"],"resource":"skills"}),
+        )
+        .await;
+        assert_eq!(
+            skills["structuredContent"]["data"]["skills"][0]["trained_skill_level"],
+            4
+        );
+        let stale = call_tool(
+            &mut read,
+            &mut write,
+            9,
+            "read_esi_character",
+            json!({"connection":both[1]["connection"],"resource":"skills"}),
+        )
+        .await;
+        assert_eq!(stale["structuredContent"]["code"], "esi_unknown_handle");
+
+        let duplicate = connect(123, "Fixture Pilot", 0);
+        let mut expected = [pilot.clone(), duplicate.clone()];
+        expected.sort_by_key(|row| row["connection"].as_str().unwrap().to_owned());
+        assert_eq!(connections(&mut read, &mut write, 10).await, expected);
+        assert_eq!(provider.exchanges.load(Ordering::SeqCst), 0);
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 0);
+        provider.revoke.store(true, Ordering::SeqCst);
+        let revoked = call_tool(
+            &mut read,
+            &mut write,
+            11,
+            "read_esi_character",
+            json!({"connection":duplicate["connection"],"resource":"skills"}),
+        )
+        .await;
+        assert_eq!(revoked["structuredContent"]["code"], "esi_reauth_required");
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+        assert_eq!(connections(&mut read, &mut write, 12).await, remaining);
+        let other_session = setup(12346, Arc::new(FakeEve::default()));
+        let (mut other_read, mut other_write, other_task) = mcp_fixture(other_session).await;
+        assert!(
+            connections(&mut other_read, &mut other_write, 2)
+                .await
+                .is_empty()
+        );
+        let foreign = call_tool(
+            &mut other_read,
+            &mut other_write,
+            3,
+            "release_esi_connection",
+            json!({"connection":pilot["connection"]}),
+        )
+        .await;
+        assert_eq!(foreign["structuredContent"]["code"], "esi_unknown_handle");
+        assert_eq!(connections(&mut read, &mut write, 13).await, remaining);
+        for row in &both {
+            println!(
+                "session_character: {}",
+                json!({"character":row["character"],"server":row["server"],
+                "granted_scopes":row["granted_scopes"],"retained":remaining.contains(row)})
+            );
+        }
+        write.shutdown().await.unwrap();
+        other_write.shutdown().await.unwrap();
+        for task in [task, other_task] {
+            tokio::time::timeout(Duration::from_secs(5), task)
+                .await
+                .unwrap()
+                .unwrap();
+        }
+    });
+}
+
 #[test]
 #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
 fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings() {
@@ -695,7 +841,16 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         let status = &status["structuredContent"];
         assert_eq!(status["character"]["id"], 123);
         assert_eq!(status["granted_scopes"], json!(provider::SCOPES));
-        let connection = status["connection"].as_str().unwrap();
+        let rows = connections(&mut read, &mut write, 101).await;
+        assert_eq!(
+            rows,
+            [listed(
+                status["connection"].as_str().unwrap(),
+                123,
+                "Fixture Pilot"
+            )]
+        );
+        let connection = rows[0]["connection"].as_str().unwrap();
         let skills = call_tool(
             &mut read,
             &mut write,
@@ -914,6 +1069,7 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         )
         .await;
         assert_eq!(after["structuredContent"]["code"], "esi_unknown_handle");
+        assert!(connections(&mut read, &mut write, 102).await.is_empty());
         write.shutdown().await.unwrap();
         tokio::time::timeout(Duration::from_secs(5), task)
             .await
@@ -1225,8 +1381,22 @@ mod development_vault {
                     let old = fs::read_to_string(path.join("synthetic-handle")).unwrap();
                     expect_issue(read(&esi, old.clone()).await, "esi_unknown_handle");
                     expect_issue(esi.begin(), "esi_remembered_grant_exists");
+                    let session = || {
+                        serde_json::to_value(
+                            esi.query(ConnectionQuery::Session {
+                                operation: SessionOperation::List,
+                            })
+                            .unwrap(),
+                        )
+                        .unwrap()
+                    };
+                    assert_eq!(session(), json!({"connections":[]}));
                     let current = connected(esi.resume().await.unwrap());
                     assert_ne!(current, old);
+                    assert_eq!(
+                        session(),
+                        json!({"connections":[listed(&current, 123, "Fixture Pilot")]})
+                    );
                     read(&esi, current.clone()).await.unwrap();
                     assert_eq!(provider.exchanges.load(Ordering::SeqCst), 0);
                     assert_eq!(provider.refreshes.load(Ordering::SeqCst), 2);
@@ -1234,6 +1404,7 @@ mod development_vault {
                         serde_json::to_value(esi.forget().await.unwrap()).unwrap(),
                         json!({"forgotten": true})
                     );
+                    assert_eq!(session(), json!({"connections":[]}));
                     expect_issue(read(&esi, current).await, "esi_unknown_handle");
                 }
                 "confirm-forgotten" => {

@@ -409,16 +409,15 @@ impl Server {
     }
 
     #[tool(
-        description = "Check the result of begin_esi_connection using its attempt handle. Wait while the player is signing in. A connected result returns the character, granted scopes and a connection handle for read_esi_character. Start again if sign-in expires."
+        input_schema = object_schema::<esi::ConnectionQuery>(),
+        output_schema = object_schema::<esi::ConnectionResult>(),
+        description = r#"Use attempt from begin_esi_connection to check sign-in. Wait while the player signs in. Start again if the attempt expires. A connected result includes the character, granted scopes and connection handle. Use {"operation":"list"} to see this session's active connections in character ID then handle order. Each handle has its own row, even for the same character. This reads local state without contacting EVE or opening Pyfa. Pass the chosen connection to read_esi_character or release_esi_connection. A read can require fresh consent."#
     )]
     fn get_esi_connection(
         &self,
-        Parameters(request): Parameters<esi::AttemptRequest>,
-    ) -> Result<Json<esi::AttemptStatus>, Json<Issue>> {
-        self.esi()?
-            .status(&request.attempt, false)
-            .map(Json)
-            .map_err(Json)
+        Parameters(request): Parameters<esi::ConnectionQuery>,
+    ) -> Result<Json<esi::ConnectionResult>, Json<Issue>> {
+        self.esi()?.query(request).map(Json).map_err(Json)
     }
 
     #[tool(
