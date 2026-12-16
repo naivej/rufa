@@ -1367,9 +1367,14 @@ impl Preview {
             ));
         }
         let quantities = self.engine.dna_charges();
-        let saved_source = match &revision.source {
-            RevisionSource::Saved(saved) => Some(saved.as_ref()),
-            _ => None,
+        let origin = match &revision.source {
+            RevisionSource::Saved(saved) => dna::ExportOrigin::Saved(&saved.module_positions),
+            RevisionSource::Eft(_) | RevisionSource::Dna(_) | RevisionSource::Esi { .. }
+                if revision.fit.ship_type_id == refine_data::CARACAL =>
+            {
+                dna::ExportOrigin::CaracalImport
+            }
+            _ => dna::ExportOrigin::Ordinary,
         };
         let native_notes = match (request.format, &revision.source) {
             (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => Some(notes.as_ref()),
@@ -1407,6 +1412,7 @@ impl Preview {
             ExportFormat::Eft | ExportFormat::Esi | ExportFormat::Xml | ExportFormat::HtmlSafe
         );
         let supported_origin = match &revision.source {
+            _ if matches!(origin, dna::ExportOrigin::CaracalImport) => true,
             RevisionSource::Eft(_) => true,
             RevisionSource::Dna(_) | RevisionSource::Xml(_) | RevisionSource::EftCfg(_) => {
                 cargo_format.is_some()
@@ -1429,14 +1435,14 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. XML export also supports ordinary XML-file imports. For saved Kestrels and rocket Caracals, use capture_fit for EFT, MultiBuy, XML and ESI. Saved Vexors support EFT, MultiBuy and ESI."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. A rocket Caracal imported from EFT, DNA, a fitting link or ESI supports EFT, XML, ESI, MultiBuy, DNA and fitting links. XML export also supports ordinary XML-file imports. For saved Kestrels and rocket Caracals, use capture_fit for EFT, MultiBuy, XML and ESI. Saved Vexors support EFT, MultiBuy and ESI."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
-                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports captured saved Kestrels, rocket Caracals and Vexors."
+                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports rocket Caracals imported from EFT, DNA, a fitting link or ESI and captured saved Kestrels, rocket Caracals and Vexors."
                     )
                 } else {
-                    "DNA export supports ordinary Kestrel EFT imports and saved Kestrel and rocket Caracal captures, including their edits and forks.".to_owned()
+                    "DNA export supports ordinary Kestrel EFT imports, rocket Caracals imported from EFT, DNA, a fitting link or ESI, and saved Kestrel and rocket Caracal captures, including their edits and forks.".to_owned()
                 },
                 false,
             ));
@@ -1449,12 +1455,7 @@ impl Preview {
                 .map(|module| (purchase_revision::purchase_module_slot(module), module))
                 .collect()
         } else {
-            dna::validate_export(
-                &revision.fit,
-                quantities,
-                request.format,
-                saved_source.map(|saved| &saved.module_positions),
-            )?
+            dna::validate_export(&revision.fit, quantities, request.format, origin)?
         };
         if let Some(format) = cargo_format
             && admitted
@@ -1472,6 +1473,10 @@ impl Preview {
                 false,
             ));
         }
+        let imported_notes = match &revision.source {
+            RevisionSource::Esi { notes, .. } => notes.as_deref().unwrap_or_default(),
+            _ => "",
+        };
         let optional_cargo = if request.include_cargo.unwrap_or(true) {
             &revision.fit.cargo[..]
         } else {
@@ -1503,7 +1508,7 @@ impl Preview {
                 quantities,
                 xml::ExportFitting {
                     title: &revision.title,
-                    notes: "",
+                    notes: imported_notes,
                     hull: revision.fit.ship_type_id,
                     cargo: &revision.fit.cargo,
                     drones: &[],
@@ -1519,9 +1524,9 @@ impl Preview {
                 optional_cargo,
             ),
             ExportFormat::Esi => {
-                let notes = match saved_source {
-                    Some(saved) => saved.export_notes()?,
-                    None => "",
+                let notes = match &revision.source {
+                    RevisionSource::Saved(saved) => saved.export_notes()?,
+                    _ => imported_notes,
                 };
                 esi::export(
                     &admitted,

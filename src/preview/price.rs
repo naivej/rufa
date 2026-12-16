@@ -324,10 +324,13 @@ impl Preview {
                 &revision.fit,
                 self.engine.dna_charges(),
                 super::ExportFormat::MultiBuy,
-                saved_positions,
+                saved_positions.map_or(dna::ExportOrigin::Ordinary, dna::ExportOrigin::Saved),
             )
             .map_err(|mut err| {
                 err.code = "unsupported_price_fit";
+                if revision.fit.ship_type_id == refine_data::CARACAL {
+                    err.detail = "Workspace pricing does not cover Caracals. For item quantities from a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI, use export_fit with format multi_buy.".to_owned();
+                }
                 err
             })?;
             let mut seen = HashSet::new();

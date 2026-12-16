@@ -213,21 +213,32 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
     ))
 }
 
+pub(super) enum ExportOrigin<'a> {
+    Ordinary,
+    Saved(&'a SavedModulePositions),
+    CaracalImport,
+}
+
 pub(super) fn validate_export<'a>(
     fit: &'a Fit,
     quantities: &HashMap<(TypeId, TypeId), u32>,
     format: ExportFormat,
-    saved_positions: Option<&SavedModulePositions>,
+    origin: ExportOrigin<'_>,
 ) -> Result<Vec<(Slot, &'a Module)>, Issue> {
     let eft = matches!(format, ExportFormat::Eft);
     let dna = matches!(format, ExportFormat::Dna | ExportFormat::ChatLink);
     let esi = matches!(format, ExportFormat::Esi);
-    let allow_cargo = !dna || saved_positions.is_some();
+    let saved_positions = match origin {
+        ExportOrigin::Saved(positions) => Some(positions),
+        _ => None,
+    };
+    let caracal_import = matches!(origin, ExportOrigin::CaracalImport);
+    let allow_cargo = !dna || saved_positions.is_some() || caracal_import;
     let hull = fit.ship_type_id;
     let kestrel = hull == refine_data::KESTREL;
-    let saved_caracal = hull == refine_data::CARACAL
-        && saved_positions.is_some()
-        && (eft || dna || esi || matches!(format, ExportFormat::MultiBuy));
+    let caracal = hull == refine_data::CARACAL
+        && (saved_positions.is_some() || caracal_import)
+        && (eft || dna || esi || matches!(format, ExportFormat::MultiBuy | ExportFormat::Xml));
     let vexor = hull == refine_data::VEXOR
         && (eft
             || (saved_positions.is_some()
@@ -241,13 +252,13 @@ pub(super) fn validate_export<'a>(
         refine_data::VEXOR => "Vexor",
         _ => "Kestrel",
     };
-    if !(kestrel || saved_caracal || vexor || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
+    if !(kestrel || caracal || vexor || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
         let scope = if eft {
-            "Kestrel, Drake, Vulture, Magnate, Tempest, Vexor and committed rocket Caracal"
+            "Kestrel, Drake, Vulture, Magnate, Tempest, Vexor and saved or imported rocket Caracal"
         } else if esi || matches!(format, ExportFormat::MultiBuy) {
-            "Kestrel, committed rocket Caracal and committed Vexor"
-        } else if dna {
-            "Kestrel and committed rocket Caracal"
+            "Kestrel, saved or imported rocket Caracal and committed Vexor"
+        } else if dna || matches!(format, ExportFormat::Xml) {
+            "Kestrel and saved or imported rocket Caracal"
         } else {
             "Kestrel"
         };
@@ -264,14 +275,14 @@ pub(super) fn validate_export<'a>(
             return Err(unsupported(field, detail));
         }
     } else if let Some(field) = fit.unsupported_equipment(false)
-        && !(allow_cargo && (kestrel || saved_caracal) && field == "cargo")
+        && !(allow_cargo && (kestrel || caracal) && field == "cargo")
     {
         return Err(unsupported(
             format!("fit.{field}"),
             format!("{field} is outside the ordinary {hull_name} scope."),
         ));
     }
-    if saved_caracal
+    if caracal
         && fit
             .cargo
             .iter()
@@ -279,11 +290,11 @@ pub(super) fn validate_export<'a>(
     {
         return Err(unsupported(
             "fit.cargo",
-            "Saved Caracal export supports only carried Mjolnir Rocket.",
+            "Caracal export supports only carried Mjolnir Rocket.",
         ));
     }
     if dna
-        && !saved_caracal
+        && !caracal
         && let Some(stack) = fit.cargo.iter().find(|stack| {
             !refine_data::MODULES
                 .iter()
@@ -316,7 +327,7 @@ pub(super) fn validate_export<'a>(
         } else {
             super::eft::archived_module_support(hull, module.type_id)
         };
-        let slot = if saved_caracal {
+        let slot = if caracal {
             if !refine_data::supports_local_rocket_module(
                 module,
                 refine_data::CARACAL_HIGH_SLOTS,
@@ -324,7 +335,7 @@ pub(super) fn validate_export<'a>(
             ) {
                 return Err(unsupported(
                     &field,
-                    "Saved Caracal export supports ordinary Rocket Launcher I with optional Mjolnir Rocket.",
+                    "Caracal export supports ordinary Rocket Launcher I with optional Mjolnir Rocket.",
                 ));
             }
             Slot::High
@@ -376,7 +387,7 @@ pub(super) fn validate_export<'a>(
         }
         previous = Some(position);
         if let Some(charge) = module.charge_type_id
-            && !(if kestrel || saved_caracal || (vexor && !eft) {
+            && !(if kestrel || caracal || (vexor && !eft) {
                 quantities.contains_key(&(module.type_id, charge))
             } else {
                 support.is_some_and(|spec| spec.charges.contains(&charge))
@@ -461,5 +472,52 @@ pub(super) fn add_quantity(items: &mut Vec<(TypeId, u64)>, id: TypeId, quantity:
         *count += quantity;
     } else {
         items.push((id, quantity));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn imported_caracal_dna_keeps_loose_rockets_and_adds_only_new_magazines() {
+        let (_, mut fit) = import("621:10629;4:2512;1946::").unwrap();
+        let capacities = HashMap::from([(
+            (refine_data::ROCKET_LAUNCHER_I, refine_data::MJOLNIR_ROCKET),
+            37,
+        )]);
+        let emit = |fit: &Fit| {
+            let admitted = validate_export(
+                fit,
+                &capacities,
+                ExportFormat::Dna,
+                ExportOrigin::CaracalImport,
+            )
+            .unwrap();
+            export(
+                fit,
+                admitted.into_iter().map(|(_, module)| module),
+                &capacities,
+            )
+            .unwrap()
+        };
+        assert_eq!(emit(&fit), "621:10629;4:2512;1946::");
+        fit.modules[1].charge_type_id = Some(refine_data::MJOLNIR_ROCKET);
+        assert_eq!(emit(&fit), "621:10629;4:2512;1983::");
+        assert!(
+            validate_export(&fit, &capacities, ExportFormat::Dna, ExportOrigin::Ordinary).is_err()
+        );
+        fit.cargo[0].type_id = 266;
+        assert_eq!(
+            validate_export(
+                &fit,
+                &capacities,
+                ExportFormat::Dna,
+                ExportOrigin::CaracalImport
+            )
+            .unwrap_err()
+            .field,
+            "fit.cargo"
+        );
     }
 }

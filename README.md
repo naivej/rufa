@@ -109,6 +109,8 @@ To compare a saved rocket Caracal after copying it, pass the text from `export_f
 
 EFT keeps a loaded Mjolnir Rocket, empty positions within the high-slot section and offline launchers. It combines loose rocket stacks. DNA and fitting links put the rockets in cargo. They compact the launchers and leave them active and unloaded. Offline ESI also imports unloaded launchers. It keeps the description in `revision.notes` and preserves each numeric flag 5 cargo row, including any extra stack exported with `loaded_charges: true`. Check `revision.racks` and `revision.cargo`. Compare damage with `evaluate_local_fits`, passing the workspace and revision IDs with `pilot: {"default_skill_level":5,"skill_levels":{}}` for each candidate. Check each magazine with `evaluate_fits`, `pilots: ["all_5"]` and `metrics: {"kind":"fitted_ammunition"}`. Import EFT as text. For DNA, fitting links and offline ESI files use `import_fit_files`.
 
+After importing the rocket Caracal from EFT, Ship DNA, a fitting link or offline ESI, use `export_fit` on the revision, an edit or a fork. Choose `eft`, `multi_buy`, `xml`, `dna`, `chat_link` or `esi`. ESI and XML carry the imported description. If you load a launcher after import, its magazine is additional ammunition. For example, exporting with `{"workspace":1,"revision":2,"format":"esi","loaded_charges":true}` adds 37 rockets for one loaded Rocket Launcher I. The existing loose stacks stay in cargo. Use the workspace and revision IDs returned by `derive_fit`.
+
 To import Ship DNA, set `format` to `dna` for the whole batch.
 
 ```json
