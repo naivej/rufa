@@ -806,6 +806,20 @@ Repeat with zero resistances and with `apply_projected` set to false to compare 
 
 ## Fleet comparisons
 
+### Remote Reps on one fit
+
+Use `evaluate_local_fits` with `outgoing_repairs` for the rates before range and recipient effects. This All 5 Zarmazd has one Heavy Mutadaptive Remote Armor Repairer I. Half spool selects eight cycles.
+
+```json
+{"metrics":"outgoing_repairs","spool":{"kind":"spool_scale","amount":0.5},"candidates":[{"fit":{"ship_type_id":49713,"modules":[{"type_id":49770}]},"pilot":{"default_skill_level":5,"skill_levels":{}}}]}
+```
+
+Read `metrics.remote_outgoing_per_s` for capacitor in GJ/s and shield, armor and hull in HP/s. The Zarmazd also reports `armor_spool` with the selected and effective cycles and the two tooltip rates. For a registered Zarmazd, use `set_module_spool_cycles` on high slot 0 with 0 through 15 cycles or `null` to restore the fit-wide setting. Reuse the parent revision to undo the change.
+
+For an All 5 Basilisk (11985) with one Large Ancillary Remote Shield Booster (41482), compare the loaded (31998) and empty magazine with `factor_reload` off and on. Only the loaded booster needs reload time. See `describe_environment.local_fitting` for the other source fits.
+
+### Directed fleet effects
+
 Call `describe_environment` and use the qualified fits in `fleet.example_fits`. Register each fit with `derive_fit`. Omit `workspace` for the first fit and use the returned workspace ID for the others. Use the returned revision IDs in the fleet request.
 
 Set `operation` to `register` and supply the example's `title` and full `fit`. A fleet has up to six named ships, eight links and four swaps. Use `all_0` or `all_5` for each pilot, including the Vulture. Qualified links use Basilisk shield repair and capacitor transfer to Kestrels or other Basilisks, and Vulture command boosts. Shield repair and capacitor transfer range is in metres from 0 to 300,000. A Vulture with active bursts also boosts itself.

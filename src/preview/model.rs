@@ -439,11 +439,11 @@ pub enum FitEdit {
         slot_index: u32,
         pattern: ReactiveArmorPattern,
     },
-    /// Select Spoolup Cycles for the qualified Vedmak's loaded disintegrator in high slot 0.
+    /// Select Spoolup Cycles for the active Vedmak disintegrator or Zarmazd armor repairer in high slot 0.
     SetModuleSpoolCycles {
         slot: Slot,
         slot_index: u32,
-        /// Select 0 through 31 cycles. Use null to reset to the fit-wide setting.
+        /// Use 0 through 31 for the Vedmak or 0 through 15 for the Zarmazd. Null resets to the fit-wide setting.
         #[serde(deserialize_with = "ModuleSpoolCycles::deserialize")]
         cycles: ModuleSpoolCycles,
     },
@@ -938,13 +938,13 @@ impl ComparisonRequest {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
     pub candidates: Vec<LocalCandidate>,
-    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting, structure service or bay survival for qualified hulls.
+    /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting, structure service, outgoing repairs or bay survival for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
-    /// Factor reload time into paper DPS for qualified Thanatos candidates in this batch.
+    /// Include reload for qualified damage and repair comparisons, including ancillary Remote Reps.
     #[serde(default)]
     pub factor_reload: bool,
-    /// Fit-wide spool for Vedmak fitting metrics. Use unforced spool_scale 0, 0.5 or 1, or cycles 2. Omit for full spool.
+    /// For Vedmak fitting or outgoing_repairs use unforced spool_scale 0, 0.5 or 1. Vedmak also accepts cycles 2. Omit for full spool.
     pub spool: Option<Spool>,
 }
 
@@ -961,6 +961,7 @@ pub enum LocalFitMetrics {
     WarpScramblers,
     Targeting,
     StructureService,
+    OutgoingRepairs,
     BaySurvival,
 }
 
@@ -1126,6 +1127,7 @@ pub enum LocalMetrics {
         stats: crate::refine_structure_targeting::TargetingStats,
     },
     StructureService(crate::refine_structure_service::ServiceMetrics),
+    OutgoingRepairs(super::fleet::outgoing::OutgoingRepairs),
     BaySurvival(crate::refine_bay_survival::BaySurvivalMetrics),
 }
 
@@ -2004,6 +2006,8 @@ pub enum ComparisonMetrics {
     StructureTargeting(crate::refine_structure_targeting::TargetingStats),
     #[schemars(skip)]
     StructureService(crate::refine_structure_service::ServiceMetrics),
+    #[schemars(skip)]
+    OutgoingRepairs(super::fleet::outgoing::OutgoingRepairs),
     #[schemars(skip)]
     BaySurvival(crate::refine_bay_survival::BaySurvivalMetrics),
     BoosterEffects(Box<crate::BoosterEffectsEvaluation>),

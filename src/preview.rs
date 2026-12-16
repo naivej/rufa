@@ -731,6 +731,7 @@ impl Preview {
                 tool: "evaluate_local_fits",
                 coverage: concat!(
                     "For Vedmak Spoolup Cycles, register the Vedmak in capacitor.schedule_fits and use set_module_spool_cycles on high slot 0. Accepts 0 to 31 whole cycles or null to reset. Compare parent and child at All 5 with default fitting metrics, reload off and optional fit-wide spool. Use unforced spool_scale 0, 0.5 or 1, or cycles 2. Omit spool for full spool. Stored overrides take precedence. Read paper_dps and paper_volley_hp. ",
+                    "For Remote Reps use metrics=outgoing_repairs with an inline fit or local revision. Use All 5. A Basilisk (11985) with 3608 then 12102 also accepts All 0. For an ancillary Basilisk use 41482 alone, unloaded or with 31998. Set factor_reload=true to include magazine reload. For Kestrel (602) use the fleet example, a bare hull or 27932 alone. For Dominix (645) use two active 11359. For Zarmazd (49713) use one 49770. Use active or online for the Basilisk, Kestrel hull repairer and Zarmazd. Start at high slot 0. Use unforced spool_scale 0, 0.5 or 1 (default) on the request. On the active Zarmazd, set_module_spool_cycles accepts 0 through 15 or null to reset. Module cycles take precedence. Read remote_outgoing_per_s before recipient effects, with capacitor in GJ/s and repair in HP/s. Compare armor_spool endpoints at three significant digits for the spool marker. ",
                     "Request metrics=targeting for an All 5 Astrahus (35832) with only one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Supply it inline or register it and use set_system_security to derive a child. Each candidate reports its selected and effective system security, target_range_m and scan_resolution_mm. The security choices are hisec, lowsec, nullsec and wspace. Null restores unset, which uses nullsec. Omit a candidate override to inherit a revision's setting or use unset for an inline fit. Compare with an immutable parent to restore the prior selection. ",
                     "For Pacifier (44993) shield_repair use All 5, Uniform and one active Small Shield Booster I (399) in medium slot zero. Set pilot_security.character to the character status or omit pilot_security for 5. A registered set_pilot_security edit overrides the character. A candidate override supersedes that edit and null restores character inheritance. Compare the checked menu entry, effective status and effective_shield_repair_hp_per_s. For a committed Pacifier, use capture_fit with combat_profiles=true and compare shield_repair with evaluate_fits and captured. ",
                     "Request metrics=structure_service with All 5 for a bare Astrahus (35832) or one Standup Manufacturing Plant I (35878) in service slot 0. Register it and apply {\"edit\":\"install_module\",\"slot\":\"service\",\"slot_index\":0,\"type_id\":35878}. Use set_state and remove_module on the same slot. A plant defaults to online in an install or inline fit. Compare offline or online fuel, slots, CPU and powergrid, full-power factor, shield HP and armor HP. Omit system_security and keep factor_reload false. ",
@@ -770,6 +771,8 @@ impl Preview {
                     RefineEvaluator::SUBSYSTEM_ATTRIBUTES_METRIC,
                     RefineEvaluator::WARP_SCRAMBLERS_METRIC,
                     "bay_survival",
+                    "remote_outgoing_per_s",
+                    "armor_spool",
                     "travel",
                 ],
                 resource_fields: &[
@@ -1811,6 +1814,8 @@ impl Preview {
                     fleet::normalize_ecm_damps(*fit)?
                 } else if ewar::applies(&fit) {
                     ewar::normalize(*fit)?
+                } else if fleet::outgoing::additional_source(&fit) {
+                    fleet::outgoing::normalize(*fit)?
                 } else if fleet::has_ancillary_repair(&fit) {
                     fleet::normalize_ancillary_repair(*fit)?
                 } else if let Some(schedule) =
@@ -2388,14 +2393,16 @@ impl Preview {
                 cycles,
             } = edit
             {
+                let repairer = fit.ship_type_id == refine_data::ZARMAZD
+                    && matches!(fit.modules.as_slice(), [module] if module.type_id == refine_data::MUTADAPTIVE_ARMOR_REPAIRER && module.state == Some(ModuleState::Active));
                 if !matches!(source, RevisionSource::Typed)
-                    || fit.ship_type_id != VEDMAK
+                    || !(fit.ship_type_id == VEDMAK || repairer)
                     || !projected_modules.is_empty()
                 {
                     return Err(Issue::new(
                         "unsupported_module_spool_edit",
                         format!("edits[{index}].edit"),
-                        "Register the qualified local Vedmak before editing its Spoolup Cycles.",
+                        "Register the local Vedmak or a Zarmazd with one active Heavy Mutadaptive Remote Armor Repairer I before editing Spoolup Cycles.",
                         false,
                     ));
                 }
@@ -2410,30 +2417,30 @@ impl Preview {
                                 "slot_index"
                             }
                         ),
-                        "Select the Heavy Entropic Disintegrator I in high slot 0.",
+                        "Select the disintegrator or armor repairer in high slot 0.",
                         false,
                     ));
                 }
-                CapacitorSchedule::Disintegrator
-                    .check_fit(&fit)
-                    .map_err(|error| {
-                        Issue::new(
-                            "unsupported_module_spool_edit",
-                            error.field,
-                            error.detail,
-                            false,
-                        )
-                    })?;
-                if cycles
-                    .0
-                    .is_some_and(|cycles| cycles > DISINTEGRATOR_MAX_CYCLES)
-                {
+                let max_cycles = if repairer {
+                    fleet::outgoing::MAX_CYCLES
+                } else {
+                    CapacitorSchedule::Disintegrator
+                        .check_fit(&fit)
+                        .map_err(|error| {
+                            Issue::new(
+                                "unsupported_module_spool_edit",
+                                error.field,
+                                error.detail,
+                                false,
+                            )
+                        })?;
+                    DISINTEGRATOR_MAX_CYCLES
+                };
+                if cycles.0.is_some_and(|cycles| cycles > max_cycles) {
                     return Err(Issue::new(
                         "invalid_module_spool_cycles",
                         format!("edits[{index}].cycles"),
-                        format!(
-                            "Use 0 through {DISINTEGRATOR_MAX_CYCLES} cycles or null to reset."
-                        ),
+                        format!("Use 0 through {max_cycles} cycles or null to reset."),
                         false,
                     ));
                 }
@@ -3782,6 +3789,7 @@ impl Preview {
         check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
         let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
         let structure_service = matches!(request.metrics, LocalFitMetrics::StructureService);
+        let outgoing = matches!(request.metrics, LocalFitMetrics::OutgoingRepairs);
         let bay_survival = matches!(request.metrics, LocalFitMetrics::BaySurvival);
         let settings = Settings {
             security: if targeting {
@@ -3902,6 +3910,7 @@ impl Preview {
                 }
             };
             if request.spool.is_some()
+                && !outgoing
                 && (!matches!(request.metrics, LocalFitMetrics::Fitting)
                     || !crate::refine_scenario::has_vedmak_disintegrator(&fit))
             {
@@ -3912,7 +3921,7 @@ impl Preview {
                     issue: Issue::new(
                         "unsupported_spool",
                         "spool",
-                        "Use fit-wide spool with fitting metrics for the qualified Vedmak.",
+                        "Use fit-wide spool with Vedmak fitting metrics or outgoing_repairs.",
                         false,
                     ),
                 });
@@ -3969,7 +3978,8 @@ impl Preview {
             if !targeting
                 && !matches!(request.metrics, LocalFitMetrics::Activation)
                 && (explicit_security.is_some()
-                    || (rupture_fitting || structure_service) && system_security.is_some())
+                    || (rupture_fitting || structure_service || outgoing)
+                        && system_security.is_some())
             {
                 variants.push(LocalVariant::Failed {
                     index,
@@ -4017,6 +4027,7 @@ impl Preview {
                 continue;
             }
             if settings.factor_reload
+                && !outgoing
                 && fit.ship_type_id != refine_fighters::THANATOS
                 && !(matches!(
                     request.metrics,
@@ -4031,7 +4042,7 @@ impl Preview {
                     issue: Issue::new(
                         "unsupported_reload",
                         "factor_reload",
-                        "Reload factoring supports qualified Thanatos fits, Golem fitting and shield repair, and Cyclone shield repair.",
+                        "Reload factoring supports qualified Thanatos fits, Golem fitting and shield repair, Cyclone shield repair and ancillary Basilisk outgoing repairs.",
                         false,
                     ),
                 });
@@ -4151,6 +4162,9 @@ impl Preview {
                         ),
                         ComparisonMetrics::StructureService(metrics) => {
                             (LocalMetrics::StructureService(metrics.clone()), Vec::new())
+                        }
+                        ComparisonMetrics::OutgoingRepairs(metrics) => {
+                            (LocalMetrics::OutgoingRepairs(metrics.clone()), Vec::new())
                         }
                         ComparisonMetrics::BaySurvival(metrics) => {
                             (LocalMetrics::BaySurvival(metrics.clone()), Vec::new())

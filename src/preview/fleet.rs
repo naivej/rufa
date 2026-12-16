@@ -5,7 +5,7 @@ use std::{
 
 use refine_core::{
     AddMode, FitId, ItemCommon, ItemId, ModuleState as RefineState, PValue, SecZone,
-    SecZoneCorruption, SkillLevel, SolOwned, Spool, UnitInterval,
+    SecZoneCorruption, SkillLevel, SolOwned, UnitInterval,
     stats::{StatCapBlcSrcKinds, StatCritOptions, StatOutRepItemKinds},
 };
 use schemars::JsonSchema;
@@ -35,6 +35,8 @@ use crate::{
     refine_fighters,
     refine_tank::{RepairLayer, effective_repair, hp_and_resonance},
 };
+
+pub(super) mod outgoing;
 
 pub(super) const MAX_SHIPS: usize = 6;
 pub(super) const MAX_LINKS: usize = 8;
@@ -1869,9 +1871,7 @@ fn install_fleet(
                 fitted.set_charge_type_id(item_id(charge));
             }
             if let Some(spool) = module.spool {
-                fitted.set_spool_override(Some(Spool::SpoolScale(UnitInterval::from_f64_clamped(
-                    spool.amount,
-                ))));
+                fitted.set_spool_override(Some(crate::refine_scenario::native_spool(spool)));
             }
             if matches!(
                 module.type_id,
@@ -2155,7 +2155,6 @@ fn calculate(
                 stats.get_stat_rps(Default::default(), threshold)
             }
             .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
-            let outgoing = stats.get_stat_outgoing_rps(Default::default(), Default::default());
             let result = FleetMetrics {
                 outgoing_fighter_damage: fighter_damage
                     .as_ref()
@@ -2218,14 +2217,7 @@ fn calculate(
                 } else {
                     None
                 },
-                remote_outgoing_per_s: RemoteOutgoing {
-                    repair: LayerValues {
-                        shield: outgoing.shield.into_f64(),
-                        armor: outgoing.armor.into_f64(),
-                        hull: outgoing.hull.into_f64(),
-                    },
-                    capacitor: stats.get_stat_outgoing_cps(Default::default()).into_f64(),
-                },
+                remote_outgoing_per_s: outgoing::rates(&mut stats, Default::default()),
             };
             results[index] = Some(result);
         }

@@ -144,6 +144,7 @@ enum MetricKey {
     LocalWarpScramblers,
     LocalTargeting,
     LocalStructureService,
+    LocalOutgoingRepairs,
     LocalBaySurvival,
     Capacitor([u8; 32]),
     Profiles(CombatProfileKey),
@@ -1346,6 +1347,15 @@ impl Scheduler {
                                 .evaluate_structure_service(fit, &scenario)
                                 .map(|value| Arc::new(ComparisonMetrics::StructureService(value)));
                         }
+                        LocalFitMetrics::OutgoingRepairs => {
+                            return super::fleet::outgoing::evaluate(
+                                &engine,
+                                fit,
+                                &scenario,
+                                cancellation,
+                            )
+                            .map(|value| Arc::new(ComparisonMetrics::OutgoingRepairs(value)));
+                        }
                         LocalFitMetrics::BaySurvival => {
                             return local_evaluator()?
                                 .evaluate_bay_survival(fit, &scenario, &|| {
@@ -1500,6 +1510,10 @@ impl Scheduler {
                 metrics: LocalFitMetrics::BaySurvival,
                 ..
             } => MetricKey::LocalBaySurvival,
+            ScheduledPilot::Local {
+                metrics: LocalFitMetrics::OutgoingRepairs,
+                ..
+            } => MetricKey::LocalOutgoingRepairs,
             _ => MetricKey::new(&metrics, owned_modules)?,
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
