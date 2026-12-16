@@ -16,7 +16,7 @@ pub(super) fn validate(
         Issue::new(
             "missing_export_pilot",
             "pilot",
-            "Supply all_0 or all_5, or captured on an ordinary saved Kestrel.",
+            "Supply all_0 or all_5, or captured on a supported saved Kestrel or Caracal.",
             false,
         )
     })?;
@@ -24,7 +24,7 @@ pub(super) fn validate(
         return Err(Issue::new(
             "unsupported_export_pilot",
             "pilot",
-            "Use all_0 or all_5, or select an ordinary saved Kestrel to use its captured pilot.",
+            "Use all_0 or all_5, or select a supported saved Kestrel or Caracal to use its captured pilot.",
             false,
         ));
     }
@@ -45,11 +45,17 @@ pub(super) fn validate(
         return Err(Issue::new(
             "unsupported_export_origin",
             "revision",
-            "Use a qualified created, imported or saved Kestrel, or the typed Microwarpdrive example.",
+            "Use a supported created, imported or saved Kestrel or Caracal, or the typed Microwarpdrive example.",
             false,
         ));
     }
-    validate_fit(&revision.fit)?;
+    if revision.fit.ship_type_id == refine_data::CARACAL {
+        crate::refine_fitted_ammunition::check_caracal(&revision.fit, false).map_err(|issue| {
+            Issue::new("unsupported_export_fit", issue.field, "Use a bare Caracal or up to five Rocket Launcher I with Mjolnir Rocket or no charge. The launchers can be active, online or offline. Only Mjolnir Rocket can be carried as cargo.", false)
+        })?;
+    } else {
+        validate_fit(&revision.fit)?;
+    }
     Ok(pilot)
 }
 
@@ -66,9 +72,13 @@ pub(super) fn render(
             (PilotPreset::Captured, RevisionSource::Saved(source)) => &source.provenance.pilot_name,
             _ => unreachable!("captured EFS requires a validated saved origin"),
         };
-        return efs(body.clone(), &revision.fit, &revision.title, name, catalog);
+        return efs(body.clone(), revision, name, catalog);
     }
-    Ok(stats(calculated, &revision.title))
+    Ok(stats(
+        calculated,
+        catalog.export_name(revision.fit.ship_type_id),
+        &revision.title,
+    ))
 }
 
 pub(super) fn has_mwd(fit: &Fit) -> bool {
@@ -175,10 +185,10 @@ pub(super) fn validate_fit(fit: &Fit) -> Result<(), Issue> {
     Ok(())
 }
 
-fn stats(report: &FitReport, title: &str) -> String {
+fn stats(report: &FitReport, hull: &str, title: &str) -> String {
     let amount = |value| format_amount(value, false);
     let ehp = |value| format_amount(value, true);
-    let mut text = format!("{title} (Kestrel)\n\n");
+    let mut text = format!("{title} ({hull})\n\n");
     if report.dps != 0.0 || report.volley != 0.0 {
         let dps = amount(report.dps);
         writeln!(
@@ -311,26 +321,35 @@ fn format_amount(value: f64, suffixes: bool) -> String {
 
 fn efs(
     mut body: Value,
-    fit: &Fit,
-    title: &str,
+    revision: &Revision,
     pilot_name: &str,
     catalog: &EftCatalog,
 ) -> Result<String, Issue> {
-    let mut ids = Vec::new();
+    // EFS lists the physical high, medium, low and rig slots, including gaps.
+    // An edit can install the last launcher before the first.
+    let fit = &revision.fit;
+    let mut modules: Vec<_> = revision.modules_with_slots().collect();
+    modules.sort_unstable_by_key(|(slot, module)| (*slot, module.slot_index));
+    let mut modules = modules.into_iter().peekable();
+    let mut ids = Vec::with_capacity(fit.modules.len());
     let mut names = Vec::new();
-    for ((rack, capacity), label) in
-        super::KESTREL_RACKS
-            .iter()
-            .zip(["High Slots:", "Med Slots:", "Low Slots:", "Rig Slots:"])
-    {
+    for ((rack, capacity), label) in super::fleet::racks(fit.ship_type_id).iter().zip([
+        "High Slots:",
+        "Med Slots:",
+        "Low Slots:",
+        "Rig Slots:",
+    ]) {
         if !names.is_empty() {
             names.push(String::new());
         }
         names.push(label.to_owned());
-        let mut fitted = 0;
-        for module in fit.modules.iter().filter(|module| {
-            module_support(module.type_id).is_some_and(|spec| spec.slot() == *rack)
-        }) {
+        for index in 0..*capacity {
+            let Some((_, module)) = modules
+                .next_if(|(slot, module)| slot == rack && module.slot_index == Some(index as u32))
+            else {
+                names.push("Empty Slot".to_owned());
+                continue;
+            };
             let mut name = if module.type_id == refine_data::REPORT_MWD {
                 "5MN Microwarpdrive I"
             } else {
@@ -344,12 +363,7 @@ fn efs(
                 ids.push(json!(module.type_id));
             }
             names.push(name);
-            fitted += 1;
         }
-        names.extend(std::iter::repeat_n(
-            "Empty Slot".to_owned(),
-            *capacity - fitted,
-        ));
     }
     if pilot_name != "All 5" {
         names.extend([
@@ -358,10 +372,19 @@ fn efs(
             pilot_name.to_owned(),
         ]);
     }
-    body["name"] = json!(format!("Kestrel: {title}"));
+    body["name"] = json!(format!(
+        "{}: {}",
+        catalog.export_name(fit.ship_type_id),
+        revision.title
+    ));
     body["modTypeIDs"] = json!(ids);
     body["moduleNames"] = json!(names);
-    body["cargoItemIDs"] = json!([]);
+    body["cargoItemIDs"] = json!(
+        fit.cargo
+            .iter()
+            .map(|item| item.type_id)
+            .collect::<Vec<_>>()
+    );
     body["pyfaVersion"] = json!(crate::PYFA_BUILD.pyfa_release);
     body["efsExportVersion"] = json!(0.06);
     serde_json::to_string(&body)

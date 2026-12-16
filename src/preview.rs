@@ -1348,13 +1348,17 @@ impl Preview {
             || saved
                 && matches!(
                     request.format,
-                    ExportFormat::Xml | ExportFormat::Dna | ExportFormat::ChatLink
+                    ExportFormat::Xml
+                        | ExportFormat::Dna
+                        | ExportFormat::ChatLink
+                        | ExportFormat::Stats
+                        | ExportFormat::Efs
                 );
         if revision.is_captured_caracal() && !saved_caracal_export {
             return Err(Issue::new(
                 "unsupported_capture_scope",
                 "revision",
-                "Caracal export supports EFT, MultiBuy, XML, DNA, fitting links and offline ESI JSON for a committed fit captured with combat_profiles:true. The committed fit can differ from unsaved edits in Pyfa.",
+                "For a committed rocket Caracal captured with combat_profiles:true, export EFT, MultiBuy, XML, DNA, a fitting link, offline ESI JSON, Stats or EFS. The committed fit can differ from unsaved edits in Pyfa.",
                 false,
             ));
         }

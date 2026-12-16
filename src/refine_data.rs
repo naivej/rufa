@@ -1729,6 +1729,8 @@ pub(crate) const SHIELD_COMMAND_BURST: TypeId = 43555;
 pub(crate) const SHIELD_MINDLINK: TypeId = 21888;
 pub(crate) const CARACAL: TypeId = 621;
 pub(crate) const CARACAL_HIGH_SLOTS: u32 = 5;
+// Caldari Cruiser and its destroyer prerequisite supplement the missile report skills.
+pub(crate) const CARACAL_REPORT_SKILLS: &[TypeId] = &[3334, 33092];
 pub(crate) const RIFTER: TypeId = 587;
 pub(crate) const RIFTER_HIGH_SLOTS: u32 = 3;
 pub(crate) const SMALL_CORE_DEFENSE_FIELD_EXTENDER_I: TypeId = 31788;
@@ -2541,7 +2543,8 @@ fn prepare_slice_inner(
     )?;
     let mut fleet_skills = BTreeSet::new();
     if fleet {
-        ids.extend([MJOLNIR_ROCKET, THERMODYNAMICS]);
+        ids.extend([CARACAL, MJOLNIR_ROCKET, THERMODYNAMICS]);
+        ids.extend(CARACAL_REPORT_SKILLS);
         let fleet_ids: Vec<_> = [
             BASILISK,
             ZARMAZD,

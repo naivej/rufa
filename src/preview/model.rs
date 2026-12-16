@@ -248,7 +248,7 @@ pub struct ExportFit {
     /// For XML only. Write to a new absolute local path. Append .xml when the name has no dot.
     /// Omit to receive text. Cancellation before publication leaves no new file.
     pub path: Option<PathBuf>,
-    /// Required for Stats and EFS. Select all_0, all_5 or the captured pilot on a supported saved Kestrel.
+    /// Required for Stats and EFS. Select all_0, all_5 or the captured pilot on a supported saved Kestrel or Caracal.
     #[serde(default)]
     pub pilot: Option<PilotPreset>,
     /// Include fitted charges. Defaults to true for EFT and MultiBuy, false for offline ESI JSON.

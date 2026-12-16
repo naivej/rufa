@@ -258,7 +258,20 @@ impl RefineEvaluator {
             .copied()
             .chain(refine_data::extra_report_skills())
             .filter(|skill| !refine_data::EFS_CHARACTER_SKILLS.contains(skill));
-        if captured && !supported_captured_pilot(&scenario.pilot, report_skills, &[4, 5]) {
+        if fit.ship_type_id == refine_data::CARACAL {
+            // Capture retains the effective All 5 levels as the default. Presets
+            // use the same compact representation, including an All 0 control.
+            if !(scenario.pilot.default_skill_level == 5
+                || !captured && scenario.pilot.default_skill_level == 0)
+                || !scenario.pilot.skill_levels.is_empty()
+            {
+                return Err(EvaluationError::new(
+                    "unsupported_captured_pilot",
+                    "pilot",
+                    "Use all_0, all_5 or the captured All 5 Caracal pilot.",
+                ));
+            }
+        } else if captured && !supported_captured_pilot(&scenario.pilot, report_skills, &[4, 5]) {
             return Err(EvaluationError::new(
                 "unsupported_captured_pilot",
                 "pilot",
@@ -1334,6 +1347,7 @@ impl RefineEvaluator {
         let report_request = matches!(request, CalculationRequest::Report(_));
         #[cfg(not(feature = "mcp-preview"))]
         let report_request = false;
+        let caracal_report = report_request && fit.ship_type_id == refine_data::CARACAL;
         #[cfg(feature = "mcp-preview")]
         let fitted_modifiers = matches!(
             request,
@@ -1687,7 +1701,7 @@ impl RefineEvaluator {
                 } else {
                     fit.unsupported_equipment(self.local)
                 }
-            && !(field == "cargo" && saved_cargo.is_some())
+            && !(field == "cargo" && (saved_cargo.is_some() || caracal_report))
         {
             return Err(EvaluationError::new(
                 "unsupported_equipment",
@@ -1718,7 +1732,7 @@ impl RefineEvaluator {
             .local
             .then(|| self.bare_skills.get(&fit.ship_type_id))
             .flatten();
-        if fit.ship_type_id != refine_data::KESTREL && bare_skills.is_none() {
+        if fit.ship_type_id != refine_data::KESTREL && !caracal_report && bare_skills.is_none() {
             if let Some(types) = &self.local_types {
                 match types.category(fit.ship_type_id) {
                     None => return Err(unknown_type("fit.ship_type_id", fit.ship_type_id)),
@@ -1741,7 +1755,8 @@ impl RefineEvaluator {
                 ),
             ));
         }
-        let rocket_family = self.local && supports_local_rocket_fit(fit, fitting);
+        let rocket_family =
+            caracal_report || (self.local && supports_local_rocket_fit(fit, fitting));
         #[cfg(feature = "mcp-preview")]
         let rocket_family = rocket_family
             || (self.local
@@ -1861,10 +1876,11 @@ impl RefineEvaluator {
                     }
                 ) || (fitting && !fit.modules.is_empty()))
                 && crate::refine_fitted_ammunition::check_caracal(fit, false).is_ok());
-        if (!kestrel
-            || mixed
-            || !fit.drones.is_empty()
-            || (!fit.cargo.is_empty() && saved_cargo.is_none()))
+        if !caracal_report
+            && (!kestrel
+                || mixed
+                || !fit.drones.is_empty()
+                || (!fit.cargo.is_empty() && saved_cargo.is_none()))
             && (!(self.catalog_profile && matches!(scenario.pilot.default_skill_level, 0 | 3 | 5)
                 || accepts_local_fit_pilot(self.local, fit, &scenario.pilot))
                 || (scenario.factor_reload && !fighter_reload && !golem && !cyclone_repair)
@@ -1880,7 +1896,7 @@ impl RefineEvaluator {
                 "The local hull comparison requires the qualified pilot and fitting settings",
             ));
         }
-        let selected_skills = if kestrel || self.catalog_profile {
+        let selected_skills = if kestrel || caracal_report || self.catalog_profile {
             &self.skills
         } else {
             bare_skills.unwrap()
@@ -1912,7 +1928,9 @@ impl RefineEvaluator {
         if (shield_repair || propulsion_implants) && !fit.implants.is_empty() {
             extra_skills.extend(refine_data::CRYSTAL_PREREQUISITES);
         }
-        if rocket_family {
+        if caracal_report {
+            extra_skills.extend(refine_data::CARACAL_REPORT_SKILLS);
+        } else if rocket_family {
             extra_skills.extend(&self.skills);
         }
         if mixed {

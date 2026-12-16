@@ -152,6 +152,21 @@ pub(crate) fn measure(
         let inertia = attr(&mut ship, 70)?;
         let hull_radius = attr(&mut ship, 162)?;
         let launcher_slots = attr(&mut ship, 101)?;
+        let hull = ship.get_type_id().into_i32() as crate::TypeId;
+        // EFS tests a separate set of weapons. The Caracal's best launcher
+        // benefits from its cycle bonus even though fitted rockets do not.
+        let (group, size, launcher_bonus, bandwidth) = if hull == crate::refine_data::CARACAL {
+            (
+                26,
+                "Cruiser",
+                1.0 / (1.0 + attr(&mut ship, 487)? / 100.0),
+                json!(rounded(attr(&mut ship, 1271)?)),
+            )
+        } else {
+            (25, "Frigate", 1.0 + attr(&mut ship, 588)? / 100.0, json!(0))
+        };
+        let effective_launchers =
+            (launcher_slots * rounded(launcher_bonus) * 100.0).round_ties_even() / 100.0;
         let mut efs = json!({
             "ehp": {
                 "shield": tank.ehp.shield.map(rounded),
@@ -179,9 +194,8 @@ pub(crate) fn measure(
             "turretSlots": rounded(attr(&mut ship, 102)?), "launcherSlots": rounded(launcher_slots),
             "powerOutput": rounded(attr(&mut ship, 11)?), "cpuOutput": rounded(attr(&mut ship, 48)?),
             "rigSize": rounded(attr(&mut ship, 1547)?), "effectiveTurrets": 0,
-            // EFS applies the best hull trait from its separate launcher test set.
-            "effectiveLaunchers": rounded(launcher_slots * (1.0 + attr(&mut ship, 588)? / 100.0)),
-            "effectiveDroneBandwidth": 0,
+            "effectiveLaunchers": effective_launchers,
+            "effectiveDroneBandwidth": bandwidth,
         });
         let handling = json!({
             "resonance": {
@@ -189,7 +203,7 @@ pub(crate) fn measure(
                 "armor": resonance(&tank.resonance.armor),
                 "hull": resonance(&tank.resonance.hull),
             },
-            "typeID": 602, "groupID": 25, "shipSize": "Frigate",
+            "typeID": hull, "groupID": group, "shipSize": size,
             "droneControlRange": control_range,
             "mass": rounded(mass), "shieldrechargetime": rounded(attr(&mut ship, 479)?),
             "shipinertia": rounded(inertia), "energyWarfareResistance": rounded(attr(&mut ship, 2045)?),
@@ -228,12 +242,28 @@ fn missiles(
     damage: &refine_core::stats::StatDmg,
 ) -> Result<Vec<Value>, EvaluationError> {
     let mut launchers = fit.iter_modules(ModRack::High);
-    let Some(mut launcher) = launchers.next() else {
-        return Ok(Vec::new());
-    };
-    if launcher.get_charge().is_none() {
-        return Ok(Vec::new());
+    // Both qualified racks have only one launcher and charge combination.
+    // An unloaded or inactive first slot does not represent the whole rack.
+    while let Some(mut launcher) = launchers.next() {
+        if launcher.get_state() == ModuleState::Active && launcher.get_charge().is_some() {
+            return missile_group(launcher, hull_radius, damage).map(|group| vec![group]);
+        }
     }
+    Ok(Vec::new())
+}
+
+fn missile_group(
+    mut launcher: refine_core::Module<'_>,
+    hull_radius: f64,
+    damage: &refine_core::stats::StatDmg,
+) -> Result<Value, EvaluationError> {
+    let name = if launcher.get_type_id()
+        == crate::refine_data::item_id(crate::refine_data::ROCKET_LAUNCHER_I)
+    {
+        "Rocket Launcher I, Mjolnir Rocket"
+    } else {
+        "Light Missile Launcher I, Scourge Light Missile"
+    };
     let magazine = launcher
         .get_pyfa_missile_magazine()
         .ok_or_else(|| error("Missing missile magazine"))?;
@@ -252,7 +282,7 @@ fn missiles(
     // only for its centre-to-surface range across integral ticks.
     let effective_delay = attr(&mut charge, 281)?;
     let delay = effective_delay - 1000.0 * hull_radius / velocity;
-    // The admitted Scourge flight times are 5–8 s. Pyfa's floatUnerr
+    // The admitted flight times are between one and ten seconds. Pyfa's floatUnerr
     // keeps seven significant digits before weighting the two ticks.
     let flight = rounded(effective_delay / 1000.0);
     let acceleration = attr(&mut charge, 4)? * attr(&mut charge, 70)? / 1e6;
@@ -271,9 +301,9 @@ fn missiles(
         + volley.thermal.into_f64()
         + volley.kinetic.into_f64()
         + volley.explosive.into_f64();
-    Ok(vec![json!({
+    Ok(json!({
         "dps": rounded(dps), "capUse": 0, "falloff": rounded(falloff), "type": "Missile",
-        "name": "Light Missile Launcher I, Scourge Light Missile", "optimal": rounded(optimal),
+        "name": name, "optimal": rounded(optimal),
         "numCharges": charges.into_u32(), "numShots": magazine.cycles,
         "reloadTime": rounded(magazine.reload_s * 1000.0), "cycleTime": rounded(magazine.cycle_s * 1000.0),
         "volley": rounded(volley), "tracking": 0,
@@ -284,7 +314,7 @@ fn missiles(
         "dps_spread": { "em": rounded(spread.em.into_f64()), "therm": rounded(spread.thermal.into_f64()),
             "kin": rounded(spread.kinetic.into_f64()), "exp": rounded(spread.explosive.into_f64()), "pure": 0 },
         "optimalSigRadius": 0,
-    })])
+    }))
 }
 
 fn attr(item: &mut impl ItemCommon, id: i32) -> Result<f64, EvaluationError> {
