@@ -13,7 +13,7 @@ use super::model::{
     ReactiveArmorPattern, SETTINGS,
 };
 use super::{content_hash, projected_targeting};
-use crate::refine_incoming_targeting::{TargetingProjections, qualify_projections};
+use crate::refine_incoming_targeting::{ModuleProjections, qualify_projections};
 use crate::{EvaluationEngine, EvaluationError, Fit, RefineEvaluator, Scenario};
 
 // These bounds include work that has lost all waiters but is still running.
@@ -117,8 +117,9 @@ enum MetricKey {
     C5Pulsar,
     IncomingEcm { active_drones: u8, range_bits: u64 },
     StoredEcm([u8; 32]),
-    IncomingTargeting(TargetingProjections),
-    OwnedIncomingTargeting(TargetingProjections),
+    IncomingTargeting(ModuleProjections),
+    OwnedIncomingTargeting(ModuleProjections),
+    OwnedIncomingRepair(ModuleProjections, u64),
     LocalShieldRepair,
     LocalPropulsion,
     SavedPropulsion,
@@ -148,7 +149,10 @@ enum MetricKey {
 }
 
 impl MetricKey {
-    fn new(request: &ComparisonRequest) -> Result<Self, Issue> {
+    fn new(
+        request: &ComparisonRequest,
+        projections: Option<ModuleProjections>,
+    ) -> Result<Self, Issue> {
         Ok(match request {
             ComparisonRequest::Fitting => Self::Fitting,
             ComparisonRequest::RackHeat {} => Self::RackHeat,
@@ -179,9 +183,13 @@ impl MetricKey {
             ComparisonRequest::IncomingTargeting { projected_modules } => Self::IncomingTargeting(
                 qualify_projections(projected_modules).map_err(Issue::from)?,
             ),
-            ComparisonRequest::RevisionIncomingTargeting {} => Self::OwnedIncomingTargeting(
-                [None; crate::refine_incoming_targeting::MAX_PROJECTIONS],
+            ComparisonRequest::RevisionIncomingRepair { spool_scale } => Self::OwnedIncomingRepair(
+                projections.expect("resolved repair projections"),
+                spool_scale.unwrap_or(1.0).to_bits(),
             ),
+            ComparisonRequest::RevisionIncomingTargeting {} => {
+                Self::OwnedIncomingTargeting(projections.expect("resolved targeting projections"))
+            }
             ComparisonRequest::Capacitor { .. } => {
                 Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
             }
@@ -304,7 +312,7 @@ type Work = dyn Fn(
         &Fit,
         ScheduledPilot,
         ComparisonRequest,
-        Option<TargetingProjections>,
+        Option<ModuleProjections>,
         &CancellationToken,
     ) -> Outcome
     + Send
@@ -395,7 +403,7 @@ impl Scheduler {
         let timeline_local = local.clone();
         let timeline_db_path = db_path.clone();
         Self::with_work_and_timeline(
-            move |fit, pilot, metrics, owned_targeting, cancellation| {
+            move |fit, pilot, metrics, owned_modules, cancellation| {
                 let local_evaluator = || {
                     local
                         .get_or_try_init(|| {
@@ -616,12 +624,48 @@ impl Scheduler {
                         .evaluate_incoming_ecm(fit, &scenario, sources)
                         .map(|result| Arc::new(ComparisonMetrics::IncomingEcm(result)));
                 }
+                if let ComparisonRequest::RevisionIncomingRepair { spool_scale } = metrics {
+                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
+                        return Err(EvaluationError::new(
+                            "unsupported_incoming_repair_pilot",
+                            "pilots",
+                            "Use All 5 to compare projected armor repairers.",
+                        ));
+                    }
+                    crate::refine_incoming_targeting::check_kestrel(fit)?;
+                    let evaluator = local_evaluator()?;
+                    if cancellation.is_cancelled() {
+                        return Err(EvaluationError::new(
+                            "cancelled",
+                            "evaluation",
+                            "The incoming repair comparison was cancelled.",
+                        ));
+                    }
+                    let scenario = PilotPreset::All5
+                        .known_scenario(LOCAL_SETTINGS)
+                        .expect("All 5 preset");
+                    let projections = owned_modules.expect("resolved revision projections");
+                    let result = evaluator.evaluate_incoming_repair(
+                        fit,
+                        &scenario,
+                        projections,
+                        spool_scale.unwrap_or(1.0),
+                    )?;
+                    return Ok(Arc::new(ComparisonMetrics::OwnedIncomingRepair {
+                        projected_modules: projected_targeting::view(
+                            projections.into_iter().flatten(),
+                        ),
+                        effective_cycles: result.effective_cycles,
+                        remote_incoming_per_s: result.remote_incoming_per_s,
+                        effective_armor_repair_hp_per_s: result.effective_armor_repair_hp_per_s,
+                    }));
+                }
                 let targeting = match &metrics {
                     ComparisonRequest::IncomingTargeting { projected_modules } => {
                         Some(qualify_projections(projected_modules)?)
                     }
                     ComparisonRequest::RevisionIncomingTargeting {} => {
-                        Some(owned_targeting.expect("resolved revision targeting"))
+                        Some(owned_modules.expect("resolved revision targeting"))
                     }
                     _ => None,
                 };
@@ -634,7 +678,7 @@ impl Scheduler {
                                 .expect("All 5 preset");
                             &preset
                         }
-                        ScheduledPilot::Saved { scenario, .. } if owned_targeting.is_some() => {
+                        ScheduledPilot::Saved { scenario, .. } if owned_modules.is_some() => {
                             scenario.as_ref()
                         }
                         _ => {
@@ -656,7 +700,7 @@ impl Scheduler {
                     }
                     let result =
                         evaluator.evaluate_incoming_targeting(fit, scenario, projections)?;
-                    let metrics = if owned_targeting.is_some() {
+                    let metrics = if owned_modules.is_some() {
                         ComparisonMetrics::OwnedIncomingTargeting {
                             target_range_m: result.target_range_m,
                             scan_resolution_mm: result.scan_resolution_mm,
@@ -1306,7 +1350,7 @@ impl Scheduler {
             &Fit,
             ScheduledPilot,
             ComparisonRequest,
-            Option<TargetingProjections>,
+            Option<ModuleProjections>,
             &CancellationToken,
         ) -> Outcome
         + Send
@@ -1345,17 +1389,17 @@ impl Scheduler {
         metrics: ComparisonRequest,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        self.evaluate_with_targeting(fit, content_key, pilot, metrics, None, request)
+        self.evaluate_with_projections(fit, content_key, pilot, metrics, None, request)
             .await
     }
 
-    pub(super) async fn evaluate_with_targeting(
+    pub(super) async fn evaluate_with_projections(
         &self,
         fit: Arc<Fit>,
         content_key: [u8; 32],
         pilot: ScheduledPilot,
         metrics: ComparisonRequest,
-        owned_targeting: Option<TargetingProjections>,
+        owned_modules: Option<ModuleProjections>,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
         let metric_key = match &pilot {
@@ -1395,10 +1439,7 @@ impl Scheduler {
                 metrics: LocalFitMetrics::BaySurvival,
                 ..
             } => MetricKey::LocalBaySurvival,
-            _ => match owned_targeting {
-                Some(projections) => MetricKey::OwnedIncomingTargeting(projections),
-                None => MetricKey::new(&metrics)?,
-            },
+            _ => MetricKey::new(&metrics, owned_modules)?,
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
         if let ComparisonRequest::Graph { graph, .. } = &metrics
@@ -1472,7 +1513,7 @@ impl Scheduler {
         let work = self.shared.work.clone();
         let (selected_key, result) = self
             .schedule_with_policy(key, request, false, compatible, move |cancellation| {
-                work(&fit, pilot, metrics, owned_targeting, cancellation).map(Product::Fit)
+                work(&fit, pilot, metrics, owned_modules, cancellation).map(Product::Fit)
             })
             .await;
         let result = if selected_key != key && result.is_err() && !request.is_cancelled() {
@@ -1957,18 +1998,19 @@ mod tests {
     fn revision_targeting_cache_preserves_projection_order_and_separates_legacy_results() {
         use crate::{
             ModuleState,
-            refine_incoming_targeting::{DAMPENER, RANGE_M, RANGE_SCRIPT, TargetingProjection},
+            refine_incoming_targeting::{DAMPENER, ModuleProjection, RANGE_M, RANGE_SCRIPT},
         };
 
         runtime().block_on(async {
             let scheduler = Scheduler::with_work(|_, _, _, _| Ok(result()));
-            let active = TargetingProjection {
+            let active = ModuleProjection {
                 type_id: DAMPENER,
                 charge_type_id: Some(RANGE_SCRIPT),
                 state: ModuleState::Active,
                 range_m: Some(RANGE_M),
+                cycles: None,
             };
-            let offline = TargetingProjection {
+            let offline = ModuleProjection {
                 state: ModuleState::Offline,
                 ..active
             };
@@ -1977,7 +2019,7 @@ mod tests {
             let pilot = ScheduledPilot::Preset(PilotPreset::All5);
             let cancellation = CancellationToken::new();
             let compare = |rows| {
-                scheduler.evaluate_with_targeting(
+                scheduler.evaluate_with_projections(
                     fit(),
                     [1; 32],
                     pilot.clone(),

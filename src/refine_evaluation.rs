@@ -59,7 +59,9 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     IncomingEcm(&'a crate::refine_incoming_ecm::Sources),
     #[cfg(feature = "mcp-preview")]
-    IncomingTargeting(crate::refine_incoming_targeting::TargetingProjections),
+    IncomingTargeting(crate::refine_incoming_targeting::ModuleProjections),
+    #[cfg(feature = "mcp-preview")]
+    IncomingRepair(crate::refine_incoming_targeting::ModuleProjections, f64),
     #[cfg(feature = "mcp-preview")]
     Profiles {
         target: refine_core::stats::StatResistsLayer,
@@ -125,6 +127,8 @@ enum CalculatedResults {
     IncomingEcm(crate::IncomingEcmEvaluation),
     #[cfg(feature = "mcp-preview")]
     IncomingTargeting(crate::IncomingTargetingEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    IncomingRepair(crate::refine_incoming_targeting::IncomingRepair),
     #[cfg(feature = "mcp-preview")]
     Profiles(Box<crate::ProfileEvaluation>),
     Capacitor(crate::CapacitorEvaluation),
@@ -798,11 +802,30 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
+    pub(crate) fn evaluate_incoming_repair(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        projections: crate::refine_incoming_targeting::ModuleProjections,
+        spool_scale: f64,
+    ) -> Result<crate::refine_incoming_targeting::IncomingRepair, EvaluationError> {
+        match self.evaluate_with_pilot(
+            fit,
+            scenario,
+            false,
+            CalculationRequest::IncomingRepair(projections, spool_scale),
+        )? {
+            CalculatedResults::IncomingRepair(result) => Ok(result),
+            _ => unreachable!("requested projected repair"),
+        }
+    }
+
+    #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_incoming_targeting(
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        projections: crate::refine_incoming_targeting::TargetingProjections,
+        projections: crate::refine_incoming_targeting::ModuleProjections,
     ) -> Result<crate::IncomingTargetingEvaluation, EvaluationError> {
         match self.evaluate_with_pilot(
             fit,
@@ -2336,6 +2359,17 @@ impl RefineEvaluator {
             let recipient = calculation.get_fit_id();
             return crate::refine_incoming_ecm::measure(&mut sol, recipient, sources)
                 .map(CalculatedResults::IncomingEcm);
+        }
+        #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::IncomingRepair(projections, scale) = request {
+            let recipient = calculation.get_fit_id();
+            return crate::refine_incoming_targeting::measure_repair(
+                &mut sol,
+                recipient,
+                projections,
+                scale,
+            )
+            .map(CalculatedResults::IncomingRepair);
         }
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::IncomingTargeting(projections) = request {

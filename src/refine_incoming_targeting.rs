@@ -1,4 +1,4 @@
-//! Incoming projected targeting effects for the charged capacitor Kestrel.
+//! Incoming projected modules for the charged capacitor Kestrel.
 
 use refine_core::{AddMode, FitId, ItemCommon, ModRack, ModuleState, PValue, SolOwned};
 use schemars::JsonSchema;
@@ -39,14 +39,23 @@ pub(crate) const MAX_PROJECTIONS: usize = 3;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 #[cfg_attr(windows, derive(serde::Deserialize, Serialize))]
 #[cfg_attr(windows, serde(deny_unknown_fields))]
-pub(crate) struct TargetingProjection {
+pub(crate) struct ModuleProjection {
     pub(crate) type_id: TypeId,
     pub(crate) charge_type_id: Option<TypeId>,
     pub(crate) state: crate::ModuleState,
     pub(crate) range_m: Option<u32>,
+    // The live adapter only captures targeting modules.
+    #[cfg_attr(windows, serde(skip))]
+    pub(crate) cycles: Option<u32>,
 }
 
-pub(crate) type TargetingProjections = [Option<TargetingProjection>; MAX_PROJECTIONS];
+impl ModuleProjection {
+    pub(crate) fn is_repair(&self) -> bool {
+        self.type_id == refine_data::MUTADAPTIVE_ARMOR_REPAIRER
+    }
+}
+
+pub(crate) type ModuleProjections = [Option<ModuleProjection>; MAX_PROJECTIONS];
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct IncomingTargetingEvaluation {
@@ -58,7 +67,7 @@ pub struct IncomingTargetingEvaluation {
 
 pub(crate) fn qualify_projections(
     modules: &[Module],
-) -> Result<TargetingProjections, EvaluationError> {
+) -> Result<ModuleProjections, EvaluationError> {
     if modules.len() > MAX_PROJECTIONS {
         return Err(EvaluationError::new(
             "resource_limit",
@@ -66,7 +75,7 @@ pub(crate) fn qualify_projections(
             "Supply up to three distinct projected modules.",
         ));
     }
-    let mut projections: TargetingProjections = [None; MAX_PROJECTIONS];
+    let mut projections: ModuleProjections = [None; MAX_PROJECTIONS];
     for (index, module) in modules.iter().enumerate() {
         let unsupported = |field, detail| {
             EvaluationError::new(
@@ -97,11 +106,12 @@ pub(crate) fn qualify_projections(
                 ));
             }
         }
-        let projection = TargetingProjection {
+        let projection = ModuleProjection {
             type_id: module.type_id,
             charge_type_id: module.charge_type_id,
             state: crate::ModuleState::Active,
             range_m: Some(RANGE_M),
+            cycles: None,
         };
         if projections[..index]
             .iter()
@@ -172,18 +182,109 @@ pub(crate) fn check_kestrel(fit: &Fit) -> Result<(), EvaluationError> {
     Ok(())
 }
 
+pub(crate) struct IncomingRepair {
+    pub(crate) effective_cycles: Vec<u32>,
+    pub(crate) remote_incoming_per_s: crate::refine_tank::LayerValues<f64>,
+    pub(crate) effective_armor_repair_hp_per_s: f64,
+}
+
+pub(crate) fn measure_repair(
+    sol: &mut SolOwned,
+    recipient: FitId,
+    projections: ModuleProjections,
+    spool_scale: f64,
+) -> Result<IncomingRepair, EvaluationError> {
+    use refine_core::{Count, Spool, UnitInterval};
+
+    sol.set_default_spool(Spool::SpoolScale(UnitInterval::from_f64_clamped(
+        spool_scale,
+    )));
+    let mut effective_cycles = Vec::new();
+    let ship_id = recipient_ship(sol, recipient)?;
+    for (index, projection) in projections.into_iter().flatten().enumerate() {
+        let field = format!("projected_modules[{index}]");
+        // Direct projection has no Zarmazd hull bonus or source pilot skills.
+        let mut source = sol.add_fit();
+        let mut module = source
+            .add_module(
+                ModRack::High,
+                AddMode::Append,
+                refine_data::item_id(projection.type_id),
+                ModuleState::Active,
+            )
+            .map_err(|cause| error(&field, cause))?;
+        if let Some(cycles) = projection.cycles {
+            module.set_spool_override(Some(Spool::Cycles(Count::from_u32(cycles))));
+        }
+        let info = module
+            .get_spool_cycle_count()
+            .ok_or_else(|| error(&field, "The projected repairer has no spool data."))?;
+        effective_cycles.push(info.current.into_u32());
+        if projection.state == crate::ModuleState::Active {
+            module
+                .add_proj(&ship_id)
+                .map_err(|cause| error(&field, cause))?
+                .set_range(projection.distance());
+        }
+    }
+    let mut target = sol
+        .get_fit(&recipient)
+        .map_err(|cause| error("repair", cause))?;
+    let mut stats = target.stats();
+    let threshold = UnitInterval::from_f64_clamped(0.25);
+    let incoming = stats
+        .get_stat_rps_pyfa(Default::default(), threshold)
+        .map_err(|cause| error("remote_incoming_per_s", cause))?;
+    // The standard ERPS getter runs native repair timing. Reuse the Pyfa
+    // incoming rate above and Refine's fitted Uniform armor multiplier.
+    let armor = stats
+        .get_stat_ehp(Some(crate::refine_tank::damage_profile([25.0; 4])?))
+        .map_err(|cause| error("effective_armor_repair_hp_per_s", cause))?
+        .armor
+        .ok_or_else(|| {
+            error(
+                "effective_armor_repair_hp_per_s",
+                "The Kestrel has no armor layer.",
+            )
+        })?;
+    Ok(IncomingRepair {
+        effective_cycles,
+        remote_incoming_per_s: crate::refine_tank::LayerValues {
+            shield: incoming.shield.remote_penalized.into_f64(),
+            armor: incoming.armor.remote_penalized.into_f64(),
+            hull: incoming.hull.remote_penalized.into_f64(),
+        },
+        effective_armor_repair_hp_per_s: (incoming.armor.remote_penalized * armor.mult).into_f64(),
+    })
+}
+
+fn recipient_ship(
+    sol: &mut SolOwned,
+    recipient: FitId,
+) -> Result<refine_core::ItemId, EvaluationError> {
+    let mut target = sol
+        .get_fit(&recipient)
+        .map_err(|cause| error("revision", cause))?;
+    target
+        .get_ship()
+        .map(|ship| ship.get_item_id())
+        .ok_or_else(|| error("revision", "Refine did not fit the Kestrel"))
+}
+
+impl ModuleProjection {
+    fn distance(self) -> PValue {
+        // An unset stock distance evaluates at zero meters.
+        PValue::from_f64_checked(f64::from(self.range_m.unwrap_or(0)))
+            .expect("qualified projection range")
+    }
+}
+
 pub(crate) fn measure(
     sol: &mut SolOwned,
     recipient: FitId,
-    projections: TargetingProjections,
+    projections: ModuleProjections,
 ) -> Result<IncomingTargetingEvaluation, EvaluationError> {
-    let mut target = sol
-        .get_fit(&recipient)
-        .map_err(|cause| error("target_range_m", cause))?;
-    let ship_id = target
-        .get_ship()
-        .ok_or_else(|| error("target_range_m", "Refine did not fit the Kestrel"))?
-        .get_item_id();
+    let ship_id = recipient_ship(sol, recipient)?;
     for (index, projection) in projections.into_iter().flatten().enumerate() {
         if projection.state == crate::ModuleState::Offline {
             continue;
@@ -202,13 +303,10 @@ pub(crate) fn measure(
         if let Some(charge) = projection.charge_type_id {
             module.set_charge_type_id(refine_data::item_id(charge));
         }
-        // An unset stock distance evaluates at zero meters.
-        let range = PValue::from_f64_checked(f64::from(projection.range_m.unwrap_or(0)))
-            .expect("qualified projection range");
         module
             .add_proj(&ship_id)
             .map_err(|cause| error(&field, cause))?
-            .set_range(range);
+            .set_range(projection.distance());
     }
     let mut target = sol
         .get_fit(&recipient)

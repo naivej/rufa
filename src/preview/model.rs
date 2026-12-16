@@ -514,13 +514,13 @@ pub enum FitEdit {
         /// ECM (6437) or Microwarpdrive (6441). Only ECM affects the recipient.
         effect_id: u32,
     },
-    /// Append a targeting module to an EFT-imported or registered capacitor Kestrel.
+    /// Append a targeting module or a Heavy Mutadaptive Remote Armor Repairer I on the capacitor Kestrel.
     AddProjectedModule {
         type_id: TypeId,
         charge_type_id: Option<TypeId>,
         /// Omit for active. Offline keeps the row without applying its effects.
         state: Option<ModuleState>,
-        /// Omit for Pyfa's unset distance or supply 10000 meters.
+        /// Omit for Pyfa's unset distance. Use 10000 m for targeting modules or a nonnegative whole number of meters for repairers.
         range_m: Option<f64>,
     },
     /// Replace selected projected dampeners or painters. Replacements move to the end with unset distance.
@@ -532,6 +532,13 @@ pub enum FitEdit {
         all_similar: bool,
         /// One of the clicked module's variation_type_ids from inspect_catalog_item.
         type_id: TypeId,
+    },
+    /// Set Spoolup Cycles on one projected Heavy Mutadaptive Remote Armor Repairer I.
+    SetProjectedModuleSpoolCycles {
+        module_index: usize,
+        /// Select 0 through 15 cycles. Null restores the fit-wide default.
+        #[serde(deserialize_with = "ProjectedSpoolCycles::deserialize")]
+        cycles: ProjectedSpoolCycles,
     },
     /// Assign a targeting script. Null clears the charge.
     SetProjectedModuleCharge {
@@ -766,6 +773,7 @@ impl FitEdit {
             self,
             Self::AddProjectedModule { .. }
                 | Self::SetProjectedModuleVariation { .. }
+                | Self::SetProjectedModuleSpoolCycles { .. }
                 | Self::SetProjectedModuleCharge { .. }
                 | Self::SetProjectedModuleState { .. }
                 | Self::SetProjectedModuleRange { .. }
@@ -848,6 +856,12 @@ pub enum ComparisonRequest {
     },
     /// Compare stored targeting projections on a qualified EFT-imported, registered or live capacitor Kestrel.
     RevisionIncomingTargeting {},
+    /// Compare directly projected armor repairers on a registered or EFT-imported All 5 capacitor Kestrel.
+    RevisionIncomingRepair {
+        /// Default spool for rows without a cycle override. Use 0, 0.5 or 1 (default).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        spool_scale: Option<f64>,
+    },
     Capacitor {
         #[serde(skip_serializing_if = "Option::is_none")]
         trace: Option<CapacitorTrace>,
@@ -957,6 +971,10 @@ pub struct SystemSecuritySelection(pub Option<SystemSecurity>);
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
 #[serde(transparent)]
 pub struct ModuleSpoolCycles(#[schemars(range(max = 31))] pub Option<u32>);
+
+#[derive(Clone, Copy, Debug, Deserialize, JsonSchema)]
+#[serde(transparent)]
+pub struct ProjectedSpoolCycles(#[schemars(range(max = 15))] pub Option<u32>);
 
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged, deny_unknown_fields)]
@@ -1571,7 +1589,7 @@ pub struct RevisionView {
     /// Projected Scarab squadrons in collection order, separate from local fighters.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projected_fighters: Vec<ProjectedFighter>,
-    /// Targeting modules in the revision's collection order.
+    /// Projected modules in the revision's collection order.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projected_modules: Vec<ProjectedTargetingModule>,
     pub source: RevisionOrigin,
@@ -1589,7 +1607,7 @@ pub struct ProjectedModuleReplacement {
     pub after: ProjectedTargetingModule,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
 pub struct ProjectedTargetingModule {
     pub module_index: usize,
     pub type_id: TypeId,
@@ -1597,6 +1615,9 @@ pub struct ProjectedTargetingModule {
     pub state: ModuleState,
     /// The stored distance, or null for Pyfa's unset distance.
     pub range_m: Option<u32>,
+    /// The stored cycle override. An absent override inherits the comparison default.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub spool: Option<Spool>,
 }
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
@@ -1992,6 +2013,13 @@ pub enum ComparisonMetrics {
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     IncomingEcm(crate::IncomingEcmEvaluation),
     IncomingTargeting(crate::IncomingTargetingEvaluation),
+    OwnedIncomingRepair {
+        projected_modules: Vec<ProjectedTargetingModule>,
+        /// Spoolup Cycles for each module in collection order, including offline rows.
+        effective_cycles: Vec<u32>,
+        remote_incoming_per_s: crate::refine_tank::LayerValues<f64>,
+        effective_armor_repair_hp_per_s: f64,
+    },
     OwnedIncomingTargeting {
         target_range_m: f64,
         scan_resolution_mm: f64,

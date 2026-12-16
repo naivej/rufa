@@ -2222,6 +2222,9 @@ impl Preview {
         let only_module_variations = edits
             .iter()
             .all(|edit| matches!(edit, FitEdit::SetModuleVariation { .. }));
+        let only_projected_spool = edits
+            .iter()
+            .all(|edit| matches!(edit, FitEdit::SetProjectedModuleSpoolCycles { .. }));
         let only_module_spool = edits
             .iter()
             .all(|edit| matches!(edit, FitEdit::SetModuleSpoolCycles { .. }));
@@ -2940,6 +2943,9 @@ impl Preview {
                 }
                 Change::Booster { before, after, .. } if only_booster_variations => before == after,
                 Change::DroneVariation { replacements, .. } => replacements.is_empty(),
+                Change::ProjectedModule { before, after, .. } if only_projected_spool => {
+                    before == after
+                }
                 Change::ProjectedModuleVariation { replacements, .. } => replacements.is_empty(),
                 Change::FighterVariation { replacements, .. } => replacements.is_empty(),
                 Change::DroneMutation(change)
@@ -3059,6 +3065,18 @@ impl Preview {
         {
             crate::refine_incoming_ecm::validate_request(*active_drones, *range_m)
                 .map_err(Issue::from)?;
+        }
+        if let ComparisonRequest::RevisionIncomingRepair {
+            spool_scale: Some(scale),
+        } = request.metrics
+            && !matches!(scale, 0.0 | 0.5 | 1.0)
+        {
+            return Err(Issue::new(
+                "unsupported_spool",
+                "metrics.spool_scale",
+                "Use 0, 0.5 or 1 for the projected repairers' default spool scale.",
+                false,
+            ));
         }
         if let ComparisonRequest::IncomingTargeting { projected_modules } = &request.metrics {
             crate::refine_incoming_targeting::qualify_projections(projected_modules)
@@ -3274,9 +3292,9 @@ impl Preview {
                                             .await
                                         }
                                         _ => {
-                                            let owned_targeting = matches!(
+                                            let owned_modules = matches!(
                                                 requested,
-                                                ComparisonRequest::RevisionIncomingTargeting {}
+                                                ComparisonRequest::RevisionIncomingTargeting {} | ComparisonRequest::RevisionIncomingRepair {..}
                                             )
                                             .then(|| {
                                                 projected_targeting::calculation(
@@ -3284,12 +3302,12 @@ impl Preview {
                                                 )
                                             });
                                             self.scheduler
-                                                .evaluate_with_targeting(
+                                                .evaluate_with_projections(
                                                     input.fit.clone(),
                                                     input.content_hash,
                                                     scheduled,
                                                     requested,
-                                                    owned_targeting,
+                                                    owned_modules,
                                                     cancellation,
                                                 )
                                                 .await
@@ -3419,6 +3437,10 @@ impl Preview {
                     coverage: "Incoming scripted dampeners and target painter at 10 km on the example All 5 Kestrel",
                     ..implementation()
                 },
+                ComparisonRequest::RevisionIncomingRepair { .. } => Implementation {
+                    coverage: "Direct Heavy Mutadaptive Remote Armor Repairer I projections on the example All 5 Kestrel",
+                    ..implementation()
+                },
                 ComparisonRequest::RevisionIncomingTargeting {} => Implementation {
                     coverage: "Revision-owned dampeners and target painters at unset distance or 10 km on the example All 5 Kestrel",
                     ..implementation()
@@ -3524,6 +3546,10 @@ impl Preview {
                         ..
                     } => model::Settings {
                         factor_reload: fighter_range_graph.factor_reload,
+                        ..LOCAL_SETTINGS
+                    },
+                    ComparisonRequest::RevisionIncomingRepair { spool_scale } => Settings {
+                        spool_scale: Some(spool_scale.unwrap_or(1.0)),
                         ..LOCAL_SETTINGS
                     },
                     ComparisonRequest::RackHeat {} => rack_heat_settings,
@@ -4318,7 +4344,7 @@ struct Revision {
     system_security: Option<crate::SystemSecurity>,
     pilot_security: pilot_security::FitSelection,
     reactive_armor_pattern: Option<ReactiveArmorPattern>,
-    projected_modules: Vec<crate::refine_incoming_targeting::TargetingProjection>,
+    projected_modules: Vec<crate::refine_incoming_targeting::ModuleProjection>,
     projected_ecm: crate::refine_incoming_ecm::Sources,
     // Physical fit only. Targeting and ECM key their projection inputs separately.
     content_hash: [u8; 32],
@@ -4434,7 +4460,7 @@ fn owned_targeting_scope(field: impl Into<String>) -> Issue {
     Issue::new(
         "unsupported_owned_targeting_projection",
         field,
-        "Use revision_incoming_targeting to evaluate the stored projections. For this action, use the unprojected parent or remove the projected modules in a child revision.",
+        "Use revision_incoming_repair for stored armor repairers or revision_incoming_targeting for dampeners and painters. For this action, use the unprojected parent or remove the projected modules in a child revision.",
         false,
     )
 }
@@ -4707,7 +4733,28 @@ impl Revision {
         if self.reactive_armor_pattern.is_some() {
             return Err(reactive_armor_pattern_scope());
         }
+        let repair = self
+            .projected_modules
+            .first()
+            .is_some_and(|row| row.is_repair());
+        if matches!(metrics, ComparisonRequest::RevisionIncomingRepair { .. }) {
+            if !matches!(self.source, RevisionSource::Typed | RevisionSource::Eft(_)) {
+                return Err(Issue::new(
+                    "unsupported_incoming_repair_revision",
+                    "revision",
+                    "Register the charged capacitor Kestrel or import it from EFT before comparing projected armor repair.",
+                    false,
+                ));
+            }
+            if !self.projected_modules.is_empty() && !repair {
+                return Err(owned_targeting_scope("revision"));
+            }
+            return Ok((metrics, None));
+        }
         if matches!(metrics, ComparisonRequest::RevisionIncomingTargeting {}) {
+            if repair {
+                return Err(owned_targeting_scope("revision"));
+            }
             if !matches!(self.source, RevisionSource::Typed | RevisionSource::Eft(_))
                 && !self.is_live_projected_targeting()
             {
@@ -4725,7 +4772,7 @@ impl Revision {
                 ComparisonRequest::IncomingTargeting { .. } => Err(Issue::new(
                     "conflicting_targeting_projections",
                     "metrics.projected_modules",
-                    "Use revision_incoming_targeting to evaluate the rows stored on this revision.",
+                    "Use revision_incoming_targeting for the stored targeting rows or revision_incoming_repair for stored armor repairers.",
                     false,
                 )),
                 _ => Err(owned_targeting_scope("revision")),
@@ -5819,6 +5866,7 @@ fn apply_edit(
         }
         FitEdit::AddProjectedModule { .. }
         | FitEdit::SetProjectedModuleVariation { .. }
+        | FitEdit::SetProjectedModuleSpoolCycles { .. }
         | FitEdit::SetProjectedModuleCharge { .. }
         | FitEdit::SetProjectedModuleState { .. }
         | FitEdit::SetProjectedModuleRange { .. }
@@ -6147,6 +6195,7 @@ fn apply_edit(
         | FitEdit::SetProjectedModuleCharge { .. }
         | FitEdit::SetProjectedModuleState { .. }
         | FitEdit::SetProjectedModuleRange { .. }
+        | FitEdit::SetProjectedModuleSpoolCycles { .. }
         | FitEdit::RemoveProjectedModule { .. }
         | FitEdit::AddCargo { .. }
         | FitEdit::AddBooster { .. }

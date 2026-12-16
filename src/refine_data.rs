@@ -1450,6 +1450,10 @@ const CYCLONE_SHIELD_EFFECTS: &[EffectTiming] = &[
     // Minmatar Battlecruiser skill scales the hull's shield boost bonus.
     EffectTiming::new(CYCLONE_SHIELD_SKILL_EFFECT, PASSIVE),
 ];
+const MUTADAPTIVE_EFFECT: EffectTiming = EffectTiming::new(7166, TARGET)
+    .capacitor(6)
+    .duration(73)
+    .optimal(54);
 const FLEET_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(213, PASSIVE),
     EffectTiming::new(214, PASSIVE),
@@ -1457,10 +1461,7 @@ const FLEET_EFFECTS: &[EffectTiming] = &[
     EffectTiming::new(504, PASSIVE),
     EffectTiming::new(27, ACTIVE).capacitor(6).duration(73),
     EffectTiming::new(6582, ACTIVE).duration(73),
-    EffectTiming::new(7166, TARGET)
-        .capacitor(6)
-        .duration(73)
-        .optimal(54),
+    MUTADAPTIVE_EFFECT,
     ENERGY_NEUTRALIZER_EFFECT,
     EffectTiming::new(6652, TARGET)
         .capacitor(6)
@@ -2596,6 +2597,7 @@ fn prepare_slice_inner(
         ids.extend([2109, 2575, 29005, 37546, 40334, 19761, 19767, 19922]);
         #[cfg(feature = "mcp-preview")]
         {
+            ids.insert(MUTADAPTIVE_ARMOR_REPAIRER);
             ids.extend(crate::refine_incoming_targeting::PAINTERS);
             ids.extend(crate::refine_incoming_targeting::DAMPENERS);
             ids.extend(crate::refine_activation::CATALOG_TYPES);
@@ -2670,6 +2672,7 @@ fn prepare_slice_inner(
                 .iter()
                 .chain(FLEET_EFFECTS.iter().filter(|_| fleet))
                 .chain(local_mcp_effects.then_some(&TARGET_PAINTER_EFFECT))
+                .chain(local_mcp_effects.then_some(&MUTADAPTIVE_EFFECT))
                 .chain(EWAR_GRAPH_EFFECTS.iter().filter(|_| local_mcp_effects))
                 .chain(
                     RACK_HEAT_EFFECTS
@@ -2835,7 +2838,9 @@ fn prepare_slice_inner(
                     effect == 10
                         || effect == refine_fighters::PRIMARY_ATTACK
                         || (local && !catalog_profile && effect == 6422)
-                        || (local_mcp_effects && effect == TARGET_PAINTER_EFFECT.id)
+                        || (local_mcp_effects
+                            && (effect == TARGET_PAINTER_EFFECT.id
+                                || effect == MUTADAPTIVE_EFFECT.id))
                         || (local_mcp_effects && matches!(effect, 6423 | 6424 | 6470))
                         || (local
                             && !catalog_profile

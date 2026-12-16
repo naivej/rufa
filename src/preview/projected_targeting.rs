@@ -1,8 +1,8 @@
 use crate::{
     ModuleState,
     refine_incoming_targeting::{
-        Family, MAX_PROJECTIONS, RANGE_M, RANGE_SCRIPT, SCAN_RESOLUTION_SCRIPT,
-        TargetingProjection, TargetingProjections,
+        Family, MAX_PROJECTIONS, ModuleProjection, ModuleProjections, RANGE_M, RANGE_SCRIPT,
+        SCAN_RESOLUTION_SCRIPT,
     },
 };
 
@@ -12,7 +12,7 @@ use super::{
 };
 
 pub(super) fn view(
-    projections: impl IntoIterator<Item = TargetingProjection>,
+    projections: impl IntoIterator<Item = ModuleProjection>,
 ) -> Vec<ProjectedTargetingModule> {
     projections
         .into_iter()
@@ -21,22 +21,27 @@ pub(super) fn view(
         .collect()
 }
 
-fn row(module_index: usize, projection: TargetingProjection) -> ProjectedTargetingModule {
+fn row(module_index: usize, projection: ModuleProjection) -> ProjectedTargetingModule {
     ProjectedTargetingModule {
         module_index,
         type_id: projection.type_id,
         charge_type_id: projection.charge_type_id,
         state: projection.state,
         range_m: projection.range_m,
+        spool: projection.cycles.map(|cycles| crate::Spool {
+            kind: crate::SpoolKind::Cycles,
+            amount: f64::from(cycles),
+            force: false,
+        }),
     }
 }
 
-pub(super) fn calculation(rows: &[TargetingProjection]) -> TargetingProjections {
+pub(super) fn calculation(rows: &[ModuleProjection]) -> ModuleProjections {
     std::array::from_fn(|index| rows.get(index).copied())
 }
 
 fn vary(
-    projections: &mut Vec<TargetingProjection>,
+    projections: &mut Vec<ModuleProjection>,
     mut indices: Vec<usize>,
     all_similar: bool,
     type_id: crate::TypeId,
@@ -63,6 +68,14 @@ fn vary(
         ));
     }
     let main_type = projections[clicked].type_id;
+    if projections[clicked].is_repair() {
+        return Err(Issue::new(
+            "unsupported_projected_module_variation",
+            format!("edits[{edit_index}].type_id"),
+            "The projected repair comparison supports only Heavy Mutadaptive Remote Armor Repairer I (49770). Change its Spoolup Cycles with set_projected_module_spool_cycles.",
+            false,
+        ));
+    }
     let family = Family::of(main_type);
     if family.is_none() || Family::of(type_id) != family {
         return Err(Issue::new(
@@ -119,7 +132,7 @@ fn vary(
     let mut replacements = Vec::with_capacity(indices.len());
     for (offset, index) in indices.into_iter().enumerate() {
         let before = projections.remove(index);
-        let after = TargetingProjection {
+        let after = ModuleProjection {
             type_id,
             range_m: None,
             ..before
@@ -138,7 +151,7 @@ fn vary(
 }
 
 pub(super) fn apply(
-    projections: &mut Vec<TargetingProjection>,
+    projections: &mut Vec<ModuleProjection>,
     edit: FitEdit,
     edit_index: usize,
 ) -> Result<Change, Issue> {
@@ -164,11 +177,12 @@ pub(super) fn apply(
             return Err(Issue::new(
                 "resource_limit",
                 format!("edits[{edit_index}].edit"),
-                "The revision can hold up to three projected targeting modules.",
+                "The revision can hold up to three projected modules.",
                 false,
             ));
         }
-        FitEdit::SetProjectedModuleCharge { module_index, .. }
+        FitEdit::SetProjectedModuleSpoolCycles { module_index, .. }
+        | FitEdit::SetProjectedModuleCharge { module_index, .. }
         | FitEdit::SetProjectedModuleState { module_index, .. }
         | FitEdit::SetProjectedModuleRange { module_index, .. }
         | FitEdit::RemoveProjectedModule { module_index } => *module_index,
@@ -181,11 +195,12 @@ pub(super) fn apply(
             charge_type_id,
             state,
             ..
-        } => TargetingProjection {
+        } => ModuleProjection {
             type_id,
             charge_type_id,
             state: state.unwrap_or(ModuleState::Active),
             range_m: None,
+            cycles: None,
         },
         _ => before.ok_or_else(|| {
             Issue::new(
@@ -196,9 +211,14 @@ pub(super) fn apply(
             )
         })?,
     };
+    let repair = projection.is_repair();
     let invalid = |field, detail| {
         Issue::new(
-            "unsupported_targeting_projection",
+            if repair {
+                "unsupported_repair_projection"
+            } else {
+                "unsupported_targeting_projection"
+            },
             format!("edits[{edit_index}].{field}"),
             detail,
             false,
@@ -210,8 +230,40 @@ pub(super) fn apply(
             projection.range_m = match range_m {
                 None => None,
                 Some(value) if value == f64::from(RANGE_M) => Some(RANGE_M),
+                Some(value)
+                    if repair
+                        && (0.0..=f64::from(u32::MAX)).contains(&value)
+                        && value.fract() == 0.0 =>
+                {
+                    Some(value as u32)
+                }
+                Some(_) if repair => {
+                    return Err(invalid(
+                        "range_m",
+                        "Use a whole number of meters from 0 to 4294967295, or null for the unset distance.",
+                    ));
+                }
                 Some(_) => return Err(invalid("range_m", "Use 10000 meters or null.")),
             };
+        }
+        FitEdit::SetProjectedModuleSpoolCycles { cycles, .. } => {
+            if !repair {
+                return Err(Issue::new(
+                    "unsupported_projected_module_spool",
+                    format!("edits[{edit_index}].module_index"),
+                    "Select a projected Heavy Mutadaptive Remote Armor Repairer I (49770).",
+                    false,
+                ));
+            }
+            if cycles.0.is_some_and(|n| n > 15) {
+                return Err(Issue::new(
+                    "invalid_module_spool_cycles",
+                    format!("edits[{edit_index}].cycles"),
+                    "Use 0 through 15 cycles or null to reset.",
+                    false,
+                ));
+            }
+            projection.cycles = cycles.0;
         }
         FitEdit::SetProjectedModuleCharge { charge_type_id, .. } => {
             projection.charge_type_id = charge_type_id;
@@ -231,6 +283,13 @@ pub(super) fn apply(
         return Err(invalid("state", "Use active or offline."));
     }
     match (Family::of(projection.type_id), projection.charge_type_id) {
+        (None, None) if repair => (),
+        (None, Some(_)) if repair => {
+            return Err(invalid(
+                "charge_type_id",
+                "A mutadaptive repairer does not use a charge. Omit charge_type_id.",
+            ));
+        }
         (Some(Family::Dampener), None | Some(RANGE_SCRIPT | SCAN_RESOLUTION_SCRIPT))
         | (Some(Family::Painter), None) => (),
         (Some(Family::Dampener), Some(_)) => {
@@ -248,11 +307,22 @@ pub(super) fn apply(
         _ => {
             return Err(invalid(
                 "type_id",
-                "Use a Remote Sensor Dampener or Target Painter variation.",
+                "Use a Remote Sensor Dampener or Target Painter variation, or Heavy Mutadaptive Remote Armor Repairer I (49770).",
             ));
         }
     }
     if before.is_none() {
+        if projections
+            .first()
+            .is_some_and(|row| row.is_repair() != repair)
+        {
+            return Err(Issue::new(
+                "incompatible_projected_modules",
+                format!("edits[{edit_index}].type_id"),
+                "Compare repairers and targeting modules on separate revisions. Add this module to the unprojected parent.",
+                false,
+            ));
+        }
         projections.push(projection);
     } else {
         projections[module_index] = projection;

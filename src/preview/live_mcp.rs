@@ -33,7 +33,7 @@ use crate::{
     CargoStack, DroneStack, Fit, FitImplant, Module, ModuleState, Pilot, TypeId,
     refine_cargo::MAX_CARGO_STACKS,
     refine_data::{CARACAL, HIGH_GRADE_CRYSTALS, KESTREL, VEXOR},
-    refine_incoming_targeting::{PAINTER, RANGE_M, TargetingProjection, check_kestrel},
+    refine_incoming_targeting::{ModuleProjection, PAINTER, RANGE_M, check_kestrel},
 };
 
 const SAVE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1589,7 +1589,7 @@ struct ActiveFit {
     #[serde(default)]
     kestrel_heat: bool,
     crystal_implants: Option<ActiveCrystalImplants>,
-    targeting_projections: Option<Vec<TargetingProjection>>,
+    targeting_projections: Option<Vec<ModuleProjection>>,
 }
 
 #[derive(Deserialize)]

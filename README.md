@@ -1401,6 +1401,28 @@ Select positions from `revision.projected_modules`, with the clicked row first. 
 
 For Pyfa's Alt or Ctrl action, supply one index and `"all_similar":true`. This includes modules with the same effects in the same family. A Target Painter II selection skips a Republic Fleet Target Painter in this mode. To change both, select their two indices explicitly.
 
+### Compare Spoolup Cycles on a projected repairer
+
+Use a fresh copy of the same charged Kestrel. To compare a Heavy Mutadaptive Remote Armor Repairer I without a source ship, call `derive_fit` with the returned workspace and base.
+
+```json
+{"operation":"edit","workspace":1,"base":1,"edits":[{"edit":"add_projected_module","type_id":49770,"range_m":7500}]}
+```
+
+In a second call, select the repairer by `module_index` in `revision.projected_modules`.
+
+```json
+{"operation":"edit","workspace":1,"base":2,"edits":[{"edit":"set_projected_module_spool_cycles","module_index":0,"cycles":4}]}
+```
+
+Call `evaluate_fits` with both revisions. The 50% default gives eight cycles. The child stays at four. Compare `effective_cycles`, `remote_incoming_per_s.armor` and `effective_armor_repair_hp_per_s`.
+
+```json
+{"workspace":1,"revisions":[2,3],"pilots":["all_5"],"metrics":{"kind":"revision_incoming_repair","spool_scale":0.5}}
+```
+
+Choose 0 to 15 cycles or set `cycles` to `null` to follow `spool_scale` again. Use 0, 0.5 or 1 (default). Keep up to three repairers together on a separate branch from targeting modules. Set an active or offline state and a whole distance in meters, or use `null` to clear the distance. At 10,500 m the repairer still works. At 10,501 m it contributes zero. Keep the unprojected EFT parent for export. You cannot save a projected revision. For a fitted Zarmazd with ship bonuses, use the fleet comparison.
+
 ### Compare projected drones on the same Kestrel
 
 For a single comparison, use `evaluate_fits` with `{"kind":"incoming_ecm","active_drones":5,"range_m":7500}` in `metrics`. To compare several distances in one call, start from the charged `describe_environment.capacitor.example_eft` import or its registered equivalent with no projected modules. Derive two children with `derive_fit`, substituting the returned IDs.
