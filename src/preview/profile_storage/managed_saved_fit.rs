@@ -103,15 +103,17 @@ impl CoordinatedOfflineProfile {
         }
         check_independent_local_fit(&tx, source)?;
         let settings = ProfileSettings::read(profile)?;
-        let graph = match action {
-            SavedFitWrite::Copy => RecoveryShape::Kestrel,
-            SavedFitWrite::Delete => RecoveryShape::for_saved_fit(&tx, source)?,
+        let (graph, loaded) = match action {
+            SavedFitWrite::Copy => {
+                let loaded = launcher_copy::read_browser_fit(&tx, source)?;
+                (RecoveryShape::kestrel(!loaded.fit.cargo.is_empty()), loaded)
+            }
+            SavedFitWrite::Delete => {
+                let graph = RecoveryShape::for_saved_fit(&tx, source)?;
+                (graph, graph.read(&tx, source, action.unsupported())?)
+            }
         };
-        let loaded = match action {
-            SavedFitWrite::Copy => launcher_copy::read_browser_fit(&tx, source)?,
-            SavedFitWrite::Delete => graph.read(&tx, source, action.unsupported())?,
-        };
-        if graph == RecoveryShape::Kestrel {
+        if graph != RecoveryShape::Vexor {
             check_captured_fit(&loaded.fit).map_err(Issue::from)?;
             if !supported_captured_pilot(
                 &loaded.pilot,
@@ -158,7 +160,7 @@ impl CoordinatedOfflineProfile {
                 None
             }
         };
-        if graph == RecoveryShape::Kestrel && loaded.fit.cargo.is_empty() {
+        if graph == RecoveryShape::Kestrel {
             let count: i64 = tx
                 .query_row(
                     "SELECT count(*) FROM modules WHERE fitID=?1",
@@ -190,23 +192,15 @@ impl CoordinatedOfflineProfile {
             ));
         }
         graph.reject_triggers(&tx, action.unsupported())?;
-        let copied_stacks = if copy_title.is_some() {
-            loaded.fit.cargo.len()
-        } else {
-            0
-        };
-        if copied_stacks > 0 {
-            if loaded.notes.is_err() {
-                return Err(problem(
-                    "unsupported_copy",
-                    "fit.notes",
-                    "The committed notes are outside the supported saved-note scope.",
-                ));
-            }
-            launcher_copy::reject_cargo_triggers(&tx, action.unsupported())?;
+        if graph == RecoveryShape::KestrelCargo && loaded.notes.is_err() {
+            return Err(problem(
+                action.unsupported(),
+                "fit.notes",
+                "The committed notes are outside the supported saved-note scope.",
+            ));
         }
         let guard = match graph {
-            RecoveryShape::Kestrel if copied_stacks > 0 => BackupGuard::LauncherCopy {
+            RecoveryShape::KestrelCargo => BackupGuard::LauncherCopy {
                 hull: crate::refine_data::KESTREL,
                 source,
                 fit_revision: &fit_revision,
@@ -223,13 +217,9 @@ impl CoordinatedOfflineProfile {
                 pilot_revision: &pilot_revision,
             },
         };
-        let (backup_id, backup_attestation, staged_backup) = if copied_stacks > 0 {
-            let (id, attestation, file) =
-                self.prepare_backup(&tx, guard, &settings, cancellation)?;
-            (id, attestation, Some(file))
-        } else {
-            graph.stage_backup(self, &tx, guard, &settings, cancellation)?
-        };
+        let (backup_id, backup_attestation, staged_backup) =
+            graph.stage_backup(self, &tx, guard, &settings, cancellation)?;
+        let expected_rows = graph.row_count(&loaded);
         check_cancel(cancellation)?;
         let before_write = tx.total_changes();
         let (saved_fit_id, saved_revision, copied_from, deleted) = match copy_title {
@@ -239,7 +229,7 @@ impl CoordinatedOfflineProfile {
                 (id, revision, Some(command.fit_id), None)
             }
             None => {
-                graph.delete(&tx, source)?;
+                graph.delete(&tx, source, &loaded)?;
                 (
                     command.fit_id,
                     fit_revision,
@@ -249,7 +239,7 @@ impl CoordinatedOfflineProfile {
             }
         };
         let after_write = tx.total_changes();
-        if after_write.checked_sub(before_write) != Some(graph.row_count() + copied_stacks as u64) {
+        if after_write.checked_sub(before_write) != Some(expected_rows) {
             return Err(problem(
                 "unexpected_fit_changes",
                 "fit",

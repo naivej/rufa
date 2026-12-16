@@ -659,6 +659,9 @@ impl CoordinatedOfflineProfile {
         }
         if original.copied_from.is_some() {
             let detail = match scoped_copy_hull(&tx, &original, original.saved_fit_id as i64)? {
+                Some(KESTREL) => {
+                    "Use recover_save_receipt to verify this Kestrel copy. To restore a deleted Kestrel with loose missiles, supply its deletion operation ID."
+                }
                 Some(CARACAL) => {
                     "Use recover_save_receipt to verify or present this Caracal copy. Its preimage is a whole-profile backup. Selective restoration for this source fit is outside the supported scope."
                 }
@@ -673,6 +676,13 @@ impl CoordinatedOfflineProfile {
                 "unsupported_recovery",
                 "original_operation_id",
                 detail,
+            ));
+        }
+        if original.recovered_from.is_some() {
+            return Err(problem(
+                "unsupported_recovery",
+                "original_operation_id",
+                "This operation already restored a fit. Use recover_save_receipt to verify it. For a later deletion, supply the new deletion operation ID.",
             ));
         }
         if original.renamed.is_some()
@@ -741,15 +751,13 @@ impl CoordinatedOfflineProfile {
         }
         let settings = ProfileSettings::read(self.storage.directory())?;
         let shape = RecoveryShape::for_saved_fit(&source, fit_id)?;
-        if shape == RecoveryShape::Vexor
-            && (original.deleted.is_none()
-                || original.replacement.is_some()
-                || original.recovered_from.is_some())
+        if shape != RecoveryShape::Kestrel
+            && (original.deleted.is_none() || original.replacement.is_some())
         {
             return Err(problem(
                 "unsupported_recovery",
                 "original_operation_id",
-                "The archived Vexor requires the attested receipt from deleting that exact fit.",
+                "Restoring a fit with cargo requires the attested receipt from deleting that exact fit.",
             ));
         }
         if shape == RecoveryShape::Vexor && command.open_after_save {
@@ -760,7 +768,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let loaded = shape.read(&source, fit_id, "unsupported_recovery")?;
-        if shape == RecoveryShape::Vexor
+        if shape != RecoveryShape::Kestrel
             && original
                 .deleted
                 .as_ref()
@@ -769,7 +777,7 @@ impl CoordinatedOfflineProfile {
             return Err(problem(
                 "unsupported_recovery",
                 "original_operation_id",
-                "The deleted fit name differs from the attested Vexor preimage.",
+                "The deleted fit name differs from the attested preimage.",
             ));
         }
         let (revision, pilot_revision) =
@@ -781,7 +789,7 @@ impl CoordinatedOfflineProfile {
                 "The backed-up fit or current settings differ from the original preimage.",
             ));
         }
-        if shape == RecoveryShape::Kestrel
+        if shape != RecoveryShape::Vexor
             && !supported_captured_pilot(
                 &loaded.pilot,
                 loaded.pilot.skill_levels.keys().copied(),
@@ -794,7 +802,7 @@ impl CoordinatedOfflineProfile {
                 "The backed-up pilot is outside the qualified scope.",
             ));
         }
-        if shape == RecoveryShape::Kestrel {
+        if shape != RecoveryShape::Vexor {
             check_captured_fit(&loaded.fit).map_err(Issue::from)?;
         }
         let pilot_id = i64::try_from(loaded.pilot_id).map_err(storage_error)?;
@@ -820,7 +828,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         shape.reject_triggers(&tx, "unsupported_recovery")?;
-        let rows = shape.load_rows(&source, &tx, fit_id)?;
+        let rows = shape.load_rows(&source, &tx, fit_id, &loaded)?;
         let (backup_id, _, staged_backup) = shape.stage_backup(
             self,
             &tx,
@@ -861,7 +869,7 @@ impl CoordinatedOfflineProfile {
             new_fit: None,
         };
         self.stage_fit_receipt(&tx, &key, &receipt, &settings, cancellation)?;
-        if tx.total_changes().checked_sub(before_write) != Some(shape.row_count() + 1) {
+        if tx.total_changes().checked_sub(before_write) != Some(shape.row_count(&loaded) + 1) {
             return Err(problem(
                 "unexpected_fit_changes",
                 "backup",
@@ -870,7 +878,7 @@ impl CoordinatedOfflineProfile {
         }
         let (tx, backup) = recovery_graph::publish_backup(tx, staged_backup, cancellation)?;
         let committed = tx.commit();
-        if shape == RecoveryShape::Vexor {
+        if shape != RecoveryShape::Kestrel {
             recovery_graph::finish_backup(backup, check_commit(committed, &db))?;
         } else {
             committed.map_err(unknown_outcome)?;
@@ -2026,18 +2034,24 @@ pub(in crate::preview) enum ReceiptScope {
     Copy(crate::TypeId),
     KestrelCargo,
     KestrelCargoCopy,
+    RestoredKestrelCargo,
     CrystalCopy,
     RestoredVexor,
     NewCaracal,
 }
 
 impl ReceiptScope {
+    pub(in crate::preview) fn presents_kestrel_cargo(self) -> bool {
+        matches!(self, Self::KestrelCargoCopy | Self::RestoredKestrelCargo)
+    }
+
     pub(in crate::preview) fn copy_hull(self) -> Option<crate::TypeId> {
         match self {
             Self::Copy(hull) => Some(hull),
             Self::KestrelCargoCopy => Some(KESTREL),
             Self::Ordinary
             | Self::KestrelCargo
+            | Self::RestoredKestrelCargo
             | Self::CrystalCopy
             | Self::RestoredVexor
             | Self::NewCaracal => None,
@@ -2122,8 +2136,11 @@ pub(in crate::preview) fn verify_receipt_and_scope(
     } else {
         None
     };
-    let restored_vexor = receipt.recovered_from.is_some()
-        && RecoveryShape::for_saved_fit(&snapshot, id)? == RecoveryShape::Vexor;
+    let restored = receipt
+        .recovered_from
+        .is_some()
+        .then(|| RecoveryShape::for_saved_fit(&snapshot, id))
+        .transpose()?;
     let scoped_read = match copy_hull {
         _ if crystal.is_some() => Some(crystal_copy::read(&snapshot, id)),
         Some(CARACAL) => Some(launcher_copy::read(&snapshot, id, CARACAL)),
@@ -2141,7 +2158,10 @@ pub(in crate::preview) fn verify_receipt_and_scope(
             metadata::check_independent_local_fit(&snapshot, id)
                 .and_then(|()| pilot_selection::read_fit(&snapshot, id)),
         ),
-        _ if restored_vexor => Some(vexor_copy::read(&snapshot, id)),
+        _ if restored == Some(RecoveryShape::KestrelCargo) => {
+            Some(launcher_copy::read(&snapshot, id, KESTREL))
+        }
+        _ if restored == Some(RecoveryShape::Vexor) => Some(vexor_copy::read(&snapshot, id)),
         _ if receipt.new_fit.is_some() => Some(new_fit::read_written(&snapshot, id)),
         _ => None,
     };
@@ -2194,16 +2214,20 @@ pub(in crate::preview) fn verify_receipt_and_scope(
         ReceiptScope::CrystalCopy
     } else if loaded.fit.ship_type_id == KESTREL && !loaded.fit.cargo.is_empty() {
         // The Notes pane writes NULL back as empty text and normalizes CR.
-        // A browser refresh never selects the copy or binds its Notes editor.
+        // A browser refresh never selects the fit or binds its Notes editor.
         let safe_to_open = matches!(&loaded.notes, Ok(Some(text)) if !text.contains(['\r', '\0']));
-        if copy_hull == Some(KESTREL) && (!receipt.open_after_save || safe_to_open) {
+        if receipt.open_after_save && !safe_to_open {
+            ReceiptScope::KestrelCargo
+        } else if copy_hull == Some(KESTREL) {
             ReceiptScope::KestrelCargoCopy
+        } else if restored == Some(RecoveryShape::KestrelCargo) {
+            ReceiptScope::RestoredKestrelCargo
         } else {
             ReceiptScope::KestrelCargo
         }
     } else if receipt.new_fit.is_some() {
         ReceiptScope::NewCaracal
-    } else if restored_vexor {
+    } else if restored == Some(RecoveryShape::Vexor) {
         ReceiptScope::RestoredVexor
     } else {
         copy_hull.map_or(ReceiptScope::Ordinary, ReceiptScope::Copy)

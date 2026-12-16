@@ -227,6 +227,7 @@ pub struct LiveClient {
     kestrel_copy_selection: bool,
     kestrel_missile_cargo: bool,
     kestrel_cargo_presentation: bool,
+    restored_kestrel_presentation: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_damage_patterns: bool,
@@ -460,6 +461,7 @@ impl LiveClient {
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
+            restored_kestrel_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -531,6 +533,8 @@ impl LiveClient {
         client.kestrel_cargo_presentation = client.kestrel_missile_cargo
             && supports("open_saved")
             && supports("present_kestrel_cargo_copy");
+        client.restored_kestrel_presentation =
+            client.kestrel_cargo_presentation && supports("present_restored_kestrel_cargo");
         client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
         client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
         client.live_damage_patterns =
@@ -630,6 +634,10 @@ impl LiveClient {
 
     pub(super) fn kestrel_cargo_presentation(&self) -> bool {
         self.kestrel_cargo_presentation
+    }
+
+    pub(super) fn restored_kestrel_presentation(&self) -> bool {
+        self.restored_kestrel_presentation
     }
 
     pub(super) fn live_damage_patterns(&self) -> bool {
@@ -1168,6 +1176,7 @@ mod tests {
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
+            restored_kestrel_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -1256,6 +1265,7 @@ for line in sys.stdin.buffer:
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
+            restored_kestrel_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,
@@ -1347,6 +1357,7 @@ for line in sys.stdin.buffer:
             kestrel_copy_selection: false,
             kestrel_missile_cargo: false,
             kestrel_cargo_presentation: false,
+            restored_kestrel_presentation: false,
             live_tab_notes: false,
             live_tab_notes_label: false,
             live_damage_patterns: false,

@@ -2,10 +2,10 @@
 
 use super::{
     BackupAttestation, BackupGuard, Connection, CoordinatedOfflineProfile, Issue, ManagedBackup,
-    PersistedFit, ProfileSettings, backup_error, check_cancel, params, problem,
+    PersistedFit, ProfileSettings, backup_error, check_cancel, launcher_copy, problem,
     read_fit_with_revisions, saved_fit, storage_error, unknown_outcome, vexor_copy,
 };
-use crate::refine_data::VEXOR;
+use crate::refine_data::{KESTREL, VEXOR};
 use rusqlite::{
     Transaction, params_from_iter,
     types::{Value, ValueRef},
@@ -17,9 +17,11 @@ pub(super) const KESTREL_MODULE_ROWS: usize = 13;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum RecoveryShape {
     Kestrel,
+    KestrelCargo,
     Vexor,
 }
 
+#[derive(Clone, Copy)]
 struct Table {
     name: &'static str,
     owner: &'static str,
@@ -58,14 +60,28 @@ const DRONES: Table = Table {
 
 impl RecoveryShape {
     pub(super) fn for_saved_fit(db: &Connection, id: i64) -> Result<Self, Issue> {
-        let vexor: bool = db
+        let hull: Option<i64> = db
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM fits WHERE ID=?1 AND shipID=?2)",
-                params![id, VEXOR],
+                "SELECT (SELECT shipID FROM fits WHERE ID=?1)",
+                [id],
                 |row| row.get(0),
             )
             .map_err(storage_error)?;
-        Ok(if vexor { Self::Vexor } else { Self::Kestrel })
+        if hull == Some(i64::from(VEXOR)) {
+            Ok(Self::Vexor)
+        } else {
+            Ok(Self::kestrel(
+                hull == Some(i64::from(KESTREL)) && launcher_copy::has_cargo(db, id)?,
+            ))
+        }
+    }
+
+    pub(super) fn kestrel(has_cargo: bool) -> Self {
+        if has_cargo {
+            Self::KestrelCargo
+        } else {
+            Self::Kestrel
+        }
     }
 
     pub(super) fn read(
@@ -76,6 +92,13 @@ impl RecoveryShape {
     ) -> Result<PersistedFit, Issue> {
         match self {
             Self::Kestrel => read_fit_with_revisions(db, id),
+            Self::KestrelCargo => launcher_copy::read(db, id, KESTREL).map_err(|issue| {
+                if issue.code == "unsupported_save" {
+                    problem(unsupported, &issue.field, issue.detail)
+                } else {
+                    issue
+                }
+            }),
             Self::Vexor => vexor_copy::read(db, id).map_err(|issue| {
                 if issue.code != "unsupported_save" {
                     issue
@@ -92,19 +115,32 @@ impl RecoveryShape {
         }
     }
 
-    fn tables(self) -> &'static [Table] {
-        match self {
-            Self::Kestrel => &[FIT, KESTREL_MODULES],
-            Self::Vexor => &[FIT, VEXOR_MODULES, CARGO, DRONES],
-        }
+    // The versioned read has already bounded the physical cargo rows. Keep repeated and zero stacks.
+    fn tables(self, loaded: &PersistedFit) -> impl DoubleEndedIterator<Item = Table> {
+        let (modules, cargo, drones) = match self {
+            Self::Kestrel => (KESTREL_MODULES, None, None),
+            Self::KestrelCargo => (
+                KESTREL_MODULES,
+                Some(Table {
+                    count: loaded.fit.cargo.len(),
+                    ..CARGO
+                }),
+                None,
+            ),
+            Self::Vexor => (VEXOR_MODULES, Some(CARGO), Some(DRONES)),
+        };
+        [FIT, modules].into_iter().chain(cargo).chain(drones)
     }
 
-    pub(super) fn row_count(self) -> u64 {
-        self.tables().iter().map(|table| table.count as u64).sum()
+    pub(super) fn row_count(self, loaded: &PersistedFit) -> u64 {
+        self.tables(loaded).map(|table| table.count as u64).sum()
     }
 
     pub(super) fn reject_triggers(self, db: &Connection, code: &'static str) -> Result<(), Issue> {
         saved_fit::reject_standalone_triggers(db, code)?;
+        if self == Self::KestrelCargo {
+            return launcher_copy::reject_cargo_triggers(db, code);
+        }
         if self == Self::Vexor
             && db
                 .query_row(
@@ -124,8 +160,13 @@ impl RecoveryShape {
         Ok(())
     }
 
-    pub(super) fn delete(self, db: &Connection, id: i64) -> Result<(), Issue> {
-        for table in self.tables().iter().rev() {
+    pub(super) fn delete(
+        self,
+        db: &Connection,
+        id: i64,
+        loaded: &PersistedFit,
+    ) -> Result<(), Issue> {
+        for table in self.tables(loaded).rev() {
             let removed = db
                 .execute(
                     &format!("DELETE FROM {} WHERE {}=?1", table.name, table.owner),
@@ -155,11 +196,11 @@ impl RecoveryShape {
         source: &Connection,
         current: &Connection,
         id: i64,
+        loaded: &PersistedFit,
     ) -> Result<RecoveryRows, Issue> {
         let mut bytes = 0;
         let tables = self
-            .tables()
-            .iter()
+            .tables(loaded)
             .map(|table| {
                 let rows = table.read_rows(source, current, id, &mut bytes)?;
                 Ok((table, rows))
@@ -181,7 +222,7 @@ impl RecoveryShape {
                 let (name, attestation) = profile.backup(db, guard, settings, cancellation)?;
                 Ok((name, attestation, None))
             }
-            Self::Vexor => {
+            Self::KestrelCargo | Self::Vexor => {
                 let (name, attestation, backup) =
                     profile.prepare_backup(db, guard, settings, cancellation)?;
                 Ok((name, attestation, Some(backup)))
@@ -208,7 +249,7 @@ pub(super) fn has_owned_rows(db: &Connection, id: i64) -> Result<bool, Issue> {
 
 type Rows = Vec<Vec<Value>>;
 
-pub(super) struct RecoveryRows(Vec<(&'static Table, Rows)>);
+pub(super) struct RecoveryRows(Vec<(Table, Rows)>);
 
 impl RecoveryRows {
     pub(super) fn insert(&self, db: &Connection) -> Result<(), Issue> {

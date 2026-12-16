@@ -26,12 +26,13 @@ use tokio_util::sync::CancellationToken;
 
 pub(super) const OPEN_RESTORED_VEXOR: &str = "Open the restored Vexor from Pyfa's Ship Browser.";
 const PRESENT_KESTREL_CARGO: &str = "The Kestrel copy committed. Reattach to the same profile with live_kestrel_cargo_presentation and retry recover_save_receipt with apply_to_desktop=true.";
+const PRESENT_RESTORED_KESTREL: &str = "The Kestrel was restored. Reattach to the same profile with live_restored_kestrel_presentation and retry recover_save_receipt with apply_to_desktop=true.";
 
 pub(super) fn manual_kestrel_open(receipt: &OfflineSaveReceipt) -> &'static str {
     if receipt.renamed.is_some() {
         "The rename committed. Open the saved Kestrel in Pyfa's Ship Browser."
     } else {
-        "Pyfa can rewrite this Kestrel's Notes when opening it. Check the saved Notes with capture_fit and open the copy from Pyfa's Ship Browser."
+        "Pyfa can rewrite this Kestrel's Notes when opening it. Check the saved Notes with capture_fit and open the fit from Pyfa's Ship Browser."
     }
 }
 
@@ -332,6 +333,17 @@ impl SaveResult {
 }
 
 impl SaveResult<ScopedSaveReceipt> {
+    fn verified_scope(
+        receipt: ScopedSaveReceipt,
+        verification: Result<ReceiptScope, Issue>,
+    ) -> (Self, ReceiptScope) {
+        let scope = verification.as_ref().ok().copied().unwrap_or_default();
+        (
+            Self::from_scoped_disk(receipt, verification.map(|_| ()), scope),
+            scope,
+        )
+    }
+
     fn from_scoped_disk(
         receipt: ScopedSaveReceipt,
         verification: Result<(), Issue>,
@@ -346,6 +358,8 @@ impl SaveResult<ScopedSaveReceipt> {
                 OPEN_NEW_CARACAL
             } else if receipt.crystal_implant_source.is_some() {
                 OPEN_SAVED_CRYSTAL
+            } else if scope == ReceiptScope::RestoredKestrelCargo {
+                PRESENT_RESTORED_KESTREL
             } else if scope == ReceiptScope::KestrelCargoCopy {
                 PRESENT_KESTREL_CARGO
             } else if scope == ReceiptScope::KestrelCargo {
@@ -647,9 +661,10 @@ impl Preview {
         tokio::task::spawn_blocking(move || {
             let directory = attachment.directory_checked()?;
             let receipt = coordinator.selective_restore(&command, &cancellation)?;
-            let verification =
-                verify_offline_save(directory, &receipt.operation_id).and_then(|observed| {
-                    if observed != receipt {
+            let scoped = ScopedSaveReceipt::from(receipt);
+            let verified = verify_receipt_and_scope(directory, &scoped.operation_id).and_then(
+                |(observed, scope)| {
+                    if observed != scoped {
                         return Err(Issue::new(
                             "outcome_unknown",
                             "operation_id",
@@ -657,9 +672,12 @@ impl Preview {
                             true,
                         ));
                     }
-                    attachment.directory_checked().map(|_| ())
-                });
-            Ok(SaveResult::from_disk(receipt, verification, None))
+                    attachment.directory_checked().map(|_| scope)
+                },
+            );
+            Ok(SaveResult::verified_scope(scoped, verified)
+                .0
+                .map_receipt(|r| r.receipt))
         })
         .await
         .map_err(join_error)?
@@ -951,12 +969,7 @@ impl Preview {
                     compare_receipt(&attachment, &receipt, observed).map(|()| scope)
                 },
             );
-            let scope = verified.as_ref().ok().copied().unwrap_or_default();
-            Ok(SaveResult::from_scoped_disk(
-                receipt,
-                verified.map(|_| ()),
-                scope,
-            ))
+            Ok(SaveResult::verified_scope(receipt, verified).0)
         })
         .await
         .map_err(join_error)?
@@ -1092,6 +1105,8 @@ impl Preview {
                 )
             } else if scope == ReceiptScope::NewCaracal {
                 ("desktop_presentation_unsupported", OPEN_NEW_CARACAL, false)
+            } else if scope == ReceiptScope::RestoredKestrelCargo {
+                ("desktop_unavailable", PRESENT_RESTORED_KESTREL, true)
             } else if scope == ReceiptScope::KestrelCargoCopy {
                 ("desktop_unavailable", PRESENT_KESTREL_CARGO, true)
             } else if scope == ReceiptScope::KestrelCargo {
@@ -1119,7 +1134,7 @@ impl Preview {
                     true,
                 )
             };
-            if copy_hull == Some(VEXOR) || scope == ReceiptScope::KestrelCargoCopy {
+            if copy_hull == Some(VEXOR) || scope.presents_kestrel_cargo() {
                 result
                     .issues
                     .retain(|issue| issue.code != "desktop_open_pending");
@@ -1161,11 +1176,7 @@ impl Preview {
                     compare_receipt(&attachment, &receipt, observed).map(|()| scope)
                 },
             );
-            let scope = verification.as_ref().ok().copied().unwrap_or_default();
-            Ok((
-                SaveResult::from_scoped_disk(receipt, verification.map(|_| ()), scope),
-                scope,
-            ))
+            Ok(SaveResult::verified_scope(receipt, verification))
         })
         .await
         .map_err(|e| {

@@ -89,7 +89,7 @@ async fn verify_presentation_receipt(
         Issue::new(
             "verification_unavailable",
             "saved_revision",
-            "The remaining deadline expired before the saved copy could be reverified. Recover the same receipt.",
+            "The remaining deadline expired before the saved fit could be reverified. Recover the same receipt.",
             true,
         )
     })??;
@@ -108,7 +108,7 @@ async fn verify_presentation_receipt(
                 Issue::new(
                     "verification_unavailable",
                     "saved_revision",
-                    "The committed copy could not be reverified.",
+                    "The saved fit could not be reverified.",
                     true,
                 )
             }))
@@ -119,7 +119,7 @@ async fn verify_presentation_receipt(
 fn uncertain_presentation(issue: Issue) -> Issue {
     Issue {
         detail: format!(
-            "{} Pyfa may have refreshed the browser or selected the copy. Inspect the desktop before retrying.",
+            "{} Pyfa may have refreshed the browser or selected the saved fit. Inspect the desktop before retrying.",
             issue.detail
         ),
         ..issue
@@ -145,6 +145,7 @@ pub struct LiveDesktop {
     kestrel_copy_selection: bool,
     kestrel_missile_cargo: bool,
     kestrel_cargo_presentation: bool,
+    restored_kestrel_presentation: bool,
     live_tab_notes: bool,
     live_tab_notes_label: bool,
     live_damage_patterns: bool,
@@ -621,6 +622,7 @@ impl LiveDesktop {
             kestrel_copy_selection: client.kestrel_copy_selection(),
             kestrel_missile_cargo: client.kestrel_missile_cargo(),
             kestrel_cargo_presentation: client.kestrel_cargo_presentation(),
+            restored_kestrel_presentation: client.restored_kestrel_presentation(),
             live_tab_notes: client.live_tab_notes(),
             live_tab_notes_label: client.live_tab_notes_label(),
             live_damage_patterns: client.live_damage_patterns(),
@@ -694,6 +696,10 @@ impl LiveDesktop {
 
     pub fn live_kestrel_cargo_presentation(&self) -> bool {
         self.kestrel_cargo_presentation
+    }
+
+    pub fn live_restored_kestrel_presentation(&self) -> bool {
+        self.restored_kestrel_presentation
     }
 
     pub fn live_damage_patterns(&self) -> bool {
@@ -1501,7 +1507,7 @@ impl LiveDesktop {
         let receipt = stored.receipt.receipt.clone();
         let copy_hull = scope.copy_hull();
         let vexor = copy_hull == Some(VEXOR);
-        let kestrel_cargo = scope == ReceiptScope::KestrelCargoCopy;
+        let kestrel_cargo = scope.presents_kestrel_cargo();
         let guarded = vexor || kestrel_cargo;
         let presented = run_desktop_request(
             deadline,
@@ -1526,6 +1532,14 @@ impl LiveDesktop {
                     ));
                 }
                 if guarded {
+                    if scope == ReceiptScope::RestoredKestrelCargo && !desktop.restored_kestrel_presentation {
+                        return Err(Issue::new(
+                            "desktop_presentation_unsupported",
+                            "presentation",
+                            "The restored Kestrel is verified. Reattach with live_restored_kestrel_presentation or open the fit in Pyfa's Ship Browser.",
+                            false,
+                        ));
+                    }
                     if kestrel_cargo && !desktop.kestrel_cargo_presentation {
                         return Err(Issue::new(
                             "desktop_presentation_unsupported",

@@ -53,8 +53,7 @@ pub(super) fn has_cargo(db: &Connection, id: i64) -> Result<bool, Issue> {
     .map_err(storage_error)
 }
 
-/// Rename, notes and duplication may preserve loose missiles. Deletion and
-/// recovery still require the original empty Kestrel hold.
+/// Metadata edits and duplication preserve loose missiles and include them in the fit revision.
 pub(super) fn read_browser_fit(db: &Connection, id: i64) -> Result<PersistedFit, Issue> {
     if has_cargo(db, id)? {
         read(db, id, KESTREL)
