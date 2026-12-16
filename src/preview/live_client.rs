@@ -44,6 +44,70 @@ struct Registration {
     runtime_authority: String,
     #[serde(default)]
     pyfa_logging: LoggingOptions,
+    #[serde(default, deserialize_with = "language_option")]
+    pyfa_language: Option<String>,
+}
+
+fn language_option<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<String>, D::Error> {
+    // An omitted override leaves Pyfa's own saved locale in control.
+    String::deserialize(input).map(Some)
+}
+
+fn valid_locale(locale: &str) -> bool {
+    matches!(
+        locale.as_bytes(),
+        [b'a'..=b'z', b'a'..=b'z', b'_', b'A'..=b'Z', b'A'..=b'Z']
+    )
+}
+
+/// Language choices observed when the managed desktop started.
+#[derive(Clone, Deserialize, serde::Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct StartupLanguage {
+    /// Registered Pyfa --language, or null for the saved UI language.
+    #[serde(deserialize_with = "Option::deserialize")]
+    ui_override: Option<String>,
+    /// Locale initialized by wx, even if its Pyfa translation catalog is absent.
+    wx_locale: String,
+    catalog_loaded: bool,
+    /// Pass to browse_ship_groups. Without a catalog Pyfa displays its English labels.
+    ui_locale: super::ShipBrowserUiLocale,
+    /// Pass to browse_catalog and browse_ship_groups for item and ship names.
+    game_data_language: super::GameDataLanguage,
+}
+
+impl StartupLanguage {
+    fn read(hello: &Value, language: Option<&str>) -> Result<Option<Self>, Issue> {
+        let invalid = || {
+            problem(
+                "desktop_unavailable",
+                "The launcher did not confirm the registered Pyfa startup language.",
+                false,
+            )
+        };
+        let Some(data) = hello.get("startup_language") else {
+            // Earlier launchers did not report languages or support overrides.
+            return if language.is_none() {
+                Ok(None)
+            } else {
+                Err(invalid())
+            };
+        };
+        let observed: Self = serde_json::from_value(data.clone()).map_err(|_| invalid())?;
+        if observed.ui_override.as_deref() != language
+            || observed.wx_locale.is_empty()
+            || observed.wx_locale.len() > 64
+            || !observed
+                .wx_locale
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'@'))
+            || (!observed.catalog_loaded
+                && !matches!(observed.ui_locale, super::ShipBrowserUiLocale::English))
+        {
+            return Err(invalid());
+        }
+        Ok(Some(observed))
+    }
 }
 
 #[derive(Clone, Deserialize)]
@@ -165,6 +229,7 @@ pub struct LiveClient {
     live_fit_history: bool,
     history_commands: bool,
     pub(super) logging: Option<LoggingOptions>,
+    pub(super) language: Option<StartupLanguage>,
     history_step_enabled: bool,
 }
 
@@ -262,6 +327,17 @@ impl LiveClient {
         let mut config: Registration = serde_json::from_slice(&bytes)
             .map_err(|_| problem("unmanaged_install", "Invalid registration.", false))?;
         config.pyfa_logging.normalize()?;
+        if config
+            .pyfa_language
+            .as_deref()
+            .is_some_and(|value| !valid_locale(value))
+        {
+            return Err(problem(
+                "unmanaged_install",
+                "Use a Pyfa interface locale in xx_YY form, such as ja_JP.",
+                false,
+            ));
+        }
         if config.version != 1
             || config.runtime_authority != "operator_certified_private_runtime"
             || !config.source.is_absolute()
@@ -382,6 +458,7 @@ impl LiveClient {
             live_fit_history: false,
             history_commands: false,
             logging: None,
+            language: None,
             history_step_enabled: false,
         };
         let hello = client.exchange(
@@ -400,6 +477,7 @@ impl LiveClient {
                 false,
             ));
         }
+        client.language = StartupLanguage::read(&hello, config.pyfa_language.as_deref())?;
         if supports("inspect_logging") {
             if config.pyfa_logging.allow_dump != supports("dump_logs") {
                 return Err(problem(
@@ -920,6 +998,45 @@ mod tests {
     use super::*;
 
     #[test]
+    fn startup_override_needs_confirmation_and_missing_catalog_cannot_claim_translation() {
+        assert!(valid_locale("xx_YY"));
+        for invalid in [
+            "ja",
+            "JA_JP",
+            "ja_jp",
+            "ja-JP",
+            "ja_JP --debug",
+            "ja_JP\n",
+            "éé_JP",
+            "",
+        ] {
+            assert!(!valid_locale(invalid));
+        }
+        assert!(StartupLanguage::read(&json!({}), None).unwrap().is_none());
+        assert!(StartupLanguage::read(&json!({}), Some("ja_JP")).is_err());
+        let mut hello = json!({"startup_language": {
+            "ui_override":"ja_JP", "wx_locale":"ja_JP", "catalog_loaded":false,
+            "ui_locale":"en_US", "game_data_language":"fr"
+        }});
+        assert!(StartupLanguage::read(&hello, None).is_err());
+        assert!(
+            StartupLanguage::read(&hello, Some("ja_JP"))
+                .unwrap()
+                .is_some()
+        );
+        hello["startup_language"]["ui_locale"] = json!("ja_JP");
+        assert!(StartupLanguage::read(&hello, Some("ja_JP")).is_err());
+        hello["startup_language"]["catalog_loaded"] = json!(true);
+        assert!(
+            StartupLanguage::read(&hello, Some("ja_JP"))
+                .unwrap()
+                .is_some()
+        );
+        hello["startup_language"]["game_data_language"] = json!("es");
+        assert!(StartupLanguage::read(&hello, Some("ja_JP")).is_err());
+    }
+
+    #[test]
     fn logging_registration_requires_explicit_permission_and_cannot_inject_startup_flags() {
         for input in [
             r#"{"allow_dump":1}"#,
@@ -1002,6 +1119,7 @@ mod tests {
             live_fit_history: false,
             history_commands: false,
             logging: None,
+            language: None,
             history_step_enabled: false,
         };
         let issue = client
@@ -1085,6 +1203,7 @@ for line in sys.stdin.buffer:
             live_fit_history: true,
             history_commands: false,
             logging: None,
+            language: None,
             history_step_enabled: false,
         };
         let error = client
@@ -1169,6 +1288,7 @@ for line in sys.stdin.buffer:
             live_fit_history: false,
             history_commands: false,
             logging: None,
+            language: None,
             history_step_enabled: false,
         };
         let cancelled = CancellationToken::new();

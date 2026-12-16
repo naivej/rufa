@@ -40,6 +40,10 @@ Create `registration.json` in the protected installation with absolute paths and
 }
 ```
 
+To override the saved Pyfa interface language, add `"pyfa_language": "ja_JP"` to the registration before computing its hash. Use two lowercase letters, an underscore and two uppercase letters. Omit the field to follow the saved UI preference. Restart the registered desktop after changing the registration.
+
+For translated Pyfa labels, install the matching Windows release's `app/locale/<locale>/LC_MESSAGES/lang.mo` files under `<source>/locale/<locale>/LC_MESSAGES/` in the trusted runtime. The source archive alone lacks compiled catalogs. Without one, wx may translate a standard menu while Pyfa's own labels stay English. An unknown locale such as `xx_YY` falls back to `en_US`. The override leaves saved preferences and game-data selection unchanged.
+
 To set Pyfa logging at startup, add an optional `pyfa_logging` object to the registration before computing its hash. Omitting it keeps debug off, the level at Error and agent log dumps disabled. Each member is optional.
 
 ```json

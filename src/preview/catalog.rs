@@ -139,7 +139,7 @@ pub struct LocalizedNames {
 }
 
 /// Effective Eos game-data language. An omitted selector uses English.
-#[derive(Clone, Copy, Default, Deserialize, JsonSchema, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum GameDataLanguage {
     #[default]

@@ -12,6 +12,7 @@ import json
 import msvcrt
 import os
 import queue
+import re
 from pathlib import Path
 import runpy
 import secrets
@@ -951,6 +952,29 @@ def inspect_live_history(app, steps_enabled=False, *, include_commands=False):
     return history
 
 
+def language_option(registration):
+    if "pyfa_language" not in registration:
+        return None
+    language = registration["pyfa_language"]
+    if not isinstance(language, str) or not re.fullmatch(r"[a-z]{2}_[A-Z]{2}", language):
+        raise ValueError("Use a Pyfa interface locale in xx_YY form, such as ja_JP.")
+    return language
+
+
+def startup_language(app, wx, override):
+    """Snapshot the catalogs Pyfa actually loaded before the first event loop."""
+    import config
+    import eos.config
+
+    if override is not None and config.language != override:
+        raise RuntimeError("Pyfa did not accept the registered interface language")
+    loaded = app.locale.IsLoaded(config.CATALOG)
+    return {"ui_override": override, "wx_locale": app.locale.GetCanonicalName(),
+            "catalog_loaded": loaded,
+            "ui_locale": wx.Translations.Get().GetBestAvailableTranslation(config.CATALOG) if loaded else "en_US",
+            "game_data_language": eos.config.lang.removeprefix("_") or "en"}
+
+
 def logging_options(registration):
     options = registration.get("pyfa_logging", {})
     if not isinstance(options, dict) or options.keys() - {"debug", "level", "allow_dump"}:
@@ -1026,7 +1050,7 @@ def live_logging(app, allow_dump, dump):
     return status
 
 
-def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presentation=False, allow_log_dump=False):
+def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexor_presentation=False, allow_log_dump=False):
     """Serve one bounded request at a time and dispatch on the wx lane."""
     history_steps = all(hasattr(library, f"rufa_live_v1_{name}") for name in ("resolve_history_step", "write_history_step"))
     caracal_copy = hasattr(library, "rufa_live_v1_supports_caracal_copy")
@@ -1148,7 +1172,7 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, vexor_presenta
                                allow_vexor=vexor_presentation)
                     return
                 if request["method"] == "hello":
-                    result.update(protocol=1, capabilities=["status", "save", "open_saved", "shutdown",
+                    result.update(protocol=1, startup_language=language, capabilities=["status", "save", "open_saved", "shutdown",
                                                            "capture_active_fit", "capture_temporary_skills", "capture_caracal_ammunition",
                                                            "capture_vexor_drones", "capture_kestrel_heat", "capture_crystal_implants",
                                                            "capture_crystal_fit_order", "capture_projected_targeting",
@@ -2067,11 +2091,12 @@ def main():
     config = json.loads(encoded)
     required = {"version", "source", "game_db", "profile", "backup", "native_sha256", "verifier_sha256",
                 "launcher_sha256", "python", "python_sha256", "profile_generation", "runtime_authority"}
-    if (not isinstance(config, dict) or set(config) - {"pyfa_logging"} != required
+    if (not isinstance(config, dict) or set(config) - {"pyfa_logging", "pyfa_language"} != required
             or config["version"] != 1 or config["runtime_authority"] != "operator_certified_private_runtime"):
         parser.error("Invalid live registration")
     try:
         debug, level, allow_log_dump = logging_options(config)
+        override = language_option(config)
     except ValueError as error:
         parser.error(str(error))
     source = Path(config["source"]).resolve(strict=True)
@@ -2153,6 +2178,8 @@ def main():
     db_update.DB_PATH = str(game_db)
     entry = source / "pyfa.py"
     sys.argv = [str(entry), "--savepath", str(profile)]
+    if override is not None:
+        sys.argv.append("--language=" + override)
     if debug:
         sys.argv.append("--debug")
     if "pyfa_logging" in config:
@@ -2160,6 +2187,7 @@ def main():
     original_loop = wx.App.MainLoop
 
     def main_loop(app):
+        language = startup_language(app, wx, override)
         frame = app.GetTopWindow()
         if frame is not None:
             stop_gauge_animations_on_close(wx, frame)
@@ -2168,7 +2196,8 @@ def main():
             shutdown_requested = False
             try:
                 shutdown_requested = serve(reader, writer, wx, app, profile, verifier, library,
-                                           vexor_presentation=vexor_presentation, allow_log_dump=allow_log_dump)
+                                           language=language, vexor_presentation=vexor_presentation,
+                                           allow_log_dump=allow_log_dump)
             finally:
                 reader.close()
                 writer.close()

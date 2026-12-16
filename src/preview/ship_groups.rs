@@ -113,7 +113,7 @@ impl ShipRace {
     }
 }
 
-#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema)]
 pub enum ShipBrowserUiLocale {
     #[default]
     #[serde(rename = "en_US")]

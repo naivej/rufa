@@ -147,6 +147,7 @@ pub struct LiveDesktop {
     live_fit_history: bool,
     history_commands: bool,
     logging: Option<super::live_client::LoggingOptions>,
+    language: Option<super::live_client::StartupLanguage>,
     history_step_enabled: bool,
     client: Arc<Mutex<LiveClient>>,
 }
@@ -561,6 +562,7 @@ impl LiveDesktop {
             live_fit_history: client.live_fit_history(),
             history_commands: client.history_commands(),
             logging: client.logging.clone(),
+            language: client.language.clone(),
             history_step_enabled: client.history_step_enabled(),
             client: Arc::new(Mutex::new(client)),
         }
@@ -611,6 +613,10 @@ impl LiveDesktop {
 
     pub fn live_crystal_implant_capture(&self) -> bool {
         self.crystal_implant_capture
+    }
+
+    pub fn startup_language(&self) -> Option<super::live_client::StartupLanguage> {
+        self.language.clone()
     }
 
     pub fn live_history_commands(&self) -> bool {
