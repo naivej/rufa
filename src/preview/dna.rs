@@ -216,7 +216,8 @@ pub(super) fn import(raw: &str) -> Result<(String, Fit), Issue> {
 pub(super) enum ExportOrigin<'a> {
     Ordinary,
     Saved(&'a SavedModulePositions),
-    CaracalImport,
+    /// Imported or live Rocket Launcher I rack in physical slot order.
+    RocketCaracal,
 }
 
 pub(super) fn validate_export<'a>(
@@ -232,12 +233,12 @@ pub(super) fn validate_export<'a>(
         ExportOrigin::Saved(positions) => Some(positions),
         _ => None,
     };
-    let caracal_import = matches!(origin, ExportOrigin::CaracalImport);
-    let allow_cargo = !dna || saved_positions.is_some() || caracal_import;
+    let rocket_caracal = matches!(origin, ExportOrigin::RocketCaracal);
+    let allow_cargo = !dna || saved_positions.is_some() || rocket_caracal;
     let hull = fit.ship_type_id;
     let kestrel = hull == refine_data::KESTREL;
     let caracal = hull == refine_data::CARACAL
-        && (saved_positions.is_some() || caracal_import)
+        && (saved_positions.is_some() || rocket_caracal)
         && (eft || dna || esi || matches!(format, ExportFormat::MultiBuy | ExportFormat::Xml));
     let vexor = hull == refine_data::VEXOR
         && (eft
@@ -253,14 +254,19 @@ pub(super) fn validate_export<'a>(
         _ => "Kestrel",
     };
     if !(kestrel || caracal || vexor || eft && super::eft::ARCHIVED_HULLS.contains(&hull)) {
-        let scope = if eft {
-            "Kestrel, Drake, Vulture, Magnate, Tempest, Vexor and saved or imported rocket Caracal"
-        } else if esi || matches!(format, ExportFormat::MultiBuy) {
-            "Kestrel, saved or imported rocket Caracal and committed Vexor"
-        } else if dna || matches!(format, ExportFormat::Xml) {
-            "Kestrel and saved or imported rocket Caracal"
-        } else {
-            "Kestrel"
+        let scope = match format {
+            ExportFormat::Eft => {
+                "Kestrel, Drake, Vulture, Magnate, Tempest, Vexor and imported, saved or live rocket Caracal"
+            }
+            ExportFormat::MultiBuy => {
+                "Kestrel, imported, saved or live rocket Caracal and committed Vexor"
+            }
+            ExportFormat::Dna | ExportFormat::ChatLink => {
+                "Kestrel and imported, saved or live rocket Caracal"
+            }
+            ExportFormat::Esi => "Kestrel, saved or imported rocket Caracal and committed Vexor",
+            ExportFormat::Xml => "Kestrel and saved or imported rocket Caracal",
+            _ => "Kestrel",
         };
         return Err(unsupported(
             "fit.ship_type_id",
@@ -491,7 +497,7 @@ mod tests {
                 fit,
                 &capacities,
                 ExportFormat::Dna,
-                ExportOrigin::CaracalImport,
+                ExportOrigin::RocketCaracal,
             )
             .unwrap();
             export(
@@ -513,7 +519,7 @@ mod tests {
                 &fit,
                 &capacities,
                 ExportFormat::Dna,
-                ExportOrigin::CaracalImport
+                ExportOrigin::RocketCaracal
             )
             .unwrap_err()
             .field,

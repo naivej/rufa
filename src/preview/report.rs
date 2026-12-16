@@ -8,6 +8,17 @@ use crate::{
     refine_tank::Resonance,
 };
 
+fn captured_pilot_name(revision: &Revision) -> Option<&str> {
+    match &revision.source {
+        RevisionSource::Saved(source) => Some(&source.provenance.pilot_name),
+        #[cfg(windows)]
+        RevisionSource::Live(source) if revision.is_captured_caracal() => {
+            Some(&source.provenance.pilot_name)
+        }
+        _ => None,
+    }
+}
+
 pub(super) fn validate(
     revision: &Revision,
     pilot: Option<PilotPreset>,
@@ -16,15 +27,16 @@ pub(super) fn validate(
         Issue::new(
             "missing_export_pilot",
             "pilot",
-            "Supply all_0 or all_5, or captured on a supported saved Kestrel or Caracal.",
+            "Supply all_0 or all_5, or captured on a saved Kestrel or a saved or live rocket Caracal.",
             false,
         )
     })?;
-    if pilot == PilotPreset::Captured && !matches!(revision.source, RevisionSource::Saved(_)) {
+    let captured = captured_pilot_name(revision).is_some();
+    if pilot == PilotPreset::Captured && !captured {
         return Err(Issue::new(
             "unsupported_export_pilot",
             "pilot",
-            "Use all_0 or all_5, or select a supported saved Kestrel or Caracal to use its captured pilot.",
+            "Use all_0 or all_5, or capture a saved Kestrel or a saved or live rocket Caracal to use its pilot.",
             false,
         ));
     }
@@ -36,16 +48,15 @@ pub(super) fn validate(
         | RevisionSource::Xml(_)
         | RevisionSource::XmlFile { .. }
         | RevisionSource::Esi { .. }
-        | RevisionSource::Created
-        | RevisionSource::Saved(_) => true,
+        | RevisionSource::Created => true,
         RevisionSource::Typed => has_mwd(&revision.fit),
-        _ => false,
+        _ => captured,
     };
     if !supported_origin {
         return Err(Issue::new(
             "unsupported_export_origin",
             "revision",
-            "Use a supported created, imported or saved Kestrel or Caracal, or the typed Microwarpdrive example.",
+            "Use a supported created, imported or saved Kestrel or Caracal, a live rocket Caracal or the typed Microwarpdrive example.",
             false,
         ));
     }
@@ -66,11 +77,12 @@ pub(super) fn render(
     calculated: &FitReport,
 ) -> Result<String, Issue> {
     if let Some(body) = &calculated.efs {
-        let name = match (pilot, &revision.source) {
-            (PilotPreset::All0, _) => "All 0",
-            (PilotPreset::All5, _) => "All 5",
-            (PilotPreset::Captured, RevisionSource::Saved(source)) => &source.provenance.pilot_name,
-            _ => unreachable!("captured EFS requires a validated saved origin"),
+        let name = match pilot {
+            PilotPreset::All0 => "All 0",
+            PilotPreset::All5 => "All 5",
+            PilotPreset::Captured => {
+                captured_pilot_name(revision).expect("validated captured report pilot")
+            }
         };
         return efs(body.clone(), revision, name, catalog);
     }

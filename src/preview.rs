@@ -1370,21 +1370,15 @@ impl Preview {
                 false,
             ));
         }
-        let saved_caracal_export = saved_interchange
-            || saved
-                && matches!(
-                    request.format,
-                    ExportFormat::Xml
-                        | ExportFormat::Dna
-                        | ExportFormat::ChatLink
-                        | ExportFormat::Stats
-                        | ExportFormat::Efs
-                );
-        if revision.is_captured_caracal() && !saved_caracal_export {
+        let caracal_export = supports_toggles
+            || is_report
+            || matches!(request.format, ExportFormat::Dna | ExportFormat::ChatLink)
+            || saved && matches!(request.format, ExportFormat::Xml | ExportFormat::Esi);
+        if revision.is_captured_caracal() && !caracal_export {
             return Err(Issue::new(
                 "unsupported_capture_scope",
                 "revision",
-                "For a committed rocket Caracal captured with combat_profiles:true, export EFT, MultiBuy, XML, DNA, a fitting link, offline ESI JSON, Stats or EFS. The committed fit can differ from unsaved edits in Pyfa.",
+                "A captured rocket Caracal supports EFT, MultiBuy, DNA, a fitting link, Stats and EFS. XML and offline ESI need Notes. Use capture_fit with combat_profiles:true for the saved fit, which can differ from the live capture.",
                 false,
             ));
         }
@@ -1495,10 +1489,14 @@ impl Preview {
         let quantities = self.engine.dna_charges();
         let origin = match &revision.source {
             RevisionSource::Saved(saved) => dna::ExportOrigin::Saved(&saved.module_positions),
+            #[cfg(windows)]
+            RevisionSource::Live(_) if revision.is_captured_caracal() => {
+                dna::ExportOrigin::RocketCaracal
+            }
             RevisionSource::Eft(_) | RevisionSource::Dna(_) | RevisionSource::Esi { .. }
                 if revision.fit.ship_type_id == refine_data::CARACAL =>
             {
-                dna::ExportOrigin::CaracalImport
+                dna::ExportOrigin::RocketCaracal
             }
             _ => dna::ExportOrigin::Ordinary,
         };
@@ -1538,7 +1536,7 @@ impl Preview {
             ExportFormat::Eft | ExportFormat::Esi | ExportFormat::Xml | ExportFormat::HtmlSafe
         );
         let supported_origin = match &revision.source {
-            _ if matches!(origin, dna::ExportOrigin::CaracalImport) => true,
+            _ if matches!(origin, dna::ExportOrigin::RocketCaracal) => true,
             RevisionSource::Eft(_) => true,
             RevisionSource::Dna(_) | RevisionSource::Xml(_) | RevisionSource::EftCfg(_) => {
                 cargo_format.is_some()
@@ -1561,14 +1559,14 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. A rocket Caracal imported from EFT, DNA, a fitting link or ESI supports EFT, XML, ESI, MultiBuy, DNA and fitting links. XML export also supports ordinary XML-file imports. For saved Kestrels and rocket Caracals, use capture_fit for EFT, MultiBuy, XML and ESI. Saved Vexors support EFT, MultiBuy and ESI."
+                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. A rocket Caracal imported from EFT, DNA, a fitting link or ESI supports EFT, XML, ESI, MultiBuy, DNA and fitting links. XML export also supports ordinary XML-file imports. Use capture_fit for EFT, MultiBuy, XML and ESI on a saved Kestrel or rocket Caracal, or capture_live_fit for EFT and MultiBuy on the active rocket Caracal. Saved Vexors support EFT, MultiBuy and ESI."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
-                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports rocket Caracals imported from EFT, DNA, a fitting link or ESI and captured saved Kestrels, rocket Caracals and Vexors."
+                        "{format} supports Kestrel EFT, EFT Config, DNA and XML imports and their edits and forks. MultiBuy also supports rocket Caracals from EFT, DNA, fitting links, ESI and saved or live capture, plus saved Kestrels and Vexors."
                     )
                 } else {
-                    "DNA export supports ordinary Kestrel EFT imports, rocket Caracals imported from EFT, DNA, a fitting link or ESI, and saved Kestrel and rocket Caracal captures, including their edits and forks.".to_owned()
+                    "DNA export supports ordinary Kestrel EFT imports, rocket Caracals imported from EFT, DNA, a fitting link or ESI, saved Kestrel captures and saved or live rocket Caracal captures, including their edits and forks.".to_owned()
                 },
                 false,
             ));
@@ -4807,8 +4805,12 @@ impl Revision {
     }
 
     fn has_saved_hisec_fit_implants(&self) -> bool {
-        matches!(&self.source, RevisionSource::Saved(source)
-            if source.provenance.settings.security == "hisec" && source.provenance.settings.implant_source == "fit")
+        matches!(self.source, RevisionSource::Saved(_)) && self.has_captured_hisec_fit_implants()
+    }
+
+    fn has_captured_hisec_fit_implants(&self) -> bool {
+        let settings = self.fitting_settings(PilotPreset::Captured);
+        settings.security == "hisec" && settings.implant_source == "fit"
     }
 
     fn saved_missile_time_source(&self) -> bool {

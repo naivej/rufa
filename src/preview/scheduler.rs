@@ -1716,7 +1716,7 @@ impl Scheduler {
             incoming_damage_weights: profiles.incoming_damage_weights,
             target_resists: profiles.target.refine_resists().map_err(Issue::from)?,
         };
-        let hisec_fit_implants = revision.has_saved_hisec_fit_implants();
+        let hisec_fit_implants = revision.has_captured_hisec_fit_implants();
         let key = Key::Report {
             fit: revision.content_hash,
             pilot: pilot.key(),
