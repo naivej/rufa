@@ -46,7 +46,6 @@ fn consent_and_refresh_cannot_add_or_drop_fitting_writes() {
     });
 }
 
-#[cfg(feature = "esi-development-vault")]
 #[test]
 fn remembered_grants_cannot_request_writes() {
     let registration = Registration {

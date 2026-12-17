@@ -1541,6 +1541,31 @@ After consent, use the returned `connection` with `read_esi_character` and choos
 
 A character with no saved fittings returns an empty list. To compare an existing fitting, select the character that owns it during sign-in. Use `derive_fit` for a supported Kestrel, Caracal, Vexor or Thanatos. [Offline ESI import](#in-memory-mcp-preview)
 
+### Remember a read-only EVE account on Windows
+
+The player chooses a local slot for one character. Use 1–32 lowercase ASCII letters, digits or hyphens. Each launch selects one slot. Omit both options to keep the ordinary session-only behavior.
+
+```powershell
+rufa mcp --eve-db PATH --esi-registration PATH --esi-remember pilot
+rufa mcp --eve-db PATH --esi-registration PATH --esi-remember pilot --esi-check-on-start
+```
+
+The first command enables manual resume. Use `begin_esi_connection` for an empty slot. When `remember_grant` is true, tell the player that continuing saves read-only access for this Windows user. Only continue with the player's consent. A registration with fitting changes enabled cannot be used for either command.
+
+The second command also checks the selected account in the background at launch. Use it only if the player opts in to that check. Removing `--esi-check-on-start` stops the checks on future starts and keeps manual resume available. The check contacts EVE for a fresh authorization. It never opens a browser, reads skills or fittings, attaches a profile or creates a session handle.
+
+Call `get_esi_connection` with `{"operation":"list"}`. Use an existing handle from `connections` first. The optional `startup_check` field is present only on launches that requested the check.
+
+| Result | What to do without a handle |
+| --- | --- |
+| `checking` | Wait and list again. Other tools remain available. |
+| `ready` | Call `resume_esi_connection` with `{}`. It uses the fresh result once. |
+| `unchecked` | The result expired or was consumed. Resume explicitly to check again. |
+| `temporarily_unavailable` | Retry resume later. |
+| `sign_in_required` | Ask the player to sign in again. |
+
+Use the new handle for reads. Releasing the handle closes the session and leaves manual resume available. With player approval, `forget_esi_connection` with `{}` stops a pending check, disconnects this slot and removes local access. Revoking consent through EVE Online is a separate choice. Pyfa and Rufa development accounts stay separate.
+
 ### Post a fitting with player consent
 
 The example registration above gives read access only. To allow changes, enable `esi-fittings.write_fittings.v1` for the Rufa application and add `"allow_fitting_writes": true` to its JSON file. Restart the server. The player can still choose **Read skills and saved fittings**. Choose **Also allow fitting changes** to grant write access for this session. EVE's permission also covers deleting fittings.

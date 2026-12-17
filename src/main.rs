@@ -4,10 +4,10 @@ mod differential;
 #[cfg(feature = "mcp-preview")]
 mod mcp;
 
-#[cfg(all(windows, feature = "esi-development-vault"))]
-const ESI_DEVELOPMENT: &str = "\n       Append --esi-remember SLOT after --esi-registration PATH to enable the Windows development vault.";
-#[cfg(not(all(windows, feature = "esi-development-vault")))]
-const ESI_DEVELOPMENT: &str = "";
+#[cfg(all(windows, feature = "mcp-preview"))]
+const ESI_OPTIONS: &str = "\n       On Windows, append --esi-remember SLOT [--esi-check-on-start] after --esi-registration PATH for remembered read-only access.";
+#[cfg(not(all(windows, feature = "mcp-preview")))]
+const ESI_OPTIONS: &str = "";
 
 const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local|refine-catalog] [--metric FIELD ...]\n       rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH] (mcp-preview feature, enabled by default)";
 
@@ -74,15 +74,15 @@ fn main() -> ExitCode {
         };
     }
     match (command.as_deref(), args.next()) {
-        (None, None) => println!("{USAGE}{ESI_DEVELOPMENT}"),
+        (None, None) => println!("{USAGE}{ESI_OPTIONS}"),
         (Some(flag), None) if flag == "-h" || flag == "--help" => {
-            println!("{USAGE}{ESI_DEVELOPMENT}")
+            println!("{USAGE}{ESI_OPTIONS}")
         }
         (Some(flag), None) if flag == "-V" || flag == "--version" => {
             println!("rufa {}", rufa::VERSION);
         }
         _ => {
-            eprintln!("Invalid arguments.\n{USAGE}{ESI_DEVELOPMENT}");
+            eprintln!("Invalid arguments.\n{USAGE}{ESI_OPTIONS}");
             return ExitCode::from(2);
         }
     }

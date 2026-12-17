@@ -7,11 +7,8 @@ mod provider;
 mod skill_refresh;
 pub(super) use fittings::{FittingAction, FittingOutcome};
 pub(super) use skill_refresh::RefreshRequest;
-#[cfg(feature = "esi-development-vault")]
 mod remembered;
-#[cfg(feature = "esi-development-vault")]
 mod vault;
-#[cfg(feature = "esi-development-vault")]
 pub(super) use remembered::ForgetResult;
 #[cfg(test)]
 mod tests;
@@ -101,7 +98,6 @@ pub(super) struct BeginResult {
     attempt: String,
     sign_in_url: String,
     expires_in_seconds: u64,
-    #[cfg(feature = "esi-development-vault")]
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     remember_grant: bool,
 }
@@ -133,7 +129,11 @@ pub(super) enum SessionOperation {
 #[serde(untagged)]
 pub(super) enum ConnectionResult {
     Attempt(AttemptStatus),
-    Session { connections: Vec<SessionConnection> },
+    Session {
+        connections: Vec<SessionConnection>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        startup_check: Option<remembered::CheckStatus>,
+    },
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -230,10 +230,14 @@ struct Connection {
 struct Store {
     attempts: HashMap<Uuid, Attempt>,
     connections: HashMap<Uuid, Arc<Connection>>,
+    startup: Option<remembered::Startup>,
 }
 
 impl Store {
     fn connect(&mut self, grant: Grant) -> AttemptStatus {
+        if let Some(check) = &mut self.startup {
+            *check = remembered::Startup::Unchecked;
+        }
         let connection = Uuid::new_v4();
         let character = grant.identity.clone();
         let fitting_writes = grant.fitting_writes;
@@ -287,7 +291,6 @@ pub(super) struct Esi {
     readers: Semaphore,
     pub(super) allow_fitting_writes: bool,
     listener_closed: CancellationToken,
-    #[cfg(feature = "esi-development-vault")]
     remembered: Option<remembered::Remembered>,
 }
 
@@ -335,7 +338,7 @@ impl Drop for RefreshGuard<'_> {
 impl Esi {
     pub(super) fn launch(
         registration: Registration,
-        #[cfg(feature = "esi-development-vault")] remember: Option<&str>,
+        remember: Option<&str>,
     ) -> Result<Arc<Self>, Issue> {
         let port = registration.port().ok_or_else(|| {
             issue(
@@ -345,7 +348,6 @@ impl Esi {
                 false,
             )
         })?;
-        #[cfg(feature = "esi-development-vault")]
         if registration.allow_fitting_writes && remember.is_some() {
             return Err(issue(
                 "esi_registration",
@@ -358,7 +360,6 @@ impl Esi {
             registration.client_id.clone(),
             registration.redirect_uri.clone(),
         )?);
-        #[cfg(feature = "esi-development-vault")]
         let remembered = remember
             .map(|slot| remembered::Remembered::open(&registration, slot))
             .transpose()?;
@@ -377,7 +378,6 @@ impl Esi {
             provider,
         );
         esi.allow_fitting_writes = registration.allow_fitting_writes;
-        #[cfg(feature = "esi-development-vault")]
         let esi = Self { remembered, ..esi };
         let esi = Arc::new(esi);
         let router = browser::router(esi.clone());
@@ -404,7 +404,6 @@ impl Esi {
             readers: Semaphore::new(4),
             allow_fitting_writes: false,
             listener_closed: CancellationToken::new(),
-            #[cfg(feature = "esi-development-vault")]
             remembered: None,
         }
     }
@@ -432,14 +431,12 @@ impl Esi {
         if self.listener_closed.is_cancelled() {
             return Err(listener_unavailable());
         }
-        #[cfg(feature = "esi-development-vault")]
         let _operation = self
             .remembered
             .as_ref()
             .map(|remembered| remembered.try_lock())
             .transpose()?;
         let mut store = self.store()?;
-        #[cfg(feature = "esi-development-vault")]
         if let Some(remembered) = &self.remembered {
             remembered.require_idle(&mut store)?;
             remembered.require_empty()?;
@@ -495,7 +492,6 @@ impl Esi {
             attempt: attempt.to_string(),
             sign_in_url: format!("http://{}/esi/connect/{start}", self.authority()),
             expires_in_seconds: ATTEMPT_LIFETIME.as_secs(),
-            #[cfg(feature = "esi-development-vault")]
             remember_grant: self.remembers_grant(),
         })
     }
@@ -510,8 +506,9 @@ impl Esi {
             } => {
                 // Resumed grants have no sign-in attempt. Use the active handle store,
                 // without refreshing tokens or waiting for an in-flight provider call.
-                let mut connections: Vec<_> = self
-                    .store()?
+                let mut store = self.store()?;
+                let startup_check = store.startup.as_mut().map(remembered::Startup::status);
+                let mut connections: Vec<_> = store
                     .connections
                     .values()
                     .map(|entry| SessionConnection {
@@ -527,7 +524,10 @@ impl Esi {
                         .cmp(&b.character.id)
                         .then_with(|| a.connection.cmp(&b.connection))
                 });
-                Ok(ConnectionResult::Session { connections })
+                Ok(ConnectionResult::Session {
+                    connections,
+                    startup_check,
+                })
             }
         }
     }
@@ -646,7 +646,6 @@ impl Esi {
                     .as_ref()
                     .is_err_and(|issue| issue.code == "esi_access_denied")
                 {
-                    #[cfg(feature = "esi-development-vault")]
                     let _operation = self.lock_remembered().await;
                     if connection.closed.is_cancelled() {
                         return Err(unknown("connection"));
@@ -654,7 +653,6 @@ impl Esi {
                     let mut tokens = connection.tokens.lock().await;
                     let current = tokens.as_ref().ok_or_else(reauthorize)?;
                     if current.access_token.as_str() == refreshed.as_str() {
-                        #[cfg(feature = "esi-development-vault")]
                         if let Some(remembered) = &self.remembered {
                             remembered.clear()?;
                         }
@@ -679,7 +677,6 @@ impl Esi {
         connection: &Connection,
         refused: Option<&str>,
     ) -> Result<Zeroizing<String>, Issue> {
-        #[cfg(feature = "esi-development-vault")]
         let _operation = self.lock_remembered().await;
         if connection.closed.is_cancelled() {
             return Err(unknown("connection"));
@@ -704,7 +701,6 @@ impl Esi {
         let mut next = match self
             .provider
             .refresh(refresh.as_str(), &mut || {
-                #[cfg(feature = "esi-development-vault")]
                 if let Some(remembered) = &self.remembered {
                     remembered.clear()?;
                 }
@@ -725,7 +721,6 @@ impl Esi {
         if next.refresh_token.is_none() {
             next.refresh_token = previous.refresh_token.take();
         }
-        #[cfg(feature = "esi-development-vault")]
         if let Some(remembered) = &self.remembered {
             remembered.save(&next)?;
         }
@@ -878,7 +873,6 @@ impl Esi {
             });
             return Ok(false);
         }
-        #[cfg(feature = "esi-development-vault")]
         if let Some(remembered) = &self.remembered
             && let Err(issue) = remembered.save(&grant)
         {

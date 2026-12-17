@@ -1,4 +1,4 @@
-//! Current-user protection for the opt-in development refresh credential.
+//! Current-user protection for a single explicitly selected read-only EVE account.
 use std::{
     ffi::OsString,
     fs::{self, File, OpenOptions},
@@ -19,7 +19,9 @@ use windows_sys::Win32::{
     Security::Cryptography::{
         CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
     },
-    Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW},
+    Storage::FileSystem::{
+        FILE_FLAG_DELETE_ON_CLOSE, MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    },
     System::Com::CoTaskMemFree,
     UI::Shell::{FOLDERID_LocalAppData, SHGetKnownFolderPath},
 };
@@ -29,6 +31,11 @@ use super::{issue, provider::SCOPES};
 
 const MAX_TOKEN: usize = 16_384;
 const MAX_FILE: usize = 128 * 1024;
+// A development opt-in never authorizes the release to open the same slot.
+#[cfg(feature = "esi-development-vault")]
+const NAMESPACE: (&str, &str) = ("DevelopmentEsi", "Rufa development ESI vault v1");
+#[cfg(not(feature = "esi-development-vault"))]
+const NAMESPACE: (&str, &str) = ("Esi", "Rufa ESI vault v1");
 
 pub(super) struct Vault {
     _exclusive: File,
@@ -59,7 +66,7 @@ struct StoredGrant<'a> {
 
 impl Vault {
     pub(super) fn open(client: &str, redirect: &str, slot: &str) -> Result<Self, Issue> {
-        let directory = local_app_data()?.join("Rufa").join("DevelopmentEsi");
+        let directory = local_app_data()?.join("Rufa").join(NAMESPACE.0);
         Self::open_directory(&directory, client, redirect, slot)
     }
 
@@ -70,7 +77,7 @@ impl Vault {
         slot: &str,
     ) -> Result<Self, Issue> {
         let mut digest = Sha256::new();
-        for part in ["Rufa development ESI vault v1", client, redirect, slot]
+        for part in [NAMESPACE.1, client, redirect, slot]
             .into_iter()
             .chain(SCOPES)
         {
@@ -89,6 +96,7 @@ impl Vault {
             .create(true)
             .truncate(false)
             .share_mode(0)
+            .custom_flags(FILE_FLAG_DELETE_ON_CLOSE)
             .open(directory.join(format!("{slot}.lock")))
             .map_err(|_| unavailable())?;
         let stage = directory.join(format!("{slot}.new"));
@@ -180,7 +188,7 @@ fn unavailable() -> Issue {
     issue(
         "esi_vault_unavailable",
         "connection",
-        "Rufa could not access the Windows development credential. Close any other Rufa process using this registration and slot. If the error persists, check access to your Windows local app data.",
+        "Rufa could not access this Windows user's remembered connection. Close any other Rufa process using this registration and slot. If the error persists, check access to your Windows local app data.",
         false,
     )
 }

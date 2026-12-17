@@ -1,10 +1,56 @@
-//! The lifetime and consent rules for an explicitly selected development slot.
+//! A single opt-in, read-only account. Checking availability never creates a session handle.
 
 use super::{vault::Vault, *};
 
 pub(super) struct Remembered {
     vault: Vault,
-    operation: AsyncMutex<()>,
+    operation: Arc<AsyncMutex<()>>,
+    cancel_check: CancellationToken,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CheckStatus {
+    Unchecked,
+    Checking,
+    Ready,
+    SignInRequired,
+    TemporarilyUnavailable,
+}
+
+pub(super) enum Startup {
+    Unchecked,
+    Checking,
+    Ready(Grant),
+    SignInRequired,
+    TemporarilyUnavailable,
+}
+
+impl Startup {
+    pub(super) fn status(&mut self) -> CheckStatus {
+        match self {
+            Self::Unchecked => CheckStatus::Unchecked,
+            Self::Checking => CheckStatus::Checking,
+            Self::Ready(grant) if grant.expires_at > Instant::now() + REFRESH_MARGIN => {
+                CheckStatus::Ready
+            }
+            Self::Ready(_) => {
+                *self = Self::Unchecked;
+                CheckStatus::Unchecked
+            }
+            Self::SignInRequired => CheckStatus::SignInRequired,
+            Self::TemporarilyUnavailable => CheckStatus::TemporarilyUnavailable,
+        }
+    }
+
+    fn from_issue(error: &Issue) -> Self {
+        match error.code {
+            "esi_reauth_required" | "esi_remembered_grant_missing" | "esi_vault_save_failed" => {
+                Self::SignInRequired
+            }
+            _ => Self::TemporarilyUnavailable,
+        }
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -23,7 +69,7 @@ impl Remembered {
             return Err(issue(
                 "esi_invalid_slot",
                 "connection",
-                "Select a development slot using 1–32 lowercase ASCII letters, digits or hyphens.",
+                "Select a slot using 1–32 lowercase ASCII letters, digits or hyphens.",
                 false,
             ));
         }
@@ -34,7 +80,8 @@ impl Remembered {
     pub(super) fn new(vault: Vault) -> Self {
         Self {
             vault,
-            operation: AsyncMutex::new(()),
+            operation: Arc::default(),
+            cancel_check: CancellationToken::new(),
         }
     }
 
@@ -71,14 +118,7 @@ impl Remembered {
     }
 
     pub(super) fn try_lock(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Issue> {
-        self.operation.try_lock().map_err(|_| {
-            issue(
-                "esi_busy",
-                "connection",
-                "Wait for the current ESI operation to finish and retry.",
-                true,
-            )
-        })
+        self.operation.try_lock().map_err(|_| busy())
     }
 
     pub(super) fn save(&self, grant: &Grant) -> Result<(), Issue> {
@@ -94,6 +134,15 @@ impl Remembered {
     pub(super) fn clear(&self) -> Result<bool, Issue> {
         self.vault.clear()
     }
+}
+
+fn busy() -> Issue {
+    issue(
+        "esi_busy",
+        "connection",
+        "Wait for the current ESI operation to finish and retry.",
+        true,
+    )
 }
 
 impl Esi {
@@ -113,10 +162,45 @@ impl Esi {
             issue(
                 "esi_remember_disabled",
                 "connection",
-                "Start a development process with a remembered ESI slot.",
+                "Start Rufa with a remembered ESI slot.",
                 false,
             )
         })
+    }
+
+    /// Reserve the slot before serving MCP. Discovery and listing never wait on the provider.
+    pub(crate) fn start_check(self: &Arc<Self>) -> Result<tokio::task::JoinHandle<()>, Issue> {
+        let remembered = self.selected_slot()?;
+        let operation = remembered
+            .operation
+            .clone()
+            .try_lock_owned()
+            .map_err(|_| busy())?;
+        {
+            let mut store = self.store()?;
+            remembered.require_idle(&mut store)?;
+            if store.startup.is_some() {
+                return Err(busy());
+            }
+            store.startup = Some(Startup::Checking);
+        }
+        let esi = self.clone();
+        Ok(tokio::spawn(async move {
+            let remembered = esi.remembered.as_ref().expect("selected slot");
+            let state = tokio::select! {
+                biased;
+                _ = remembered.cancel_check.cancelled() => Startup::SignInRequired,
+                result = esi.refresh_saved(remembered) => match result {
+                    Ok(grant) => Startup::Ready(grant),
+                    Err(error) => Startup::from_issue(&error),
+                },
+            };
+            if let Ok(mut store) = esi.store() {
+                store.startup = Some(state);
+                // A caller that has observed readiness must be able to resume.
+                drop(operation);
+            }
+        }))
     }
 
     pub(crate) async fn resume(&self) -> Result<AttemptStatus, Issue> {
@@ -125,13 +209,35 @@ impl Esi {
         {
             let mut store = self.store()?;
             remembered.require_idle(&mut store)?;
+            if let Some(Startup::Ready(grant)) =
+                store.startup.take_if(|s| matches!(s, Startup::Ready(_)))
+            {
+                store.startup = Some(Startup::Unchecked);
+                if grant.expires_at > Instant::now() + REFRESH_MARGIN {
+                    return Ok(store.connect(grant));
+                }
+            }
         }
-        let saved = remembered.vault.load()?.ok_or_else(|| issue(
-            "esi_remembered_grant_missing",
-            "connection",
-            "This development slot has no remembered grant. Ask the player to start a new sign-in.",
-            false,
-        ))?;
+        match self.refresh_saved(remembered).await {
+            Ok(grant) => Ok(self.store()?.connect(grant)),
+            Err(error) => {
+                if let Some(status) = &mut self.store()?.startup {
+                    *status = Startup::from_issue(&error);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn refresh_saved(&self, remembered: &Remembered) -> Result<Grant, Issue> {
+        let saved = remembered.vault.load()?.ok_or_else(|| {
+            issue(
+                "esi_remembered_grant_missing",
+                "connection",
+                "This slot has no remembered grant. Ask the player to start a new sign-in.",
+                false,
+            )
+        })?;
         let mut dispatched = false;
         let mut next = match self
             .provider
@@ -152,15 +258,21 @@ impl Esi {
             next.refresh_token = Some(saved.refresh_token);
         }
         remembered.save(&next)?;
-        Ok(self.store()?.connect(next))
+        Ok(next)
     }
 
     pub(crate) async fn forget(&self) -> Result<ForgetResult, Issue> {
         let remembered = self.selected_slot()?;
+        let checking = matches!(self.store()?.startup, Some(Startup::Checking));
+        remembered.cancel_check.cancel();
         let _operation = remembered.operation.lock().await;
         let (forgotten, connections) = {
             let mut store = self.store()?;
-            let forgotten = remembered.clear()?;
+            // A pending check may already have removed the record for rotation.
+            let forgotten = remembered.clear()? || checking;
+            if let Some(status) = &mut store.startup {
+                *status = Startup::SignInRequired;
+            }
             for attempt in store.attempts.values_mut() {
                 if !matches!(attempt.stage, Stage::Terminal(_)) {
                     attempt.stage = Stage::Terminal(AttemptStatus::Cancelled);

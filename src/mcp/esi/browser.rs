@@ -45,23 +45,29 @@ async fn start_page(
     if !esi.start_page_is_pending(start) {
         return unavailable();
     }
-    #[cfg(feature = "esi-development-vault")]
     let mut response = if esi.remembers_grant() {
+        let startup = if esi.store().is_ok_and(|store| store.startup.is_some()) {
+            "When started with these options, Rufa will check this account with EVE in the background. It will not read skills or fittings until requested."
+        } else {
+            "Automatic checks are off. You can opt in later with --esi-check-on-start."
+        };
         page(
             StatusCode::OK,
-            concat!(
-                "<h1>Connect an EVE character and remember access</h1>",
-                "<p>Rufa requests permission to read this character’s trained skills and saved fittings.</p>",
-                "<p>Continuing also allows Rufa to protect a refresh grant for this Windows user so a later development process can reconnect without opening the browser.</p>",
-                "<p>Continue only if you want Rufa to remember this access. Close this page to decline. You can ask Rufa to forget the grant later.</p>",
-                "<form method=post><button type=submit>Continue to EVE Online</button></form>",
+            &format!(
+                concat!(
+                    "<h1>Connect an EVE character and remember access</h1>",
+                    "<p>Rufa requests permission to read this character’s trained skills and saved fittings.</p>",
+                    "<p>Continuing also allows Rufa to protect a refresh grant for this Windows user so you can reconnect without opening the browser.</p>",
+                    "<p>{}</p>",
+                    "<p>Continue only if you want Rufa to remember this access. Close this page to decline. You can ask Rufa to forget the grant later.</p>",
+                    "<form method=post><button type=submit>Continue to EVE Online</button></form>",
+                ),
+                startup
             ),
         )
     } else {
         session_start_page(esi.allow_fitting_writes)
     };
-    #[cfg(not(feature = "esi-development-vault"))]
-    let mut response = session_start_page(esi.allow_fitting_writes);
     // `no-referrer` makes browsers submit this form with `Origin: null`.
     // Keep the origin for this loopback POST and suppress cross-origin referrals.
     response.headers_mut().insert(
@@ -214,7 +220,7 @@ fn unavailable() -> Response {
     )
 }
 
-fn page(status: StatusCode, body: &'static str) -> Response {
+fn page(status: StatusCode, body: &str) -> Response {
     protected((status, Html(format!("<!doctype html><html lang=en><meta charset=utf-8><title>Rufa EVE sign-in</title><main>{body}</main></html>"))).into_response())
 }
 

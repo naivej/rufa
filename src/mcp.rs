@@ -489,18 +489,18 @@ enum EvaluateResponse {
     Fitting(EvaluationResult),
 }
 
-#[cfg(all(windows, feature = "esi-development-vault"))]
-#[tool_router(router = development_esi_router)]
+#[cfg(windows)]
+#[tool_router(router = remembered_esi_router)]
 impl Server {
     #[tool(
-        description = "Resume the remembered EVE grant for the configured development slot. No browser is required. Use the fresh connection handle to read the returned character. If the slot has no grant or EVE requires authorization again, ask the player to start a new sign-in."
+        description = "Resume this slot's remembered EVE account without a browser. A ready startup check supplies the fresh read-only connection without another refresh. Wait while checking. If temporarily unavailable, retry later. If sign-in is required, ask the player to connect again."
     )]
     async fn resume_esi_connection(&self) -> Result<Json<esi::AttemptStatus>, Json<Issue>> {
         self.esi()?.resume().await.map(Json).map_err(Json)
     }
 
     #[tool(
-        description = "With the player's approval, remove the remembered EVE grant from this Windows user's configured development slot and disconnect its active handle. The player can revoke EVE application consent through EVE Online."
+        description = "With the player's approval, forget this Windows user's selected EVE account, stop its startup check and disconnect its active handle. The player can revoke application consent separately through EVE Online."
     )]
     async fn forget_esi_connection(&self) -> Result<Json<esi::ForgetResult>, Json<Issue>> {
         self.esi()?.forget().await.map(Json).map_err(Json)
@@ -520,7 +520,7 @@ impl Server {
 #[tool_router(router = windows_tool_router)]
 impl Server {
     #[tool(
-        description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose access and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The default request reads skills and saved fittings. If the operator enables fitting changes, the player can choose that additional access on the local page."
+        description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose access and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The default request reads skills and saved fittings. If remember_grant is true, tell the player that continuing saves read-only access for this Windows user. If the operator enables fitting changes, the player can choose that additional access on the local page."
     )]
     fn begin_esi_connection(&self) -> Result<Json<esi::BeginResult>, Json<Issue>> {
         self.esi()?.begin().map(Json).map_err(Json)
@@ -529,7 +529,7 @@ impl Server {
     #[tool(
         input_schema = object_schema::<esi::ConnectionQuery>(),
         output_schema = object_schema::<esi::ConnectionResult>(),
-        description = r#"Use attempt from begin_esi_connection to check sign-in. Wait while the player signs in. Start again if the attempt expires. A connected result includes the character, granted scopes and connection handle. Use {"operation":"list"} to see this session's active connections in character ID then handle order. Each handle has its own row, even for the same character. This reads local state without contacting EVE or opening Pyfa. Pass the chosen connection to read_esi_character or release_esi_connection. A read can require fresh consent."#
+        description = r#"Use attempt from begin_esi_connection to check sign-in. Wait while the player signs in. Start again if the attempt expires. A connected result includes the character, granted scopes and connection handle. Use {"operation":"list"} to see this session's active connections in character ID then handle order. Each handle has its own row, even for the same character. Listing reads local state only. Optional startup_check describes the selected remembered account separately. Use an existing active handle first. Otherwise wait while checking, call resume_esi_connection when ready or unchecked, retry later if temporarily_unavailable, or ask the player to sign in if sign_in_required. Pass an active handle to read_esi_character or release_esi_connection. A read can require fresh consent."#
     )]
     fn get_esi_connection(
         &self,
@@ -1946,20 +1946,28 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     }
     let eve_db = PathBuf::from(path);
     let remaining: Vec<_> = args.collect();
-    #[cfg(all(windows, feature = "esi-development-vault"))]
-    let (remaining, esi_remember) = match remaining.as_slice() {
+    #[cfg(windows)]
+    let (remaining, check_on_start) = match remaining.as_slice() {
+        [before @ .., flag] if flag == "--esi-check-on-start" => (before, true),
+        args => (args, false),
+    };
+    #[cfg(windows)]
+    let (remaining, esi_remember) = match remaining {
         [previous @ .., registration_flag, _, flag, slot]
             if registration_flag == "--esi-registration" && flag == "--esi-remember" =>
         {
             (
                 &remaining[..previous.len() + 2],
-                Some(slot.to_str().ok_or("Invalid ESI development slot")?),
+                Some(slot.to_str().ok_or("Invalid ESI slot")?),
             )
+        }
+        _ if check_on_start => {
+            return Err(
+                "--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT".into(),
+            );
         }
         previous => (previous, None),
     };
-    #[cfg(all(windows, not(feature = "esi-development-vault")))]
-    let remaining = remaining.as_slice();
     #[cfg(windows)]
     let (remaining, esi_registration) = match remaining {
         [previous @ .., flag, path] if flag == "--esi-registration" => {
@@ -2009,20 +2017,14 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     runtime.block_on(async move {
         #[cfg(windows)]
         let esi = esi_registration.map(|path| {
-            esi::Registration::load(&path).and_then(|registration| {
-                esi::Esi::launch(
-                    registration,
-                    #[cfg(feature = "esi-development-vault")]
-                    esi_remember,
-                )
-            })
+            esi::Registration::load(&path)
+                .and_then(|registration| esi::Esi::launch(registration, esi_remember))
         });
         #[cfg(windows)]
         let tool_router = {
             let mut router = Server::tool_router();
-            #[cfg(feature = "esi-development-vault")]
             if esi_remember.is_some() {
-                router.merge(Server::development_esi_router());
+                router.merge(Server::remembered_esi_router());
             }
             if !matches!(&esi, Some(Ok(client)) if client.allow_fitting_writes) {
                 router.remove_route("manage_esi_fittings");
@@ -2049,15 +2051,46 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             dynamic_items: Arc::default(),
         };
         let (input, output) = stdio();
-        let transport = AsyncRwTransport::<RoleServer, _, _>::new(input, output)
-            .with_max_line_length(MAX_INPUT_LINE_BYTES);
-        match server.serve(transport).await {
-            Ok(service) => {
-                service.waiting().await?;
-            }
-            Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => {}
-            Err(error) => return Err(error.into()),
-        }
+        serve_mcp(
+            server,
+            input,
+            output,
+            #[cfg(windows)]
+            check_on_start,
+        )
+        .await?;
         Ok(())
     })
+}
+
+async fn serve_mcp(
+    server: Server,
+    input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
+    output: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+    #[cfg(windows)] check_on_start: bool,
+) -> Result<(), String> {
+    #[cfg(windows)]
+    let check = match &server.esi {
+        Some(Ok(client)) if check_on_start => {
+            Some(client.start_check().map_err(|issue| issue.detail)?)
+        }
+        _ => None,
+    };
+    let transport = AsyncRwTransport::<RoleServer, _, _>::new(input, output)
+        .with_max_line_length(MAX_INPUT_LINE_BYTES);
+    let outcome = match server.serve(transport).await {
+        Ok(service) => service
+            .waiting()
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        Err(rmcp::service::ServerInitializeError::ConnectionClosed(_)) => Ok(()),
+        Err(error) => Err(error.to_string()),
+    };
+    // Allow a bounded startup refresh to finish saving its result even on early EOF.
+    #[cfg(windows)]
+    if let Some(task) = check {
+        task.await.map_err(|e| e.to_string())?;
+    }
+    outcome
 }

@@ -132,7 +132,7 @@ fn edit(parent: &Value, link: &str) -> Value {
 fn a_public_item_get_is_bound_to_the_checked_fit_and_never_publishes_on_error() {
     test_runtime().block_on(async {
         let (items, mut incoming, service) = provider().await;
-        let (mut read,mut write,server) = mcp_session(None, items).await;
+        let (mut read,mut write,server) = mcp_session(None, items, false).await;
         let kestrel = call_tool(&mut read, &mut write, 2, "derive_fit", json!({
             "operation":"create","ship_type_id":602,"title":"Incoming item"})).await;
         let base = &kestrel["structuredContent"];

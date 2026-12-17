@@ -44,6 +44,10 @@ struct FakeEve {
     pause_exchange: AtomicBool,
     pause_read: AtomicBool,
     pause_refresh_discovery: AtomicBool,
+    fail_discovery: AtomicBool,
+    wrong_character: AtomicBool,
+    short_refresh: AtomicBool,
+    reads: AtomicUsize,
     pause_refresh: AtomicBool,
     revoke: AtomicBool,
     exchange_started: Notify,
@@ -51,6 +55,7 @@ struct FakeEve {
     read_started: Notify,
     refresh_discovery_started: Notify,
     refresh_started: Notify,
+    finish_refresh: Notify,
     expected_challenge: Mutex<Option<String>>,
     stale_read: Option<StaleRead>,
     additional_fittings: &'static [&'static str],
@@ -114,6 +119,14 @@ impl EsiProvider for FakeEve {
         before_dispatch: &'a mut provider::BeforeRefresh<'a>,
     ) -> Reply<'a, Grant> {
         Box::pin(async move {
+            if self.fail_discovery.load(Ordering::SeqCst) {
+                return Err(issue(
+                    "provider_unavailable",
+                    "provider",
+                    "Discovery failed.",
+                    true,
+                ));
+            }
             if self.pause_refresh_discovery.load(Ordering::SeqCst) {
                 self.refresh_discovery_started.notify_one();
                 std::future::pending::<()>().await;
@@ -130,7 +143,7 @@ impl EsiProvider for FakeEve {
             );
             if self.pause_refresh.load(Ordering::SeqCst) {
                 self.refresh_started.notify_one();
-                std::future::pending::<()>().await;
+                self.finish_refresh.notified().await;
             }
             tokio::task::yield_now().await;
             if self.revoke.load(Ordering::SeqCst) {
@@ -145,10 +158,17 @@ impl EsiProvider for FakeEve {
             } else {
                 "fixture-active-token"
             };
-            Ok(Grant {
-                fitting_writes: self.grant_writes.load(Ordering::SeqCst),
-                ..grant(access, "fixture-rotated-refresh", 600)
-            })
+            let lifetime = if self.short_refresh.load(Ordering::SeqCst) {
+                1
+            } else {
+                600
+            };
+            let mut next = grant(access, "fixture-rotated-refresh", lifetime);
+            next.fitting_writes = self.grant_writes.load(Ordering::SeqCst);
+            if self.wrong_character.load(Ordering::SeqCst) {
+                next.identity.id = 124;
+            }
+            Ok(next)
         })
     }
 
@@ -159,6 +179,7 @@ impl EsiProvider for FakeEve {
         resource: ReadResource,
     ) -> Reply<'a, ReadResult> {
         Box::pin(async move {
+            self.reads.fetch_add(1, Ordering::SeqCst);
             assert_eq!(id, 123);
             if let Some(stale) = &self.stale_read {
                 match access {
@@ -603,21 +624,26 @@ async fn mcp_fixture(
     WriteHalf<DuplexStream>,
     JoinHandle<()>,
 ) {
-    mcp_session(Some(esi), Arc::default()).await
+    mcp_session(Some(esi), Arc::default(), false).await
 }
 
 async fn mcp_session(
     esi: Option<Arc<Esi>>,
     dynamic_items: Arc<crate::mcp::dynamic_items::DynamicItems>,
+    check_on_start: bool,
 ) -> (
     BufReader<ReadHalf<DuplexStream>>,
     WriteHalf<DuplexStream>,
     JoinHandle<()>,
 ) {
     let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned game database");
+    let mut tool_router = Server::tool_router();
+    if esi.as_ref().is_some_and(|e| e.remembers_grant()) {
+        tool_router.merge(Server::remembered_esi_router());
+    }
     let server = Server {
         preview: Arc::new(Preview::open(Path::new(&db)).unwrap()),
-        tool_router: Server::tool_router(),
+        tool_router,
         esi: esi.map(Ok),
         dynamic_items,
         live: None,
@@ -626,11 +652,7 @@ async fn mcp_session(
     let (client, server_stream) = tokio::io::duplex(256 * 1024);
     let task = tokio::spawn(async move {
         let (read, write) = tokio::io::split(server_stream);
-        server
-            .serve(AsyncRwTransport::<RoleServer, _, _>::new(read, write))
-            .await
-            .unwrap()
-            .waiting()
+        crate::mcp::serve_mcp(server, read, write, check_on_start)
             .await
             .unwrap();
     });
@@ -1310,7 +1332,8 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
     assert_eq!(released["structuredContent"]["released_revisions"], 5);
 }
 
-#[cfg(feature = "esi-development-vault")]
+mod startup;
+
 mod development_vault {
     use std::{
         fs,
@@ -1331,7 +1354,7 @@ mod development_vault {
         vault::Vault::open_directory(path, CLIENT, CALLBACK, SLOT).unwrap()
     }
 
-    fn service(path: &Path, provider: Arc<FakeEve>) -> Arc<Esi> {
+    pub(super) fn service(path: &Path, provider: Arc<FakeEve>) -> Arc<Esi> {
         let esi = Arc::try_unwrap(setup(12345, provider)).ok().unwrap();
         Arc::new(Esi {
             remembered: Some(remembered::Remembered::new(vault(path))),
@@ -1339,10 +1362,10 @@ mod development_vault {
         })
     }
 
-    struct DisposableDirectory(PathBuf);
+    pub(super) struct DisposableDirectory(pub(super) PathBuf);
 
     impl DisposableDirectory {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let path = std::env::temp_dir().join(format!("rufa-synthetic-esi-{}", Uuid::new_v4()));
             fs::create_dir(&path).unwrap();
             fs::write(path.join("rufa-synthetic-only"), []).unwrap();
@@ -1361,7 +1384,7 @@ mod development_vault {
         }
     }
 
-    async fn consent(esi: &Esi) -> String {
+    pub(super) async fn consent(esi: &Esi) -> String {
         let begin = esi.begin().unwrap();
         let state = browser_start(esi, &begin);
         assert!(
@@ -1372,7 +1395,7 @@ mod development_vault {
         connected(esi.status(&begin.attempt, false).unwrap())
     }
 
-    fn connected(status: AttemptStatus) -> String {
+    pub(super) fn connected(status: AttemptStatus) -> String {
         let AttemptStatus::Connected {
             connection,
             character,
@@ -1385,7 +1408,7 @@ mod development_vault {
         connection
     }
 
-    async fn read(esi: &Esi, connection: String) -> Result<ReadResult, Issue> {
+    pub(super) async fn read(esi: &Esi, connection: String) -> Result<ReadResult, Issue> {
         esi.read(ReadRequest {
             connection,
             resource: ReadResource::Fittings,
@@ -1393,7 +1416,7 @@ mod development_vault {
         .await
     }
 
-    fn expect_issue<T>(result: Result<T, Issue>, expected: &str) {
+    pub(super) fn expect_issue<T>(result: Result<T, Issue>, expected: &str) {
         assert_eq!(result.err().expect("expected an ESI issue").code, expected);
     }
 
