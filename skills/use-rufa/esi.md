@@ -1,5 +1,31 @@
 # EVE Online accounts
 
+## Register an EVE application
+
+For Windows ESI access, have the player register a Rufa application with CCP
+with `esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`. Use the
+public client ID and exact registered loopback callback in a local JSON file.
+Keep client secrets and credentials out of the file and chat.
+
+```json
+{"client_id":"<Rufa client ID>","redirect_uri":"http://127.0.0.1:<registered-port>/esi/callback"}
+```
+
+Append `--esi-registration PATH` after the database and any Pyfa options in
+the [MCP configuration](setup.md#connect-and-verify). Use the absolute JSON
+path. By default the read-only session ends when Rufa exits.
+
+- For [remembered read-only access](#remembered-read-only-slots), append
+  `--esi-remember SLOT` with 1–32 lowercase ASCII letters, digits or hyphens.
+  Append `--esi-check-on-start` last only for an explicitly requested background
+  check. Otherwise resume manually.
+- For [fitting changes](#consented-fitting-post-and-delete), also enable
+  `esi-fittings.write_fittings.v1` in CCP's registration and add
+  `"allow_fitting_writes": true` to the JSON. Omit both remember and startup
+  check options. Have the player choose fitting changes at sign-in.
+
+Restart Rufa after configuration changes and verify access below.
+
 ## Sign-in and session reuse
 
 On a Windows server with ESI registration, list active connections through

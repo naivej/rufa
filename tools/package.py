@@ -9,6 +9,41 @@ import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
+def write_notices(source, destination):
+    """Group identical texts while crediting every package and original file."""
+    notices = source / "notices"
+    index = notices / "cargo-packages.tsv"
+    groups = {}
+
+    def add(path, label):
+        # Preserve original line endings and fail on non-UTF-8 notices.
+        text = path.read_bytes().decode("utf-8")
+        groups.setdefault(text, []).append(label)
+
+    # The package index and provenance manifest stay in the source download.
+    for path in sorted(notices.rglob("*"), key=Path.as_posix):
+        if path.is_file() and path not in (index, notices / "sources.json"):
+            add(path, path.relative_to(notices).as_posix())
+
+    with index.open(encoding="utf-8", newline="") as stream:
+        for row in csv.DictReader(stream, delimiter="\t"):
+            crate = f"{row['package']}-{row['version']}"
+            vendor = source / "rufa/vendor" / crate
+            for base, column in ((vendor, "vendor_notice_paths"), (notices, "supplemental_paths")):
+                for path in filter(None, row[column].split("; ")):
+                    add(base / path, f"{crate} ({row['license']})  {path}")
+
+    with destination.open("w", encoding="utf-8", newline="\n") as output:
+        output.write("Rufa third-party notices\n\n"
+                     "Each text applies to all files listed above it. The matching source\n"
+                     "download contains the original files and notices/cargo-packages.tsv.\n")
+        for text, labels in groups.items():
+            output.write("\n" + "=" * 72 + "\n")
+            output.write("\n".join(labels) + "\n\n")
+            output.write(text)
+            output.write("\n")
+
+
 def package(asset):
     product = Path.cwd()
     source = product.parent
@@ -21,22 +56,13 @@ def package(asset):
 
     stage = source.parent / "stage"
     stage.mkdir()
-    for path in (release / binary, product / "LICENSE", product / "README.md"):
+    for path in (release / binary, product / "LICENSE"):
         shutil.copy2(path, stage)
-    shutil.copytree(product / "skills", stage / "skills")
     if windows:
         shutil.copy2(release / "rufa.dll", stage)
-        shutil.copytree(product / "pyfa_adapter", stage / "pyfa_adapter")
+        shutil.copy2(product / "pyfa_adapter/launcher.py", stage)
 
-    notices = stage / "notices"
-    shutil.copytree(source / "notices", notices)
-    with (notices / "cargo-packages.tsv").open(encoding="utf-8", newline="") as stream:
-        for row in csv.DictReader(stream, delimiter="\t"):
-            crate = f"{row['package']}-{row['version']}"
-            for path in filter(None, row["vendor_notice_paths"].split("; ")):
-                target = notices / "vendor" / crate / path
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(product / "vendor" / crate / path, target)
+    write_notices(source, stage / "THIRD_PARTY_NOTICES.txt")
     if windows:
         # Source tar entries use the Unix epoch. ZIP dates start in 1980.
         with ZipFile(source.parent / f"{asset}.zip", "w", ZIP_DEFLATED, strict_timestamps=False) as archive:

@@ -1,12 +1,16 @@
 ---
 name: use-rufa
-description: Use Rufa MCP to build and compare EVE Online fits, work with saved or live Pyfa profiles, or connect to EVE through ESI.
+description: Install, configure or troubleshoot the Rufa MCP server. Use it to build and compare EVE Online fits, work with saved or live Pyfa profiles, or connect to EVE through ESI.
 ---
 
 # Use Rufa
 
-Start with `describe_environment`. Match the pinned game data and the requested
-fit to a qualified workflow. Use its settings, metrics, examples and current
+For first-time setup, connection failures or a new Windows integration, follow
+[Set up Rufa](setup.md). If Rufa is already connected, start with
+`describe_environment` and reuse the working server.
+
+Match the pinned game data and the requested fit to a qualified workflow.
+Use its settings, metrics, examples and current
 resource limits to plan calls. Check tool metadata for inputs and availability.
 Catalog coverage extends beyond what the evaluator supports.
 
