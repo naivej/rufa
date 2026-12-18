@@ -1,7 +1,10 @@
 use std::{env, fs, path::PathBuf};
 
 use refine_core::{
-    AddMode, ModRack, ModuleState as NativeState, OptionExt::Enabled, SolOwned, val::ValOptions,
+    AddMode, ModuleRack, ModuleState as NativeState,
+    OptionExt::Enabled,
+    SolOwned,
+    val::{ValKind, ValOptions},
 };
 use serde_json::{Value, json};
 
@@ -63,7 +66,7 @@ fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
         serde_json::from_value(json!({"ship_type_id": hull, "modules": [module]})).unwrap()
     };
     let scenario: Scenario = serde_json::from_value(case["inputs"]["scenario"].clone()).unwrap();
-    let charge_size = ValOptions::new(false).with_charge_size(Enabled);
+    let charge_size = ValOptions::new(false).with_override(ValKind::ChargeSize, Enabled);
     for row in case["expected"]["charges"].as_array().unwrap() {
         let module: u32 = serde_json::from_value(row["module_type_id"].clone()).unwrap();
         let charge: u32 = serde_json::from_value(row["charge_type_id"].clone()).unwrap();
@@ -72,7 +75,7 @@ fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
         native.set_ship(item_id(hull), None, None);
         native
             .add_module(
-                ModRack::Mid,
+                ModuleRack::Mid,
                 AddMode::Append,
                 item_id(module),
                 NativeState::Online,
@@ -101,7 +104,7 @@ fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
         }
     }
 
-    let module_state = ValOptions::new(false).with_module_state(Enabled);
+    let module_state = ValOptions::new(false).with_override(ValKind::ModuleState, Enabled);
     for row in case["expected"]["states"].as_array().unwrap() {
         let module: u32 = serde_json::from_value(row["module_type_id"].clone()).unwrap();
         let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
@@ -109,7 +112,7 @@ fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
         native.set_ship(item_id(hull), None, None);
         native
             .add_module(
-                ModRack::Low,
+                ModuleRack::Low,
                 AddMode::Append,
                 item_id(module),
                 NativeState::Active,

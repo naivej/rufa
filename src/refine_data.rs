@@ -4,7 +4,7 @@ use crate::refine_cargo::LocalTypeCatalog;
 use crate::{Fit, Module, ModuleState, Pilot, Slot, TypeId};
 use crate::{refine_breacher, refine_drones, refine_fighters};
 use refine_core::{
-    AttrId, EveAttrId, ItemTypeId, ModRack, Src,
+    AttrId, EveAttrId, ItemTypeId, ModuleRack, Src,
     ed::{self, err::EveDataHandlerError},
 };
 use rusqlite::{Connection, OptionalExtension, Statement};
@@ -1666,7 +1666,7 @@ pub(crate) const SCOURGE_HEAVY_MISSILE: TypeId = 209;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const TENGU_CHARGED_LAUNCHER: ModuleSupport = ModuleSupport::new(
     HEAVY_MISSILE_LAUNCHER_II,
-    ModRack::High,
+    ModuleRack::High,
     true,
     &[SCOURGE_HEAVY_MISSILE],
 );
@@ -1737,7 +1737,7 @@ pub(crate) const SMALL_CORE_DEFENSE_FIELD_EXTENDER_I: TypeId = 31788;
 pub(crate) const SMALL_SHIELD_EXTENDER_I: TypeId = 377;
 pub(crate) const LARGE_SHIELD_EXTENDER_I: TypeId = 3839;
 pub(crate) const LARGE_SHIELD_EXTENDER_SUPPORT: ModuleSupport =
-    ModuleSupport::new(LARGE_SHIELD_EXTENDER_I, ModRack::Mid, false, &[]);
+    ModuleSupport::new(LARGE_SHIELD_EXTENDER_I, ModuleRack::Mid, false, &[]);
 pub(crate) const ROCKET_LAUNCHER_I: TypeId = 10629;
 pub(crate) const MJOLNIR_ROCKET: TypeId = 2512;
 pub(crate) const SCOURGE_ROCKET: TypeId = 266;
@@ -1804,71 +1804,76 @@ pub(crate) fn supports_local_rocket_module(
 
 pub(crate) struct ModuleSupport {
     pub id: TypeId,
-    pub rack: ModRack,
+    pub rack: ModuleRack,
     pub has_active_state: bool,
     pub charges: &'static [TypeId],
 }
 
 pub(crate) const PASSIVE_HULL_MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(1317, ModRack::Low, false, &[]),
-    ModuleSupport::new(2603, ModRack::Low, false, &[]),
+    ModuleSupport::new(1317, ModuleRack::Low, false, &[]),
+    ModuleSupport::new(2603, ModuleRack::Low, false, &[]),
 ];
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) const COMPACT_LIGHT_LAUNCHER: ModuleSupport =
-    ModuleSupport::new(8089, ModRack::High, true, &[210, 211]);
+    ModuleSupport::new(8089, ModuleRack::High, true, &[210, 211]);
 
 pub(crate) const SAVED_LIGHT_MISSILES: &[TypeId] = &[210, 211];
 
 pub(crate) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(499, ModRack::High, true, SAVED_LIGHT_MISSILES),
-    ModuleSupport::new(ROCKET_LAUNCHER_I, ModRack::High, true, &[SCOURGE_ROCKET]),
-    ModuleSupport::new(399, ModRack::Mid, true, &[]),
-    ModuleSupport::new(439, ModRack::Mid, true, &[]),
-    ModuleSupport::new(SMALL_SHIELD_EXTENDER_I, ModRack::Mid, false, &[]),
-    ModuleSupport::new(1195, ModRack::Mid, false, &[]),
-    ModuleSupport::new(2046, ModRack::Low, false, &[]),
-    ModuleSupport::new(12274, ModRack::Low, false, &[]),
+    ModuleSupport::new(499, ModuleRack::High, true, SAVED_LIGHT_MISSILES),
+    ModuleSupport::new(ROCKET_LAUNCHER_I, ModuleRack::High, true, &[SCOURGE_ROCKET]),
+    ModuleSupport::new(399, ModuleRack::Mid, true, &[]),
+    ModuleSupport::new(439, ModuleRack::Mid, true, &[]),
+    ModuleSupport::new(SMALL_SHIELD_EXTENDER_I, ModuleRack::Mid, false, &[]),
+    ModuleSupport::new(1195, ModuleRack::Mid, false, &[]),
+    ModuleSupport::new(2046, ModuleRack::Low, false, &[]),
+    ModuleSupport::new(12274, ModuleRack::Low, false, &[]),
 ];
 
 // Explicitly excluded from saved-profile and ordinary fitting module support.
 pub(crate) const APPLICATION_T2_MODULES: &[ModuleSupport] =
-    &[ModuleSupport::new(2404, ModRack::High, true, &[210])];
+    &[ModuleSupport::new(2404, ModuleRack::High, true, &[210])];
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) const CAPACITOR_SCHEDULE_MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(
         crate::refine_scenario::WARP_CORE_STABILIZER,
-        ModRack::Low,
+        ModuleRack::Low,
         true,
         &[],
     ),
     ModuleSupport::new(
         crate::refine_scenario::RAILGUN,
-        ModRack::High,
+        ModuleRack::High,
         true,
         &[crate::refine_scenario::RAILGUN_CHARGE],
     ),
     ModuleSupport::new(
         crate::refine_scenario::DISINTEGRATOR,
-        ModRack::High,
+        ModuleRack::High,
         true,
         &[crate::refine_scenario::PLASMA],
     ),
-    ModuleSupport::new(crate::refine_scenario::NOSFERATU, ModRack::High, true, &[]),
+    ModuleSupport::new(
+        crate::refine_scenario::NOSFERATU,
+        ModuleRack::High,
+        true,
+        &[],
+    ),
 ];
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) const EWAR_MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(527, ModRack::Mid, true, &[]),
-    ModuleSupport::new(1969, ModRack::Mid, true, &[29013, 29015]),
-    ModuleSupport::new(NEUTRALIZER_II, ModRack::High, true, &[]),
-    ModuleSupport::new(2575, ModRack::Mid, true, &[]),
-    ModuleSupport::new(2109, ModRack::Mid, true, &[29005]),
-    ModuleSupport::new(37546, ModRack::Mid, true, &[40334]),
+    ModuleSupport::new(527, ModuleRack::Mid, true, &[]),
+    ModuleSupport::new(1969, ModuleRack::Mid, true, &[29013, 29015]),
+    ModuleSupport::new(NEUTRALIZER_II, ModuleRack::High, true, &[]),
+    ModuleSupport::new(2575, ModuleRack::Mid, true, &[]),
+    ModuleSupport::new(2109, ModuleRack::Mid, true, &[29005]),
+    ModuleSupport::new(37546, ModuleRack::Mid, true, &[40334]),
     ModuleSupport::new(
         crate::refine_incoming_targeting::PAINTER,
-        ModRack::Mid,
+        ModuleRack::Mid,
         true,
         &[],
     ),
@@ -1876,20 +1881,25 @@ pub(crate) const EWAR_MODULES: &[ModuleSupport] = &[
 
 #[cfg(feature = "mcp-preview")]
 pub(crate) const FLEET_MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(MUTADAPTIVE_ARMOR_REPAIRER, ModRack::High, true, &[]),
-    ModuleSupport::new(SIEGE_MODULE_I, ModRack::High, true, &[]),
-    ModuleSupport::new(CAPITAL_ARMOR_REPAIRER_I, ModRack::Low, true, &[]),
-    ModuleSupport::new(REMOTE_SHIELD_BOOSTER, ModRack::High, true, &[]),
-    ModuleSupport::new(SMALL_REMOTE_HULL_REPAIRER_I, ModRack::High, true, &[]),
-    ModuleSupport::new(LARGE_REMOTE_ARMOR_REPAIRER_I, ModRack::High, true, &[]),
+    ModuleSupport::new(MUTADAPTIVE_ARMOR_REPAIRER, ModuleRack::High, true, &[]),
+    ModuleSupport::new(SIEGE_MODULE_I, ModuleRack::High, true, &[]),
+    ModuleSupport::new(CAPITAL_ARMOR_REPAIRER_I, ModuleRack::Low, true, &[]),
+    ModuleSupport::new(REMOTE_SHIELD_BOOSTER, ModuleRack::High, true, &[]),
+    ModuleSupport::new(SMALL_REMOTE_HULL_REPAIRER_I, ModuleRack::High, true, &[]),
+    ModuleSupport::new(LARGE_REMOTE_ARMOR_REPAIRER_I, ModuleRack::High, true, &[]),
     ModuleSupport::new(
         ANCILLARY_REMOTE_SHIELD_BOOSTER,
-        ModRack::High,
+        ModuleRack::High,
         true,
         &[NAVY_CAP_BOOSTER_200],
     ),
-    ModuleSupport::new(REMOTE_CAPACITOR_TRANSMITTER, ModRack::High, true, &[]),
-    ModuleSupport::new(SHIELD_COMMAND_BURST, ModRack::High, true, &[42695, 42696]),
+    ModuleSupport::new(REMOTE_CAPACITOR_TRANSMITTER, ModuleRack::High, true, &[]),
+    ModuleSupport::new(
+        SHIELD_COMMAND_BURST,
+        ModuleRack::High,
+        true,
+        &[42695, 42696],
+    ),
 ];
 
 pub(crate) fn find_module(id: TypeId, local: bool) -> Option<&'static ModuleSupport> {
@@ -2093,7 +2103,7 @@ impl ModuleSupport {
 
     pub(crate) const fn new(
         id: TypeId,
-        rack: ModRack,
+        rack: ModuleRack,
         has_active_state: bool,
         charges: &'static [TypeId],
     ) -> Self {
@@ -2106,11 +2116,11 @@ impl ModuleSupport {
     }
 }
 
-pub(crate) fn slot_for_rack(rack: ModRack) -> Slot {
+pub(crate) fn slot_for_rack(rack: ModuleRack) -> Slot {
     match rack {
-        ModRack::High => Slot::High,
-        ModRack::Mid => Slot::Med,
-        ModRack::Low => Slot::Low,
+        ModuleRack::High => Slot::High,
+        ModuleRack::Mid => Slot::Med,
+        ModuleRack::Low => Slot::Low,
     }
 }
 
@@ -2144,7 +2154,7 @@ pub(crate) const REPORT_MWD: TypeId = 434;
 pub(crate) const EFS_CHARACTER_SKILLS: &[TypeId] = &[3429, 3430, 3437, 23566];
 #[cfg(feature = "mcp-preview")]
 pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =
-    ModuleSupport::new(REPORT_MWD, ModRack::Mid, true, &[]);
+    ModuleSupport::new(REPORT_MWD, ModuleRack::Mid, true, &[]);
 
 pub(crate) fn prepare(db: &Connection) -> Result<PreparedLocal, CatalogError> {
     prepare_slice_inner(db, false, None, false, false, false, None)

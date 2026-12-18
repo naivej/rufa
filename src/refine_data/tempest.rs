@@ -1,10 +1,10 @@
 //! Local Tempest repair and projectile attributes from pinned Pyfa.
 
-use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, PASSIVE, TypeId, modifier};
+use super::{ACTIVE, EffectTiming, Mod, ModuleRack, ModuleSupport, PASSIVE, TypeId, modifier};
 
 pub(super) const MODULES: &[ModuleSupport] = &[ModuleSupport::new(
     super::LARGE_ARMOR_REPAIRER_II,
-    ModRack::Low,
+    ModuleRack::Low,
     true,
     &[],
 )];

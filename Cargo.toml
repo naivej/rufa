@@ -15,7 +15,7 @@ esi-development-vault = ["mcp-preview"]
 
 [dependencies]
 getrandom = { version = "0.4", optional = true }
-refine-core = { git = "https://github.com/naivej/refine", rev = "72e3b045e59ddd118e45d129b568caf491e87e72", optional = true }
+refine-core = { git = "https://github.com/naivej/refine", rev = "789dd1ce5e889468453f4ab3631f1152ef70a7fe", optional = true }
 regex = { version = "1.13.1", optional = true }
 regex-syntax = { version = "0.8.11", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }

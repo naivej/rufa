@@ -1,14 +1,16 @@
 //! Loss-derived mining equipment qualified against Pyfa.
-use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier};
+use super::{
+    ACTIVE, EffectTiming, Mod, ModuleRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier,
+};
 
 pub(super) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(17482, ModRack::High, true, &[]), // Strip Miner I
-    ModuleSupport::new(444, ModRack::Mid, false, &[]),   // Mining Survey Chipset I
-    ModuleSupport::new(22542, ModRack::Low, false, &[]), // Mining Laser Upgrade I
-    ModuleSupport::new(28576, ModRack::Low, false, &[]), // Mining Laser Upgrade II
-    ModuleSupport::new(483, ModRack::High, true, &[]),   // Miner I
-    ModuleSupport::new(1185, ModRack::Mid, false, &[]),  // Small Cap Battery I
-    ModuleSupport::new(3651, ModRack::High, true, &[]),  // Civilian Miner
+    ModuleSupport::new(17482, ModuleRack::High, true, &[]), // Strip Miner I
+    ModuleSupport::new(444, ModuleRack::Mid, false, &[]),   // Mining Survey Chipset I
+    ModuleSupport::new(22542, ModuleRack::Low, false, &[]), // Mining Laser Upgrade I
+    ModuleSupport::new(28576, ModuleRack::Low, false, &[]), // Mining Laser Upgrade II
+    ModuleSupport::new(483, ModuleRack::High, true, &[]),   // Miner I
+    ModuleSupport::new(1185, ModuleRack::Mid, false, &[]),  // Small Cap Battery I
+    ModuleSupport::new(3651, ModuleRack::High, true, &[]),  // Civilian Miner
 ];
 
 /// These pairs are represented in the pinned family fixtures.

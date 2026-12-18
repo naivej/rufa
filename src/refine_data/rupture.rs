@@ -1,6 +1,6 @@
 //! Local Rupture with a Reactive Armor Hardener and Medium Armor Repairer II.
 
-use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, TypeId, ed, modifier};
+use super::{ACTIVE, EffectTiming, Mod, ModuleRack, ModuleSupport, TypeId, ed, modifier};
 use crate::{EvaluationError, Fit, ModuleState, Scenario};
 
 pub(crate) const RUPTURE: TypeId = 629;
@@ -14,8 +14,8 @@ pub(super) const HARDENER_EFFECT: EffectTiming =
     EffectTiming::new(4928, ACTIVE).capacitor(6).duration(73);
 
 pub(crate) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(REACTIVE_ARMOR_HARDENER, ModRack::Low, true, &[]),
-    ModuleSupport::new(MEDIUM_ARMOR_REPAIRER_II, ModRack::Low, true, &[]),
+    ModuleSupport::new(REACTIVE_ARMOR_HARDENER, ModuleRack::Low, true, &[]),
+    ModuleSupport::new(MEDIUM_ARMOR_REPAIRER_II, ModuleRack::Low, true, &[]),
 ];
 
 pub(crate) fn applies(fit: &Fit) -> bool {

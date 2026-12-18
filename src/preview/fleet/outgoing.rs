@@ -189,13 +189,18 @@ pub(in crate::preview) fn evaluate(
         let mut module = sol
             .get_module(&source.repair.expect("qualified repairer"))
             .expect("installed repairer");
-        Some(module.get_spool_cycle_count().ok_or_else(|| {
-            EvaluationError::new(
-                "refine_engine_error",
-                "fit.modules[0]",
-                "The fitted repairer has no spool data.",
-            )
-        })?)
+        Some(
+            module
+                .get_spool_info_effective()
+                .and_then(crate::refine_scenario::single_spool_effect)
+                .ok_or_else(|| {
+                    EvaluationError::new(
+                        "refine_engine_error",
+                        "fit.modules[0]",
+                        "The fitted repairer has no spool data.",
+                    )
+                })?,
+        )
     } else {
         None
     };

@@ -7,7 +7,7 @@ use refine_core::{
     Fit, ItemCommon, OptionExt, UnitInterval,
     pyfa_graph::PassiveChargeSample,
     stats::StatCapSimTraceRequest,
-    stats::{StatCapBlcRegen, StatCapBlcSrcKinds},
+    stats::{StatCapDeltaRegen, StatCapDeltaSrcKinds},
 };
 use serde::{Deserialize, Serialize};
 
@@ -361,7 +361,7 @@ pub(crate) fn measure_ewar(
     use refine_core::pyfa_graph::{
         PyfaEwarSource, pyfa_ewar_neut_gj_per_s, pyfa_ewar_web_percentage,
     };
-    use refine_core::{Lender, ModRack, ModuleState};
+    use refine_core::{Lender, ModuleRack, ModuleState};
 
     let invalid_source = || graph_error("Could not resolve native EWAR source attributes");
     let lock_range_m = fit
@@ -370,9 +370,9 @@ pub(crate) fn measure_ewar(
         .map_err(|_| invalid_source())?
         .into_f64();
     let rack = if matches!(request.series, Neutralizer) {
-        ModRack::High
+        ModuleRack::High
     } else {
-        ModRack::Mid
+        ModuleRack::Mid
     };
     let module_type = item_id(request.series.module_type_id());
     let blank = PyfaEwarSource {
@@ -603,8 +603,8 @@ pub(crate) fn measure_ecm_burst(
     use refine_core::{pyfa_graph::EcmBurstScenario, stats::StatCritOptions};
     let mut strengths = Vec::new();
     {
-        use refine_core::{Lender, ModRack, ModuleState};
-        let mut modules = fit.iter_modules(ModRack::Mid);
+        use refine_core::{Lender, ModuleRack, ModuleState};
+        let mut modules = fit.iter_modules(ModuleRack::Mid);
         while let Some(mut module) = modules.next() {
             if module.get_type_id() == crate::refine_data::item_id(1969)
                 && module.get_state() == ModuleState::Active
@@ -818,7 +818,7 @@ pub(crate) fn measure_warp(
     request: &WarpGraphRequest,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<WarpGraphEvaluation, EvaluationError> {
-    use refine_core::{Lender, ModRack, ModuleState};
+    use refine_core::{Lender, ModuleRack, ModuleState};
     const AU: f64 = 149_597_870_700.0;
     // Pyfa obtains range with the original active state, then disables propulsion for subwarp speed.
     let (warp_speed, max_range_m) = {
@@ -840,7 +840,7 @@ pub(crate) fn measure_warp(
         ));
     }
     {
-        let mut modules = fit.iter_modules(ModRack::Mid);
+        let mut modules = fit.iter_modules(ModuleRack::Mid);
         while let Some(mut module) = modules.next() {
             if module.get_type_id() == crate::refine_data::item_id(439) {
                 module.set_state(ModuleState::Online);
@@ -1137,11 +1137,11 @@ pub(crate) fn measure(
         GraphSeries::CapacitorRechargeGjPerS => (
             "GJ/s",
             recharge_samples(request, is_cancelled, |fraction| {
-                let sources = StatCapBlcSrcKinds::new(false).with_regen(
-                    OptionExt::EnabledExtended(StatCapBlcRegen { cap_perc: fraction }),
+                let sources = StatCapDeltaSrcKinds::new(false).with_regen(
+                    OptionExt::EnabledExtended(StatCapDeltaRegen { cap_perc: fraction }),
                 );
                 Ok(stats
-                    .get_stat_cap_balance(sources, Default::default())
+                    .get_stat_cap_delta(sources, Default::default(), &[])
                     .map_err(graph_error)?
                     .into_f64())
             })?,

@@ -1,5 +1,5 @@
 use refine_core::{
-    DogmaEffectId, EffectId, Fit as RefineFit, ItemCommon, Lender, ModRack, SecZone,
+    DogmaEffectId, EffectId, Fit as RefineFit, ItemCommon, Lender, ModuleRack, SecZone,
     SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
 };
 use schemars::JsonSchema;
@@ -224,7 +224,7 @@ pub(crate) fn evaluate_merlin(
         EvaluationError::new("refine_engine_error", "metrics.turret_optimal_m", detail)
     };
     let optimal = calculation
-        .iter_modules(ModRack::High)
+        .iter_modules(ModuleRack::High)
         .next()
         .ok_or_else(|| error("Missing the qualified railgun.".into()))?
         .get_attr(&refine_data::aid(54))
@@ -267,7 +267,7 @@ pub(crate) fn measure(
         .into_f64();
     let outcome = crate::refine_scenario::measure(fit, false, None)?.outcome;
     let explosion_velocity = fit
-        .iter_modules(ModRack::High)
+        .iter_modules(ModuleRack::High)
         .next()
         .ok_or_else(|| error("Missing the qualified launcher.".into()))?
         .get_charge()

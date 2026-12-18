@@ -1,7 +1,7 @@
 //! Bounded Vedmak Damage Stats spool time markers.
 use crate::{CatalogError, EvaluationError, Fit, refine_data, refine_scenario::CapacitorSchedule};
 use refine_core::{
-    AddMode, ModRack, ModuleState, SecZone, SecZoneCorruption, SkillLevel, SolOwned,
+    AddMode, ModuleRack, ModuleState, SecZone, SecZoneCorruption, SkillLevel, SolOwned,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -161,7 +161,7 @@ pub fn prepare(
     }
     let mut module = fit
         .add_module(
-            ModRack::High,
+            ModuleRack::High,
             AddMode::Append,
             refine_data::item_id(47273),
             ModuleState::Active,
@@ -219,7 +219,7 @@ impl VedmakSpoolTimePrepared {
         use refine_core::Lender;
 
         use refine_core::{
-            AttrId, Count, EveAttrId, ItemCommon, ItemTypeId, ModRack, ModuleState, Spool,
+            AttrId, Count, EveAttrId, ItemCommon, ItemTypeId, ModuleRack, ModuleState, Spool,
             stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
         };
         if is_cancelled() {
@@ -232,13 +232,13 @@ impl VedmakSpoolTimePrepared {
         {
             return Err(SpoolTimeError::InvalidInput);
         }
-        for rack in [ModRack::Mid, ModRack::Low] {
+        for rack in [ModuleRack::Mid, ModuleRack::Low] {
             if fit.iter_modules(rack).next().is_some() {
                 return Err(SpoolTimeError::InvalidInput);
             }
         }
         let (cycle_s, cap) = {
-            let mut modules = fit.iter_modules(ModRack::High);
+            let mut modules = fit.iter_modules(ModuleRack::High);
             let (cycle_s, cap) = {
                 let mut module = modules.next().ok_or(SpoolTimeError::InvalidInput)?;
                 if module.get_type_id() != id(47273)
@@ -262,7 +262,8 @@ impl VedmakSpoolTimePrepared {
                     .into_f64()
                     / 1000.0;
                 let cap = module
-                    .get_spool_cycle_count()
+                    .get_spool_info_effective()
+                    .and_then(crate::refine_scenario::single_spool_effect)
                     .ok_or(SpoolTimeError::InvalidInput)?
                     .max
                     .into_u32();

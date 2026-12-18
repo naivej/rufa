@@ -4,14 +4,14 @@ use std::{
 };
 
 use refine_core::{
-    AddMode, CountNz, Fit as RefineFit, FitSecStatus, ItemCommon, ItemTypeId, ModRack,
+    AddMode, CountNz, Fit as RefineFit, FitSecStatus, ItemCommon, ItemTypeId, ModuleRack,
     ModuleState as RefineState,
     OptionExt::Enabled,
     RackPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
     stats::{
         StatCritOptions, StatDmgEntry, StatResource, StatSlot, StatTimeOptions, StatTimeOptionsSim,
     },
-    val::{ValOptions, ValResult},
+    val::{ValKind, ValOptions, ValResult},
 };
 
 use crate::{
@@ -2101,7 +2101,7 @@ impl RefineEvaluator {
         {
             SolOwned::new_with_pyfa_compatibility(source)
         } else {
-            SolOwned::new_with_pyfa_fitting_rounding(source)
+            SolOwned::new_with_pyfa_fitting(source)
         };
         sol.set_sec_zone(match (request, scenario.system_security) {
             #[cfg(feature = "mcp-preview")]
@@ -2136,7 +2136,7 @@ impl RefineEvaluator {
         }
         calculation.set_ship(item_id(fit.ship_type_id), None, None);
         if let CalculationRequest::Fitting(Some(profile)) = request {
-            calculation.set_rah_incoming_dps(Some(profile));
+            calculation.set_reactive_incoming_dps(Some(profile));
         }
         #[cfg(feature = "mcp-preview")]
         if !self.local && matches!(request, CalculationRequest::Report(options) if options.efs) {
@@ -2349,24 +2349,24 @@ impl RefineEvaluator {
 
         let validation = calculation.validate_verbose(
             &ValOptions::with_override_capacity(false, 16)
-                .with_not_loaded_item(Enabled)
-                .with_skill_reqs(Enabled)
-                .with_cpu(Enabled)
-                .with_powergrid(Enabled)
-                .with_max_group_fitted(Enabled)
-                .with_max_group_online(Enabled)
-                .with_max_group_active(Enabled)
-                .with_max_type_fitted(Enabled)
-                .with_high_slot_count(Enabled)
-                .with_mid_slot_count(Enabled)
-                .with_low_slot_count(Enabled)
-                .with_rig_size(Enabled)
-                .with_ship_limit(Enabled)
-                .with_launcher_slot_count(Enabled)
-                .with_turret_slot_count(Enabled)
-                .with_charge_group(Enabled)
-                .with_charge_volume(Enabled)
-                .with_module_state(Enabled),
+                .with_override(ValKind::NotLoadedItem, Enabled)
+                .with_override(ValKind::SkillReqs, Enabled)
+                .with_override(ValKind::Cpu, Enabled)
+                .with_override(ValKind::Powergrid, Enabled)
+                .with_override(ValKind::MaxGroupFitted, Enabled)
+                .with_override(ValKind::MaxGroupOnline, Enabled)
+                .with_override(ValKind::MaxGroupActive, Enabled)
+                .with_override(ValKind::MaxTypeFitted, Enabled)
+                .with_override(ValKind::HighSlotCount, Enabled)
+                .with_override(ValKind::MidSlotCount, Enabled)
+                .with_override(ValKind::LowSlotCount, Enabled)
+                .with_override(ValKind::RigSize, Enabled)
+                .with_override(ValKind::ShipLimit, Enabled)
+                .with_override(ValKind::LauncherSlotCount, Enabled)
+                .with_override(ValKind::TurretSlotCount, Enabled)
+                .with_override(ValKind::ChargeGroup, Enabled)
+                .with_override(ValKind::ChargeVolume, Enabled)
+                .with_override(ValKind::ModuleState, Enabled),
         );
         if missing_stowed_fighter || validation.not_loaded_item.is_failed() {
             return Err(engine_error(
@@ -3364,7 +3364,11 @@ fn add_module_admitted(
                 .find(|&position| !occupied.contains(&(Slot::Rig, position)))
                 .expect("at most index rig positions are occupied")
         };
-        let mut rig = fit.add_rig(item_id(module.type_id));
+        let pos = RackPos::from_usize_checked(slot_index as usize)
+            .map_err(|error| engine_error(field("slot_index"), error))?;
+        let mut rig = fit
+            .add_rig(AddMode::Replace(pos), item_id(module.type_id))
+            .map_err(|error| engine_error(field("slot_index"), error))?;
         rig.set_state(state == ModuleState::Online);
         occupied.insert((Slot::Rig, slot_index));
         return Ok((
@@ -3443,9 +3447,9 @@ fn add_module_admitted(
     let rack = support
         .map(|module| module.rack)
         .or_else(|| match catalog?.rack {
-            11 => Some(ModRack::Low),
-            12 => Some(ModRack::High),
-            13 => Some(ModRack::Mid),
+            11 => Some(ModuleRack::Low),
+            12 => Some(ModuleRack::High),
+            13 => Some(ModuleRack::Mid),
             _ => None,
         })
         .ok_or_else(|| {
@@ -3764,8 +3768,8 @@ mod passive_hull_mobility_tests {
 mod vedmak_spool_proof {
     use crate::refine_data;
     use refine_core::{
-        AddMode, Count, ItemCommon, ModRack, ModuleState, SecZone, SecZoneCorruption, SkillLevel,
-        SolOwned, Spool,
+        AddMode, Count, ItemCommon, ModuleRack, ModuleState, SecZone, SecZoneCorruption,
+        SkillLevel, SolOwned, Spool,
         stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
     };
     #[test]
@@ -3803,7 +3807,7 @@ mod vedmak_spool_proof {
         }
         let mut module = fit
             .add_module(
-                ModRack::High,
+                ModuleRack::High,
                 AddMode::Append,
                 refine_data::item_id(47273),
                 ModuleState::Active,
@@ -3825,7 +3829,11 @@ mod vedmak_spool_proof {
             optimal >= 10000.0,
             "10 km target must be inside optimal: {optimal}"
         );
-        let cap = module.get_spool_cycle_count().unwrap().max;
+        let cap = module
+            .get_spool_info_effective()
+            .and_then(crate::refine_scenario::single_spool_effect)
+            .unwrap()
+            .max;
         assert_eq!(cap.into_u32(), 31);
         let mut raw = Vec::new();
         for (i, v) in expected.iter().enumerate() {

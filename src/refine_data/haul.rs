@@ -1,34 +1,36 @@
 //! Bounded hauling equipment translated from pinned Pyfa.
-use super::{ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier};
+use super::{
+    ACTIVE, EffectTiming, Mod, ModuleRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier,
+};
 use crate::refine_drones::{COVERT_OPS_CLOAK, HELIOS, INTERDICTION_NULLIFIER};
 use crate::{Fit, Pilot};
 use refine_core::ed;
 
 pub(super) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(10998, ModRack::Low, true, &[]), // Warp Core Stabilizer I
-    ModuleSupport::new(11640, ModRack::Low, true, &[]), // Warp Core Stabilizer II
-    ModuleSupport::new(COVERT_OPS_CLOAK, ModRack::High, true, &[]),
-    ModuleSupport::new(INTERDICTION_NULLIFIER, ModRack::High, true, &[]),
-    ModuleSupport::new(34489, ModRack::Low, false, &[]), // ORE Expanded Cargohold
-    ModuleSupport::new(35656, ModRack::Mid, true, &[]),  // 10MN Y-S8 Compact Afterburner
-    ModuleSupport::new(5839, ModRack::Low, false, &[]),  // IFFA Compact Damage Control
-    ModuleSupport::new(11370, ModRack::High, true, &[]), // Prototype Cloaking Device I
-    ModuleSupport::new(6005, ModRack::Mid, true, &[]),   // 10MN Monopropellant Enduring Afterburner
-    ModuleSupport::new(6001, ModRack::Mid, true, &[]),   // 1MN Y-S8 Compact Afterburner
-    ModuleSupport::new(12052, ModRack::Mid, true, &[]),  // 50MN Microwarpdrive I
-    ModuleSupport::new(11577, ModRack::High, true, &[]), // Improved Cloaking Device II
-    ModuleSupport::new(2553, ModRack::Mid, false, &[]),  // EM Shield Amplifier II
-    ModuleSupport::new(2539, ModRack::Mid, false, &[]),  // Thermal Shield Amplifier II
-    ModuleSupport::new(16303, ModRack::Low, true, &[]),  // 'Halcyon' Core Equalizer I
-    ModuleSupport::new(2299, ModRack::Mid, true, &[]),   // Kinetic Shield Hardener II
-    ModuleSupport::new(2301, ModRack::Mid, true, &[]),   // EM Shield Hardener II
-    ModuleSupport::new(9632, ModRack::Mid, true, &[]),   // Compact Multispectrum Shield Hardener
-    ModuleSupport::new(16299, ModRack::Low, true, &[]),  // Repose Core Compensation
-    ModuleSupport::new(4027, ModRack::Mid, true, &[]),   // Fleeting Compact Stasis Webifier
-    ModuleSupport::new(8517, ModRack::Mid, false, &[]),  // Medium F-S9 Shield Extender
-    ModuleSupport::new(31928, ModRack::Mid, false, &[]), // Republic Fleet Medium Shield Extender
-    ModuleSupport::new(35662, ModRack::Mid, true, &[]),  // 500MN Quad LiF Restrained Microwarpdrive
-    ModuleSupport::new(3841, ModRack::Mid, false, &[]),  // Large Shield Extender II
+    ModuleSupport::new(10998, ModuleRack::Low, true, &[]), // Warp Core Stabilizer I
+    ModuleSupport::new(11640, ModuleRack::Low, true, &[]), // Warp Core Stabilizer II
+    ModuleSupport::new(COVERT_OPS_CLOAK, ModuleRack::High, true, &[]),
+    ModuleSupport::new(INTERDICTION_NULLIFIER, ModuleRack::High, true, &[]),
+    ModuleSupport::new(34489, ModuleRack::Low, false, &[]), // ORE Expanded Cargohold
+    ModuleSupport::new(35656, ModuleRack::Mid, true, &[]),  // 10MN Y-S8 Compact Afterburner
+    ModuleSupport::new(5839, ModuleRack::Low, false, &[]),  // IFFA Compact Damage Control
+    ModuleSupport::new(11370, ModuleRack::High, true, &[]), // Prototype Cloaking Device I
+    ModuleSupport::new(6005, ModuleRack::Mid, true, &[]), // 10MN Monopropellant Enduring Afterburner
+    ModuleSupport::new(6001, ModuleRack::Mid, true, &[]), // 1MN Y-S8 Compact Afterburner
+    ModuleSupport::new(12052, ModuleRack::Mid, true, &[]), // 50MN Microwarpdrive I
+    ModuleSupport::new(11577, ModuleRack::High, true, &[]), // Improved Cloaking Device II
+    ModuleSupport::new(2553, ModuleRack::Mid, false, &[]), // EM Shield Amplifier II
+    ModuleSupport::new(2539, ModuleRack::Mid, false, &[]), // Thermal Shield Amplifier II
+    ModuleSupport::new(16303, ModuleRack::Low, true, &[]), // 'Halcyon' Core Equalizer I
+    ModuleSupport::new(2299, ModuleRack::Mid, true, &[]), // Kinetic Shield Hardener II
+    ModuleSupport::new(2301, ModuleRack::Mid, true, &[]), // EM Shield Hardener II
+    ModuleSupport::new(9632, ModuleRack::Mid, true, &[]), // Compact Multispectrum Shield Hardener
+    ModuleSupport::new(16299, ModuleRack::Low, true, &[]), // Repose Core Compensation
+    ModuleSupport::new(4027, ModuleRack::Mid, true, &[]), // Fleeting Compact Stasis Webifier
+    ModuleSupport::new(8517, ModuleRack::Mid, false, &[]), // Medium F-S9 Shield Extender
+    ModuleSupport::new(31928, ModuleRack::Mid, false, &[]), // Republic Fleet Medium Shield Extender
+    ModuleSupport::new(35662, ModuleRack::Mid, true, &[]), // 500MN Quad LiF Restrained Microwarpdrive
+    ModuleSupport::new(3841, ModuleRack::Mid, false, &[]), // Large Shield Extender II
 ];
 
 pub(super) const RIGS: &[TypeId] = &[
@@ -296,7 +298,9 @@ mod tests {
                 fit.add_skill(item_id(3416), SkillLevel::from_i32_checked(level).unwrap())
                     .unwrap();
                 for _ in 0..count {
-                    fit.add_rig(item_id(31802)).set_state(online);
+                    fit.add_rig(refine_core::AddMode::Append, item_id(31802))
+                        .unwrap()
+                        .set_state(online);
                 }
                 let actual = fit
                     .get_ship()

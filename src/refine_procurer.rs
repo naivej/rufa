@@ -31,7 +31,7 @@ mod mining {
     use std::collections::BTreeSet;
 
     use refine_core::{
-        ItemCommon, Lender, ModRack, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
+        ItemCommon, Lender, ModuleRack, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
         stats::{StatMiningEntry, StatMiningItemKinds, StatMiningResourceKind},
     };
     use schemars::JsonSchema;
@@ -47,7 +47,7 @@ mod mining {
     use super::*;
 
     static MODULATED_SUPPORT: ModuleSupport =
-        ModuleSupport::new(MODULATED_STRIP_MINER, ModRack::High, true, CRYSTALS);
+        ModuleSupport::new(MODULATED_STRIP_MINER, ModuleRack::High, true, CRYSTALS);
 
     pub(crate) fn module_support(type_id: TypeId) -> Option<&'static ModuleSupport> {
         match type_id {
@@ -249,7 +249,7 @@ mod mining {
             yield_m3_per_s: miner.yield_m3_per_s + drone.yield_m3_per_s,
             asteroid_drain_m3_per_s: miner.asteroid_drain_m3_per_s + drone.asteroid_drain_m3_per_s,
         };
-        let mut rack = fit.iter_modules(ModRack::High);
+        let mut rack = fit.iter_modules(ModuleRack::High);
         let mut module = rack.next().expect("checked miner occupies high slot zero");
         let type_id = if input
             .modules

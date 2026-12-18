@@ -1,36 +1,37 @@
 //! Reconnaissance and small-ship module combinations from the pinned Pyfa corpus.
 use super::{
-    ACTIVE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE, TypeId, modifier,
+    ACTIVE, EffectTiming, Mod, ModuleRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE, TypeId,
+    modifier,
 };
 use crate::{Fit, Pilot};
 
 pub(super) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(2083, ModRack::High, true, &[30013]), // Prototype Iris Probe Launcher
-    ModuleSupport::new(17938, ModRack::High, true, &[30013]), // Core Probe Launcher I
-    ModuleSupport::new(3581, ModRack::Mid, true, &[]),       // Purloined Sansha Data Analyzer
-    ModuleSupport::new(27019, ModRack::Mid, true, &[]),      // Civilian Relic Analyzer
-    ModuleSupport::new(3634, ModRack::High, true, &[]),      // Civilian Gatling Pulse Laser
-    ModuleSupport::new(3636, ModRack::High, true, &[]),      // Civilian Gatling Autocannon
-    ModuleSupport::new(3638, ModRack::High, true, &[]),      // Civilian Gatling Railgun
-    ModuleSupport::new(3640, ModRack::High, true, &[]),      // Civilian Light Electron Blaster
-    ModuleSupport::new(21857, ModRack::Mid, true, &[]),      // 1MN Civilian Afterburner
-    ModuleSupport::new(434, ModRack::Mid, true, &[]),        // 5MN Microwarpdrive I
-    ModuleSupport::new(5971, ModRack::Mid, true, &[]),       // 5MN Cold-Gas Enduring Microwarpdrive
-    ModuleSupport::new(526, ModRack::Mid, true, &[]),        // Stasis Webifier I
-    ModuleSupport::new(3242, ModRack::Mid, true, &[]),       // Warp Disruptor I
-    ModuleSupport::new(5439, ModRack::Mid, true, &[]),       // J5b Enduring Warp Scrambler
-    ModuleSupport::new(11563, ModRack::Low, false, &[]),     // Micro Auxiliary Power Core I
-    ModuleSupport::new(11309, ModRack::Low, false, &[]),     // 400mm Rolled Tungsten Compact Plates
-    ModuleSupport::new(18710, ModRack::Low, false, &[]),     // Centii A-Type Multispectrum Coating
-    ModuleSupport::new(486, ModRack::High, true, &[185]),    // 200mm AutoCannon I with EMP S
-    ModuleSupport::new(440, ModRack::Mid, true, &[]),        // 5MN Microwarpdrive II
-    ModuleSupport::new(527, ModRack::Mid, true, &[]),        // Stasis Webifier II
-    ModuleSupport::new(380, ModRack::Mid, false, &[]),       // Small Shield Extender II
-    ModuleSupport::new(3831, ModRack::Mid, false, &[]),      // Medium Shield Extender II
-    ModuleSupport::new(8433, ModRack::Mid, false, &[]), // Medium Azeotropic Restrained Shield Extender
-    ModuleSupport::new(5533, ModRack::Low, false, &[]), // Type-D Restrained Inertial Stabilizers
-    ModuleSupport::new(4435, ModRack::Mid, false, &[]), // Eutectic Compact Cap Recharger
-    ModuleSupport::new(6003, ModRack::Mid, true, &[]),  // 1MN Monopropellant Enduring Afterburner
+    ModuleSupport::new(2083, ModuleRack::High, true, &[30013]), // Prototype Iris Probe Launcher
+    ModuleSupport::new(17938, ModuleRack::High, true, &[30013]), // Core Probe Launcher I
+    ModuleSupport::new(3581, ModuleRack::Mid, true, &[]),       // Purloined Sansha Data Analyzer
+    ModuleSupport::new(27019, ModuleRack::Mid, true, &[]),      // Civilian Relic Analyzer
+    ModuleSupport::new(3634, ModuleRack::High, true, &[]),      // Civilian Gatling Pulse Laser
+    ModuleSupport::new(3636, ModuleRack::High, true, &[]),      // Civilian Gatling Autocannon
+    ModuleSupport::new(3638, ModuleRack::High, true, &[]),      // Civilian Gatling Railgun
+    ModuleSupport::new(3640, ModuleRack::High, true, &[]),      // Civilian Light Electron Blaster
+    ModuleSupport::new(21857, ModuleRack::Mid, true, &[]),      // 1MN Civilian Afterburner
+    ModuleSupport::new(434, ModuleRack::Mid, true, &[]),        // 5MN Microwarpdrive I
+    ModuleSupport::new(5971, ModuleRack::Mid, true, &[]), // 5MN Cold-Gas Enduring Microwarpdrive
+    ModuleSupport::new(526, ModuleRack::Mid, true, &[]),  // Stasis Webifier I
+    ModuleSupport::new(3242, ModuleRack::Mid, true, &[]), // Warp Disruptor I
+    ModuleSupport::new(5439, ModuleRack::Mid, true, &[]), // J5b Enduring Warp Scrambler
+    ModuleSupport::new(11563, ModuleRack::Low, false, &[]), // Micro Auxiliary Power Core I
+    ModuleSupport::new(11309, ModuleRack::Low, false, &[]), // 400mm Rolled Tungsten Compact Plates
+    ModuleSupport::new(18710, ModuleRack::Low, false, &[]), // Centii A-Type Multispectrum Coating
+    ModuleSupport::new(486, ModuleRack::High, true, &[185]), // 200mm AutoCannon I with EMP S
+    ModuleSupport::new(440, ModuleRack::Mid, true, &[]),  // 5MN Microwarpdrive II
+    ModuleSupport::new(527, ModuleRack::Mid, true, &[]),  // Stasis Webifier II
+    ModuleSupport::new(380, ModuleRack::Mid, false, &[]), // Small Shield Extender II
+    ModuleSupport::new(3831, ModuleRack::Mid, false, &[]), // Medium Shield Extender II
+    ModuleSupport::new(8433, ModuleRack::Mid, false, &[]), // Medium Azeotropic Restrained Shield Extender
+    ModuleSupport::new(5533, ModuleRack::Low, false, &[]), // Type-D Restrained Inertial Stabilizers
+    ModuleSupport::new(4435, ModuleRack::Mid, false, &[]), // Eutectic Compact Cap Recharger
+    ModuleSupport::new(6003, ModuleRack::Mid, true, &[]), // 1MN Monopropellant Enduring Afterburner
 ];
 
 pub(super) const RIGS: &[TypeId] = &[31105, 31620];

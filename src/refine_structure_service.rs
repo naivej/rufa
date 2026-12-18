@@ -125,7 +125,15 @@ pub(crate) fn evaluate(
         } else {
             ServiceState::Online
         };
-        let mut item = native.add_service(item_id(module.type_id), state);
+        let pos = refine_core::RackPos::from_usize_checked(module.slot_index.unwrap_or(0) as usize)
+            .map_err(|error| engine_error("fit.modules[0].slot_index", error))?;
+        let mut item = native
+            .add_service(
+                refine_core::AddMode::Replace(pos),
+                item_id(module.type_id),
+                state,
+            )
+            .map_err(|error| engine_error("fit.modules[0].slot_index", error))?;
         Some(FittedService {
             type_id: module.type_id,
             slot_index: module.slot_index.unwrap_or(0),

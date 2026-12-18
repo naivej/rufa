@@ -1,8 +1,8 @@
 use refine_core::{
-    AddMode, Count, Fit as RefineFit, ItemCommon, ModRack, ModuleState as RefineState, PValue,
+    AddMode, Count, Fit as RefineFit, ItemCommon, ModuleRack, ModuleState as RefineState, PValue,
     SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
     stats::{
-        StatCapBlcSrcKinds, StatCapSim, StatCapSimPyfaError, StatCapSimTraceRequest,
+        StatCapDeltaSrcKinds, StatCapSim, StatCapSimPyfaError, StatCapSimTraceRequest,
         err::StatFitShipError,
     },
 };
@@ -14,6 +14,18 @@ use crate::{
     CapacitorTrace, EvaluationError, Fit, ModuleState, Scenario, Spool, SpoolKind, TypeId,
     refine_data,
 };
+
+// Qualified repairers and disintegrators have one spoolable effect. Never
+// select an arbitrary effect when a future hull or module supplies several.
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn single_spool_effect(
+    info: refine_core::ItemSpoolInfo,
+) -> Option<refine_core::SpoolCycleInfo> {
+    let [cycles] = info.cycles.as_slice() else {
+        return None;
+    };
+    Some(*cycles)
+}
 
 pub(crate) const WARP_CORE_STABILIZER: TypeId = 10998;
 pub(crate) const RAILGUN: TypeId = 10678;
@@ -98,13 +110,13 @@ impl CapacitorSchedule {
         }
     }
 
-    fn equipment(self) -> Option<(TypeId, Option<TypeId>, ModRack)> {
+    fn equipment(self) -> Option<(TypeId, Option<TypeId>, ModuleRack)> {
         match self {
-            Self::WarpCoreStabilizer => Some((WARP_CORE_STABILIZER, None, ModRack::Low)),
-            Self::Railgun => Some((RAILGUN, Some(RAILGUN_CHARGE), ModRack::High)),
-            Self::Simultaneous => Some((399, None, ModRack::Mid)),
-            Self::Disintegrator => Some((DISINTEGRATOR, Some(PLASMA), ModRack::High)),
-            Self::LocalNosferatu => Some((NOSFERATU, None, ModRack::High)),
+            Self::WarpCoreStabilizer => Some((WARP_CORE_STABILIZER, None, ModuleRack::Low)),
+            Self::Railgun => Some((RAILGUN, Some(RAILGUN_CHARGE), ModuleRack::High)),
+            Self::Simultaneous => Some((399, None, ModuleRack::Mid)),
+            Self::Disintegrator => Some((DISINTEGRATOR, Some(PLASMA), ModuleRack::High)),
+            Self::LocalNosferatu => Some((NOSFERATU, None, ModuleRack::High)),
             Self::VoidBomb | Self::ProjectedNosferatu => None,
         }
     }
@@ -496,7 +508,7 @@ impl CapacitorSchedule {
             origin.set_ship(refine_data::item_id(refine_data::KESTREL), None, None);
             let mut module = origin
                 .add_module(
-                    ModRack::High,
+                    ModuleRack::High,
                     AddMode::Append,
                     refine_data::item_id(type_id),
                     RefineState::Active,
@@ -520,11 +532,12 @@ impl CapacitorSchedule {
         if matches!(self, Self::ProjectedNosferatu) {
             let balance = calculation
                 .stats()
-                .get_stat_cap_balance(
-                    StatCapBlcSrcKinds::new(false)
+                .get_stat_cap_delta(
+                    StatCapDeltaSrcKinds::new(false)
                         .with_incoming_neuts(true)
                         .with_pyfa_incoming_nosferatu(true),
                     Default::default(),
+                    &[],
                 )
                 .map_err(|err| {
                     EvaluationError::new("capacitor_simulation", "capacitor", err.to_string())

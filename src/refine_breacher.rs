@@ -10,7 +10,7 @@ pub(crate) const LAUNCHER: TypeId = 85084;
 pub(crate) const POD: TypeId = 85088;
 #[cfg(feature = "mcp-preview")]
 pub(crate) const LAUNCHER_SUPPORT: crate::refine_data::ModuleSupport =
-    crate::refine_data::ModuleSupport::new(LAUNCHER, refine_core::ModRack::High, true, &[POD]);
+    crate::refine_data::ModuleSupport::new(LAUNCHER, refine_core::ModuleRack::High, true, &[POD]);
 pub(crate) const SKILLS: [TypeId; 5] = [86260, 86261, 86262, 86263, 86264];
 pub(crate) const MAX_TARGET_HP: u32 = 100_000;
 

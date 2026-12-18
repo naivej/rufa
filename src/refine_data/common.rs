@@ -1,7 +1,7 @@
 //! Common module families, checked against Pyfa and its FSD data.
 use super::{
     ACTIVE, AFTERBURNER_10MN_II, COMPACT_5MN_MICROWARPDRIVE, EffectTiming, LARGE_SHIELD_EXTENDER_I,
-    LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE,
+    LARGE_SHIELD_EXTENDER_SUPPORT, Mod, ModuleRack, ModuleSupport, ONLINE, OVERLOAD, PASSIVE,
     SMALL_CORE_DEFENSE_FIELD_EXTENDER_I, TARGET, TypeId, modifier,
 };
 use refine_core::ed;
@@ -10,30 +10,30 @@ pub(super) const REACTOR_CONTROL_UNIT_I: TypeId = 1353;
 pub(super) const REACTOR_POWERGRID_PERCENT: i32 = 3_000_145;
 
 pub(super) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(REACTOR_CONTROL_UNIT_I, ModRack::Low, false, &[]),
-    ModuleSupport::new(1403, ModRack::Low, false, &[]), // Inertial Stabilizers I
-    ModuleSupport::new(2605, ModRack::Low, false, &[]), // Nanofiber Internal Structure II
-    ModuleSupport::new(1333, ModRack::Low, false, &[]), // Reinforced Bulkheads I
-    ModuleSupport::new(1335, ModRack::Low, false, &[]), // Reinforced Bulkheads II
-    ModuleSupport::new(1973, ModRack::Mid, true, &[]),  // Sensor Booster I, unscripted
-    ModuleSupport::new(12056, ModRack::Mid, true, &[]), // 10MN Afterburner I
-    ModuleSupport::new(12066, ModRack::Mid, true, &[]), // 100MN Afterburner I
-    ModuleSupport::new(25861, ModRack::High, true, &[]), // Salvager I
-    ModuleSupport::new(24348, ModRack::High, true, &[]), // Small Tractor Beam I
-    ModuleSupport::new(21096, ModRack::High, true, &[]), // Cynosural Field Generator I
-    ModuleSupport::new(2048, ModRack::Low, false, &[]), // Damage Control II
-    ModuleSupport::new(3829, ModRack::Mid, false, &[]), // Medium Shield Extender I
+    ModuleSupport::new(REACTOR_CONTROL_UNIT_I, ModuleRack::Low, false, &[]),
+    ModuleSupport::new(1403, ModuleRack::Low, false, &[]), // Inertial Stabilizers I
+    ModuleSupport::new(2605, ModuleRack::Low, false, &[]), // Nanofiber Internal Structure II
+    ModuleSupport::new(1333, ModuleRack::Low, false, &[]), // Reinforced Bulkheads I
+    ModuleSupport::new(1335, ModuleRack::Low, false, &[]), // Reinforced Bulkheads II
+    ModuleSupport::new(1973, ModuleRack::Mid, true, &[]),  // Sensor Booster I, unscripted
+    ModuleSupport::new(12056, ModuleRack::Mid, true, &[]), // 10MN Afterburner I
+    ModuleSupport::new(12066, ModuleRack::Mid, true, &[]), // 100MN Afterburner I
+    ModuleSupport::new(25861, ModuleRack::High, true, &[]), // Salvager I
+    ModuleSupport::new(24348, ModuleRack::High, true, &[]), // Small Tractor Beam I
+    ModuleSupport::new(21096, ModuleRack::High, true, &[]), // Cynosural Field Generator I
+    ModuleSupport::new(2048, ModuleRack::Low, false, &[]), // Damage Control II
+    ModuleSupport::new(3829, ModuleRack::Mid, false, &[]), // Medium Shield Extender I
     LARGE_SHIELD_EXTENDER_SUPPORT,
-    ModuleSupport::new(578, ModRack::Mid, true, &[]), // Multispectrum Shield Hardener I
-    ModuleSupport::new(2281, ModRack::Mid, true, &[]), // Multispectrum Shield Hardener II
-    ModuleSupport::new(11295, ModRack::Low, false, &[]), // 200mm Steel Plates I
-    ModuleSupport::new(11297, ModRack::Low, false, &[]), // 400mm Steel Plates I
-    ModuleSupport::new(11279, ModRack::Low, false, &[]), // 1600mm Steel Plates I
-    ModuleSupport::new(COMPACT_5MN_MICROWARPDRIVE, ModRack::Mid, true, &[]),
-    ModuleSupport::new(5975, ModRack::Mid, true, &[]), // 50MN Cold-Gas Enduring Microwarpdrive
-    ModuleSupport::new(AFTERBURNER_10MN_II, ModRack::Mid, true, &[]),
-    ModuleSupport::new(448, ModRack::Mid, true, &[]), // Warp Scrambler II
-    ModuleSupport::new(3244, ModRack::Mid, true, &[]), // Warp Disruptor II
+    ModuleSupport::new(578, ModuleRack::Mid, true, &[]), // Multispectrum Shield Hardener I
+    ModuleSupport::new(2281, ModuleRack::Mid, true, &[]), // Multispectrum Shield Hardener II
+    ModuleSupport::new(11295, ModuleRack::Low, false, &[]), // 200mm Steel Plates I
+    ModuleSupport::new(11297, ModuleRack::Low, false, &[]), // 400mm Steel Plates I
+    ModuleSupport::new(11279, ModuleRack::Low, false, &[]), // 1600mm Steel Plates I
+    ModuleSupport::new(COMPACT_5MN_MICROWARPDRIVE, ModuleRack::Mid, true, &[]),
+    ModuleSupport::new(5975, ModuleRack::Mid, true, &[]), // 50MN Cold-Gas Enduring Microwarpdrive
+    ModuleSupport::new(AFTERBURNER_10MN_II, ModuleRack::Mid, true, &[]),
+    ModuleSupport::new(448, ModuleRack::Mid, true, &[]), // Warp Scrambler II
+    ModuleSupport::new(3244, ModuleRack::Mid, true, &[]), // Warp Disruptor II
 ];
 
 pub(super) const RIGS: &[TypeId] = &[

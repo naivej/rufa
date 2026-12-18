@@ -47,10 +47,7 @@ pub(crate) fn add_local_resources(
             Resource::Calibration,
             resource(stats.get_stat_calibration()),
         ),
-        (
-            Resource::DroneBayM3,
-            resource(stats.get_stat_drone_bay_volume()),
-        ),
+        (Resource::DroneBayM3, resource(stats.get_stat_drone_bay())),
         (
             Resource::DroneBandwidthMbitPerS,
             resource(stats.get_stat_drone_bandwidth(StatCtlAffectors::Unmodified)),
@@ -82,7 +79,7 @@ pub(crate) fn add_local_resources(
         ),
     ]);
     // Pyfa counts every carried fighter, including those loaded into tubes.
-    let fighter_bay = stats.get_stat_fighter_bay_volume();
+    let fighter_bay = stats.get_stat_fighter_bay();
     resources.insert(
         Resource::FighterBayM3,
         [

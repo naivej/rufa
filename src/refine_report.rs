@@ -1,7 +1,7 @@
 //! Refine measurements for the bounded Pyfa fit reports.
 use refine_core::{
-    Fit, ItemCommon, Lender, ModRack, ModuleState,
-    stats::{StatCapBlcSrcKinds, StatCritOptions},
+    Fit, ItemCommon, Lender, ModuleRack, ModuleState,
+    stats::{StatCapDeltaSrcKinds, StatCritOptions},
 };
 use serde_json::{Value, json};
 
@@ -66,9 +66,10 @@ pub(crate) fn measure(
     let cap_recharge = 2500.0 * capacity / recharge;
     let cap_used = -fit
         .stats()
-        .get_stat_cap_balance(
-            StatCapBlcSrcKinds::new(false).with_consumers(true),
+        .get_stat_cap_delta(
+            StatCapDeltaSrcKinds::new(false).with_consumers(true),
             Default::default(),
+            &[],
         )
         .map_err(error)?
         .into_f64();
@@ -79,7 +80,7 @@ pub(crate) fn measure(
     let mut repair_cap_use = 0.0;
     // Pyfa applies the same damage pattern to both buffer and repair.
     let shield_ehp_per_hp = tank.ehp.shield.unwrap_or(tank.hp.shield) / tank.hp.shield;
-    let mut mid = fit.iter_modules(ModRack::Mid);
+    let mut mid = fit.iter_modules(ModuleRack::Mid);
     while let Some(mut module) = mid.next() {
         if module.get_type_id() == crate::refine_data::item_id(crate::refine_data::REPORT_MWD) {
             mwd = true;
@@ -119,7 +120,7 @@ pub(crate) fn measure(
             {
                 // This Refine fit is private to the report. Pyfa temporarily
                 // disables the bloom-producing prop module for these fields.
-                let mut mid = fit.iter_modules(ModRack::Mid);
+                let mut mid = fit.iter_modules(ModuleRack::Mid);
                 let mut first = mid
                     .next()
                     .ok_or_else(|| error("Missing propulsion module"))?;
@@ -131,7 +132,7 @@ pub(crate) fn measure(
                 552,
             )?;
             {
-                let mut mid = fit.iter_modules(ModRack::Mid);
+                let mut mid = fit.iter_modules(ModuleRack::Mid);
                 let mut first = mid
                     .next()
                     .ok_or_else(|| error("Missing propulsion module"))?;
@@ -241,7 +242,7 @@ fn missiles(
     hull_radius: f64,
     damage: &refine_core::stats::StatDmg,
 ) -> Result<Vec<Value>, EvaluationError> {
-    let mut launchers = fit.iter_modules(ModRack::High);
+    let mut launchers = fit.iter_modules(ModuleRack::High);
     // Both qualified racks have only one launcher and charge combination.
     // An unloaded or inactive first slot does not represent the whole rack.
     while let Some(mut launcher) = launchers.next() {

@@ -1,6 +1,6 @@
 //! Incoming projected modules for the charged capacitor Kestrel.
 
-use refine_core::{AddMode, FitId, ItemCommon, ModRack, ModuleState, PValue, SolOwned};
+use refine_core::{AddMode, FitId, ItemCommon, ModuleRack, ModuleState, PValue, SolOwned};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -207,7 +207,7 @@ pub(crate) fn measure_repair(
         let mut source = sol.add_fit();
         let mut module = source
             .add_module(
-                ModRack::High,
+                ModuleRack::High,
                 AddMode::Append,
                 refine_data::item_id(projection.type_id),
                 ModuleState::Active,
@@ -217,7 +217,8 @@ pub(crate) fn measure_repair(
             module.set_spool_override(Some(Spool::Cycles(Count::from_u32(cycles))));
         }
         let info = module
-            .get_spool_cycle_count()
+            .get_spool_info_effective()
+            .and_then(crate::refine_scenario::single_spool_effect)
             .ok_or_else(|| error(&field, "The projected repairer has no spool data."))?;
         effective_cycles.push(info.current.into_u32());
         if projection.state == crate::ModuleState::Active {
@@ -321,7 +322,7 @@ pub(crate) fn apply_projections(
         source.set_ship(refine_data::item_id(refine_data::KESTREL), None, None);
         let mut module = source
             .add_module(
-                ModRack::Mid,
+                ModuleRack::Mid,
                 AddMode::Append,
                 refine_data::item_id(projection.type_id),
                 ModuleState::Active,

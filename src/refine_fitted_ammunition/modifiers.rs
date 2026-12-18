@@ -25,7 +25,7 @@ fn invalid(detail: impl ToString) -> EvaluationError {
 }
 
 // One ship per fitted comparison. Refine calculates every hull attribute when
-// iter_modifiers is called, so resolve its single-source bonuses once per rack.
+// iter_all_modifiers is called, so resolve its single-source bonuses once per rack.
 #[derive(Default)]
 pub(super) struct HullSkills(Option<HashMap<AttrId, ItemId>>);
 
@@ -41,7 +41,7 @@ fn source_skill(
             // Pyfa attributes a hull bonus to the skill scaling the ship's bonus attribute.
             if hull.0.is_none() {
                 hull.0 = Some(
-                    ship.iter_modifiers()
+                    ship.iter_all_modifiers()
                         .map_err(invalid)?
                         .filter_map(|(key, mut modifiers)| {
                             let bonus = modifiers.next()?;
@@ -79,7 +79,7 @@ pub(super) fn read(
         .filter(|(_, values)| values.base != values.modified)
         .collect();
     let effects: Vec<_> = item
-        .iter_modifiers()
+        .iter_all_modifiers()
         .map_err(invalid)?
         .map(|(attr, effects)| (attr, effects.collect::<Vec<_>>()))
         .collect();

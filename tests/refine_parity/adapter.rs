@@ -6,7 +6,7 @@ use std::{
 };
 
 use refine_core::{
-    AddMode, Coordinates, Count, Fit as RefineFit, FitId, ItemCommon, ItemId, ModRack,
+    AddMode, Coordinates, Count, Fit as RefineFit, FitId, ItemCommon, ItemId, ModuleRack,
     ModuleState as RefineState, Mutation, PValue, ProjRange, SecZone, SecZoneCorruption,
     SkillLevel, SolOwned, Spool, Src, UnitInterval, Value,
     stats::{StatCritOptions, StatDmgEntry, StatResource, StatSlot},
@@ -133,9 +133,9 @@ impl FixtureAdapter {
         };
         let ty = item_id(module.type_id);
         let rack = match slot {
-            11 => ModRack::Low,
-            12 => ModRack::High,
-            13 => ModRack::Mid,
+            11 => ModuleRack::Low,
+            12 => ModuleRack::High,
+            13 => ModuleRack::Mid,
             2663 => {
                 if module.charge_type_id.is_some()
                     || module.spool.is_some()
@@ -150,7 +150,9 @@ impl FixtureAdapter {
                         "expected a rig without a charge, spool, mutation or active state",
                     ));
                 }
-                let mut rig = fit.add_rig(ty);
+                let mut rig = fit
+                    .add_rig(AddMode::Append, ty)
+                    .map_err(|error| fixture_error("modules", error))?;
                 if module.state == Some(ModuleState::Offline) {
                     rig.set_state(false);
                 }
@@ -241,9 +243,9 @@ impl FixtureAdapter {
             None
         };
         let slot = match output.get_rack() {
-            ModRack::Low => Slot::Low,
-            ModRack::Mid => Slot::Med,
-            ModRack::High => Slot::High,
+            ModuleRack::Low => Slot::Low,
+            ModuleRack::Mid => Slot::Med,
+            ModuleRack::High => Slot::High,
         };
         let state = match output.get_state() {
             RefineState::Offline => ModuleState::Offline,

@@ -15,9 +15,9 @@ use adapter::{
     item_id,
 };
 use refine_core::{
-    AddMode, FitId, ItemCommon, ItemId, ModRack, ModuleState, Op, OptionExt, PValue, SecZone,
+    AddMode, FitId, ItemCommon, ItemId, ModuleRack, ModuleState, Op, OptionExt, PValue, SecZone,
     SecZoneCorruption, ServiceState, SkillLevel, SolOwned, Src, UnitInterval,
-    stats::{StatCapBlcSrcKinds, StatCapSim, StatCapSimTraceRequest},
+    stats::{StatCapDeltaSrcKinds, StatCapSim, StatCapSimTraceRequest},
 };
 use rufa::{Evaluation, EvaluationEngine};
 use serde::de::DeserializeOwned;
@@ -388,8 +388,7 @@ fn default_light_missiles_effect_retains_refine_behavior() {
 
 fn has_light_missiles_update_warning(source: &Src) -> bool {
     source
-        .get_info()
-        .warnings
+        .get_warnings()
         .adg_customization
         .iter()
         .any(|warning| warning.starts_with("effect d668:"))
@@ -424,7 +423,7 @@ fn check_light_missiles(prepared: &mut PreparedFit, id: &str, expected_bonus: f6
     let mut module = prepared.sol.get_module(&module_id).unwrap();
     let mut charge = module.get_charge().unwrap();
     let bonuses: Vec<_> = charge
-        .iter_modifiers()
+        .iter_all_modifiers()
         .unwrap()
         .filter(|(id, _)| *id == aid(117))
         .flat_map(|(_, mods)| mods)
@@ -497,7 +496,7 @@ fn check_mixed_velocity(prepared: &mut PreparedFit, expected: &Json) {
     let mut ship = prepared.sol.get_ship(&prepared.ship).unwrap();
     let mut factors: BTreeMap<&str, Vec<f64>> = BTreeMap::new();
     for modifier in ship
-        .iter_modifiers()
+        .iter_all_modifiers()
         .unwrap()
         .filter(|(id, _)| *id == aid(37))
         .flat_map(|(_, modifiers)| modifiers)
@@ -633,16 +632,16 @@ fn check_capacitor(prepared: &mut PreparedFit, case: &Case) {
     check_capacitor(kind, json!(summary));
     let balance = |stats: &mut refine_core::stats::FitStats<'_>, sources| {
         stats
-            .get_stat_cap_balance(sources, Default::default())
+            .get_stat_cap_delta(sources, Default::default(), &[])
             .unwrap()
             .into_f64()
     };
-    let natural = StatCapBlcSrcKinds::new(false).with_regen(OptionExt::Enabled);
+    let natural = StatCapDeltaSrcKinds::new(false).with_regen(OptionExt::Enabled);
     let recharge = natural
         .with_cap_injectors(true)
         .with_nosfs(OptionExt::Enabled)
         .with_incoming_transfers(true);
-    let use_only = StatCapBlcSrcKinds::new(false)
+    let use_only = StatCapDeltaSrcKinds::new(false)
         .with_consumers(true)
         .with_incoming_neuts(true);
     for (key, value) in [
@@ -675,7 +674,7 @@ fn directed_web_ranges_recalculate_after_edits() {
         fit.add_skill(item_id(3449), SkillLevel::MAX).unwrap();
         let web = fit
             .add_module(
-                ModRack::Mid,
+                ModuleRack::Mid,
                 AddMode::Append,
                 item_id(527),
                 ModuleState::Active,
@@ -793,7 +792,8 @@ fn astrahus_service_state_matches_pinned_pyfa() {
     let service_id = sol
         .get_fit(&fit_id)
         .unwrap()
-        .add_service(item_id(35878), ServiceState::Offline)
+        .add_service(AddMode::Append, item_id(35878), ServiceState::Offline)
+        .unwrap()
         .get_item_id();
 
     for (state, name) in [
@@ -846,7 +846,7 @@ fn astrahus_service_state_matches_pinned_pyfa() {
     // Remove the plant while it is applying the full-power effect.
     let mut service = sol.get_service(&service_id).unwrap();
     service.set_state(ServiceState::Online);
-    service.remove();
+    service.remove(refine_core::RemoveMode::Remove);
     check_bare(&mut sol);
 }
 

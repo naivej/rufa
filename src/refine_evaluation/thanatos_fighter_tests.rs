@@ -333,7 +333,7 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
             if let Some(mode) = change {
                 squadron.set_effect_mode(&missiles, mode);
             }
-            let count = squadron.get_count().unwrap();
+            let count = squadron.get_count_info_effective().unwrap();
             assert_eq!(
                 json!(count.current.into_u32()),
                 expected["squadron_size"],
@@ -375,7 +375,7 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
                     launched
                 };
                 let resources = &expectations[reference]["expected"]["resources"];
-                let bay = stats.get_stat_fighter_bay_volume();
+                let bay = stats.get_stat_fighter_bay();
                 let tubes = stats.get_stat_launched_fighters();
                 let light = stats.get_stat_launched_light_fighters();
                 for (kind, [used, total]) in [

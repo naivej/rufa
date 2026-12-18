@@ -5,7 +5,7 @@ use refine_core::{
     OptionExt::Enabled,
     SolOwned,
     stats::StatCtlAffectors,
-    val::{ValOptions, ValResult},
+    val::{ValKind, ValOptions, ValResult},
 };
 use serde_json::{Value, json};
 
@@ -61,11 +61,11 @@ fn catalog_helios_bandwidth_matches_pinned_pyfa_toggle_states() {
     let eve_db = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned Pyfa eve.db");
     let evaluator = RefineEvaluator::open_catalog(eve_db).unwrap();
     let potential_options = ValOptions::new(false)
-        .with_drone_bandwidth_potential(Enabled)
-        .with_unlaunchable_drone_bandwidth(Enabled);
+        .with_override(ValKind::DroneBandwidthPotential, Enabled)
+        .with_override(ValKind::UnlaunchableDroneBandwidth, Enabled);
     let validation_options = potential_options
         .clone()
-        .with_drone_bandwidth_current(Enabled);
+        .with_override(ValKind::DroneBandwidthCurrent, Enabled);
     let offline = &case["expected"]["stabilizer_offline"];
     let potential_total = offline["drone_toggle"]["before"]["resources"][BANDWIDTH][1]
         .as_f64()

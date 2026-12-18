@@ -1,7 +1,7 @@
 //! Fitting scope for the pinned Bastion tank and missile reload comparison.
 use super::{CatalogModule, ModuleSupport};
 use crate::{EvaluationError, Fit, ModuleState, TypeId};
-use refine_core::ModRack;
+use refine_core::ModuleRack;
 
 pub(crate) const GOLEM: TypeId = 28710;
 pub(super) const BASTION: TypeId = 33400;
@@ -14,10 +14,10 @@ pub(super) const CRUISE_MISSILES: TypeId = 3326;
 pub(super) const MARAUDERS: TypeId = 28667;
 
 pub(super) const MODULES: [ModuleSupport; 4] = [
-    ModuleSupport::new(BASTION, ModRack::High, true, &[]),
-    ModuleSupport::new(LAUNCHER, ModRack::High, true, &[SCOURGE_FURY]),
-    ModuleSupport::new(SHIELD_BOOSTER, ModRack::Mid, true, &[]),
-    ModuleSupport::new(DAMAGE_CONTROL, ModRack::Low, false, &[]),
+    ModuleSupport::new(BASTION, ModuleRack::High, true, &[]),
+    ModuleSupport::new(LAUNCHER, ModuleRack::High, true, &[SCOURGE_FURY]),
+    ModuleSupport::new(SHIELD_BOOSTER, ModuleRack::Mid, true, &[]),
+    ModuleSupport::new(DAMAGE_CONTROL, ModuleRack::Low, false, &[]),
 ];
 pub(crate) const SKILLS: [TypeId; 7] = [
     CRUISE_SPECIALIZATION,
@@ -32,9 +32,9 @@ pub(crate) const SKILLS: [TypeId; 7] = [
 pub(crate) fn catalog_module(type_id: TypeId) -> Option<CatalogModule> {
     let module = module_support(type_id)?;
     let rack = match module.rack {
-        ModRack::Low => 11,
-        ModRack::Mid => 13,
-        ModRack::High => 12,
+        ModuleRack::Low => 11,
+        ModuleRack::Mid => 13,
+        ModuleRack::High => 12,
     };
     Some(CatalogModule {
         rack,
@@ -61,10 +61,10 @@ pub(crate) fn normalize(fit: &mut Fit) -> Result<(), EvaluationError> {
     for module in &mut fit.modules {
         let spec = module_support(module.type_id).expect("validated Golem module");
         let slot = module.slot_index.get_or_insert(match spec.rack {
-            ModRack::High => next_high,
-            ModRack::Mid | ModRack::Low => 0,
+            ModuleRack::High => next_high,
+            ModuleRack::Mid | ModuleRack::Low => 0,
         });
-        if spec.rack == ModRack::High {
+        if spec.rack == ModuleRack::High {
             next_high = *slot + 1;
         }
         module.state.get_or_insert(spec.default_state());

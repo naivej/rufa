@@ -99,6 +99,6 @@ Enable `esi-fittings.write_fittings.v1` for your application, add `"allow_fittin
 
 ## License
 
-Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Refine license](https://github.com/naivej/refine/blob/72e3b045e59ddd118e45d129b568caf491e87e72/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE)
+Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Refine license](https://github.com/naivej/refine/blob/789dd1ce5e889468453f4ab3631f1152ef70a7fe/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE)
 
 Provide the matching Corresponding Source alongside each executable download at no extra charge. Include the build and installation materials for that executable and retain the applicable third-party license texts and notices. [AGPLv3 sections 1 and 6](https://www.gnu.org/licenses/agpl-3.0.html)

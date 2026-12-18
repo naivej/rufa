@@ -1,6 +1,6 @@
 //! Retained equipment from the pinned archived Drake EFT cases.
 use super::{
-    ACTIVE, DRAKE, EffectTiming, Mod, ModRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier,
+    ACTIVE, DRAKE, EffectTiming, Mod, ModuleRack, ModuleSupport, ONLINE, PASSIVE, TypeId, modifier,
 };
 
 pub(super) const MISSILE_GUIDANCE_COMPUTER_II: TypeId = 35790;
@@ -12,11 +12,11 @@ pub(super) const MISSILE_GUIDANCE_EFFECT: i32 = 6135;
 pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(
         MISSILE_GUIDANCE_COMPUTER_II,
-        ModRack::Mid,
+        ModuleRack::Mid,
         true,
         &[MISSILE_RANGE_SCRIPT],
     ),
-    ModuleSupport::new(SHIELD_POWER_RELAY, ModRack::Low, false, &[]),
+    ModuleSupport::new(SHIELD_POWER_RELAY, ModuleRack::Low, false, &[]),
 ];
 
 // The relay shares the existing capacitor recharge effect with Cap Recharger I.

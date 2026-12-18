@@ -3,33 +3,33 @@ use super::{
     DRAKE, HEAVY_MISSILE_LAUNCHER_I, HEAVY_MISSILE_LAUNCHER_II, Mod, ModuleSupport,
     SCOURGE_FURY_HEAVY_MISSILE, SCOURGE_HEAVY_MISSILE, TypeId, VULTURE, modifier,
 };
-use refine_core::{ModRack, ed};
+use refine_core::{ModuleRack, ed};
 
 pub(super) const MODULES: &[ModuleSupport] = &[
     ModuleSupport::new(
         super::DUAL_150MM_RAILGUN_I,
-        ModRack::High,
+        ModuleRack::High,
         true,
         &[super::ANTIMATTER_CHARGE_M],
     ),
-    ModuleSupport::new(10678, ModRack::High, true, &[222]),
-    ModuleSupport::new(572, ModRack::High, true, &[238]),
-    ModuleSupport::new(1875, ModRack::High, true, &[210]),
+    ModuleSupport::new(10678, ModuleRack::High, true, &[222]),
+    ModuleSupport::new(572, ModuleRack::High, true, &[238]),
+    ModuleSupport::new(1875, ModuleRack::High, true, &[210]),
     ModuleSupport::new(
         super::HOWITZER_ARTILLERY_II,
-        ModRack::High,
+        ModuleRack::High,
         true,
         &[super::EMP_L],
     ),
     ModuleSupport::new(
         HEAVY_MISSILE_LAUNCHER_I,
-        ModRack::High,
+        ModuleRack::High,
         true,
         &[SCOURGE_HEAVY_MISSILE],
     ),
     ModuleSupport::new(
         HEAVY_MISSILE_LAUNCHER_II,
-        ModRack::High,
+        ModuleRack::High,
         true,
         &[SCOURGE_FURY_HEAVY_MISSILE],
     ),

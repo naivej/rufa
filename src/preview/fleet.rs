@@ -6,7 +6,7 @@ use std::{
 use refine_core::{
     AddMode, FitId, ItemCommon, ItemId, ModuleState as RefineState, PValue, SecZone,
     SecZoneCorruption, SkillLevel, SolOwned, UnitInterval,
-    stats::{StatCapBlcSrcKinds, StatCritOptions, StatOutRepItemKinds},
+    stats::{StatCapDeltaSrcKinds, StatCritOptions, StatOutRepItemKinds},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -2176,20 +2176,22 @@ fn calculate(
                 resonance,
                 paper_dps,
                 remote_incoming_capacitor_gj_per_s: stats
-                    .get_stat_cap_balance(
-                        StatCapBlcSrcKinds::new(false)
+                    .get_stat_cap_delta(
+                        StatCapDeltaSrcKinds::new(false)
                             .with_incoming_transfers(true)
                             .with_uncapped_incoming_transfers(true)
                             .with_exact_incoming_transfer_resistance(moros),
                         Default::default(),
+                        &[],
                     )
                     .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
                     .into_f64(),
                 remote_capacitor_drain_gj_per_s: if measure_capacitor_drain {
                     let debit = stats
-                        .get_stat_cap_balance(
-                            StatCapBlcSrcKinds::new(false).with_incoming_neuts(true),
+                        .get_stat_cap_delta(
+                            StatCapDeltaSrcKinds::new(false).with_incoming_neuts(true),
                             Default::default(),
+                            &[],
                         )
                         .map_err(|failure| {
                             error(format!("fleet.ships[{index}]"), failure.to_string())

@@ -1,6 +1,6 @@
 //! Scoped Damage Stats distance markers for the registered Ishtar, Stormbringer and Vedmak.
 use refine_core::{
-    AddMode, Count, Direction, ItemCommon, MinionState, ModRack, ModuleState as NativeState,
+    AddMode, Count, Direction, ItemCommon, MinionState, ModuleRack, ModuleState as NativeState,
     Movement, PValue, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Spool, UnitInterval, Value,
     pyfa_graph::{PyfaDamageGraphMotion, PyfaDisintegrator, PyfaDisintegratorGraph},
     stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
@@ -22,7 +22,7 @@ pub(crate) const ISHTAR: TypeId = 12005;
 pub(crate) const OGRE_II: TypeId = 2446;
 const FIELD: &str = "metrics.target_damage_graph";
 pub(crate) const VORTON_PROJECTOR_SUPPORT: refine_data::ModuleSupport =
-    refine_data::ModuleSupport::new(VORTON_PROJECTOR, ModRack::High, true, &[VORTON_CHARGE]);
+    refine_data::ModuleSupport::new(VORTON_PROJECTOR, ModuleRack::High, true, &[VORTON_CHARGE]);
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -345,7 +345,7 @@ pub(crate) fn calculate(
     let weapon_range_m = match graph_fit {
         ProjectedFit::Ishtar(_) => {
             fit.add_module(
-                ModRack::Low,
+                ModuleRack::Low,
                 AddMode::Append,
                 item_id(refine_data::DRONE_DAMAGE_AMPLIFIER_II),
                 NativeState::Online,
@@ -356,7 +356,7 @@ pub(crate) fn calculate(
         ProjectedFit::Stormbringer => {
             let mut projector = fit
                 .add_module(
-                    ModRack::High,
+                    ModuleRack::High,
                     AddMode::Append,
                     item_id(VORTON_PROJECTOR),
                     NativeState::Active,
@@ -511,7 +511,8 @@ pub(crate) fn prepare_vedmak(
             .add_module(&mut fit, None)?
             .expect("disintegrator schedule has a fitted module");
         let default_cycles = module
-            .get_spool_cycle_count()
+            .get_spool_info_effective()
+            .and_then(crate::refine_scenario::single_spool_effect)
             .map(|spool| spool.current.into_u32())
             .filter(|&cycles| cycles <= DISINTEGRATOR_MAX_CYCLES)
             .ok_or_else(|| engine_error(&"Full spool is outside the fitted Vedmak cycle range"))?;

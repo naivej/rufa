@@ -88,7 +88,12 @@ pub(crate) fn evaluate(
     let mut native = sol.add_fit();
     native.set_ship(item_id(fit.ship_type_id), None, None);
     // Pyfa's pilot targeting skills do not apply to structures.
-    native.add_rig(item_id(fit.modules[0].type_id));
+    native
+        .add_rig(
+            refine_core::AddMode::Append,
+            item_id(fit.modules[0].type_id),
+        )
+        .map_err(|error| engine_error("fit.modules", error))?;
     let mut stats = native.stats();
     Ok(TargetingStats {
         target_range_m: stats

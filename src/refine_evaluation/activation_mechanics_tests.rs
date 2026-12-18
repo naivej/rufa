@@ -1,10 +1,10 @@
 use std::{env, fs, path::PathBuf};
 
 use refine_core::{
-    AddMode, Fit as NativeFit, ItemCommon, MinionState, ModRack, ModuleState,
+    AddMode, Fit as NativeFit, ItemCommon, MinionState, ModuleRack, ModuleState,
     OptionExt::Enabled,
     SecZone, SecZoneCorruption, SkillLevel, SolOwned,
-    val::{ValOptions, ValResult},
+    val::{ValKind, ValOptions, ValResult},
 };
 use serde_json::Value;
 
@@ -87,9 +87,9 @@ fn helios_travel_activation_matches_pinned_pyfa() {
         for module in input["module_controls"][group].as_array().unwrap() {
             let module = id(module);
             let rack = if module == 10998 {
-                ModRack::Low
+                ModuleRack::Low
             } else {
-                ModRack::High
+                ModuleRack::High
             };
             let state = match state {
                 "offline" => ModuleState::Offline,
@@ -153,9 +153,9 @@ fn bifrost_orca_activation_limits_match_pinned_pyfa() {
             };
             let mut fit = new_fit(&mut sol, &backend, id(hull));
             let rack = if family == "jump_field" {
-                ModRack::Mid
+                ModuleRack::Mid
             } else {
-                ModRack::High
+                ModuleRack::High
             };
             let state = if control == "online" {
                 ModuleState::Online
@@ -179,8 +179,8 @@ fn bifrost_orca_activation_limits_match_pinned_pyfa() {
             let module_id = module.get_item_id();
             let validation = fit.validate_verbose(
                 &ValOptions::new(false)
-                    .with_ship_limit(Enabled)
-                    .with_sec_zone_active(Enabled),
+                    .with_override(ValKind::ShipLimit, Enabled)
+                    .with_override(ValKind::SecZoneActive, Enabled),
             );
             match (
                 expected["fits_hull"].as_bool().unwrap(),

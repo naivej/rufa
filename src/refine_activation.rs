@@ -1,6 +1,8 @@
 use refine_core::{
-    AddMode, ItemCommon, ModRack, ModuleState as NativeState, OptionExt::Enabled, SecZone,
-    SecZoneCorruption, SkillLevel, SolOwned, Src, val::ValOptions,
+    AddMode, ItemCommon, ModuleRack, ModuleState as NativeState,
+    OptionExt::Enabled,
+    SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
+    val::{ValKind, ValOptions},
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -41,12 +43,12 @@ pub(crate) struct ActivationEquipment {
 const EQUIPMENT: &[ActivationEquipment] = &[
     ActivationEquipment {
         hull: BIFROST,
-        module: ModuleSupport::new(JUMP_FIELD_GENERATOR, ModRack::Mid, true, &[]),
+        module: ModuleSupport::new(JUMP_FIELD_GENERATOR, ModuleRack::Mid, true, &[]),
         installation_state: ModuleState::Online,
     },
     ActivationEquipment {
         hull: ORCA,
-        module: ModuleSupport::new(INDUSTRIAL_CORE, ModRack::High, true, &[]),
+        module: ModuleSupport::new(INDUSTRIAL_CORE, ModuleRack::High, true, &[]),
         installation_state: ModuleState::Active,
     },
 ];
@@ -209,8 +211,8 @@ pub(crate) fn evaluate(
     let highsec_restriction = attr(&mut module, 1970, "highsec_restriction")?;
     let validation = native.validate_verbose(
         &ValOptions::new(false)
-            .with_ship_limit(Enabled)
-            .with_sec_zone_active(Enabled),
+            .with_override(ValKind::ShipLimit, Enabled)
+            .with_override(ValKind::SecZoneActive, Enabled),
     );
     let speed_m_per_s = native
         .stats()

@@ -1,7 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 use refine_core::{
-    AddMode, ItemCommon, ModRack, ModuleState, RackPos, SecZone, SecZoneCorruption, SkillLevel,
+    AddMode, ItemCommon, ModuleRack, ModuleState, RackPos, SecZone, SecZoneCorruption, SkillLevel,
     SolOwned,
 };
 use serde_json::Value;
@@ -49,7 +49,7 @@ fn kestrel_rack_burnout_matches_pinned_pyfa() {
     let launchers = [0, 1, 2].map(|position| {
         let mut module = fit
             .add_module(
-                ModRack::High,
+                ModuleRack::High,
                 AddMode::Replace(RackPos::from_usize_checked(position).unwrap()),
                 item_id(LIGHT_MISSILE_LAUNCHER_I),
                 ModuleState::Active,
@@ -74,7 +74,7 @@ fn kestrel_rack_burnout_matches_pinned_pyfa() {
         }
         for (position, launcher) in launchers.iter().enumerate() {
             let mut module = sol.get_module(launcher).unwrap();
-            assert_eq!(module.get_rack(), ModRack::High);
+            assert_eq!(module.get_rack(), ModuleRack::High);
             assert_eq!(module.get_pos().into_usize(), position);
             assert_eq!(module.get_type_id(), item_id(LIGHT_MISSILE_LAUNCHER_I));
             assert_eq!(
@@ -144,7 +144,7 @@ fn kestrel_rack_burnout_matches_pinned_pyfa() {
         .get_fit(&fit_id)
         .unwrap()
         .add_module(
-            ModRack::Low,
+            ModuleRack::Low,
             AddMode::Equip,
             item_id(2046),
             ModuleState::Online,
@@ -155,7 +155,9 @@ fn kestrel_rack_burnout_matches_pinned_pyfa() {
     for fitted_rig in [false, true] {
         if fitted_rig {
             let mut fit = sol.get_fit(&fit_id).unwrap();
-            let mut rig = fit.add_rig(item_id(31788));
+            let mut rig = fit
+                .add_rig(refine_core::AddMode::Append, item_id(31788))
+                .unwrap();
             assert!(rig.get_attr(&aid(1153)).unwrap().modified.into_f64() > 0.0);
         }
         for (state, p10, p60, cycles) in [

@@ -4,7 +4,7 @@ use refine_core::{
     Fit as RefineFit, ItemCommon,
     OptionExt::EnabledExtended,
     UnitInterval,
-    stats::{StatCapBlcRegen, StatCapBlcSrcKinds},
+    stats::{StatCapDeltaRegen, StatCapDeltaSrcKinds},
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -81,7 +81,7 @@ pub(crate) fn apply_pulsar(fit: &mut RefineFit<'_>) -> Result<(), EvaluationErro
 fn measure(fit: &mut RefineFit<'_>) -> Result<EnvironmentSnapshot, EvaluationError> {
     let mut stats = fit.stats();
     let (hp, resonance) = refine_tank::hp_and_resonance(&mut stats)?;
-    let peak = StatCapBlcSrcKinds::new(false).with_regen(EnabledExtended(StatCapBlcRegen {
+    let peak = StatCapDeltaSrcKinds::new(false).with_regen(EnabledExtended(StatCapDeltaRegen {
         cap_perc: UnitInterval::from_f64_clamped(0.25),
     }));
     Ok(EnvironmentSnapshot {
@@ -96,7 +96,7 @@ fn measure(fit: &mut RefineFit<'_>) -> Result<EnvironmentSnapshot, EvaluationErr
             .map_err(|err| error("capacitor_capacity_gj", err))?
             .into_f64(),
         capacitor_peak_recharge_gj_per_s: stats
-            .get_stat_cap_balance(peak, Default::default())
+            .get_stat_cap_delta(peak, Default::default(), &[])
             .map_err(|err| error("capacitor_peak_recharge_gj_per_s", err))?
             .into_f64(),
     })

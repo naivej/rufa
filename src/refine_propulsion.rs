@@ -1,4 +1,4 @@
-use refine_core::{Fit as RefineFit, ItemCommon, Lender, ModRack};
+use refine_core::{Fit as RefineFit, ItemCommon, Lender, ModuleRack};
 
 use crate::{EvaluationError, Fit, ModuleState, PropulsionMetrics, PropulsionModule, TypeId};
 
@@ -68,7 +68,7 @@ pub(crate) fn measure(fit: &mut RefineFit<'_>) -> Result<PropulsionMetrics, Eval
         .get_stat_speed()
         .map_err(|failure| error(&failure.to_string()))?
         .into_f64();
-    let mut modules = fit.iter_modules(ModRack::Mid);
+    let mut modules = fit.iter_modules(ModuleRack::Mid);
     let mut afterburner = modules
         .next()
         .ok_or_else(|| error("The fitted afterburner is absent."))?;
