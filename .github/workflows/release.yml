@@ -1,0 +1,124 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    uses: ./.github/workflows/ci.yml
+
+  source:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Check version and extract changelog
+        shell: python
+        run: |
+          import os, re, tomllib
+          from pathlib import Path
+          version = tomllib.loads(Path("Cargo.toml").read_text())["package"]["version"]
+          if os.environ["GITHUB_REF_TYPE"] == "tag" and os.environ["GITHUB_REF_NAME"] != "v" + version:
+              raise SystemExit("Tag must match v" + version)
+          sections = re.split(r"^## +", Path("CHANGELOG.md").read_text(), flags=re.MULTILINE)
+          notes, = [s.partition("\n")[2].strip() for s in sections[1:] if s.splitlines()[0] == version]
+          if not notes:
+              raise SystemExit("Empty changelog entry for " + version)
+          Path("release-notes.md").write_text(notes + "\n")
+      - name: Bundle the tagged source, locked dependencies and notices
+        run: python tools/prepare.py --standalone --output bundle
+      - uses: actions/upload-artifact@v7
+        with:
+          name: source
+          if-no-files-found: error
+          compression-level: 0
+          path: |
+            bundle/*-source.tar.gz
+            bundle/receipt.json
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notes
+          path: release-notes.md
+
+  build:
+    needs: source
+    name: ${{ matrix.asset }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            asset: rufa_win64
+            target: x86_64-pc-windows-msvc
+          - os: ubuntu-22.04
+            asset: rufa_linux64
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            asset: rufa_mac_arm64
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - uses: actions/download-artifact@v8
+        with:
+          name: source
+      - name: Verify and extract matching source
+        shell: python
+        run: |
+          import hashlib, json, os, tarfile
+          from pathlib import Path
+          receipt = json.loads(Path("receipt.json").read_bytes())
+          archive = Path(receipt["archive"])
+          if receipt["rufa"] != os.environ["GITHUB_SHA"] or hashlib.sha256(archive.read_bytes()).hexdigest() != receipt["sha256"]:
+              raise SystemExit("Wrong source revision or archive digest")
+          with tarfile.open(archive) as bundle:
+              bundle.extractall(filter="data")
+      - name: Build from the vendored sources
+        working-directory: source/rufa
+        shell: bash
+        run: |
+          rustc -vV | grep -F 'host: ${{ matrix.target }}'
+          cargo build --release --offline --locked
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            cargo rustc --release --offline --locked --features mcp-preview --lib --crate-type cdylib
+          fi
+          python tools/package.py "${{ matrix.asset }}"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}.*
+          compression-level: 0
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [checks, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: artifacts
+          merge-multiple: true
+      - name: Checksum and publish the complete release
+        working-directory: artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          files=(rufa_win64.zip rufa_linux64.tar.gz rufa_mac_arm64.tar.gz rufa-*-source.tar.gz receipt.json)
+          sha256sum "${files[@]}" > SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "$GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes \
+            "${files[@]}" SHA256SUMS

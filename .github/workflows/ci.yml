@@ -1,0 +1,46 @@
+name: CI
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-2022, macos-15]
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_PROFILE_TEST_DEBUG: "0"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - name: Verify Pyfa archive and database
+        shell: bash
+        run: |
+          db=$(python tools/pyfa_db.py "$RUNNER_TEMP")
+          echo "RUFA_EVE_DB=$db" >> "$GITHUB_ENV"
+      - name: Show pinned Rust toolchain
+        run: rustc -vV
+      - name: Format
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - name: Clippy
+        if: runner.os != 'macOS'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Test
+        run: cargo test --locked
+      - name: Exercise MCP discovery, fitting import and errors
+        run: >-
+          cargo test --locked --test mcp_stdio -- --ignored --exact
+          stdio_negotiates_and_returns_structured_results_and_tool_errors
+          stdio_discovery_and_inline_requests_close_cleanly

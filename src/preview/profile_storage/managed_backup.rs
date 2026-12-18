@@ -558,12 +558,34 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             },
-            SECURITY_ATTRIBUTES,
+            SECURITY_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_OWNER,
+            TokenOwner,
         },
         Storage::FileSystem::CreateDirectoryW,
     };
     let user_buffer = current_user()?;
     let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+    // Elevated Windows runners can assign new files to Administrators. Exercise
+    // the same owner-only directory, lock and staging files as a desktop user.
+    // Only the test process changes its default owner, never the backup checks.
+    let mut token = ptr::null_mut();
+    // SAFETY: the handle belongs to this process and user_buffer keeps the SID alive.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = unsafe { File::from_raw_handle(token) };
+    let owner = TOKEN_OWNER { Owner: user };
+    if unsafe {
+        SetTokenInformation(
+            token.as_raw_handle(),
+            TokenOwner,
+            ptr::from_ref(&owner).cast(),
+            size_of::<TOKEN_OWNER>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
     let mut sid_string = ptr::null_mut();
     if unsafe { ConvertSidToStringSidW(user, &mut sid_string) } == 0 {
         return Err(io::Error::last_os_error());

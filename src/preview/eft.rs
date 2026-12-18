@@ -1259,20 +1259,10 @@ mod tests {
         }
     }
 
-    fn legacy_fixture(name: &str) -> String {
-        let fixtures = std::env::var_os("RUFA_FIXTURES")
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../fixtures")
-            });
-        std::fs::read_to_string(fixtures.join("inputs/legacy-eft/inputs").join(name))
-            .expect("read pinned legacy EFT fixture")
-    }
-
     #[test]
     fn accepted_fit_preserves_pyfa_rack_order() {
-        let raw = legacy_fixture("kestrel-insufficient-skills.eft");
-        let imported = catalog().import(&raw).unwrap();
+        let raw = include_str!("../../tests/fixtures/kestrel-insufficient-skills.eft");
+        let imported = catalog().import(raw).unwrap();
         assert_eq!(
             imported
                 .fit
@@ -1326,8 +1316,8 @@ mod tests {
 
     #[test]
     fn unknown_middle_slot_does_not_shift_the_next_launcher() {
-        let raw = legacy_fixture("kestrel-unknown-middle-slot.eft");
-        let imported = catalog().import(&raw).unwrap();
+        let raw = include_str!("../../tests/fixtures/kestrel-unknown-middle-slot.eft");
+        let imported = catalog().import(raw).unwrap();
         assert_eq!(imported.issues.len(), 1);
         assert_eq!(imported.issues[0].line, 4);
         assert_eq!(

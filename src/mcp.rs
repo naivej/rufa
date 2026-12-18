@@ -520,6 +520,81 @@ impl Server {
 #[tool_router(router = windows_tool_router)]
 impl Server {
     #[tool(
+        description = r#"Preview or commit Pyfa clipboard lines for an attached saved combat library. Try {"operation":"preview","profile":1,"kind":"damage_patterns","text":"DamageProfile = Example,10,20,30,40"}. For kind targets, supply TargetProfile or TargetResists lines. Review line outcomes and reusable fitting values, then send operation commit with the same profile, kind and text plus profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Commit requires an operator-managed offline profile. A partial result identifies the persisted lines and any malformed, invalid or unprocessed lines. Retry the same request and operation ID to recover the receipt."#
+    )]
+    async fn import_combat_profiles(
+        &self,
+        Parameters(request): Parameters<ImportCombatProfiles>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ImportedCombatProfiles>, Json<Issue>> {
+        self.preview
+            .import_combat_profiles(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Edit saved Attribute Editor entries. First inspect browse_market_items with attribute_overrides: {profile}. Preview {"operation":"preview","profile":1,"edit":{"action":"change","type_id":499,"attribute_id":50,"value":16}}. Setting the base value removes that override. Use remove_item with type_id to remove an item's grid entries or clear with no ID for all items, including unresolved IDs. Both leave known attributes absent from an item's grid. Check removed, unresolved_removed and rows_after before confirming. Commit the same edit on a managed offline attachment with profile_generation, override_revision as expected_override_revision and a unique operation_id. Retry unchanged to recover the receipt and current_rows. Capture still refuses any remaining overrides. Does not change the desktop switch. Export committed grid rows with {"operation":"export","profile":1}. Check skipped_hidden and skipped_unresolved. Copy text as UTF-8 bytes without newline conversion. To merge Pyfa CSV use {"operation":"preview","profile":1,"edit":{"action":"import","text":"499,50,21\r\n"}}. Use up to 192 KiB of printable ASCII, tabs and line endings within the 256 KiB stdio request limit, 4096 nonempty numeric records, 131072 characters per field and 4096 total saved rows. No header. CSV stores explicit base values. The last value for each key wins. Only unambiguous grid entries are accepted. If a record fails no rows are written. Review inserted, updated, import.records and import.distinct_rows. Confirm with the original text."#
+    )]
+    async fn edit_attribute_overrides(
+        &self,
+        Parameters(request): Parameters<EditAttributeOverrides>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<AttributeOverrideResult>, Json<Issue>> {
+        self.preview
+            .edit_attribute_overrides(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Inspect or edit a saved combat profile or clear a saved library. Try {"operation":"preview","profile":1,"kind":"targets","edit":{"action":"create","name":"Test Target"}}. To inspect, send operation inspect with profile, kind and a saved id from browse_combat_profiles. Copy, rename, update and delete take a saved ID in edit. Update replaces numerical values. Reuse a target's stored_geometry with resistances to preserve exact stored fields. Commit the same previewed edit on an operator-managed offline profile with profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Retry the same commit to recover its receipt. Target copy gives the destination unlimited HP. Delete requires that saved fits no longer select the row. For Pyfa's Database action, preview {"operation":"preview","profile":1,"kind":"damage_patterns","edit":{"action":"clear"}} or use kind targets. Clear removes ALL saved rows of that kind, including saved Uniform and unnamed rows. Built-ins remain available. Check clear.remove before committing. A saved fit selection blocks the entire clear. On retry clear.current_rows includes any newer entries, which survive the retry."#
+    )]
+    async fn edit_combat_profiles(
+        &self,
+        Parameters(request): Parameters<EditCombatProfiles>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<CombatProfileEditResult>, Json<Issue>> {
+        self.preview
+            .edit_combat_profiles(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Preview or save skill edits to a local Omega or Alpha character. Select a saved ID with browse_saved_characters and inspect skills with inspect_pyfa_character. Try {"operation":"preview","profile":1,"character_id":3,"changes":[{"type_id":3319,"level":4}]}. Supply 1 through 64 choices in editor order. Use 0 through 5 or null for Not learned. To keep only some choices, preview again with those changes. Check the resulting rows. Strict Skill Levels can add prerequisites or clear dependent skills. To discard all choices, skip commit. A row with resaved=true returns to its original level after an earlier choice and receives a modification stamp. For Alpha, numeric choices and prerequisites compare effective levels. Changes show stored training. Selecting an effective III preserves a stored V, while selecting IV stores IV even if the cap stays III. To compare previews on an ordinary saved Kestrel, capture_fit by fit ID and use its pilot_id. Export EFT with export_fit, import it with derive_fit and check the rack and cargo. Pass that local revision with each preview pilot to evaluate_local_fits. To save, send operation commit with the same ordered changes, profile_generation from the managed offline attachment, a unique operation_id and character_revision as expected_character_revision. Reuse the same commit to recover a lost receipt. A committed reply identifies the attested backup. Presets, unknown clones and account-linked or owned characters are outside this workflow."#
+    )]
+    async fn edit_saved_character_skills(
+        &self,
+        Parameters(request): Parameters<EditSavedCharacterSkills>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<EditedCharacterSkills>, Json<Issue>> {
+        self.preview
+            .edit_saved_character_skills(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Create, branch, rename, switch clone, set security status, edit implants, change a saved EVE link or delete a pilot in a managed offline Pyfa profile. Try {"operation":"preview","profile":1,"edit":{"kind":"create","name":"First Pilot"}}. To import a pilot, send one EVEMon character sheet as XML text. Try {"operation":"preview","profile":1,"edit":{"kind":"import_evemon","xml":"<SerializableCCPCharacter><name>Kestrel &amp; Co</name><securityStatus>4.25</securityStatus><skills><skill typeID=\"3319\" level=\"2\"/><skill typeID=\"3321\" level=\"3\"/><skill typeID=\"3436\" level=\"5\"/><skill typeID=\"3416\" level=\"0\"/></skills></SerializableCCPCharacter>"}}. Accepts SerializableCCPCharacter and SerializableUriCharacter up to 192 KiB and 1024 skill elements within the 256 KiB request limit. A training plan is not a character sheet. Check evemon_import.security_status, accepted_skills, learned_zero_type_ids and skipped rows by zero-based index. Every skill needs integer typeID and level attributes. Highest valid level wins. Import creates a new local Omega ID even for identical names. Verify by returned ID before select_saved_fit_pilot. For copy, use {"kind":"copy","source":{"character_id":3}} after browse_saved_characters, or source {"preset":"all_0"} or {"preset":"all_5"}. An omitted name uses the service suffix ' copy' for a clean copy or the Save As suffix ' * Copy' for pending training. For an Omega training branch, give up to 64 ordered changes with type_id and level (0–5 or null) that leave pending edits. Pyfa can save under the source's committed name when its pending display shows ' *' and no other pilot displays the requested name. For a clean copy, omit changes. A copy creates a local Omega pilot with independent skill rows, no implants, and zero security status. Use the returned pilot with evaluate_local_fits for supported skill overrides. For a supported saved Kestrel, call capture_fit, export its revision with export_fit format eft, import the text with derive_fit operation import, then pass the imported workspace and revision with the returned pilot to evaluate_local_fits. For a saved All 5 copy with no unresolved skill IDs, compare full skill text with the all_5 preset and pass the preset's pilot if they match. For rename use {"kind":"rename","character_id":3,"name":"New Name"}. To switch clones, try {"operation":"preview","profile":1,"edit":{"kind":"set_clone","character_id":3,"clone":"alpha"}}. Review clone_change for the raw before and proposed clone IDs. The result gives the proposed effective pilot for the same saved ID. For a propulsion comparison, use derive_fit operation register with fit {"ship_type_id":602,"modules":[{"type_id":439},{"type_id":11577,"state":"online"}]}. Call evaluate_local_fits with metrics propulsion, that workspace and revision, and the current and proposed pilots in separate candidates. To reverse, preview clone omega and commit using the fresh roster_revision and a new operation ID. A matching raw clone ID returns unchanged. To set a local Alpha or Omega pilot’s security status, preview {"operation":"preview","profile":1,"edit":{"kind":"set_security_status","character_id":3,"value":4.25}}. Use -10 through 5. Compare security_change.before and after by stored_value. Only editor_display rounds. An exact match returns unchanged. inheriting_fit_ids lists up to 64 saved assignments without overrides. If more_inheriting_fit_ids is true, further fits inherit the change too. All inheriting IDs are checked at commit. Retry returns the original IDs and verifies the character only. Turn off Use global character to reproduce these assignments in Pyfa. Fit rows are unchanged. Verify with inspect_pyfa_character and include_security_status=true. To add an implant, preview {"operation":"preview","profile":1,"edit":{"kind":"add_implant","character_id":3,"type_id":13237}}. Supports Rogue Navigation NN-603 (13237) and High-grade Crystal Alpha (20121) on custom local pilots. An add saves an enabled row and replaces an occupied supported slot, including the same type. To remove, use {"kind":"remove_implant","character_id":3,"implant_id":6} with the saved ID from inspect_pyfa_character using include_implants=true. Read implant_change for the slot and before and after rows. In preview the proposed physical ID is null. Commit and identical retry report the saved ID. Recapture the qualified Kestrel with propulsion=true and evaluate with pilots ["captured"] and metrics.kind propulsion. For a named local pilot, use {"kind":"link_esi","character_id":3,"eve_character_id":123} with a Tranquility ID the player has already added in Pyfa on this installation. To switch, also supply replace_eve_character_id with the old EVE ID. To unlink use {"kind":"unlink_esi","character_id":3,"eve_character_id":123}. Verify esi_link_change.before and after, then inspect_pyfa_character with include_esi_links=true. The edit changes only the association for the selected account's installation. Rufa cannot check which installation is active. Confirm in Pyfa. No sign-in, skill fetch, security change or Rufa grant is implied. To retire a local pilot, preview {"operation":"preview","profile":1,"edit":{"kind":"delete","character_id":3}}. Review the ID, name, training and deletion details. deletion.fit_ids lists up to 64 dependent saved fit IDs in ascending order. Use select_saved_fit_pilot for supported reassignments and preview again until fit_ids is empty. A local pilot's independent implants are removed with it. Built-in presets, owned and account-linked pilots are protected from deletion. To commit, send the same edit with operation commit, profile_generation from attach_profile, roster_revision as expected_roster_revision, and a unique operation_id. Retry the identical commit for its protected backup receipt. On commit and retry, saved_character_state reports verified, changed or missing for other edits, or deleted when the removed ID and its references remain absent. A deletion retry returns changed when the ID has been reused. Use the returned character_id with inspect_pyfa_character after a verified write."#
+    )]
+    async fn edit_saved_character_roster(
+        &self,
+        Parameters(request): Parameters<EditSavedCharacterRoster>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<EditedCharacterRoster>, Json<Issue>> {
+        self.preview
+            .edit_saved_character_roster(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
         description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose access and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The default request reads skills and saved fittings. If remember_grant is true, tell the player that continuing saves read-only access for this Windows user. If the operator enables fitting changes, the player can choose that additional access on the local page."
     )]
     fn begin_esi_connection(&self) -> Result<Json<esi::BeginResult>, Json<Issue>> {
@@ -1074,54 +1149,6 @@ Optional category_id, group_id and published filters select raw fields within th
             .map_err(Json)
     }
 
-    #[cfg(windows)]
-    #[tool(
-        description = r#"Preview or commit Pyfa clipboard lines for an attached saved combat library. Try {"operation":"preview","profile":1,"kind":"damage_patterns","text":"DamageProfile = Example,10,20,30,40"}. For kind targets, supply TargetProfile or TargetResists lines. Review line outcomes and reusable fitting values, then send operation commit with the same profile, kind and text plus profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Commit requires an operator-managed offline profile. A partial result identifies the persisted lines and any malformed, invalid or unprocessed lines. Retry the same request and operation ID to recover the receipt."#
-    )]
-    async fn import_combat_profiles(
-        &self,
-        Parameters(request): Parameters<ImportCombatProfiles>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<ImportedCombatProfiles>, Json<Issue>> {
-        self.preview
-            .import_combat_profiles(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[cfg(windows)]
-    #[tool(
-        description = r#"Edit saved Attribute Editor entries. First inspect browse_market_items with attribute_overrides: {profile}. Preview {"operation":"preview","profile":1,"edit":{"action":"change","type_id":499,"attribute_id":50,"value":16}}. Setting the base value removes that override. Use remove_item with type_id to remove an item's grid entries or clear with no ID for all items, including unresolved IDs. Both leave known attributes absent from an item's grid. Check removed, unresolved_removed and rows_after before confirming. Commit the same edit on a managed offline attachment with profile_generation, override_revision as expected_override_revision and a unique operation_id. Retry unchanged to recover the receipt and current_rows. Capture still refuses any remaining overrides. Does not change the desktop switch. Export committed grid rows with {"operation":"export","profile":1}. Check skipped_hidden and skipped_unresolved. Copy text as UTF-8 bytes without newline conversion. To merge Pyfa CSV use {"operation":"preview","profile":1,"edit":{"action":"import","text":"499,50,21\r\n"}}. Use up to 192 KiB of printable ASCII, tabs and line endings within the 256 KiB stdio request limit, 4096 nonempty numeric records, 131072 characters per field and 4096 total saved rows. No header. CSV stores explicit base values. The last value for each key wins. Only unambiguous grid entries are accepted. If a record fails no rows are written. Review inserted, updated, import.records and import.distinct_rows. Confirm with the original text."#
-    )]
-    async fn edit_attribute_overrides(
-        &self,
-        Parameters(request): Parameters<EditAttributeOverrides>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<AttributeOverrideResult>, Json<Issue>> {
-        self.preview
-            .edit_attribute_overrides(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[cfg(windows)]
-    #[tool(
-        description = r#"Inspect or edit a saved combat profile or clear a saved library. Try {"operation":"preview","profile":1,"kind":"targets","edit":{"action":"create","name":"Test Target"}}. To inspect, send operation inspect with profile, kind and a saved id from browse_combat_profiles. Copy, rename, update and delete take a saved ID in edit. Update replaces numerical values. Reuse a target's stored_geometry with resistances to preserve exact stored fields. Commit the same previewed edit on an operator-managed offline profile with profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Retry the same commit to recover its receipt. Target copy gives the destination unlimited HP. Delete requires that saved fits no longer select the row. For Pyfa's Database action, preview {"operation":"preview","profile":1,"kind":"damage_patterns","edit":{"action":"clear"}} or use kind targets. Clear removes ALL saved rows of that kind, including saved Uniform and unnamed rows. Built-ins remain available. Check clear.remove before committing. A saved fit selection blocks the entire clear. On retry clear.current_rows includes any newer entries, which survive the retry."#
-    )]
-    async fn edit_combat_profiles(
-        &self,
-        Parameters(request): Parameters<EditCombatProfiles>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<CombatProfileEditResult>, Json<Issue>> {
-        self.preview
-            .edit_combat_profiles(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
     #[tool(
         description = r#"List Pyfa's built-in Apply Implant Set choices without a profile. Send {} for all choices or {"name":"Crystal"} for an exact set name. Each row gives the name, grade (null for an ungraded set) and ordered implant type IDs. For the registered Crystal Kestrel, choose High-grade, Mid-grade or Low-grade, pass one add_implant edit per type ID in a single derive_fit call, and compare the parent and child with evaluate_local_fits and metrics=shield_repair."#
     )]
@@ -1406,38 +1433,6 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                     security_status,
                 })
             })
-            .map_err(Json)
-    }
-
-    #[cfg(windows)]
-    #[tool(
-        description = r#"Preview or save skill edits to a local Omega or Alpha character. Select a saved ID with browse_saved_characters and inspect skills with inspect_pyfa_character. Try {"operation":"preview","profile":1,"character_id":3,"changes":[{"type_id":3319,"level":4}]}. Supply 1 through 64 choices in editor order. Use 0 through 5 or null for Not learned. To keep only some choices, preview again with those changes. Check the resulting rows. Strict Skill Levels can add prerequisites or clear dependent skills. To discard all choices, skip commit. A row with resaved=true returns to its original level after an earlier choice and receives a modification stamp. For Alpha, numeric choices and prerequisites compare effective levels. Changes show stored training. Selecting an effective III preserves a stored V, while selecting IV stores IV even if the cap stays III. To compare previews on an ordinary saved Kestrel, capture_fit by fit ID and use its pilot_id. Export EFT with export_fit, import it with derive_fit and check the rack and cargo. Pass that local revision with each preview pilot to evaluate_local_fits. To save, send operation commit with the same ordered changes, profile_generation from the managed offline attachment, a unique operation_id and character_revision as expected_character_revision. Reuse the same commit to recover a lost receipt. A committed reply identifies the attested backup. Presets, unknown clones and account-linked or owned characters are outside this workflow."#
-    )]
-    async fn edit_saved_character_skills(
-        &self,
-        Parameters(request): Parameters<EditSavedCharacterSkills>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedCharacterSkills>, Json<Issue>> {
-        self.preview
-            .edit_saved_character_skills(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[cfg(windows)]
-    #[tool(
-        description = r#"Create, branch, rename, switch clone, set security status, edit implants, change a saved EVE link or delete a pilot in a managed offline Pyfa profile. Try {"operation":"preview","profile":1,"edit":{"kind":"create","name":"First Pilot"}}. To import a pilot, send one EVEMon character sheet as XML text. Try {"operation":"preview","profile":1,"edit":{"kind":"import_evemon","xml":"<SerializableCCPCharacter><name>Kestrel &amp; Co</name><securityStatus>4.25</securityStatus><skills><skill typeID=\"3319\" level=\"2\"/><skill typeID=\"3321\" level=\"3\"/><skill typeID=\"3436\" level=\"5\"/><skill typeID=\"3416\" level=\"0\"/></skills></SerializableCCPCharacter>"}}. Accepts SerializableCCPCharacter and SerializableUriCharacter up to 192 KiB and 1024 skill elements within the 256 KiB request limit. A training plan is not a character sheet. Check evemon_import.security_status, accepted_skills, learned_zero_type_ids and skipped rows by zero-based index. Every skill needs integer typeID and level attributes. Highest valid level wins. Import creates a new local Omega ID even for identical names. Verify by returned ID before select_saved_fit_pilot. For copy, use {"kind":"copy","source":{"character_id":3}} after browse_saved_characters, or source {"preset":"all_0"} or {"preset":"all_5"}. An omitted name uses the service suffix ' copy' for a clean copy or the Save As suffix ' * Copy' for pending training. For an Omega training branch, give up to 64 ordered changes with type_id and level (0–5 or null) that leave pending edits. Pyfa can save under the source's committed name when its pending display shows ' *' and no other pilot displays the requested name. For a clean copy, omit changes. A copy creates a local Omega pilot with independent skill rows, no implants, and zero security status. Use the returned pilot with evaluate_local_fits for supported skill overrides. For a supported saved Kestrel, call capture_fit, export its revision with export_fit format eft, import the text with derive_fit operation import, then pass the imported workspace and revision with the returned pilot to evaluate_local_fits. For a saved All 5 copy with no unresolved skill IDs, compare full skill text with the all_5 preset and pass the preset's pilot if they match. For rename use {"kind":"rename","character_id":3,"name":"New Name"}. To switch clones, try {"operation":"preview","profile":1,"edit":{"kind":"set_clone","character_id":3,"clone":"alpha"}}. Review clone_change for the raw before and proposed clone IDs. The result gives the proposed effective pilot for the same saved ID. For a propulsion comparison, use derive_fit operation register with fit {"ship_type_id":602,"modules":[{"type_id":439},{"type_id":11577,"state":"online"}]}. Call evaluate_local_fits with metrics propulsion, that workspace and revision, and the current and proposed pilots in separate candidates. To reverse, preview clone omega and commit using the fresh roster_revision and a new operation ID. A matching raw clone ID returns unchanged. To set a local Alpha or Omega pilot’s security status, preview {"operation":"preview","profile":1,"edit":{"kind":"set_security_status","character_id":3,"value":4.25}}. Use -10 through 5. Compare security_change.before and after by stored_value. Only editor_display rounds. An exact match returns unchanged. inheriting_fit_ids lists up to 64 saved assignments without overrides. If more_inheriting_fit_ids is true, further fits inherit the change too. All inheriting IDs are checked at commit. Retry returns the original IDs and verifies the character only. Turn off Use global character to reproduce these assignments in Pyfa. Fit rows are unchanged. Verify with inspect_pyfa_character and include_security_status=true. To add an implant, preview {"operation":"preview","profile":1,"edit":{"kind":"add_implant","character_id":3,"type_id":13237}}. Supports Rogue Navigation NN-603 (13237) and High-grade Crystal Alpha (20121) on custom local pilots. An add saves an enabled row and replaces an occupied supported slot, including the same type. To remove, use {"kind":"remove_implant","character_id":3,"implant_id":6} with the saved ID from inspect_pyfa_character using include_implants=true. Read implant_change for the slot and before and after rows. In preview the proposed physical ID is null. Commit and identical retry report the saved ID. Recapture the qualified Kestrel with propulsion=true and evaluate with pilots ["captured"] and metrics.kind propulsion. For a named local pilot, use {"kind":"link_esi","character_id":3,"eve_character_id":123} with a Tranquility ID the player has already added in Pyfa on this installation. To switch, also supply replace_eve_character_id with the old EVE ID. To unlink use {"kind":"unlink_esi","character_id":3,"eve_character_id":123}. Verify esi_link_change.before and after, then inspect_pyfa_character with include_esi_links=true. The edit changes only the association for the selected account's installation. Rufa cannot check which installation is active. Confirm in Pyfa. No sign-in, skill fetch, security change or Rufa grant is implied. To retire a local pilot, preview {"operation":"preview","profile":1,"edit":{"kind":"delete","character_id":3}}. Review the ID, name, training and deletion details. deletion.fit_ids lists up to 64 dependent saved fit IDs in ascending order. Use select_saved_fit_pilot for supported reassignments and preview again until fit_ids is empty. A local pilot's independent implants are removed with it. Built-in presets, owned and account-linked pilots are protected from deletion. To commit, send the same edit with operation commit, profile_generation from attach_profile, roster_revision as expected_roster_revision, and a unique operation_id. Retry the identical commit for its protected backup receipt. On commit and retry, saved_character_state reports verified, changed or missing for other edits, or deleted when the removed ID and its references remain absent. A deletion retry returns changed when the ID has been reused. Use the returned character_id with inspect_pyfa_character after a verified write."#
-    )]
-    async fn edit_saved_character_roster(
-        &self,
-        Parameters(request): Parameters<EditSavedCharacterRoster>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedCharacterRoster>, Json<Issue>> {
-        self.preview
-            .edit_saved_character_roster(request, &context.ct)
-            .await
-            .map(Json)
             .map_err(Json)
     }
 

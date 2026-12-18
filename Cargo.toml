@@ -14,6 +14,7 @@ mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:
 esi-development-vault = ["mcp-preview"]
 
 [dependencies]
+getrandom = { version = "0.4", optional = true }
 refine-core = { git = "https://github.com/naivej/refine", rev = "72e3b045e59ddd118e45d129b568caf491e87e72", optional = true }
 regex = { version = "1.13.1", optional = true }
 regex-syntax = { version = "0.8.11", optional = true }
@@ -36,7 +37,6 @@ libc = { version = "0.2", optional = true }
 [target.'cfg(windows)'.dependencies]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "query", "tokio"], optional = true }
 base64 = { version = "0.23", optional = true }
-getrandom = { version = "0.4", optional = true }
 hyper = { version = "1.12", default-features = false, features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"], optional = true }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"], optional = true }

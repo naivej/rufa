@@ -19,7 +19,16 @@ Rufa is in development. Kestrel workflows have the widest coverage. Other hulls 
 
 ## Set up
 
-### 1. Build the server
+### 1. Get the server
+
+Download an archive from [GitHub Releases](https://github.com/naivej/rufa/releases).
+Use `rufa_win64.zip` on Windows x64, `rufa_linux64.tar.gz` on Linux x64
+or `rufa_mac_arm64.tar.gz` on Apple Silicon.
+Check the archive against `SHA256SUMS` and extract it. Each archive includes the
+agent skill and notices. The Windows archive also includes the optional managed adapter.
+The matching `rufa-*-source.tar.gz` contains `BUILD.md` and the dependencies for an offline build.
+
+#### Build from Git
 
 Install [Rustup](https://rustup.rs/) and a C toolchain for the bundled SQLite (on Windows, the MSVC build tools and Windows SDK). Run this command from the Rufa source directory.
 
