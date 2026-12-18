@@ -16,8 +16,8 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 ## Quick start
 
-- Run `npx skills add naivej/rufa` to install the skill
-- Ask your agent to `/use-rufa to set up Rufa for this MCP client and verify the connection`. Your agent downloads Rufa and the matching Pyfa game database, configures your MCP client and checks that Rufa responds.
+- Install the [use-rufa skill](skills/use-rufa/SKILL.md) with your agent's skill installer or run `npx skills add naivej/rufa`.
+- Ask your agent, “Use Rufa to set up local fitting for this workspace and verify the connection.” The agent reuses a working setup or installs Rufa and the matching game database locally. It reports where the MCP server is configured, what it can access and which checks passed.
 - You can also ask your agent to set up saving to Pyfa, a live Pyfa desktop or an EVE account connection.
 
 ## License

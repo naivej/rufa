@@ -4,7 +4,8 @@
 
 Call `attach_profile` with the absolute save directory containing `saveddata.db`.
 Check `access.mode` and any access issue. Report which work is possible and
-what blocks the requested access.
+what blocks the requested access. Use [managed setup](managed-pyfa.md) only
+when the requested action needs it.
 
 - `committed_only` reads persisted state. The evaluator pin does not establish
   the profile's originating Pyfa version.
@@ -23,18 +24,21 @@ scope separately. A known hull can still be outside capture scope.
 
 ## Live desktop workflow
 
-1. Check `access.effective_fit_capture` and the capability for the requested
-   state. Use `inspect_live_tabs` to check the active saved ID, global pilot and
-   damage choices and pending Notes. The draft, scheduled save and displayed
-   label can differ. Finish pending edits before switching.
+1. Check the negotiated capability for each action. Tab inventory can work
+   even when capture is unavailable. Use `inspect_live_tabs` to check the active
+   saved ID, global pilot and damage choices and pending Notes. The draft,
+   scheduled save and displayed label can differ. Let the player finish
+   pending edits before switching.
 2. To switch, use local pilot and damage choices. Take a fresh `selection_token`
    from `inspect_live_tabs` to `select_live_fit` with the intended saved ID.
    Retry a lost reply with the same token and ID. Reinspect tabs afterward.
    A replay describes the earlier selection. Active damage weights can differ
    from the service pattern used on a switch.
-3. Show the relevant pane and columns, including Ammo, Base Name and State
-   for launcher edits. Wait for refresh and retry `capture_live_fit` if the
-   view is unsettled. Capture is read-only. Compare it with `capture_fit` in
+3. For capture, check `access.effective_fit_capture` and the capability for
+   the particular fit and state. Show the relevant pane and columns, including
+   Ammo, Base Name and State for launcher edits and Heat for overload.
+   Wait for refresh and retry `capture_live_fit` if the view is unsettled.
+   Capture is read-only. Compare it with `capture_fit` in
    the same workspace via `evaluate_fits` with `captured` pilots. Check temporary
    skill edits, deployment and effective settings before explaining differences.
 

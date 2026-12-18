@@ -12,7 +12,7 @@ Keep client secrets and credentials out of the file and chat.
 ```
 
 Append `--esi-registration PATH` after the database and any Pyfa options in
-the [MCP configuration](setup.md#connect-and-verify). Use the absolute JSON
+the [MCP configuration](setup.md#connect-the-client). Use the absolute JSON
 path. By default the read-only session ends when Rufa exits.
 
 - For [remembered read-only access](#remembered-read-only-slots), append
@@ -24,7 +24,8 @@ path. By default the read-only session ends when Rufa exits.
   `"allow_fitting_writes": true` to the JSON. Omit both remember and startup
   check options. Have the player choose fitting changes at sign-in.
 
-Restart Rufa after configuration changes and verify access below.
+After any configuration change, [verify and report the connection](setup.md#verify-and-report).
+Use the status check below to distinguish registration from an active grant.
 
 ## Sign-in and session reuse
 
@@ -48,19 +49,11 @@ player's consent before continuing. A background startup check contacts EVE
 and requires separate opt-in. It creates no session handle. Write-enabled
 registrations require a separate session without a remembered slot.
 
-Windows uses DPAPI. Linux needs an unlocked default Secret Service collection
-on the same user's session bus. The Apple Silicon implementation uses the
-default Keychain and awaits verification on a Mac. Unix keeps only empty
-slot lock files in the account's private `.rufa-esi` directory. Leave them
-in place. One process can own a given registration and slot at a time.
-
-Rufa uses the same Unix store from first access until exit. If the default
-changes, restore the original store before resuming or forgetting a grant.
-Unlock it in the desktop's password manager. Rufa declines store prompts.
-If the store stays locked or unavailable, restart
-without `--esi-remember` and `--esi-check-on-start` for a session-only
-connection. This works on headless Linux. The browser still needs to reach
-the registered loopback address. Never export the refresh grant to a file.
+One process can own a registration and slot at a time. Leave slot locks in
+place. Keep the same user's credential store available for resume and forget.
+If the store is locked, have the player unlock it. If it remains unavailable,
+offer a session-only connection without `--esi-remember` or
+`--esi-check-on-start`. Keep refresh grants in the credential store.
 
 If the connection list has no matching handle, act on `startup_check` for the
 selected slot. An empty slot needs a fresh sign-in.

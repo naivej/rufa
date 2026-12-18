@@ -8,5 +8,5 @@ cargo +nightly-2026-11-16 rustc --release --locked --features mcp-preview --lib 
 ```
 
 Use the executable and native library from `target/release` with this
-checkout's `launcher.py`. Follow the [host setup in use-rufa](../skills/use-rufa/managed-pyfa.md)
+checkout's `launcher.py`. Follow the [host setup in use-rufa](../skills/use-rufa/references/managed-pyfa.md)
 for the private runtime, profile, logging and registration.

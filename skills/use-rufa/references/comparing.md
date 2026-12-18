@@ -1,6 +1,27 @@
 # Comparing fits
 
+## Choose a useful control
+
+Start with the player's original fit and record the pilot, engagement and
+constraints that define success. Compare one change at a time or label a
+combined refit. For example, when choosing ammunition for a small moving
+target, hold its signature, speed, angle, resistances and range fixed. Compare
+applied damage there and check whether the ranking changes over the expected
+range. State whether reload, heat or spool changes the recommendation.
+
+Check missing skills, fitting diagnostics and resource margins before ranking.
+Separate a fit the player can fly now from one that needs training, implants
+or a different budget. Show the deciding trade-off and the exact changes
+needed to reproduce it. If a requested metric is unavailable, say so.
+
 ## Catalog, market and attribute overrides
+
+Keep filters fixed across pages. Follow a non-null cursor even through empty
+filtered pages. Narrow searches that hit Pyfa's initial candidate cap before
+treating the results as exhaustive. Profile jargon and preferences are separate
+snapshots. Restart `browse_catalog` paging if `jargon.file_sha256` changes,
+including to or from null. For reproducibility keep that digest and the
+relevant file hashes from `inspect_pyfa_preferences`.
 
 Resolve a group with `browse_market_groups`, list its items with
 `browse_market_items` and check the chosen variation in `inspect_catalog_item`.
@@ -25,8 +46,8 @@ and inspect the saved rows again.
 
 Use `derive_fit` for fitting text. Identify EFT Config explicitly.
 Use `import_fit_files` for files, including multi-fit XML and Config sections.
-On Linux and macOS select a single-link file. Rufa reserves `saveddata.db`
-and its journal filenames to protect SQLite locks.
+Use ordinary single-link files. Rufa reserves `saveddata.db` and its journal
+filenames to protect SQLite locks.
 Keep file index, fitting index, outcome, revision ID and ordered issues together.
 Sort a separate display list and use the original revision ID for `export_fit`.
 
@@ -50,9 +71,10 @@ states, loaded versus carried charges, stack grouping, title and notes.
 ## Comparing fit variants
 
 Resolve variation families before editing. Address zero-based physical slots
-and batch dependent moves between rack and hold. Compare a control and siblings
-with fixed pilot and settings. Check resources and damage alongside heat,
-magazines and charge distribution. Equal DPS can hide a swapped load.
+and batch dependent moves between rack and hold. Each edit sees the previous
+edit's state, so free a constrained resource before consuming it. A rejected
+batch publishes no child. Check resources and damage alongside heat, magazines
+and charge distribution. Equal DPS can hide a swapped load.
 
 For resource demand, compare otherwise identical online and offline variants.
 Join fitted modifiers to catalog attributes and skills by ID. For capacitor
