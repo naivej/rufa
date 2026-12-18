@@ -1,0 +1,158 @@
+# Comparing fits
+
+## Catalog, market and attribute overrides
+
+Resolve a group with `browse_market_groups`, list its items with
+`browse_market_items` and check the chosen variation in `inspect_catalog_item`.
+Market shortcuts follow display order across the filtered list. Use the returned
+type ID, since ordinary pages follow type ID order. Check the fit's qualified
+equipment and charge choices in `describe_environment` before `derive_fit`.
+
+To reproduce a Market view, supply the starting selection and apply the saved
+filter behavior from `inspect_pyfa_preferences` when switching between groups
+and Charges. For live Pyfa prefer the negotiated startup language. Track UI
+locale separately from the game data language.
+
+Inspect saved overrides and unresolved rows with `browse_market_items`. Match
+item and attribute IDs against `inspect_catalog_item`. Compare enabled and
+disabled results for the same saved fit with `capture_fit`. This comparison
+leaves the desktop switch alone and creates no revision. Ordinary capture
+requires an empty override list. For a requested change, use
+`edit_attribute_overrides` under the [protected write protocol](pyfa-profiles.md#protected-write-protocol-and-guards)
+and inspect the saved rows again.
+
+## Importing, exporting and round-trips
+
+Use `derive_fit` for fitting text. Identify EFT Config explicitly.
+Use `import_fit_files` for files, including multi-fit XML and Config sections.
+Keep file index, fitting index, outcome, revision ID and ordered issues together.
+Sort a separate display list and use the original revision ID for `export_fit`.
+
+Account for accepted, partial and rejected inputs. A partial revision exports
+or saves only retained equipment. Explain each omission before handoff.
+To verify a round-trip, reimport and compare physical slots including gaps,
+states, loaded versus carried charges, stack grouping, title and notes.
+
+- For mutations, keep source, effective values, clipping warnings, stack identity
+  and draws. Replay draws against the same parent. Clipboard data and supplied
+  ESI payloads stay offline. Public lookup makes a Windows network request.
+- For ESI JSON, translate the saved charge preference from `inspect_pyfa_preferences`
+  explicitly. Export stays offline. [Posting to EVE](esi.md#consented-fitting-post-and-delete)
+  requires a separate preview and approval.
+- For Stats or EFS with global damage enabled, check the current pattern with
+  `inspect_live_tabs`. Saved fit weights can be stale. Keep the captured target
+  resistances when exporting.
+- For collections, check `backup_saved_fits` omissions and test XML reimport
+  before relying on it. XML loses state. Use `export_saved_html` for display.
+
+## Comparing fit variants
+
+Resolve variation families before editing. Address zero-based physical slots
+and batch dependent moves between rack and hold. Compare a control and siblings
+with fixed pilot and settings. Check resources and damage alongside heat,
+magazines and charge distribution. Equal DPS can hide a swapped load.
+
+For resource demand, compare otherwise identical online and offline variants.
+Join fitted modifiers to catalog attributes and skills by ID. For capacitor
+events, start with a qualified schedule from `describe_environment` and keep
+effect order. Distinguish the event trace from passive recharge and simulated
+graph samples. A stored module spool override takes precedence over fit-wide spool.
+
+Drone and fighter edits can reorder stacks. Follow replacement mappings and
+reread indices before the next edit. Compare deployment, ability choices,
+movement and bay survival independently of DPS, especially after mutations.
+
+## Graphs, fleets and projections
+
+Start from qualified fits and targets. Record axes, units, marker ranges and
+graph settings. Compare exact markers separately from sampled curves. A missile
+range graph can inherit a captured target and resistances. Pass both resolved
+values explicitly to the time graph.
+
+### Saved graph controls
+
+Translate Damage Stats, Application Profile and drone switches independently
+from `inspect_pyfa_preferences` into `evaluate_fits`. Omitted drone controls can
+differ from Pyfa defaults. For Damage Stats, carry Apply Projected Items into
+`apply_projected`. Use zero resistance fractions when Ignore Target Resists is
+checked and the target's fractions otherwise. Hold the target and markers fixed
+when testing each switch.
+
+### Directed fleet effects
+
+Read the source alone with `evaluate_local_fits` and `outgoing_repairs`.
+Register every fleet member in one workspace with `derive_fit`. Give each
+participant a unique ID and direct each link from source to recipient. For
+`browse_saved_fits` layouts, map saved IDs to participant IDs, preserve disabled
+links and register the returned fits as typed inputs. They have no save base.
+
+Read the base first in `evaluate_fits`. Each swap varies the base independently.
+Compare outgoing rates, applied incoming effects and time or range curves
+separately. Check spool, reload, range, impedance and diminishing returns
+before attributing a difference to the hull.
+
+### Projected modules and drones
+
+Keep an unprojected parent for saving, local edits and export. Branch targeting
+and direct repairs separately. Evaluate stored targeting effects with
+`revision_incoming_targeting`. Projected revisions cannot be saved.
+
+- **Repair spool.** Use `derive_fit` with `add_projected_module` to place a
+  repairer at a fixed range. On that child use `set_projected_module_spool_cycles`
+  with the repairer's index in `revision.projected_modules`. Compare both revisions via `evaluate_fits` and
+  `revision_incoming_repair` at the same spool scale. Check effective cycles,
+  incoming armor and effective repair. For source-ship bonuses use a fitted
+  Zarmazd fleet link.
+- **ECM.** Use temporary `incoming_ecm` on the parent for one scenario. For a
+  sweep, branch from the same charged Kestrel with `set_projected_drones` at
+  different counts or distances. Recheck range after changing drone type.
+  Compare the parent and children with `revision_incoming_ecm`. For projected
+  fighters preserve squadron grouping because it changes jam probability.
+
+## Prices and purchase plans
+
+Fix quote inputs and inclusion choices across `estimate_fit_price` calls.
+Separate caller quotes, committed Pyfa cache reads and explicit online requests
+through `resolve_market_quotes`. Check network permission and proxy settings
+before refreshing. Use the [protected write protocol](pyfa-profiles.md#protected-write-protocol-and-guards)
+for `clear_price_cache`.
+
+A caller's zero is a known price for ordinary estimates. Cache and provider
+zeros are unavailable. Stale positive prices can still contribute. Report
+freshness, missing IDs and exclusions. Estimates count ammunition in cargo.
+MultiBuy can also include loaded magazines.
+
+Review replacement order and ties from `plan_saved_fit_purchase` before
+materializing. Replacement selection excludes zero quotes. If a workspace
+is returned, inspect the actual fitted rows and cargo on parent and child.
+The child can retain cargo replaced in the grouped proposal. Reprice with
+the same quotes and compare MultiBuy output from `export_fit`.
+
+## Pilots, implants and combat profiles
+
+Resolve saved IDs with `browse_saved_characters` and `inspect_pyfa_character`.
+Use complete pilots from inspection, previews or `import_skill_text`. Preserve
+learned zero versus unlearned and uncapped versus effective levels. Substitute
+a preset only after verifying equivalence.
+
+To test a prospective pilot on a supported saved Kestrel, use `capture_fit`,
+`export_fit` to EFT and `derive_fit` to reimport locally. Verify equipment,
+then compare current and proposed pilots with `evaluate_local_fits` before
+[assigning a saved pilot](pyfa-profiles.md#saved-pilot-maintenance).
+
+Use unrounded `security_status.effective_value`. An omitted comparison override
+keeps the revision's choice, zero sets it explicitly and null inherits the
+character value.
+
+Inspect saved implant IDs and enabled states with `inspect_saved_implant_set`.
+Applying a set can enable new implants. Compare parent and child and check
+whether the fit or character supplies implants. Recapture after a source switch.
+For training, pass the workspace and revision from `capture_fit` or
+`capture_live_fit` to `inspect_pyfa_character`. Select the pilot separately.
+Training uses captured equipment and implant source. A committed pilot excludes
+temporary desktop skill edits.
+
+Keep damage weights and resistance fractions in EM, thermal, kinetic, explosive
+order. Label raw damage separately. Compare `browse_combat_profiles` values
+against a control before `select_saved_fit_combat_profiles`. Recapture to verify
+the selection. Reassign referencing fits before clearing or deleting library rows.
