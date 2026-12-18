@@ -124,7 +124,7 @@ impl CoordinatedOfflineProfile {
             )?,
         };
         let request_hash = format!("{request_hash:x}");
-        let mut db = write_connection(profile)?;
+        let (mut db, backup_source) = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -214,7 +214,7 @@ impl CoordinatedOfflineProfile {
             return Ok((plan.result, plan.refresh));
         }
         let (backup_id, backup_sha256, backup) =
-            self.attest_library_backup(&tx, cancellation, |db| {
+            self.attest_library_backup(&backup_source, cancellation, |db| {
                 if revision(db).map_err(|issue| backup_error(issue.detail))? != plan.raw_preimage {
                     return Err(backup_error(
                         "The backup did not confirm the saved character skill preimage.",

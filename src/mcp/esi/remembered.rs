@@ -123,16 +123,39 @@ impl Remembered {
 
     pub(super) fn save(&self, grant: &Grant) -> Result<(), Issue> {
         let token = grant.refresh_token.as_deref().ok_or_else(reauthorize)?;
+        // Every store creates a new item. A late response cannot overwrite
+        // another grant that appeared after consent or refresh dispatch.
         self.vault.write(grant.identity.id, token.as_str()).map_err(|_| issue(
             "esi_vault_save_failed",
             "connection",
-            "EVE authorized the character but Rufa could not save the refresh grant. The connection is closed. Check access to your Windows local app data before starting a new sign-in.",
+            "EVE authorized the character but Rufa could not save the refresh grant. The connection is closed. Check access to your account’s protected storage before signing in again. Omit --esi-remember and --esi-check-on-start when restarting for session-only access.",
             false,
         ))
     }
 
     pub(super) fn clear(&self) -> Result<bool, Issue> {
         self.vault.clear()
+    }
+
+    // Readiness caches the provider result, not an authorization to bypass
+    // the selected store. Check the rotated record again before issuing a handle.
+    fn confirm_ready(&self, grant: Grant) -> Result<Grant, Issue> {
+        let saved = self.vault.load()?.ok_or_else(reauthorize)?;
+        if saved.character_id != grant.identity.id
+            || grant.refresh_token.as_ref() != Some(&saved.refresh_token)
+        {
+            return Err(reauthorize());
+        }
+        Ok(grant)
+    }
+
+    // The slot lock covers cooperating processes. A user can still remove
+    // or replace the item in the native store while discovery is running.
+    pub(super) fn consume(&self, character_id: u64, refresh_token: &str) -> Result<(), Issue> {
+        if !self.vault.remove_if_matches(character_id, refresh_token)? {
+            return Err(reauthorize());
+        }
+        Ok(())
     }
 }
 
@@ -185,7 +208,7 @@ impl Esi {
             store.startup = Some(Startup::Checking);
         }
         let esi = self.clone();
-        Ok(tokio::spawn(async move {
+        let check = async move {
             let remembered = esi.remembered.as_ref().expect("selected slot");
             let state = tokio::select! {
                 biased;
@@ -200,25 +223,35 @@ impl Esi {
                 // A caller that has observed readiness must be able to resume.
                 drop(operation);
             }
-        }))
+        };
+        // The native store can block while an OS service responds. Keep the
+        // executor free for discovery and EOF, even with one Tokio thread.
+        let runtime = tokio::runtime::Handle::current();
+        Ok(tokio::task::spawn_blocking(move || runtime.block_on(check)))
     }
 
     pub(crate) async fn resume(&self) -> Result<AttemptStatus, Issue> {
         let remembered = self.selected_slot()?;
         let _operation = remembered.try_lock()?;
-        {
+        let ready = {
             let mut store = self.store()?;
             remembered.require_idle(&mut store)?;
             if let Some(Startup::Ready(grant)) =
                 store.startup.take_if(|s| matches!(s, Startup::Ready(_)))
             {
                 store.startup = Some(Startup::Unchecked);
-                if grant.expires_at > Instant::now() + REFRESH_MARGIN {
-                    return Ok(store.connect(grant));
-                }
+                Some(grant)
+            } else {
+                None
             }
-        }
-        match self.refresh_saved(remembered).await {
+        };
+        let result = match ready {
+            Some(grant) if grant.expires_at > Instant::now() + REFRESH_MARGIN => {
+                remembered.confirm_ready(grant)
+            }
+            _ => self.refresh_saved(remembered).await,
+        };
+        match result {
             Ok(grant) => Ok(self.store()?.connect(grant)),
             Err(error) => {
                 if let Some(status) = &mut self.store()?.startup {
@@ -244,7 +277,7 @@ impl Esi {
             .refresh(saved.refresh_token.as_str(), &mut || {
                 // Remove the usable record before a request can consume its token. A process
                 // interrupted here cannot retry a token whose rotation outcome is unknown.
-                remembered.clear()?;
+                remembered.consume(saved.character_id, saved.refresh_token.as_str())?;
                 dispatched = true;
                 Ok(())
             })
@@ -266,10 +299,11 @@ impl Esi {
         let checking = matches!(self.store()?.startup, Some(Startup::Checking));
         remembered.cancel_check.cancel();
         let _operation = remembered.operation.lock().await;
-        let (forgotten, connections) = {
+        // A pending check may already have removed the record for rotation.
+        // Do not hold the connection listing lock while calling an OS service.
+        let forgotten = remembered.clear()? || checking;
+        let connections = {
             let mut store = self.store()?;
-            // A pending check may already have removed the record for rotation.
-            let forgotten = remembered.clear()? || checking;
             if let Some(status) = &mut store.startup {
                 *status = Startup::SignInRequired;
             }
@@ -279,15 +313,13 @@ impl Esi {
                 }
             }
             let ids: Vec<_> = store.connections.keys().copied().collect();
-            let connections: Vec<_> = ids
-                .into_iter()
+            ids.into_iter()
                 .filter_map(|id| {
                     let connection = store.remove_connection(id, AttemptStatus::Released)?;
                     connection.closed.cancel();
                     Some(connection)
                 })
-                .collect();
-            (forgotten, connections)
+                .collect::<Vec<_>>()
         };
         for connection in connections {
             let _idle = connection.reads.write().await;

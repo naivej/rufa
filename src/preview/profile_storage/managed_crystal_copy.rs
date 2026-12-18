@@ -1,7 +1,7 @@
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Issue, ManagedBackup, OfflineSaveCommand,
-    OfflineSaveReceipt, PersistedFit, ScopedSaveReceipt, check_cancel, content_hash, metadata,
-    params, problem, recovery_graph::KESTREL_MODULE_ROWS, saved_fit, saved_revisions,
+    OfflineSaveReceipt, PersistedFit, SaveSources, ScopedSaveReceipt, check_cancel, content_hash,
+    metadata, params, problem, recovery_graph::KESTREL_MODULE_ROWS, saved_fit, saved_revisions,
     storage_error,
 };
 use crate::{
@@ -69,7 +69,7 @@ fn check_persisted(db: &Connection, id: i64, loaded: &PersistedFit) -> Result<()
 impl CoordinatedOfflineProfile {
     pub(super) fn stage_crystal_copy(
         &self,
-        tx: &Connection,
+        SaveSources { tx, backup_source }: SaveSources<'_>,
         command: &OfflineSaveCommand,
         source_id: i64,
         desired_source: ImplantSource,
@@ -134,7 +134,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let (backup_id, backup_attestation, backup) = self.prepare_backup(
-            tx,
+            backup_source,
             BackupGuard::Crystal {
                 source: source_id,
                 fit_revision: &fit_revision,

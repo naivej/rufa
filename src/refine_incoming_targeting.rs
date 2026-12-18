@@ -36,16 +36,15 @@ pub(crate) const SCAN_RESOLUTION_SCRIPT: TypeId = 29013;
 pub(crate) const RANGE_M: u32 = 10_000;
 pub(crate) const MAX_PROJECTIONS: usize = 3;
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-#[cfg_attr(windows, derive(serde::Deserialize, Serialize))]
-#[cfg_attr(windows, serde(deny_unknown_fields))]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, serde::Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ModuleProjection {
     pub(crate) type_id: TypeId,
     pub(crate) charge_type_id: Option<TypeId>,
     pub(crate) state: crate::ModuleState,
     pub(crate) range_m: Option<u32>,
     // The live adapter only captures targeting modules.
-    #[cfg_attr(windows, serde(skip))]
+    #[serde(skip)]
     pub(crate) cycles: Option<u32>,
 }
 

@@ -16,7 +16,7 @@ use super::{
     profile_storage::{
         combat_target_values, db_error,
         managed_save::{
-            check_edit_schema, check_edit_table, inspect_profile_generation, plan_combat_clear,
+            check_edit_schema, check_edit_table, inspect_profile_identity, plan_combat_clear,
             validate_operation_id,
         },
     },
@@ -378,7 +378,7 @@ impl Preview {
                 EditCombatProfiles::Preview { kind, edit, .. } => attachment.read_snapshot(|db| {
                     check_cancelled(&cancellation)?;
                     check_edit_schema(db, kind)?;
-                    let generation = inspect_profile_generation(attachment.directory_checked()?)?;
+                    let generation = inspect_profile_identity(attachment.directory_checked()?)?;
                     let request = CombatEditRequest {
                         generation: &generation,
                         kind,

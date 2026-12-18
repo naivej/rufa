@@ -12,7 +12,6 @@ const FIRST_MODULE_FLAGS: [u32; 3] = [11, 19, 27];
 #[derive(Clone, Copy)]
 pub(super) enum Locations {
     Pyfa,
-    #[cfg(windows)]
     Eve,
 }
 
@@ -32,7 +31,6 @@ pub(super) fn export(
             false,
         ));
     }
-    #[cfg(windows)]
     if matches!(locations, Locations::Eve) && title.trim().is_empty() {
         return Err(Issue::new(
             "invalid_fitting",
@@ -102,7 +100,6 @@ pub(super) fn export(
         text.push_str("{\"flag\": ");
         match locations {
             Locations::Pyfa => write!(text, "{flag}"),
-            #[cfg(windows)]
             Locations::Eve => {
                 if quantity == 0 || index >= 512 {
                     return Err(Issue::new("invalid_fitting", "revision",

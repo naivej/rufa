@@ -324,7 +324,8 @@ fn read_fit_file(path: &Path, field: &str) -> Result<String, Issue> {
         )
     };
     let resolved = path.canonicalize().map_err(io_issue)?;
-    if !local_path(&resolved) || !fs::metadata(&resolved).map_err(io_issue)?.is_file() {
+    let metadata = fs::metadata(&resolved).map_err(io_issue)?;
+    if !local_path(&resolved) || !metadata.is_file() {
         return Err(Issue::new(
             "invalid_file_path",
             field,
@@ -332,7 +333,52 @@ fn read_fit_file(path: &Path, field: &str) -> Result<String, Issue> {
             false,
         ));
     }
-    let file = File::open(resolved).map_err(io_issue)?;
+    #[cfg(windows)]
+    let file = File::open(&resolved).map_err(io_issue)?;
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        // A failed parse still closes its descriptor. Closing even an alias
+        // of the profile database or WAL index drops the process's SQLite
+        // locks. Reject reserved leaves and hard links *before* opening.
+        let leaf = resolved.file_name().unwrap_or_default();
+        if metadata.nlink() != 1
+            || [
+                "saveddata.db",
+                "saveddata.db-journal",
+                "saveddata.db-wal",
+                "saveddata.db-shm",
+            ]
+            .iter()
+            .any(|name| {
+                leaf.as_encoded_bytes()
+                    .eq_ignore_ascii_case(name.as_bytes())
+            })
+        {
+            return Err(Issue::new(
+                "invalid_file_path",
+                field,
+                "Use a single-link fitting file outside Pyfa's database and journals.",
+                false,
+            ));
+        }
+        let parent = File::options()
+            .read(true)
+            .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+            .open(resolved.parent().expect("an absolute file has a parent"))
+            .map_err(io_issue)?;
+        let file = crate::unix_files::child(&parent, leaf, libc::O_RDONLY).map_err(io_issue)?;
+        let held = file.metadata().map_err(io_issue)?;
+        if held.nlink() != 1 || (held.dev(), held.ino()) != (metadata.dev(), metadata.ino()) {
+            return Err(Issue::new(
+                "invalid_file_path",
+                field,
+                "The fitting file changed while opening it.",
+                false,
+            ));
+        }
+        file
+    };
     let mut bytes = Vec::new();
     file.take(MAX_FILE_BYTES as u64 + 1)
         .read_to_end(&mut bytes)
@@ -405,6 +451,43 @@ pub(super) fn local_path(_: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn file_import_cannot_unlock_a_profile_or_its_wal_index() {
+        use crate::preview::profiles::writer_probe;
+        use rusqlite::Connection;
+        use std::os::unix::fs::symlink;
+        for mode in ["delete", "wal"] {
+            let root =
+                std::env::temp_dir().join(format!("rufa-file-import-{}", uuid::Uuid::new_v4()));
+            fs::create_dir(&root).unwrap();
+            let path = root.join("saveddata.db");
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "journal_mode", mode).unwrap();
+            db.execute_batch("CREATE TABLE example(id); BEGIN IMMEDIATE")
+                .unwrap();
+            let target = if mode == "wal" {
+                root.join("saveddata.db-shm")
+            } else {
+                path.clone()
+            };
+            let alias = root.join("ship.cfg");
+            symlink(&target, &alias).unwrap();
+            let issue = read_fit_file(&alias, "paths[0]");
+            writer_probe::assert_locked(&root);
+            assert_eq!(issue.unwrap_err().code, "invalid_file_path");
+            fs::remove_file(&alias).unwrap();
+            fs::hard_link(&target, &alias).unwrap();
+            assert_eq!(
+                read_fit_file(&alias, "paths[0]").unwrap_err().code,
+                "invalid_file_path"
+            );
+            writer_probe::assert_locked(&root);
+            drop(db);
+            fs::remove_dir_all(root).unwrap();
+        }
+    }
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db via RUFA_EVE_DB"]

@@ -5,7 +5,7 @@ description: Install, configure or troubleshoot the Rufa MCP server. Use it to b
 
 # Use Rufa
 
-For first-time setup, connection failures or a new Windows integration, follow
+For first-time setup, connection failures or a new integration, follow
 [Set up Rufa](setup.md). If Rufa is already connected, start with
 `describe_environment` and reuse the working server.
 

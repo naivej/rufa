@@ -2,7 +2,7 @@
 
 ## Register an EVE application
 
-For Windows ESI access, have the player register a Rufa application with CCP
+For ESI access, have the player register a Rufa application with CCP
 with `esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`. Use the
 public client ID and exact registered loopback callback in a local JSON file.
 Keep client secrets and credentials out of the file and chat.
@@ -28,7 +28,7 @@ Restart Rufa after configuration changes and verify access below.
 
 ## Sign-in and session reuse
 
-On a Windows server with ESI registration, list active connections through
+On a server with ESI registration, list active connections through
 `get_esi_connection` first. Match server, EVE character ID and granted scopes.
 Several handles can belong to one character. Reuse an authorized `connection`.
 A Pyfa account link supplies no Rufa authorization.
@@ -42,11 +42,25 @@ Verify the resulting connection and character before `read_esi_character`.
 
 ## Remembered read-only slots
 
-A slot retains read-only access for one character under the current Windows
+A slot retains read-only access for one character under the current OS
 user. When `remember_grant` is true, explain that persistence and get the
 player's consent before continuing. A background startup check contacts EVE
 and requires separate opt-in. It creates no session handle. Write-enabled
 registrations require a separate session without a remembered slot.
+
+Windows uses DPAPI. Linux needs an unlocked default Secret Service collection
+on the same user's session bus. The Apple Silicon implementation uses the
+default Keychain and awaits verification on a Mac. Unix keeps only empty
+slot lock files in the account's private `.rufa-esi` directory. Leave them
+in place. One process can own a given registration and slot at a time.
+
+Rufa uses the same Unix store from first access until exit. If the default
+changes, restore the original store before resuming or forgetting a grant.
+Unlock it in the desktop's password manager. Rufa declines store prompts.
+If the store stays locked or unavailable, restart
+without `--esi-remember` and `--esi-check-on-start` for a session-only
+connection. This works on headless Linux. The browser still needs to reach
+the registered loopback address. Never export the refresh grant to a file.
 
 If the connection list has no matching handle, act on `startup_check` for the
 selected slot. An empty slot needs a fresh sign-in.

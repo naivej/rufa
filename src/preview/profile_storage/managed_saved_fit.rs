@@ -81,7 +81,7 @@ impl CoordinatedOfflineProfile {
                 "The profile generation changed.",
             ));
         }
-        let mut db = write_connection(profile)?;
+        let (mut db, backup_source) = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -208,7 +208,7 @@ impl CoordinatedOfflineProfile {
             pilot_revision: &pilot_revision,
         };
         let (backup_id, backup_attestation, staged_backup) =
-            graph.stage_backup(self, &tx, guard, &settings, cancellation)?;
+            graph.stage_backup(self, &backup_source, guard, &settings, cancellation)?;
         let expected_rows = graph.row_count(&loaded);
         check_cancel(cancellation)?;
         let before_write = tx.total_changes();

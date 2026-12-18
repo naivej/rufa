@@ -220,19 +220,19 @@ impl RecoveryShape {
     pub(super) fn stage_backup(
         self,
         profile: &CoordinatedOfflineProfile,
-        db: &Connection,
+        source: &super::BackupSource,
         guard: BackupGuard<'_>,
         settings: &ProfileSettings,
         cancellation: &CancellationToken,
     ) -> Result<(String, Option<BackupAttestation>, Option<ManagedBackup>), Issue> {
         match self {
             Self::Kestrel => {
-                let (name, attestation) = profile.backup(db, guard, settings, cancellation)?;
+                let (name, attestation) = profile.backup(source, guard, settings, cancellation)?;
                 Ok((name, attestation, None))
             }
             Self::KestrelCargo | Self::Caracal | Self::Vexor => {
                 let (name, attestation, backup) =
-                    profile.prepare_backup(db, guard, settings, cancellation)?;
+                    profile.prepare_backup(source, guard, settings, cancellation)?;
                 Ok((name, attestation, Some(backup)))
             }
         }

@@ -27,7 +27,7 @@ pub struct DynamicItemPaste {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(tag = "source", rename_all = "snake_case", deny_unknown_fields)]
 pub enum DynamicItemInput {
-    /// Contact EVE's public Tranquility endpoint for the IDs in the link. Windows only.
+    /// Contact EVE's public Tranquility endpoint for the IDs in the link.
     Eve { link: String },
     /// Apply a supplied ESI result offline. Give the type and item IDs used for that lookup.
     Provided {

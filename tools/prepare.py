@@ -21,7 +21,11 @@ from zipfile import ZipFile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
-WINDOWS_TARGET = "x86_64-pc-windows-msvc"
+TARGETS = {
+    "windows": "x86_64-pc-windows-msvc",
+    "linux": "x86_64-unknown-linux-gnu",
+    "macos": "aarch64-apple-darwin",
+}
 GENERATOR_INPUTS = (
     "tools/pyfa/builtin_combat_profiles.py", "tools/pyfa/catalog_bundle.py",
     "tools/pyfa/fixture_oracle.py", "tools/pyfa/legacy_eft_oracle.py", "tools/pyfa/market_item_attributes.py",
@@ -164,17 +168,55 @@ def pack_notices(source, manifest):
     (output / "PYFA-ATTRIBUTION.md").write_text("\n".join(lines), encoding="utf-8", newline="\n")
 
 
-def write_notice_index(source, locked, metadata, manifest):
+def verify_vendored_packages(product, clean_home):
+    """Resolve each release graph using only the extracted source and an empty cache."""
+    vendor = product / "vendor"
+    graphs = {}
+    env = {**os.environ, "CARGO_HOME": str(clean_home)}
+    for platform, target in TARGETS.items():
+        metadata = json.loads(run("cargo", "metadata", "--offline", "--locked", "--format-version", "1",
+                                  "--filter-platform", target, cwd=product, env=env))
+        verified = {}
+        for row in metadata["packages"]:
+            path = Path(row["manifest_path"]).resolve()
+            if path == product / "Cargo.toml":
+                verified[(row["name"], row["version"])] = None
+                continue
+            name = f"{row['name']}-{row['version']}"
+            if path != vendor / name / "Cargo.toml":
+                raise ValueError(f"{target} resolved {name} outside the vendored sources")
+            verified[(row["name"], row["version"])] = name
+
+        # Metadata can unify optional features from other targets (e.g. both
+        # reqwest TLS backends). Use the native build graph for attribution.
+        tree = run("cargo", "tree", "--offline", "--locked", "--target", target, "--edges", "normal,build",
+                   "--prefix", "none", "--format", "{p}", cwd=product, env=env).decode()
+        packages = set()
+        for line in tree.splitlines():
+            crate, version, *_ = line.split()
+            key = (crate, version.removeprefix("v"))
+            if key not in verified:
+                raise ValueError(f"{target} builds an unverified dependency: {line}")
+            if crate in {"openssl", "openssl-sys", "openssl-src"}:
+                raise ValueError(f"{target} must not require OpenSSL: {line}")
+            if verified[key]:
+                packages.add(verified[key])
+        if not packages:
+            raise ValueError(f"Empty dependency tree for {target}")
+        graphs[platform] = packages
+    return graphs
+
+
+def write_notice_index(source, locked, graphs, manifest):
     vendor = source / "rufa/vendor"
     expected = {f"{row['name']}-{row['version']}": row for row in locked if "source" in row}
     actual = {path.name for path in vendor.iterdir() if path.is_dir()}
     if expected.keys() != actual:
         raise ValueError("Vendor contents differ from Cargo.lock")
-    windows = {Path(row["manifest_path"]).parent.name for row in metadata["packages"] if row["name"] != "rufa"}
     output = source / "notices"
     with (output / "cargo-packages.tsv").open("w", newline="", encoding="utf-8") as stream:
         writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-        writer.writerow(("package", "version", "windows", "license", "vendor_notice_paths", "supplemental_paths"))
+        writer.writerow(("package", "version", *TARGETS, "license", "vendor_notice_paths", "supplemental_paths"))
         for name, locked_crate in sorted(expected.items()):
             crate = vendor / name
             package = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))["package"]
@@ -196,7 +238,8 @@ def write_notice_index(source, locked, metadata, manifest):
             for path in supplements:
                 if not (output / path).is_file():
                     raise ValueError(f"Missing supplemental notice for {name}: {path}")
-            writer.writerow((package["name"], package["version"], "yes" if name in windows else "no",
+            targets = ["yes" if name in graphs[platform] else "no" for platform in TARGETS]
+            writer.writerow((package["name"], package["version"], *targets,
                              package.get("license", ""), "; ".join(sorted(notices)), "; ".join(supplements)))
 
 
@@ -232,8 +275,14 @@ def source_manifest(source, vendor, revisions, recipe_files):
     if has_item_effects(product):
         tables += ("src/preview/pyfa_item_effects.json",)
     build = ("Cargo.lock", "Cargo.toml", "LICENSE", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
-             "pyfa_adapter/launcher.py", *tables)
-    assets = [*(product / path for path in build), *catalog, *sorted(vendor.glob("*/.cargo-checksum.json")),
+             "pyfa_adapter/launcher.py", "tools/package.py", *tables)
+    for tool in ("tools/check_native.py", "tools/test_vault.py", "tools/test_launcher.py", "tools/pyfa_db.py"):
+        if (product / tool).is_file():
+            build += (tool,)
+    # The offline native checks depend on the saved-data schema, synthetic
+    # characters, fitting examples and recorded provider replies.
+    fixtures = sorted(path for path in (product / "tests/fixtures").glob("*") if path.is_file())
+    assets = [*(product / path for path in build), *catalog, *fixtures, *sorted(vendor.glob("*/.cargo-checksum.json")),
               *(source / path for path in (*generator_inputs(product), *SELECTION_INPUTS)),
               *sorted((source / "notices").iterdir()), source / "refine/LICENSE",
               *(source / path for path in BUILD_FILES)]
@@ -318,16 +367,11 @@ def main():
     (product / ".cargo/config.toml").write_bytes(config)
     clean_home = output / "verify-cargo-home"
     clean_home.mkdir()
-    metadata = json.loads(run("cargo", "metadata", "--offline", "--locked", "--format-version", "1",
-                              "--filter-platform", WINDOWS_TARGET, cwd=product,
-                              env={**os.environ, "CARGO_HOME": str(clean_home)}))
     vendor = product / "vendor"
-    if any(not Path(row["manifest_path"]).resolve().is_relative_to(vendor)
-           for row in metadata["packages"] if row["name"] != "rufa"):
-        raise ValueError("Cargo metadata resolved a dependency outside the archive")
+    graphs = verify_vendored_packages(product, clean_home)
     verify_refine(source, locked, refine_revision)
     pack_notices(source, manifest)
-    write_notice_index(source, locked, metadata, manifest)
+    write_notice_index(source, locked, graphs, manifest)
     (source / "notices/sources.json").write_bytes(notice_manifest)
     for name, path in BUILD_FILES.items():
         (source / name).write_bytes(recipe_files[path])
@@ -342,7 +386,8 @@ def main():
         with tarfile.open(fileobj=compressed, mode="w|") as contents:
             contents.add(source, arcname="source", filter=normalize)
     receipt = {**revisions, "archive": archive.name, "sha256": file_digest(archive),
-               "source_manifest_sha256": file_digest(sources), "windows_packages": len(metadata["packages"])}
+               "source_manifest_sha256": file_digest(sources),
+               **{f"{platform}_packages": len(packages) + 1 for platform, packages in graphs.items()}}
     (output / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
     print(f"{archive} SHA-256 {receipt['sha256']}")
 

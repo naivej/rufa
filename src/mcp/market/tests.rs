@@ -100,7 +100,7 @@ impl Session {
     async fn start(preview: Arc<Preview>, playback: Arc<Playback>) -> Self {
         let server = Server {
             preview,
-            tool_router: Server::tool_router(),
+            tool_router: Server::tool_router(None, false),
             live: None,
             esi: None,
             dynamic_items: Arc::default(),
@@ -182,6 +182,41 @@ impl Session {
             .unwrap()
             .unwrap();
     }
+}
+
+#[test]
+#[ignore = "requires RUFA_EVE_DB"]
+fn native_provider_fallback_obeys_committed_settings_and_proxy_refusal() {
+    // Captured by tools.mcp.market_quotes --prepare on v2.71.0. Reuse
+    // the real dispatcher, parser, provider requests and response playback.
+    let root = std::env::temp_dir().join(format!("rufa-quotes-{}", uuid::Uuid::new_v4()));
+    let profile = root.join("profile");
+    let settings = profile.join("settings");
+    fs::create_dir_all(&settings).unwrap();
+    fs::write(profile.join("rufa-fixture-owner"), b"native-quote").unwrap();
+    fs::write(settings.join("pyfaServiceFittingOptions"),
+        b"\x80\x05\x954\0\0\0\0\0\0\0}\x94(\x8c\x0bpriceSource\x94\x8c\tevetycoon\x94\x8c\x0bpriceSystem\x94\x8c\x04Jita\x94u.").unwrap();
+    fs::write(
+        settings.join("pyfaServiceNetworkSettings"),
+        b"\x80\x05\x95\x19\0\0\0\0\0\0\0}\x94(\x8c\x06access\x94K\x0f\x8c\x04mode\x94K\0u.",
+    )
+    .unwrap();
+    rusqlite::Connection::open(profile.join("saveddata.db")).unwrap().execute_batch(
+        "PRAGMA user_version=51;
+         CREATE TABLE prices (typeID INTEGER NOT NULL, price FLOAT, time INTEGER NOT NULL, status INTEGER NOT NULL, PRIMARY KEY (typeID));
+         INSERT INTO prices VALUES(499,42,1,2),(602,42,1,2);").unwrap();
+    let root = root.canonicalize().unwrap();
+    let db = PathBuf::from(std::env::var_os("RUFA_EVE_DB").unwrap());
+    let mut case: Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/market-fallback.json")).unwrap();
+    case["profile"] = json!(profile);
+    runtime().block_on(async {
+        replay_case(&db, &root, &case).await;
+        let refused = json!({"name":"proxy_refusal", "profile": profile, "type_ids":[602,499],
+            "system_proxy":true, "error":"unsupported_market_proxy","trace":[],"replies":[]});
+        replay_case(&db, &root, &refused).await;
+    });
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

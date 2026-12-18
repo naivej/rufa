@@ -1,16 +1,23 @@
 //! One directly spawned cooperating desktop. The parent owns the inherited
 //! anonymous pipe endpoints; no profile path is accepted from a tool call.
-use super::{Issue, OfflineSaveCommand, profile_storage::managed_save::verify_live_install};
+use super::{
+    Issue, OfflineSaveCommand,
+    profile_storage::{
+        managed_backup::{LIBRARY, VERIFIER},
+        managed_save::{confirm_live_generation, verify_live_install},
+    },
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
+use std::os::windows::{
+    fs::{MetadataExt, OpenOptionsExt},
+    io::AsRawHandle,
+};
 use std::{
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
-    os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    },
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError},
@@ -18,14 +25,12 @@ use std::{
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
 
 const MAX_LINE: usize = 16_384;
-const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -155,7 +160,12 @@ fn problem(code: &'static str, detail: impl Into<String>, retryable: bool) -> Is
     Issue::new(code, "live", detail, retryable)
 }
 
-fn hold(path: &Path, directory: bool) -> Result<File, Issue> {
+#[cfg(windows)]
+fn hold_windows(path: &Path, directory: bool) -> Result<File, Issue> {
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
     let flags = FILE_FLAG_OPEN_REPARSE_POINT
         | if directory {
             FILE_FLAG_BACKUP_SEMANTICS
@@ -191,6 +201,75 @@ fn hold(path: &Path, directory: bool) -> Result<File, Issue> {
         ));
     }
     Ok(file)
+}
+
+#[cfg(unix)]
+fn install_error(error: std::io::Error) -> Issue {
+    problem("unmanaged_install", error.to_string(), false)
+}
+
+#[cfg(windows)]
+fn hold(path: &Path, parent: Option<&File>) -> Result<File, Issue> {
+    hold_windows(path, parent.is_none())
+}
+
+#[cfg(unix)]
+fn hold(path: &Path, parent: Option<&File>) -> Result<File, Issue> {
+    use crate::unix_files;
+    let file = match parent {
+        Some(dir) => unix_files::open(dir, path, libc::O_RDONLY),
+        None => unix_files::directory(path),
+    }
+    .map_err(install_error)?;
+    file.try_lock_shared()
+        .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
+    Ok(file)
+}
+
+#[cfg(unix)]
+fn check_runtime(path: &Path, file: &File) -> Result<(), Issue> {
+    use std::os::unix::fs::MetadataExt;
+    let held = file.metadata().map_err(install_error)?;
+    let named = path.metadata().map_err(install_error)?;
+    if !held.is_file()
+        || held.nlink() != 1
+        || held.mode() & 0o022 != 0
+        || (held.uid() != 0 && !crate::unix_files::owner(&held))
+        || (held.dev(), held.ino()) != (named.dev(), named.ino())
+    {
+        return Err(problem(
+            "unmanaged_install",
+            "Expected a protected single-link Python executable.",
+            false,
+        ));
+    }
+    Ok(())
+}
+
+fn hold_runtime(python: &Path) -> Result<File, Issue> {
+    #[cfg(windows)]
+    return hold_windows(python, false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        // A virtual environment links to the pinned base interpreter. Execute
+        // the registered path so Python can still locate its pyvenv.cfg.
+        let path = python.canonicalize().map_err(install_error)?;
+        if !path.is_file() {
+            return Err(problem(
+                "unmanaged_install",
+                "Expected a Python executable.",
+                false,
+            ));
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+            .open(path)
+            .map_err(install_error)?;
+        check_runtime(python, &file)?;
+        Ok(file)
+    }
 }
 
 fn hash(file: &mut File) -> Result<String, Issue> {
@@ -318,8 +397,8 @@ impl LiveClient {
         let root = registration
             .parent()
             .ok_or_else(|| problem("unmanaged_install", "Missing installation root.", false))?;
-        let dir = hold(root, true)?;
-        let mut reg = hold(registration, false)?;
+        let dir = hold(root, None)?;
+        let mut reg = hold(registration, Some(&dir))?;
         let mut bytes = Vec::new();
         Read::by_ref(&mut reg)
             .take(16_385)
@@ -361,14 +440,14 @@ impl LiveClient {
             ));
         }
         let mut held = vec![dir, reg];
-        for (path, expected) in [
-            (root.join("rufa.dll"), &config.native_sha256),
-            (root.join("rufa.exe"), &config.verifier_sha256),
+        let installed = [
+            (root.join(LIBRARY), &config.native_sha256),
+            (root.join(VERIFIER), &config.verifier_sha256),
             (root.join("launcher.py"), &config.launcher_sha256),
-            (config.python.clone(), &config.python_sha256),
-        ] {
-            let mut file = hold(&path, false)?;
-            if hash(&mut file)? != *expected {
+        ];
+        for (path, expected) in &installed {
+            let mut file = hold(path, Some(&held[0]))?;
+            if &hash(&mut file)? != *expected {
                 return Err(problem(
                     "unmanaged_install",
                     "An installation file has changed.",
@@ -376,6 +455,14 @@ impl LiveClient {
                 ));
             }
             held.push(file);
+        }
+        let mut python = hold_runtime(&config.python)?;
+        if hash(&mut python)? != config.python_sha256 {
+            return Err(problem(
+                "unmanaged_install",
+                "The registered Python executable has changed.",
+                false,
+            ));
         }
         verify_live_install(root)?;
         let profile = config
@@ -386,7 +473,20 @@ impl LiveClient {
             .game_db
             .canonicalize()
             .map_err(|e| problem("profile_unavailable", e.to_string(), true))?;
-        let mut child = Command::new(&config.python)
+        #[cfg(unix)]
+        {
+            // flock is advisory. Recheck the names after hashing, immediately
+            // before dispatch, and repeat verification in the launcher.
+            let names = [root, registration]
+                .into_iter()
+                .chain(installed.iter().map(|(path, _)| path.as_path()));
+            for (path, file) in names.zip(&held) {
+                crate::unix_files::verify(path, file).map_err(install_error)?;
+            }
+            check_runtime(&config.python, &python)?;
+        }
+        held.push(python);
+        let child = Command::new(&config.python)
             .arg("-I")
             .arg("-B")
             .arg(root.join("launcher.py"))
@@ -399,6 +499,19 @@ impl LiveClient {
             .stderr(Stdio::inherit())
             .spawn()
             .map_err(|e| problem("desktop_unavailable", e.to_string(), true))?;
+        let mut client =
+            Self::from_pipes(child, held, config.profile_generation, profile, game_db)?;
+        client.handshake(config.pyfa_language.as_deref(), config.pyfa_logging)?;
+        Ok(client)
+    }
+
+    fn from_pipes(
+        mut child: Child,
+        held: Vec<File>,
+        generation: String,
+        profile: PathBuf,
+        game_db: PathBuf,
+    ) -> Result<Self, Issue> {
         let (stdin, stdout) = match (child.stdin.take(), child.stdout.take()) {
             (Some(stdin), Some(stdout)) => (stdin, stdout),
             _ => {
@@ -438,12 +551,12 @@ impl LiveClient {
                 }
             }
         });
-        let mut client = Self {
+        Ok(Self {
             _child: child,
             requests,
             replies,
             _held: held,
-            generation: config.profile_generation,
+            generation,
             profile,
             game_db,
             next_id: 0,
@@ -476,12 +589,18 @@ impl LiveClient {
             logging: None,
             language: None,
             history_step_enabled: false,
-        };
-        let hello = client.exchange(
+        })
+    }
+
+    fn handshake(&mut self, language: Option<&str>, logging: LoggingOptions) -> Result<(), Issue> {
+        let hello = self.exchange(
             json!({"method":"hello"}),
             Duration::from_secs(60),
             &CancellationToken::new(),
         )?;
+        // Only the wx main loop can answer hello. From here on, even a
+        // rejected handshake must let Pyfa decide whether it is safe to close.
+        self.established = true;
         let capabilities = hello.get("capabilities").and_then(Value::as_array);
         let supports = |method| {
             capabilities.is_some_and(|items| items.iter().any(|item| item.as_str() == Some(method)))
@@ -493,76 +612,74 @@ impl LiveClient {
                 false,
             ));
         }
-        client.language = StartupLanguage::read(&hello, config.pyfa_language.as_deref())?;
+        self.language = StartupLanguage::read(&hello, language)?;
         if supports("inspect_logging") {
-            if config.pyfa_logging.allow_dump != supports("dump_logs") {
+            if logging.allow_dump != supports("dump_logs") {
                 return Err(problem(
                     "desktop_unavailable",
                     "The launcher and registration disagree about Dump All Logs permission.",
                     false,
                 ));
             }
-            client.logging = Some(config.pyfa_logging);
+            self.logging = Some(logging);
         }
-        client.capture_enabled = supports("capture_active_fit");
-        client.temporary_skill_capture = supports("capture_temporary_skills");
-        client.caracal_ammunition_capture = client.capture_enabled
-            && client.temporary_skill_capture
+        self.capture_enabled = supports("capture_active_fit");
+        self.temporary_skill_capture = supports("capture_temporary_skills");
+        self.caracal_ammunition_capture = self.capture_enabled
+            && self.temporary_skill_capture
             && supports("capture_caracal_ammunition");
-        client.kestrel_heat_capture = client.capture_enabled
-            && client.temporary_skill_capture
+        self.kestrel_heat_capture = self.capture_enabled
+            && self.temporary_skill_capture
             && supports("capture_kestrel_heat");
-        client.crystal_implant_capture = client.capture_enabled
-            && client.temporary_skill_capture
+        self.crystal_implant_capture = self.capture_enabled
+            && self.temporary_skill_capture
             && supports("capture_crystal_implants");
-        client.crystal_fit_order =
-            client.crystal_implant_capture && supports("capture_crystal_fit_order");
-        client.projected_targeting_capture = client.capture_enabled
-            && client.temporary_skill_capture
+        self.crystal_fit_order =
+            self.crystal_implant_capture && supports("capture_crystal_fit_order");
+        self.projected_targeting_capture = self.capture_enabled
+            && self.temporary_skill_capture
             && supports("capture_projected_targeting");
-        client.vexor_drone_capture = client.capture_enabled
-            && client.temporary_skill_capture
+        self.vexor_drone_capture = self.capture_enabled
+            && self.temporary_skill_capture
             && supports("capture_vexor_drones");
-        client.vexor_copy_presentation = supports("open_saved") && supports("present_vexor_copy");
-        client.caracal_copy = supports("save_caracal_copy");
-        client.caracal_defaults = client.caracal_copy
-            && client.caracal_ammunition_capture
+        self.vexor_copy_presentation = supports("open_saved") && supports("present_vexor_copy");
+        self.caracal_copy = supports("save_caracal_copy");
+        self.caracal_defaults = self.caracal_copy
+            && self.caracal_ammunition_capture
             && supports("open_saved")
             && supports("caracal_defaults");
-        client.replace_enabled = supports("replace_active_fit");
-        client.live_tab_inventory = supports("inspect_live_tabs");
-        client.fit_selection_enabled = client.live_tab_inventory
+        self.replace_enabled = supports("replace_active_fit");
+        self.live_tab_inventory = supports("inspect_live_tabs");
+        self.fit_selection_enabled = self.live_tab_inventory
             && supports("inspect_tab_selection")
             && supports("select_live_fit");
-        client.kestrel_copy_selection =
-            client.fit_selection_enabled && supports("select_kestrel_copy");
-        client.kestrel_missile_cargo = client.kestrel_copy_selection
-            && client.capture_enabled
-            && client.temporary_skill_capture
+        self.kestrel_copy_selection = self.fit_selection_enabled && supports("select_kestrel_copy");
+        self.kestrel_missile_cargo = self.kestrel_copy_selection
+            && self.capture_enabled
+            && self.temporary_skill_capture
             && supports("kestrel_missile_cargo");
-        client.kestrel_cargo_presentation = client.kestrel_missile_cargo
+        self.kestrel_cargo_presentation = self.kestrel_missile_cargo
             && supports("open_saved")
             && supports("present_kestrel_cargo_copy");
-        client.restored_caracal_presentation = client.caracal_defaults
-            && client.live_tab_inventory
+        self.restored_caracal_presentation = self.caracal_defaults
+            && self.live_tab_inventory
             && supports("present_restored_caracal");
-        client.restored_vexor_presentation = client.vexor_copy_presentation
-            && client.vexor_drone_capture
-            && client.live_tab_inventory
+        self.restored_vexor_presentation = self.vexor_copy_presentation
+            && self.vexor_drone_capture
+            && self.live_tab_inventory
             && supports("present_restored_vexor");
-        client.restored_kestrel_presentation =
-            client.kestrel_cargo_presentation && supports("present_restored_kestrel_cargo");
-        client.live_tab_notes = client.fit_selection_enabled && supports("inspect_tab_notes");
-        client.live_tab_notes_label = client.live_tab_notes && supports("inspect_tab_notes_label");
-        client.live_damage_patterns =
-            client.fit_selection_enabled && supports("tab_damage_patterns");
-        client.live_fit_history = supports("inspect_live_history");
-        client.history_commands = client.live_fit_history && supports("inspect_history_commands");
-        client.history_step_enabled =
+        self.restored_kestrel_presentation =
+            self.kestrel_cargo_presentation && supports("present_restored_kestrel_cargo");
+        self.live_tab_notes = self.fit_selection_enabled && supports("inspect_tab_notes");
+        self.live_tab_notes_label = self.live_tab_notes && supports("inspect_tab_notes_label");
+        self.live_damage_patterns = self.fit_selection_enabled && supports("tab_damage_patterns");
+        self.live_fit_history = supports("inspect_live_history");
+        self.history_commands = self.live_fit_history && supports("inspect_history_commands");
+        self.history_step_enabled =
             supports("step_replacement_history") && supports("inspect_history_targets");
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
-            let status = client.exchange(
+            let status = self.exchange(
                 json!({"method":"status"}),
                 deadline.saturating_duration_since(Instant::now()),
                 &CancellationToken::new(),
@@ -581,8 +698,8 @@ impl LiveClient {
             }
             thread::sleep(Duration::from_millis(50));
         }
-        client.established = true;
-        Ok(client)
+        self.generation = confirm_live_generation(&self.profile, &self.generation)?;
+        Ok(())
     }
 
     pub fn generation(&self) -> &str {
@@ -1114,6 +1231,59 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires RUFA_FIXTURE_PYTHON and a release executable and cdylib"]
+    fn installed_native_adapter_keeps_the_desktop_lease_and_sqlite_reservation() {
+        use crate::preview::profile_storage::managed_backup::provision_test_root;
+
+        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
+        let product = Path::new(env!("CARGO_MANIFEST_DIR"));
+        for mode in ["delete", "wal"] {
+            let root = std::env::temp_dir().join(format!("rufa-adapter-{}", uuid::Uuid::new_v4()));
+            provision_test_root(&root).unwrap();
+            for child in ["profile", "backup", "install"] {
+                provision_test_root(&root.join(child)).unwrap();
+            }
+            let output = Command::new(&python)
+                .current_dir(product)
+                .args(["-I", "-B", "tools/test_launcher.py"])
+                .env("RUFA_ADAPTER_TEST_ROOT", &root)
+                .env("RUFA_ADAPTER_TEST_JOURNAL", mode)
+                .output()
+                .unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            assert!(output.status.success(), "{mode}: {output:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_registered_interpreter_may_be_a_virtualenv_link() {
+        use std::fs;
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt, symlink};
+
+        let dir = std::env::temp_dir().join(format!("rufa-install-{}", std::process::id()));
+        fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
+        let python = dir.join("base-python");
+        let link = dir.join("python");
+        fs::write(&python, "python").unwrap();
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o755)).unwrap();
+        symlink(&python, &link).unwrap();
+        let interpreter = hold_runtime(&link).unwrap();
+        let root = hold(&dir, None).unwrap();
+        assert!(hold(&link, Some(&root)).is_err());
+        assert!(hold(&python, Some(&root)).is_err());
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(hold_runtime(&link).is_err());
+        fs::set_permissions(&python, fs::Permissions::from_mode(0o700)).unwrap();
+        let held = hold(&python, Some(&root)).unwrap();
+        fs::rename(&python, dir.join("old")).unwrap();
+        fs::write(&python, "other").unwrap();
+        assert!(check_runtime(&link, &interpreter).is_err());
+        assert!(crate::unix_files::verify(&python, &held).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn startup_override_needs_confirmation_and_missing_catalog_cannot_claim_translation() {
         assert!(valid_locale("xx_YY"));
         for invalid in [
@@ -1265,79 +1435,78 @@ mod tests {
         );
     }
 
+    fn test_desktop(script: &str, profile: &Path) -> LiveClient {
+        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
+        let child = Command::new(python)
+            .args(["-I", "-u", "-c", script])
+            .arg(profile)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        LiveClient::from_pipes(
+            child,
+            Vec::new(),
+            "stale".into(),
+            profile.to_owned(),
+            PathBuf::new(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires RUFA_FIXTURE_PYTHON for the pending desktop regression"]
+    fn rejected_generation_cannot_force_close_a_desktop_with_pending_edits() {
+        let root = std::env::temp_dir().join(format!("rufa-pending-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root).unwrap();
+        rusqlite::Connection::open(root.join("saveddata.db"))
+            .unwrap()
+            .pragma_update(None, "user_version", 51)
+            .unwrap();
+        let script = r#"import json,sys,pathlib
+replies = {"hello": {"protocol": 1, "capabilities": ["save"]},
+           "status": {"ready": True, "save_enabled": True},
+           "shutdown": {"error": {"code": "desktop_busy", "message": "The desktop has pending edits."}}}
+seen = []
+for line in sys.stdin.buffer:
+    request = json.loads(line)
+    method = request["method"]
+    seen.append(method)
+    print(json.dumps({"version": 1, "id": request["id"], **replies[method]}), flush=True)
+if seen == ["hello", "status", "shutdown"]:
+    (pathlib.Path(sys.argv[1]) / "pending").mkdir()
+"#;
+        let mut client = test_desktop(script, &root);
+        let issue = client
+            .handshake(None, LoggingOptions::default())
+            .unwrap_err();
+        assert_eq!(issue.code, "profile_changed");
+        drop(client);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let pending = root.join("pending");
+        while !pending.exists() && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(10));
+        }
+        let preserved = pending.is_dir();
+        std::fs::remove_dir_all(root).unwrap();
+        assert!(
+            preserved,
+            "Pyfa was terminated before it could preserve its pending edits"
+        );
+    }
+
     #[test]
     #[ignore = "requires RUFA_FIXTURE_PYTHON for the bounded pipe delay regression"]
     fn late_reply_does_not_satisfy_the_next_request() {
-        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
         let script = r#"import json,sys,time
 for line in sys.stdin.buffer:
     request=json.loads(line)
     if request['id'] in ('1', '3'): time.sleep(.2)
     print(json.dumps({'version':1,'id':request['id'],'echo':request['id']}),flush=True)
 "#;
-        let mut child = Command::new(python)
-            .args(["-I", "-u", "-c", script])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = child.stdout.take().unwrap();
-        let (sender, replies) = mpsc::sync_channel(2);
-        let requests = writer(stdin, sender.clone());
-        thread::spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            loop {
-                let mut line = Vec::new();
-                match reader.read_until(b'\n', &mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if sender.send(Ok(line)).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-        let mut client = LiveClient {
-            _child: child,
-            requests,
-            replies,
-            _held: Vec::new(),
-            generation: String::new(),
-            profile: PathBuf::new(),
-            game_db: PathBuf::new(),
-            next_id: 0,
-            established: false,
-            capture_enabled: false,
-            caracal_ammunition_capture: false,
-            kestrel_heat_capture: false,
-            crystal_implant_capture: false,
-            crystal_fit_order: false,
-            projected_targeting_capture: false,
-            vexor_drone_capture: false,
-            vexor_copy_presentation: false,
-            caracal_copy: false,
-            caracal_defaults: false,
-            temporary_skill_capture: false,
-            replace_enabled: false,
-            live_tab_inventory: true,
-            fit_selection_enabled: false,
-            kestrel_copy_selection: false,
-            kestrel_missile_cargo: false,
-            kestrel_cargo_presentation: false,
-            restored_kestrel_presentation: false,
-            restored_caracal_presentation: false,
-            restored_vexor_presentation: false,
-            live_tab_notes: false,
-            live_tab_notes_label: false,
-            live_damage_patterns: false,
-            live_fit_history: true,
-            history_commands: false,
-            logging: None,
-            language: None,
-            history_step_enabled: false,
-        };
+        let mut client = test_desktop(script, Path::new("."));
+        client.live_tab_inventory = true;
+        client.live_fit_history = true;
         let error = client
             .exchange(
                 json!({"method":"status"}),

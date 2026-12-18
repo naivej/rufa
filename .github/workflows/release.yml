@@ -86,15 +86,28 @@ jobs:
               raise SystemExit("Wrong source revision or archive digest")
           with tarfile.open(archive) as bundle:
               bundle.extractall(filter="data")
-      - name: Build from the vendored sources
+      - name: Provision a disposable Secret Service
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+      - name: Verify Pyfa archive and database
         working-directory: source/rufa
         shell: bash
         run: |
+          db=$(python tools/pyfa_db.py "$RUNNER_TEMP")
+          echo "RUFA_EVE_DB=$db" >> "$GITHUB_ENV"
+      # GUI and pending human edits need a separate native desktop check.
+      - name: Build, test and package the vendored source offline
+        working-directory: source/rufa
+        env:
+          CARGO_HOME: ${{ runner.temp }}/empty-cargo-home
+          CARGO_NET_OFFLINE: "true"
+          CARGO_PROFILE_TEST_DEBUG: "0"
+        shell: bash
+        run: |
           rustc -vV | grep -F 'host: ${{ matrix.target }}'
-          cargo build --release --offline --locked
-          if [[ "$RUNNER_OS" == Windows ]]; then
-            cargo rustc --release --offline --locked --features mcp-preview --lib --crate-type cdylib
-          fi
+          python -B tools/check_native.py
           python tools/package.py "${{ matrix.asset }}"
       - uses: actions/upload-artifact@v7
         with:

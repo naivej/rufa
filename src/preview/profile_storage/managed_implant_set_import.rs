@@ -75,7 +75,7 @@ impl CoordinatedOfflineProfile {
                 "text"
             )?
         );
-        let mut db = write_connection(profile)?;
+        let (mut db, backup_source) = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -115,7 +115,7 @@ impl CoordinatedOfflineProfile {
         reject_triggers(&tx)?;
 
         let (backup_id, backup_sha256, backup) =
-            self.attest_library_backup(&tx, cancellation, |backup_db| {
+            self.attest_library_backup(&backup_source, cancellation, |backup_db| {
                 if library_revision(
                     command.text,
                     &read_library(backup_db, &names, cancellation)?,

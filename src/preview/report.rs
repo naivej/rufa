@@ -11,7 +11,6 @@ use crate::{
 fn captured_pilot_name(revision: &Revision) -> Option<&str> {
     match &revision.source {
         RevisionSource::Saved(source) => Some(&source.provenance.pilot_name),
-        #[cfg(windows)]
         RevisionSource::Live(source) if revision.is_captured_caracal() => {
             Some(&source.provenance.pilot_name)
         }

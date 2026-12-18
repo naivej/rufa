@@ -1,5 +1,6 @@
-//! Version 1 in-process live bridge. The host must be the cooperating Pyfa
-//! launcher and must serialize its saved-data session while it invokes create.
+//! Version 1 live bridge. The cooperating Pyfa launcher serializes its
+//! saved-data session. On Unix it hosts this library in a separate process
+//! so closing bundled SQLite handles cannot unlock Pyfa's transactions.
 //! Inputs are UTF-8 pointer/length pairs valid until the call returns. Results
 //! are owned UTF-8 JSON strings, limited to 16 KiB, released exactly once with
 //! `rufa_live_v1_free`. The lease remains owned until process exit.
@@ -97,10 +98,23 @@ pub unsafe extern "C" fn rufa_live_v1_acquire(
             &path(backup, backup_len)?,
             expected_generation,
         )?;
-        let generation = acquired.generation()?;
+        // Acknowledge the registration validated under the lease. For an
+        // upgrade, Pyfa has not yet reached the writable schema.
+        acquired.generation()?;
         *live = Some(acquired);
-        Ok(json!({"lease_held":true, "profile_generation":generation}))
+        Ok(json!({"lease_held":true, "profile_generation":expected_generation}))
     })
+}
+
+/// Borrow the worker's lifetime lease to send a duplicate to the desktop
+/// before Pyfa starts. The worker never closes or replaces this descriptor.
+#[cfg(unix)]
+#[unsafe(no_mangle)]
+pub extern "C" fn rufa_live_v1_lease_fd() -> std::os::fd::RawFd {
+    LIVE.lock()
+        .ok()
+        .and_then(|live| live.as_ref().map(ManagedLiveProfile::lease_fd))
+        .unwrap_or(-1)
 }
 
 unsafe fn command<T: DeserializeOwned>(p: *const u8, n: usize) -> Result<T, Failure> {

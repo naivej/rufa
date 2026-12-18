@@ -8,13 +8,18 @@ license = "AGPL-3.0-or-later"
 [features]
 default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
+mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
 
 # Keep development accounts separate from the release's opt-in slots.
 esi-development-vault = ["mcp-preview"]
 
 [dependencies]
+axum = { version = "=0.8.9", default-features = false, features = ["http1", "query", "tokio"], optional = true }
+base64 = { version = "0.23", optional = true }
 getrandom = { version = "0.4", optional = true }
+hyper = { version = "1.12", default-features = false, features = ["http1", "server"], optional = true }
+hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"], optional = true }
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"], optional = true }
 refine-core = { git = "https://github.com/naivej/refine", rev = "789dd1ce5e889468453f4ab3631f1152ef70a7fe", optional = true }
 regex = { version = "1.13.1", optional = true }
 regex-syntax = { version = "0.8.11", optional = true }
@@ -30,19 +35,31 @@ thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 tokio-util = { version = "0.7", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
+zeroize = { version = "1.9", optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
 
-[target.'cfg(windows)'.dependencies]
-axum = { version = "=0.8.9", default-features = false, features = ["http1", "query", "tokio"], optional = true }
-base64 = { version = "0.23", optional = true }
-hyper = { version = "1.12", default-features = false, features = ["http1", "server"], optional = true }
-hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"], optional = true }
-jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"], optional = true }
+# Schannel and Security.framework are OS facilities. Linux uses Rustls and
+# a statically linked crypto provider, with no dependency on libssl.so.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 reqwest = { version = "=0.13.5", default-features = false, features = ["form", "json", "native-tls-no-alpn"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Keep ordinary fitting and session-only ESI independent of a D-Bus install.
+dbus-secret-service = { version = "=4.2.1", default-features = false, features = ["crypto-rust", "vendored"], optional = true }
+reqwest = { version = "=0.13.5", default-features = false, features = ["form", "json", "rustls"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dev-dependencies]
+# Simulate an unanswered prompt on a private bus with the same vendored client.
+dbus = { version = "=0.9.12", features = ["vendored"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = { version = "0.10", optional = true }
+security-framework = { version = "3.7", optional = true }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell"] }
-zeroize = { version = "1.9", optional = true }
 
 [build-dependencies]
 serde_json = "1"

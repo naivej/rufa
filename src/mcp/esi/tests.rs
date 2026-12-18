@@ -4,7 +4,7 @@ use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
-use reqwest::{StatusCode, redirect::Policy};
+use reqwest::StatusCode;
 use serde_json::{Value, json};
 use tokio::{
     io::{
@@ -433,6 +433,39 @@ fn test_runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
+#[test]
+fn a_second_listener_cannot_share_the_registered_callback() {
+    test_runtime().block_on(async {
+        let first = listen_loopback(0).unwrap();
+        let port = first.local_addr().unwrap().port();
+        let error = listen_loopback(port).unwrap_err();
+        assert!(
+            error.kind() == std::io::ErrorKind::AddrInUse
+                || (cfg!(windows) && error.kind() == std::io::ErrorKind::PermissionDenied),
+            "{error}"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn a_restarted_server_can_reclaim_its_callback_after_the_last_response() {
+    use tokio::io::AsyncReadExt;
+    test_runtime().block_on(async {
+        let first = listen_loopback(0).unwrap();
+        let address = first.local_addr().unwrap();
+        let mut browser = tokio::net::TcpStream::connect(address).await.unwrap();
+        let (accepted, _) = first.accept().await.unwrap();
+        // The HTTP server closes first, so its endpoint can remain in TIME_WAIT.
+        drop(accepted);
+        assert_eq!(browser.read(&mut [0]).await.unwrap(), 0);
+        drop(browser);
+        drop(first);
+        let successor = listen_loopback(address.port()).unwrap();
+        assert_eq!(successor.local_addr().unwrap(), address);
+    });
+}
+
 fn setup(port: u16, provider: Arc<FakeEve>) -> Arc<Esi> {
     Arc::new(Esi::new(
         "fixture-client".into(),
@@ -637,14 +670,13 @@ async fn mcp_session(
     JoinHandle<()>,
 ) {
     let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to the pinned game database");
-    let mut tool_router = Server::tool_router();
-    if esi.as_ref().is_some_and(|e| e.remembers_grant()) {
-        tool_router.merge(Server::remembered_esi_router());
-    }
+    let remember = esi.as_ref().is_some_and(|e| e.remembers_grant());
+    let esi = esi.map(Ok);
+    let tool_router = Server::tool_router(esi.as_ref(), remember);
     let server = Server {
         preview: Arc::new(Preview::open(Path::new(&db)).unwrap()),
         tool_router,
-        esi: esi.map(Ok),
+        esi,
         dynamic_items,
         live: None,
         market: Default::default(),
@@ -818,9 +850,7 @@ fn listing_uses_live_handles_without_reading_or_refreshing_their_grants() {
 #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
 fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings() {
     test_runtime().block_on(async {
-        let listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-            .await
-            .unwrap();
+        let listener = listen_loopback(0).unwrap();
         let port = listener.local_addr().unwrap().port();
         let provider = Arc::new(FakeEve {
             additional_fittings: &[
@@ -839,9 +869,7 @@ fn actual_mcp_dispatch_and_loopback_callback_read_synthetic_skills_and_fittings(
         let begin = &begin["structuredContent"];
         let attempt = begin["attempt"].as_str().unwrap();
         let start = begin["sign_in_url"].as_str().unwrap();
-        let http = reqwest::Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
+        let http = crate::mcp::public_http::client_builder()
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap();
@@ -1334,6 +1362,27 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
 
 mod startup;
 
+#[cfg(target_os = "linux")]
+pub(super) fn require_disposable_bus() {
+    assert_eq!(
+        std::env::var("RUFA_TEST_SECRET_STORE").as_deref(),
+        Ok("isolated")
+    );
+    let root = std::path::PathBuf::from(std::env::var_os("RUFA_TEST_STORE_DIRECTORY").unwrap());
+    assert_eq!(std::env::var_os("HOME").as_deref(), Some(root.as_os_str()));
+    assert_eq!(
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        Some(root.as_os_str())
+    );
+    assert!(
+        root.file_name()
+            .unwrap()
+            .to_string_lossy()
+            .starts_with("rufa-test-")
+    );
+    assert!(root.join("rufa-synthetic-only").is_file());
+}
+
 mod development_vault {
     use std::{
         fs,
@@ -1367,7 +1416,20 @@ mod development_vault {
     impl DisposableDirectory {
         pub(super) fn new() -> Self {
             let path = std::env::temp_dir().join(format!("rufa-synthetic-esi-{}", Uuid::new_v4()));
-            fs::create_dir(&path).unwrap();
+            let builder = fs::DirBuilder::new();
+            #[cfg(unix)]
+            let mut builder = builder;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                assert_eq!(
+                    std::env::var("RUFA_TEST_SECRET_STORE").as_deref(),
+                    Ok("isolated"),
+                    "Run the remembered tests with an isolated Secret Service or Keychain."
+                );
+                builder.mode(0o700);
+            }
+            builder.create(&path).unwrap();
             fs::write(path.join("rufa-synthetic-only"), []).unwrap();
             Self(path)
         }
@@ -1420,10 +1482,49 @@ mod development_vault {
         assert_eq!(result.err().expect("expected an ESI issue").code, expected);
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
+    fn missing_secret_service_never_falls_back_to_a_plaintext_grant() {
+        let path = std::env::temp_dir().join(format!("rufa-headless-{}", Uuid::new_v4()));
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&path).unwrap();
+        fs::write(path.join("rufa-synthetic-only"), []).unwrap();
+        let child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST_NAME])
+            .env(TEST_DIRECTORY, &path)
+            .env(TEST_PHASE, "headless")
+            .env(
+                "DBUS_SESSION_BUS_ADDRESS",
+                format!("unix:path={}/missing", path.display()),
+            )
+            .output()
+            .unwrap();
+        assert!(
+            child.status.success() && String::from_utf8_lossy(&child.stdout).contains("1 passed"),
+            "{child:?}"
+        );
+        for entry in fs::read_dir(&path).unwrap() {
+            assert_eq!(entry.unwrap().metadata().unwrap().len(), 0);
+        }
+        fs::remove_dir_all(path).unwrap();
+    }
+
+    #[test]
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
     fn remembered_grant_rotates_across_processes_and_forget_survives_restart() {
         let directory = DisposableDirectory::new();
         let binary = std::env::current_exe().unwrap();
+        let exclusive = vault(&directory.0);
+        let busy = Command::new(&binary)
+            .args(["--exact", TEST_NAME])
+            .env(TEST_DIRECTORY, &directory.0)
+            .env(TEST_PHASE, "busy")
+            .output()
+            .unwrap();
+        assert!(
+            busy.status.success() && String::from_utf8_lossy(&busy.stdout).contains("1 passed")
+        );
+        drop(exclusive);
         for phase in ["connect", "resume", "confirm-forgotten"] {
             let output = Command::new(&binary)
                 .args(["--exact", TEST_NAME])
@@ -1449,6 +1550,67 @@ mod development_vault {
         let path = PathBuf::from(path);
         assert!(path.starts_with(std::env::temp_dir()));
         assert!(path.join("rufa-synthetic-only").is_file());
+        if phase == "busy" {
+            assert!(vault::Vault::open_directory(&path, CLIENT, CALLBACK, SLOT).is_err());
+            return;
+        }
+        #[cfg(unix)]
+        if matches!(phase.as_str(), "stalled" | "locked") {
+            test_runtime().block_on(async {
+                let esi = service(&path, Arc::new(FakeEve::default()));
+                let task = esi.start_check().unwrap();
+                if phase == "stalled" {
+                    // The test bus accepts but never replies. The single
+                    // executor must stay available to list local state.
+                    tokio::time::sleep(Duration::from_millis(75)).await;
+                    assert!(matches!(
+                        esi.store().unwrap().startup,
+                        Some(remembered::Startup::Checking)
+                    ));
+                }
+                tokio::time::timeout(Duration::from_secs(5), task)
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert!(matches!(
+                    esi.store().unwrap().startup,
+                    Some(remembered::Startup::TemporarilyUnavailable)
+                ));
+                assert!(esi.store().unwrap().connections.is_empty());
+            });
+            return;
+        }
+        #[cfg(target_os = "linux")]
+        if phase == "headless" {
+            let stored = vault(&path);
+            expect_issue(stored.load(), "esi_vault_unavailable");
+            expect_issue(stored.write(123, "synthetic"), "esi_vault_unavailable");
+            test_runtime().block_on(async {
+                let session = setup(12345, Arc::new(FakeEve::default()));
+                consent(&session).await;
+            });
+            return;
+        }
+        if let Some(operation) = phase.strip_prefix("isolation-") {
+            let stored = vault(&path);
+            match operation {
+                "write" => {
+                    assert!(!stored.exists().unwrap());
+                    stored.write(123, "synthetic-release-token").unwrap();
+                }
+                "development" => {
+                    assert!(!stored.exists().unwrap());
+                    stored.write(124, "synthetic-dev-token").unwrap();
+                    assert!(stored.clear().unwrap());
+                }
+                "verify" => {
+                    assert_eq!(stored.load().unwrap().unwrap().character_id, 123);
+                    assert!(stored.clear().unwrap());
+                }
+                _ => panic!("invalid isolation phase"),
+            }
+            return;
+        }
         test_runtime().block_on(async {
             let provider = Arc::new(FakeEve::default());
             let esi = service(&path, provider.clone());
@@ -1505,6 +1667,38 @@ mod development_vault {
     }
 
     #[test]
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
+    fn removing_or_replacing_the_saved_grant_stops_an_active_refresh_before_dispatch() {
+        let directory = DisposableDirectory::new();
+        test_runtime().block_on(async {
+            let provider = Arc::new(FakeEve::default());
+            let esi = service(&directory.0, provider.clone());
+            let handle = consent(&esi).await;
+            let remembered = esi.remembered.as_ref().unwrap();
+            assert!(remembered.clear().unwrap());
+            expect_issue(read(&esi, handle).await, "esi_reauth_required");
+            assert_eq!(provider.refreshes.load(Ordering::SeqCst), 0);
+
+            // A different character's replacement must survive the stale read.
+            drop(esi);
+            let esi = service(&directory.0, provider.clone());
+            let handle = consent(&esi).await;
+            let mut other = grant("other-access", "other-refresh", 2);
+            other.identity.id = 456;
+            let remembered = esi.remembered.as_ref().unwrap();
+            remembered.clear().unwrap();
+            remembered.save(&other).unwrap();
+            expect_issue(read(&esi, handle).await, "esi_reauth_required");
+            assert_eq!(provider.refreshes.load(Ordering::SeqCst), 0);
+            drop(esi);
+            let saved = vault(&directory.0);
+            assert_eq!(saved.load().unwrap().unwrap().character_id, 456);
+            assert!(saved.clear().unwrap());
+        });
+    }
+
+    #[test]
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
     fn revoked_or_interrupted_dispatched_refresh_cannot_be_resumed() {
         let directory = DisposableDirectory::new();
         test_runtime().block_on(async {
@@ -1547,38 +1741,87 @@ mod development_vault {
     }
 
     #[test]
-    fn slot_exclusivity_is_bound_to_registration_and_windows_protection() {
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
+    fn slot_exclusivity_is_bound_to_registration_and_os_protection() {
         let directory = DisposableDirectory::new();
         let opened = vault(&directory.0);
         assert!(vault::Vault::open_directory(&directory.0, CLIENT, CALLBACK, SLOT).is_err());
         let token = format!("synthetic-token-{}", Uuid::new_v4());
         opened.write(123, &token).unwrap();
+        // A grant added independently during provider discovery must survive
+        // a late response from an earlier sign-in or rotation.
+        let unavailable = opened.write(456, "do-not-replace").unwrap_err();
+        assert_eq!(unavailable.code, "esi_vault_unavailable");
+        assert!(
+            unavailable
+                .detail
+                .contains("Omit --esi-remember and --esi-check-on-start")
+        );
+        assert_eq!(
+            opened.load().unwrap().unwrap().refresh_token.as_str(),
+            token
+        );
 
         let different =
             vault::Vault::open_directory(&directory.0, CLIENT, CALLBACK, "other-slot").unwrap();
         assert!(!different.exists().unwrap());
+        different.write(123, "already-present").unwrap();
+        let competing = remembered::Remembered::new(different);
+        let failed = competing
+            .save(&grant("unused", "late-response", 60))
+            .unwrap_err();
+        assert_eq!(failed.code, "esi_vault_save_failed");
+        assert!(
+            failed
+                .detail
+                .contains("Omit --esi-remember and --esi-check-on-start")
+        );
+        assert!(competing.clear().unwrap());
         let different =
             vault::Vault::open_directory(&directory.0, "other-client", CALLBACK, SLOT).unwrap();
         assert!(!different.exists().unwrap());
 
-        let protected: Vec<_> = fs::read_dir(&directory.0)
-            .unwrap()
-            .map(|entry| entry.unwrap().path())
-            .filter(|path| {
-                path.extension()
-                    .is_some_and(|extension| extension == "dpapi")
-            })
-            .collect();
-        assert_eq!(protected.len(), 1);
-        let protected = &protected[0];
-        assert!(
-            !fs::read(protected)
-                .unwrap()
-                .windows(token.len())
-                .any(|bytes| bytes == token.as_bytes())
+        let different = vault::Vault::open_directory(
+            &directory.0,
+            CLIENT,
+            "http://127.0.0.1:23456/esi/callback",
+            SLOT,
+        )
+        .unwrap();
+        assert!(!different.exists().unwrap());
+        assert_eq!(
+            opened.load().unwrap().unwrap().refresh_token.as_str(),
+            token
         );
-        fs::write(protected, b"malformed synthetic credential").unwrap();
-        assert!(opened.load().is_err());
+        #[cfg(unix)]
+        for entry in fs::read_dir(&directory.0).unwrap() {
+            let path = entry.unwrap().path();
+            assert!(
+                fs::read(&path).unwrap().is_empty(),
+                "unexpected plaintext file"
+            );
+        }
+        #[cfg(windows)]
+        {
+            let protected: Vec<_> = fs::read_dir(&directory.0)
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "dpapi")
+                })
+                .collect();
+            assert_eq!(protected.len(), 1);
+            let protected = &protected[0];
+            assert!(
+                !fs::read(protected)
+                    .unwrap()
+                    .windows(token.len())
+                    .any(|bytes| bytes == token.as_bytes())
+            );
+            fs::write(protected, b"malformed synthetic credential").unwrap();
+            assert!(opened.load().is_err());
+        }
         assert!(opened.clear().unwrap());
         assert!(opened.load().unwrap().is_none());
     }

@@ -565,7 +565,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let key = receipt_key(operation_id);
-        let mut db = write_connection(profile)?;
+        let (mut db, backup_source) = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -616,7 +616,7 @@ impl CoordinatedOfflineProfile {
             return Ok(proposal.result);
         }
         let (backup_id, backup_sha256, backup) =
-            self.attest_library_backup(&tx, cancellation, |backup| {
+            self.attest_library_backup(&backup_source, cancellation, |backup| {
                 let before = preview_overrides(backup, editor, cancellation)?;
                 if before.override_revision != expected_revision {
                     return Err(backup_error(

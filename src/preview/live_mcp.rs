@@ -13,7 +13,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     AttachProfile, AttachResult, CaptureLiveFit, CaptureResult, CrystalImplantContext, HistoryStep,
     Issue, OfflineSaveReceipt, Preview, ProfileAccess, RecoverSaveReceipt, Revision,
-    RevisionSource, SaveResult, content_hash, inspect_profile_generation,
+    RevisionSource, SaveResult, content_hash,
     live_client::{DesktopObservation, LiveClient},
     model::{
         LOCAL_SETTINGS, LiveProvenance, LiveSettingsProvenance, LiveSkillEdit, SETTINGS, Settings,
@@ -22,6 +22,7 @@ use super::{
         DesktopVisibility, OPEN_RESTORED_NOTES, OPEN_SAVED_CARACAL, OpenAction, SaveFit,
         SaveOutcome, SavedRevisionStatus, join_error, manual_kestrel_open,
     },
+    profile_storage::managed_save::inspect_profile_identity,
     profile_storage::managed_save::{
         OPEN_SAVED_CRYSTAL, ReceiptScope, ScopedSaveReceipt, crystal_copy_offline_only,
         validate_operation_id,
@@ -656,7 +657,7 @@ impl LiveDesktop {
                     false,
                 ));
             }
-            if inspect_profile_generation(directory)? != self.generation {
+            if inspect_profile_identity(directory)? != self.generation {
                 return Err(Issue::new(
                     "profile_changed",
                     "profile",

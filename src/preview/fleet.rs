@@ -1417,7 +1417,6 @@ impl Preview {
             .into_iter()
             .map(|(id, revision)| {
                 let saved = matches!(&revision.source, super::RevisionSource::Saved(_));
-                #[cfg(windows)]
                 if matches!(&revision.source, super::RevisionSource::Live(_)) {
                     return (id, (Err(Issue::new(
                         "unsupported_capture_scope", "revision",

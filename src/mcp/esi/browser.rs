@@ -57,7 +57,7 @@ async fn start_page(
                 concat!(
                     "<h1>Connect an EVE character and remember access</h1>",
                     "<p>Rufa requests permission to read this character’s trained skills and saved fittings.</p>",
-                    "<p>Continuing also allows Rufa to protect a refresh grant for this Windows user so you can reconnect without opening the browser.</p>",
+                    "<p>Continuing also allows Rufa to protect a refresh grant for this OS user so you can reconnect without opening the browser.</p>",
                     "<p>{}</p>",
                     "<p>Continue only if you want Rufa to remember this access. Close this page to decline. You can ask Rufa to forget the grant later.</p>",
                     "<form method=post><button type=submit>Continue to EVE Online</button></form>",

@@ -9,8 +9,9 @@ from contextlib import closing, nullcontext
 import ctypes
 import hashlib
 import json
-import msvcrt
 import os
+import platform
+import stat
 import queue
 import re
 from pathlib import Path
@@ -25,7 +26,6 @@ import types
 
 MAX_REQUEST_LINE = 4_096
 MAX_REPLY_LINE = 16_384  # Match the Rust client's bounded reply reader.
-LEASE = "rufa-profile.lease"
 # Keep this block valid JSON. Cargo and the development tools read the same
 # pin that the installed launcher uses before importing Pyfa.
 PYFA_PIN = {
@@ -56,7 +56,7 @@ class FileTime(ctypes.Structure):
     _fields_ = [("low", ctypes.c_uint32), ("high", ctypes.c_uint32)]
 
 
-class LockedInstallFile:
+class WindowsInstallFile:
     """Hold an installed file or directory against write and replacement."""
     class Info(ctypes.Structure):
         _fields_ = [("attributes", ctypes.c_uint32), ("creation", FileTime),
@@ -65,7 +65,7 @@ class LockedInstallFile:
                     ("size_low", ctypes.c_uint32), ("links", ctypes.c_uint32),
                     ("index_high", ctypes.c_uint32), ("index_low", ctypes.c_uint32)]
 
-    def __init__(self, path, directory):
+    def __init__(self, path, directory, *, runtime=False):
         kernel = ctypes.WinDLL("kernel32", use_last_error=True)
         kernel.CreateFileW.argtypes = [ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32,
                                       ctypes.c_void_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_void_p]
@@ -89,19 +89,74 @@ class LockedInstallFile:
             self.handle = None
 
 
-def lease_profile(profile):
-    """Acquire the byte-range lock also used by the Rust whole-file lock."""
-    lease = (profile / LEASE).open("a+b")
-    while True:
-        lease.seek(0)
+    def verify(self):
+        # CreateFileW denies deletion and writes for the lifetime of this handle.
+        pass
+
+
+class UnixInstallFile:
+    """Hold a shared lock and check the name again before using it."""
+
+    def __init__(self, path, directory, *, runtime=False):
+        import fcntl
+        self.path = path
+        self.directory = directory
+        self.runtime = runtime
+        # Only a virtual environment's interpreter may link to a base executable.
+        target = path.resolve(strict=True) if runtime else path
+        self.check(target.lstat())
+        flags = os.O_RDONLY | os.O_CLOEXEC | os.O_NOFOLLOW | os.O_NONBLOCK
+        self.fd = os.open(target, flags | (os.O_DIRECTORY if directory else 0))
         try:
-            msvcrt.locking(lease.fileno(), msvcrt.LK_NBLCK, 1)
-            return lease
-        except OSError as error:
-            if error.errno not in (13, 36):
-                lease.close()
-                raise
-            time.sleep(0.05)
+            fcntl.flock(self.fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            self.verify()
+        except Exception:
+            self.close()
+            raise
+
+    def check(self, info):
+        expected = (stat.S_ISDIR(info.st_mode) if self.directory else
+                    stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
+        if self.runtime:
+            valid = info.st_uid in (0, os.geteuid()) and not info.st_mode & 0o022
+        else:
+            valid = info.st_uid == os.geteuid() and not info.st_mode & 0o077
+        if not expected or not valid:
+            raise ValueError("Expected a protected, single-link installation object")
+
+    def verify(self):
+        held = os.fstat(self.fd)
+        self.check(held)
+        named = self.path.stat() if self.runtime else self.path.lstat()
+        if not os.path.samestat(held, named):
+            raise ValueError("Installation changed during verification")
+
+    def close(self):
+        os.close(self.fd)
+
+
+LockedInstallFile = WindowsInstallFile if sys.platform == "win32" else UnixInstallFile
+
+# Python platform, native architecture, wxPython port, library and verifier.
+PLATFORMS = {
+    "win32": ("amd64", "msw", "rufa.dll", "rufa.exe"),
+    "linux": ("x86_64", "gtk3", "librufa.so", "rufa"),
+    "darwin": ("arm64", "osx-cocoa", "librufa.dylib", "rufa"),
+}
+
+
+def install_names(system):
+    if system not in PLATFORMS:
+        raise RuntimeError("Unsupported desktop platform")
+    return PLATFORMS[system][2:]
+
+
+def validate_runtime(system, machine, python, wx_version, sqlalchemy):
+    expected = PLATFORMS.get(system)
+    if (not expected or machine.lower() != expected[0] or sys.maxsize != 2**63 - 1
+            or python != (3, 12, 12) or sqlalchemy != "2.0.51"
+            or wx_version != f"4.3.1 {expected[1]} (phoenix) wxWidgets 3.3.3"):
+        raise RuntimeError("The platform, Python, wxPython or SQLAlchemy runtime differs from the registered tuple")
 
 
 def verify_pin(source, game):
@@ -1419,12 +1474,18 @@ def serve(reader, writer, wx, app, profile, verifier, library, *, language, vexo
 
 
 def native_call(library, function, *args):
+    if isinstance(library, UnixAdapter):
+        return function(*args)
+    return json.loads(native_bytes(library, function, *args))
+
+
+def native_bytes(library, function, *args):
     bounded = [part for value in args for part in (value, len(value))]
     pointer = function(*bounded)
     if not pointer:
         raise RuntimeError("Native adapter returned no response")
     try:
-        return json.loads(ctypes.string_at(pointer))
+        return ctypes.string_at(pointer)
     finally:
         library.rufa_live_v1_free(pointer)
 
@@ -2228,87 +2289,22 @@ def open_saved(operation, profile, verifier, library, wx, app, result, done, sel
         fail("verification_failed", "Could not verify the persisted revision and desktop view.")
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--registration", required=True, type=Path)
-    parser.add_argument("--registration-sha256", required=True)
-    args = parser.parse_args()
-    registration = args.registration.absolute()
-    if registration.name != "registration.json":
-        parser.error("Use the registered installation file")
-    install = registration.parent
-    native, verifier, installed_launcher = install / "rufa.dll", install / "rufa.exe", install / "launcher.py"
-    install_handles = (LockedInstallFile(install, True), LockedInstallFile(registration, False),
-                       LockedInstallFile(native, False), LockedInstallFile(verifier, False),
-                       LockedInstallFile(installed_launcher, False), LockedInstallFile(Path(sys.executable), False))
-    with registration.open("rb") as stream:
-        encoded = stream.read(16385)
-    if len(encoded) > 16384 or hashlib.sha256(encoded).hexdigest() != args.registration_sha256:
-        parser.error("Registration does not match the coordinator's pinned hash")
-    config = json.loads(encoded)
-    required = {"version", "source", "game_db", "profile", "backup", "native_sha256", "verifier_sha256",
-                "launcher_sha256", "python", "python_sha256", "profile_generation", "runtime_authority"}
-    if (not isinstance(config, dict) or set(config) - {"pyfa_logging", "pyfa_language"} != required
-            or config["version"] != 1 or config["runtime_authority"] != "operator_certified_private_runtime"):
-        parser.error("Invalid live registration")
-    try:
-        debug, level, allow_log_dump = logging_options(config)
-        override = language_option(config)
-    except ValueError as error:
-        parser.error(str(error))
-    source = Path(config["source"]).resolve(strict=True)
-    game_db = Path(config["game_db"]).resolve(strict=True)
-    profile = Path(config["profile"]).resolve(strict=True)
-    backup = Path(config["backup"]).resolve(strict=True)
-    if Path(__file__).absolute() != installed_launcher or Path(sys.executable).resolve(strict=True) != Path(config["python"]).resolve(strict=True):
-        parser.error("Launcher or Python differs from the registration")
-    if not (source / "pyfa.py").is_file() or not game_db.is_file() or not profile.is_dir():
-        parser.error("Source, game database, or profile is invalid")
-    if not verifier.is_file() or not verify_pin(source, game_db):
-        parser.error("Receipt observation requires the pinned Pyfa source and game database")
-    with native.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != config["native_sha256"]:
-            parser.error("Native DLL does not match the registration")
-    with verifier.open("rb") as stream:
-        if hashlib.file_digest(stream, "sha256").hexdigest() != config["verifier_sha256"]:
-            parser.error("Verifier does not match the registration")
-    for path, expected in ((installed_launcher, config["launcher_sha256"]), (Path(sys.executable), config["python_sha256"])):
-        with path.open("rb") as stream:
-            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
-                parser.error("Launcher or Python does not match the registration")
-    checked = subprocess.run([str(verifier), "verify-live-install", str(install)],
-                             capture_output=True, timeout=10)
-    if checked.returncode:
-        parser.error("The native verifier rejected the installation owner or ACL")
-    vexor_presentation = checked.stdout.strip() == b"present_vexor_copy"
-    # Duplicate the inherited control handles before Pyfa can write to stdout or
-    # read stdin. A caller must supply pipes, not a terminal or a regular file.
-    import stat
-    if not stat.S_ISFIFO(os.fstat(0).st_mode) or not stat.S_ISFIFO(os.fstat(1).st_mode):
-        parser.error("Connect private inherited pipes to stdin and stdout")
-    reader = os.fdopen(os.dup(0), "rb", buffering=0)
-    writer = os.fdopen(os.dup(1), "wb", buffering=0)
-    null = os.open(os.devnull, os.O_RDONLY)
-    os.dup2(null, 0)
-    os.close(null)
-    os.dup2(2, 1)
+OPTIONAL_CALLS = {"rufa_live_v1_resolve_history_step", "rufa_live_v1_write_history_step"}
+NATIVE_CALLS = OPTIONAL_CALLS | {"rufa_live_v1_" + name for name in (
+    "create", "resolve", "inspect_replace", "resolve_replace", "replace", "replacement_revision",
+    "begin", "cancel", "end",
+)}
+NATIVE_CAPABILITIES = {"rufa_live_v1_supports_caracal_copy", "rufa_live_v1_supports_caracal_defaults"}
+
+
+def acquire_native(native, profile, backup, config):
     library = ctypes.CDLL(str(native))
     library.rufa_live_v1_acquire.argtypes = [ctypes.c_char_p, ctypes.c_size_t] * 3
     library.rufa_live_v1_acquire.restype = ctypes.c_void_p
-    library.rufa_live_v1_create.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-    library.rufa_live_v1_create.restype = ctypes.c_void_p
-    library.rufa_live_v1_resolve.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-    library.rufa_live_v1_resolve.restype = ctypes.c_void_p
-    for function in (library.rufa_live_v1_inspect_replace, library.rufa_live_v1_resolve_replace,
-                     library.rufa_live_v1_replace, library.rufa_live_v1_replacement_revision):
-        function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-        function.restype = ctypes.c_void_p
-    for name in ("resolve_history_step", "write_history_step"):
-        function = getattr(library, f"rufa_live_v1_{name}", None)
-        if function is not None:
-            function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
-            function.restype = ctypes.c_void_p
-    for function in (library.rufa_live_v1_begin, library.rufa_live_v1_cancel, library.rufa_live_v1_end):
+    for name in NATIVE_CALLS:
+        function = getattr(library, name, None)
+        if function is None and name in OPTIONAL_CALLS:
+            continue
         function.argtypes = [ctypes.c_char_p, ctypes.c_size_t]
         function.restype = ctypes.c_void_p
     library.rufa_live_v1_free.argtypes = [ctypes.c_void_p]
@@ -2324,11 +2320,187 @@ def main():
         if acquired.get("code") != "profile_busy" or time.monotonic() >= deadline:
             raise RuntimeError("Cannot acquire the native profile lease: " + acquired["detail"])
         time.sleep(0.05)
+    return library
+
+
+def native_lane(pipe, library, *, cancellation=False):
+    # No unpickling. Only the registered ABI has access to the provisioned
+    # profile. Keep cancellation independent of a blocked database operation.
+    with pipe:
+        while True:
+            try:
+                message = pipe.recv_bytes(262_144 + 64)
+            except EOFError:
+                return
+            name, payload = message.split(b"\0", 1)
+            name = name.decode("ascii")
+            if name not in NATIVE_CALLS or (name == "rufa_live_v1_cancel") != cancellation:
+                raise ValueError("Invalid native request")
+            pipe.send_bytes(native_bytes(library, getattr(library, name), payload))
+
+
+def native_worker(commands, control, native, profile, backup, config):
+    from multiprocessing.reduction import send_handle
+    held = LockedInstallFile(native, False)
+    try:
+        with native.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != config["native_sha256"]:
+                raise ValueError("Native library changed before loading")
+        held.verify()
+        library = acquire_native(native, profile, backup, config)
+        library.rufa_live_v1_lease_fd.argtypes = []
+        library.rufa_live_v1_lease_fd.restype = ctypes.c_int
+        send_handle(commands, library.rufa_live_v1_lease_fd(), 0)
+        names = sorted(name for name in NATIVE_CALLS | NATIVE_CAPABILITIES if hasattr(library, name))
+        commands.send_bytes(json.dumps(names).encode())
+        threading.Thread(target=native_lane, args=(control, library),
+                         kwargs={"cancellation": True}, daemon=True).start()
+        native_lane(commands, library)
+    finally:
+        held.close()
+
+
+class UnixAdapter:
+    """Keep bundled SQLite in another process, even for read-only observations.
+
+    Pyfa can hold BEGIN IMMEDIATE during a human Undo. Closing *any* descriptor
+    for that database here would release its process-wide POSIX locks.
+    """
+
+    def __init__(self, native, profile, backup, config):
+        import atexit
+        from multiprocessing import get_context
+        from multiprocessing.reduction import recv_handle
+        context = get_context("spawn")
+        self.commands, commands = context.Pipe()
+        self.control, control = context.Pipe()
+        self.command_lock = threading.Lock()
+        self.control_lock = threading.Lock()
+        self.worker = context.Process(target=native_worker,
+                                      args=(commands, control, native, profile, backup, config))
+        self.worker.start()
+        commands.close()
+        control.close()
+        atexit.register(self.close)
+        if not self.commands.poll(45):
+            raise RuntimeError("Native adapter startup timed out")
+        # A duplicate of the same flock keeps the lease until *both* exit.
+        # Losing the worker must not expose a desktop with pending human work.
+        self.lease = recv_handle(self.commands)
+        os.set_inheritable(self.lease, False)
+        for name in json.loads(self.commands.recv_bytes(2048)):
+            if name not in NATIVE_CALLS | NATIVE_CAPABILITIES:
+                raise ValueError("Invalid native capability")
+            setattr(self, name, self.proxy(name))
+
+    def proxy(self, name):
+        # The wx Undo path and the MCP thread can both enter this bridge.
+        # A reply belongs to the caller that wrote the preceding request.
+        if name == "rufa_live_v1_cancel":
+            pipe, lock = self.control, self.control_lock
+        else:
+            pipe, lock = self.commands, self.command_lock
+
+        def invoke(payload):
+            with lock:
+                pipe.send_bytes(name.encode("ascii") + b"\0" + payload)
+                return json.loads(pipe.recv_bytes(MAX_REPLY_LINE))
+
+        invoke.__name__ = name
+        return invoke
+
+    def close(self):
+        self.commands.close()
+        self.control.close()
+        self.worker.join(5)
+        if self.worker.is_alive():
+            self.worker.terminate()
+            self.worker.join(5)
+        if hasattr(self, "lease"):
+            os.close(self.lease)
+            del self.lease
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--registration", required=True, type=Path)
+    parser.add_argument("--registration-sha256", required=True)
+    args = parser.parse_args()
+    registration = args.registration.absolute()
+    if registration.name != "registration.json":
+        parser.error("Use the registered installation file")
+    install = registration.parent
+    library_name, executable_name = install_names(sys.platform)
+    native, verifier, installed_launcher = install / library_name, install / executable_name, install / "launcher.py"
+    install_handles = (LockedInstallFile(install, True), LockedInstallFile(registration, False),
+                       LockedInstallFile(native, False), LockedInstallFile(verifier, False),
+                       LockedInstallFile(installed_launcher, False), LockedInstallFile(Path(sys.executable), False, runtime=True))
+    with registration.open("rb") as stream:
+        encoded = stream.read(16385)
+    if len(encoded) > 16384 or hashlib.sha256(encoded).hexdigest() != args.registration_sha256:
+        parser.error("Registration does not match the coordinator's pinned hash")
+    config = json.loads(encoded)
+    required = {"version", "source", "game_db", "profile", "backup", "native_sha256", "verifier_sha256",
+                "launcher_sha256", "python", "python_sha256", "profile_generation", "runtime_authority"}
+    if (not isinstance(config, dict) or set(config) - {"pyfa_logging", "pyfa_language"} != required
+            or config["version"] != 1 or config["runtime_authority"] != "operator_certified_private_runtime"):
+        parser.error("Invalid live registration")
+    try:
+        debug, level, allow_log_dump = logging_options(config)
+        override = language_option(config)
+    except ValueError as error:
+        parser.error(str(error))
+    if any(not Path(config[key]).is_absolute() for key in ("source", "game_db", "profile", "backup", "python")):
+        parser.error("Registration requires absolute paths")
+    source = Path(config["source"]).resolve(strict=True)
+    game_db = Path(config["game_db"]).resolve(strict=True)
+    # Preserve the registered names until Rust checks for aliases.
+    profile, backup = Path(config["profile"]), Path(config["backup"])
+    if os.name == "posix" and Path(sys.executable) != Path(config["python"]):
+        parser.error("The Python environment differs from the registration")
+    if Path(__file__).absolute() != installed_launcher or Path(sys.executable).resolve(strict=True) != Path(config["python"]).resolve(strict=True):
+        parser.error("Launcher or Python differs from the registration")
+    if not (source / "pyfa.py").is_file() or not game_db.is_file() or not profile.is_dir():
+        parser.error("Source, game database, or profile is invalid")
+    if not verifier.is_file() or not verify_pin(source, game_db):
+        parser.error("Receipt observation requires the pinned Pyfa source and game database")
+    with native.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != config["native_sha256"]:
+            parser.error("Native library does not match the registration")
+    with verifier.open("rb") as stream:
+        if hashlib.file_digest(stream, "sha256").hexdigest() != config["verifier_sha256"]:
+            parser.error("Verifier does not match the registration")
+    for path, expected in ((installed_launcher, config["launcher_sha256"]), (Path(sys.executable), config["python_sha256"])):
+        with path.open("rb") as stream:
+            if hashlib.file_digest(stream, "sha256").hexdigest() != expected:
+                parser.error("Launcher or Python does not match the registration")
+    for handle in install_handles:
+        handle.verify()
+    checked = subprocess.run([str(verifier), "verify-live-install", str(install)],
+                             capture_output=True, timeout=10)
+    if checked.returncode:
+        parser.error("The native verifier rejected the installation owner or ACL")
+    vexor_presentation = checked.stdout.strip() == b"present_vexor_copy"
+    # Duplicate the inherited control handles before Pyfa can write to stdout or
+    # read stdin. A caller must supply pipes, not a terminal or a regular file.
+    if not stat.S_ISFIFO(os.fstat(0).st_mode) or not stat.S_ISFIFO(os.fstat(1).st_mode):
+        parser.error("Connect private inherited pipes to stdin and stdout")
+    reader = os.fdopen(os.dup(0), "rb", buffering=0)
+    writer = os.fdopen(os.dup(1), "wb", buffering=0)
+    null = os.open(os.devnull, os.O_RDONLY)
+    os.dup2(null, 0)
+    os.close(null)
+    os.dup2(2, 1)
+    for handle in install_handles:
+        handle.verify()
+    if os.name == "posix":
+        library = UnixAdapter(native, profile, backup, config)
+    else:
+        library = acquire_native(native, profile, backup, config)
     # No Pyfa imports or migration can run before the lease is held.
     import wx
     import sqlalchemy
-    if sys.version_info[:3] != (3, 12, 12) or wx.version() != "4.3.1 msw (phoenix) wxWidgets 3.3.3" or sqlalchemy.__version__ != "2.0.51":
-        raise RuntimeError("The Python, wxPython or SQLAlchemy runtime differs from the registered tuple")
+    validate_runtime(sys.platform, platform.machine(), sys.version_info[:3], wx.version(), sqlalchemy.__version__)
     sys.path.insert(0, str(source))
     sys.modules["configforced"] = types.SimpleNamespace(pyfaPath=str(source), gameDB=str(game_db))
     import db_update

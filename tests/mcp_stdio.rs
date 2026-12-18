@@ -7,6 +7,18 @@ use std::{
     process::{Command, Stdio},
 };
 
+fn server_command() -> Command {
+    // Native CI repeats the same negotiation from a two-file release directory.
+    if let Some(binary) = env::var_os("RUFA_STDIO_BINARY") {
+        let path = PathBuf::from(binary);
+        let mut command = Command::new(&path);
+        command.current_dir(path.parent().unwrap());
+        command
+    } else {
+        Command::new(env!("CARGO_BIN_EXE_rufa"))
+    }
+}
+
 fn pinned_database() -> PathBuf {
     PathBuf::from(env::var_os("RUFA_EVE_DB").expect("Set RUFA_EVE_DB to the pinned Pyfa eve.db"))
 }
@@ -84,7 +96,6 @@ fn downstream_callers_can_still_construct_a_report_without_global_weights() {
     assert!(request.pilot.is_some());
 }
 
-#[cfg(windows)]
 #[test]
 fn downstream_callers_can_still_inspect_tabs_without_patterns() {
     let request = rufa::preview::InspectLiveTabs {
@@ -96,7 +107,6 @@ fn downstream_callers_can_still_inspect_tabs_without_patterns() {
     assert!(request.include_notes_label);
 }
 
-#[cfg(windows)]
 #[test]
 fn managed_live_profile_access_retains_public_constructor() {
     use rufa::preview::ProfileAccess;
@@ -123,7 +133,6 @@ fn managed_live_profile_access_retains_public_constructor() {
     assert!(access.get("live_crystal_implant_capture").is_none());
 }
 
-#[cfg(windows)]
 #[test]
 fn external_callers_can_construct_existing_save_commands_and_receipts() {
     use rufa::preview::{OfflineSaveCommand, OfflineSaveReceipt, ScopedSaveReceipt};
@@ -189,7 +198,7 @@ fn external_callers_can_construct_existing_save_commands_and_receipts() {
 fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     let db = pinned_database();
     assert!(db.is_file(), "Set RUFA_EVE_DB to the pinned Pyfa eve.db.");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rufa"))
+    let mut child = server_command()
         .args(["mcp", "--eve-db"])
         .arg(db)
         .stdin(Stdio::piped())
@@ -238,6 +247,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
         "export_combat_profiles",
         "browse_market_groups",
         "browse_market_items",
+        "browse_recent_market_items",
         "browse_ship_groups",
         "inspect_catalog_item",
         "browse_saved_fits",
@@ -259,7 +269,6 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
             "missing output schema for {name}"
         );
     }
-    #[cfg(windows)]
     {
         let overrides = tools
             .iter()
@@ -351,7 +360,8 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
                 assert!(properties.get("include_selection_revision").is_none());
             }
         }
-
+    }
+    {
         let attach = tools
             .iter()
             .find(|tool| tool["name"] == "attach_profile")
@@ -476,7 +486,7 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
     let mut unsupported = loss["fit"].clone();
     unsupported["ship_type_id"] = json!(1);
     let pilot = loss["scenario"]["pilot"].clone();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_rufa"))
+    let mut child = server_command()
         .args(["mcp", "--eve-db"])
         .arg(db)
         .stdin(Stdio::piped())
@@ -540,6 +550,94 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
     assert!(child.wait().unwrap().success());
 }
 
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn stdio_session_registration_exposes_only_the_consented_esi_routes() {
+    use std::{fs, net::TcpListener};
+    let directory = env::temp_dir().join(format!("rufa-registration-{}", uuid::Uuid::new_v4()));
+    fs::create_dir(&directory).unwrap();
+    let registration = directory.join("registration.json");
+    for writes in [false, true] {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        fs::write(
+            &registration,
+            json!({
+                "client_id":"fixture-client",
+                "redirect_uri":format!("http://127.0.0.1:{port}/esi/callback"),
+                "allow_fitting_writes":writes
+            })
+            .to_string(),
+        )
+        .unwrap();
+        drop(listener);
+        let mut child = server_command()
+            .args(["mcp", "--eve-db"])
+            .arg(pinned_database())
+            .arg("--esi-registration")
+            .arg(&registration)
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap());
+        let mut request = |id, method: &str, mut params: Value| {
+            params["_meta"] = json!({"io.modelcontextprotocol/protocolVersion":"2026-07-28", "io.modelcontextprotocol/clientCapabilities":{}});
+            writeln!(
+                input,
+                "{}",
+                json!({"jsonrpc":"2.0","id":id,"method":method,"params":params})
+            )
+            .unwrap();
+            input.flush().unwrap();
+            let mut line = String::new();
+            assert!(output.read_line(&mut line).unwrap() > 0);
+            let response: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(response["id"], id);
+            response["result"].clone()
+        };
+        let result = request(1, "tools/list", json!({}));
+        let has = |name: &str| {
+            result["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|t| t["name"] == name)
+        };
+        for name in [
+            "get_esi_connection",
+            "begin_esi_connection",
+            "read_esi_character",
+            "release_esi_connection",
+            "cancel_esi_connection",
+            "resolve_market_quotes",
+        ] {
+            assert!(has(name), "missing {name}");
+        }
+        assert_eq!(has("manage_esi_fittings"), writes);
+        assert!(has("refresh_saved_character"));
+        assert!(!has("resume_esi_connection") && !has("forget_esi_connection"));
+        let begin = request(
+            2,
+            "tools/call",
+            json!({"name":"begin_esi_connection","arguments":{}}),
+        );
+        assert_eq!(begin["isError"], false, "{begin}");
+        assert!(
+            begin["structuredContent"]["sign_in_url"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("http://127.0.0.1:{port}/"))
+        );
+        assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
+        drop(input);
+        assert!(child.wait().unwrap().success());
+    }
+    fs::remove_dir_all(directory).unwrap();
+}
+
 // Guards discovery-only EOF and the stateless protocol lifecycle on fresh processes.
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
@@ -547,7 +645,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
     let db = pinned_database();
     assert!(db.is_file(), "Set RUFA_EVE_DB to the pinned Pyfa eve.db.");
     for inline_call in [false, true] {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rufa"))
+        let mut child = server_command()
             .args(["mcp", "--eve-db"])
             .arg(&db)
             .stdin(Stdio::piped())
@@ -610,6 +708,7 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "export_combat_profiles",
                 "browse_market_groups",
                 "browse_market_items",
+                "browse_recent_market_items",
                 "browse_saved_characters",
                 "browse_saved_fits",
                 "browse_saved_implant_sets",
@@ -634,40 +733,39 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "plan_saved_fit_purchase",
                 "release_job",
                 "release_workspace",
+                "resolve_market_quotes",
                 "start_search",
             ];
-            if cfg!(windows) {
-                expected.extend([
-                    "browse_recent_market_items",
-                    "capture_live_fit",
-                    "copy_saved_fit",
-                    "delete_saved_fit",
-                    "clear_price_cache",
-                    "edit_attribute_overrides",
-                    "edit_saved_character_roster",
-                    "edit_saved_character_skills",
-                    "edit_saved_fit_notes",
-                    "edit_saved_implant_set",
-                    "import_combat_profiles",
-                    "edit_combat_profiles",
-                    "import_saved_implant_sets",
-                    "inspect_live_tabs",
-                    "select_live_fit",
-                    "select_saved_fit_combat_profiles",
-                    "select_saved_fit_pilot",
-                    "inspect_live_history",
-                    "manage_live_logging",
-                    "step_live_history",
-                    "recover_deleted_fit",
-                    "recover_save_receipt",
-                    "rename_saved_fit",
-                    "resolve_market_quotes",
-                    "save_fit",
-                ]);
-            }
+            expected.extend([
+                "copy_saved_fit",
+                "delete_saved_fit",
+                "clear_price_cache",
+                "edit_attribute_overrides",
+                "edit_saved_character_roster",
+                "edit_saved_character_skills",
+                "edit_saved_fit_notes",
+                "edit_saved_implant_set",
+                "import_combat_profiles",
+                "edit_combat_profiles",
+                "import_saved_implant_sets",
+                "select_saved_fit_combat_profiles",
+                "select_saved_fit_pilot",
+                "recover_deleted_fit",
+                "recover_save_receipt",
+                "rename_saved_fit",
+                "save_fit",
+            ]);
+            expected.extend([
+                "capture_live_fit",
+                "inspect_live_tabs",
+                "select_live_fit",
+                "inspect_live_history",
+                "manage_live_logging",
+                "step_live_history",
+            ]);
             expected.sort_unstable();
             assert_eq!(tools, expected);
-            if cfg!(windows) {
+            {
                 writeln!(
                     input,
                     "{}",
@@ -705,7 +803,7 @@ fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
     )
     .unwrap();
     for _ in 0..3 {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_rufa"))
+        let mut child = server_command()
             .args(["mcp", "--eve-db"])
             .arg(&db)
             .stdin(Stdio::piped())

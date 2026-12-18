@@ -8,6 +8,7 @@ use rmcp::{
     tool, tool_handler, tool_router,
     transport::{async_rw::AsyncRwTransport, stdio},
 };
+use rufa::preview::ResolveMarketQuotes;
 use rufa::preview::{
     AddFitPage, ApplicationProfileOptions, AttachProfile, AttachResult,
     AttributeOverrideComparison, BackupSavedFits, BrowseAddFits, BrowseCatalog,
@@ -25,17 +26,13 @@ use rufa::preview::{
     SavedFitSearch, SavedFitsBackup, SavedHtmlReport, SearchHandle, SearchRequest, SearchSavedFits,
     SearchStatus, ShipGroupPage,
 };
-#[cfg(windows)]
 use rufa::preview::{
-    AttributeOverrideResult, CaptureLiveFit, ClearPriceCache, CombatProfileEditResult,
-    CopySavedFit, DeleteSavedFit, EditAttributeOverrides, EditCombatProfiles,
-    EditSavedCharacterRoster, EditSavedCharacterSkills, EditSavedImplantSet, EditedCharacterRoster,
-    EditedCharacterSkills, EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets,
-    ImportedCombatProfiles, ImportedSavedImplantSets, InspectLiveHistory, InspectLiveTabs,
-    LiveDesktop, LiveHistory, LiveLogging, LiveTabs, ManageLiveLogging, NewFitDefaults,
-    PriceCacheClear, RecoverDeletedFit, RecoverSaveReceipt, ResolveMarketQuotes, SaveFitRequest,
-    SaveResult, SelectLiveFit, SelectedLiveFit, StepLiveHistory, SteppedLiveHistory,
-    live_client::{LiveClient, StartupLanguage},
+    AttributeOverrideResult, ClearPriceCache, CombatProfileEditResult, CopySavedFit,
+    DeleteSavedFit, EditAttributeOverrides, EditCombatProfiles, EditSavedCharacterRoster,
+    EditSavedCharacterSkills, EditSavedImplantSet, EditedCharacterRoster, EditedCharacterSkills,
+    EditedSavedImplantSet, ImportCombatProfiles, ImportSavedImplantSets, ImportedCombatProfiles,
+    ImportedSavedImplantSets, NewFitDefaults, PriceCacheClear, RecoverDeletedFit,
+    RecoverSaveReceipt, SaveFitRequest, SaveResult,
 };
 use rufa::preview::{
     BrowseBuiltinImplantSets, BrowseMarketGroups, BrowseMarketItems, BrowseSavedCharacters,
@@ -43,6 +40,12 @@ use rufa::preview::{
     ExportSavedImplantSets, ExportedCombatProfiles, ExportedSavedImplantSets, InspectPyfaCharacter,
     InspectSavedImplantSet, MarketGroupPage, MarketItemPage, PyfaCharacter, SavedCharacterPage,
     SavedImplantSetDetail, SavedImplantSetPage,
+};
+use rufa::preview::{
+    CaptureLiveFit, InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveLogging,
+    LiveTabs, ManageLiveLogging, SelectLiveFit, SelectedLiveFit, StepLiveHistory,
+    SteppedLiveHistory,
+    live_client::{LiveClient, StartupLanguage},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -62,55 +65,42 @@ struct ProfileAccessResponse {
     #[serde(flatten)]
     access: ProfileAccess,
     /// Effective source capture for the qualified Crystal Kestrel on a managed desktop.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_crystal_implant_capture: Option<bool>,
     /// Effective capture for the qualified Projected pane on a managed desktop.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_projected_targeting_capture: Option<bool>,
     /// Select a local Kestrel with Inferno in its first launcher, explicit Uniform or both.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_kestrel_copy_selection: Option<bool>,
     /// Select and capture the fitted Kestrel with loose Scourge and Inferno stacks.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_kestrel_missile_cargo: Option<bool>,
     /// Present a verified Kestrel copy with loose missiles through recover_save_receipt.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_kestrel_cargo_presentation: Option<bool>,
     /// Present a Kestrel restored from a deletion receipt with its original missile stacks.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_restored_kestrel_presentation: Option<bool>,
     /// Present a restored rocket Caracal, including one with new-fit defaults.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_restored_caracal_presentation: Option<bool>,
     /// Present a restored archived All 5 Vexor.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_restored_vexor_presentation: Option<bool>,
     /// Capture, copy and present rocket Caracals with Pyfa's new-fit settings.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_caracal_defaults: Option<bool>,
     /// Read the service selection and the active fit's own damage pattern in one tab observation.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_damage_patterns: Option<bool>,
     /// Read the ordered command list for the active fit.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_history_commands: Option<bool>,
     /// Read the running desktop's logging configuration.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     live_logging: Option<bool>,
     /// UI and game-data selectors observed when this managed Pyfa started.
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     startup_language: Option<StartupLanguage>,
 }
@@ -125,31 +115,18 @@ impl From<AttachResult> for AttachProfileResponse {
             profile_version_status: result.profile_version_status,
             access: ProfileAccessResponse {
                 access: result.access,
-                #[cfg(windows)]
                 live_crystal_implant_capture: None,
-                #[cfg(windows)]
                 live_projected_targeting_capture: None,
-                #[cfg(windows)]
                 live_kestrel_copy_selection: None,
-                #[cfg(windows)]
                 live_kestrel_missile_cargo: None,
-                #[cfg(windows)]
                 live_kestrel_cargo_presentation: None,
-                #[cfg(windows)]
                 live_restored_kestrel_presentation: None,
-                #[cfg(windows)]
                 live_restored_caracal_presentation: None,
-                #[cfg(windows)]
                 live_restored_vexor_presentation: None,
-                #[cfg(windows)]
                 live_caracal_defaults: None,
-                #[cfg(windows)]
                 live_history_commands: None,
-                #[cfg(windows)]
                 live_damage_patterns: None,
-                #[cfg(windows)]
                 live_logging: None,
-                #[cfg(windows)]
                 startup_language: None,
             },
         }
@@ -167,7 +144,6 @@ struct ExportFitRequest {
     incoming_damage_weights: Option<[f64; 4]>,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct InspectLiveTabsRequest {
@@ -178,7 +154,6 @@ struct InspectLiveTabsRequest {
     include_damage_patterns: bool,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct InspectLiveHistoryRequest {
@@ -188,7 +163,6 @@ struct InspectLiveHistoryRequest {
     include_commands: bool,
 }
 
-#[cfg(windows)]
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct CaptureLiveFitRequest {
@@ -200,13 +174,9 @@ struct CaptureLiveFitRequest {
     projected_targeting: bool,
 }
 
-#[cfg(windows)]
 mod dynamic_items;
-#[cfg(windows)]
 mod esi;
-#[cfg(windows)]
 mod market;
-#[cfg(windows)]
 mod public_http;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
@@ -241,7 +211,6 @@ struct InspectPyfaPreferencesRequest {
     #[serde(default)]
     include_application_profile_options: bool,
     /// Include the guarded defaults of a new Caracal in a registered offline profile.
-    #[cfg(windows)]
     #[serde(default)]
     include_new_fit_defaults: bool,
 }
@@ -262,7 +231,6 @@ struct PyfaPreferencesResponse {
     drone_graph_options: Option<DroneGraphPreferences>,
     #[serde(skip_serializing_if = "Option::is_none")]
     application_profile_options: Option<ApplicationProfileOptions>,
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     new_fit_defaults: Option<NewFitDefaults>,
 }
@@ -271,27 +239,12 @@ struct PyfaPreferencesResponse {
 struct Server {
     preview: Arc<Preview>,
     tool_router: ToolRouter<Self>,
-    #[cfg(windows)]
     live: Option<LiveDesktop>,
-    #[cfg(windows)]
     esi: Option<Result<Arc<esi::Esi>, Issue>>,
-    #[cfg(windows)]
     market: Arc<market::MarketClient>,
-    #[cfg(windows)]
     dynamic_items: Arc<dynamic_items::DynamicItems>,
 }
 
-#[cfg(windows)]
-const ESI_TOOLS: &[&str] = &[
-    "begin_esi_connection",
-    "get_esi_connection",
-    "cancel_esi_connection",
-    "read_esi_character",
-    "refresh_saved_character",
-    "release_esi_connection",
-];
-
-#[cfg(windows)]
 impl Server {
     fn esi(&self) -> Result<&esi::Esi, Json<Issue>> {
         match &self.esi {
@@ -489,7 +442,6 @@ enum EvaluateResponse {
     Fitting(EvaluationResult),
 }
 
-#[cfg(windows)]
 #[tool_router(router = remembered_esi_router)]
 impl Server {
     #[tool(
@@ -500,7 +452,7 @@ impl Server {
     }
 
     #[tool(
-        description = "With the player's approval, forget this Windows user's selected EVE account, stop its startup check and disconnect its active handle. The player can revoke application consent separately through EVE Online."
+        description = "With the player's approval, forget this OS user's selected EVE account, stop its startup check and disconnect its active handle. The player can revoke application consent separately through EVE Online."
     )]
     async fn forget_esi_connection(&self) -> Result<Json<esi::ForgetResult>, Json<Issue>> {
         self.esi()?.forget().await.map(Json).map_err(Json)
@@ -508,16 +460,138 @@ impl Server {
 }
 
 impl Server {
-    fn tool_router() -> ToolRouter<Self> {
-        let router = Self::shared_tool_router();
-        #[cfg(windows)]
-        let router = router + Self::windows_tool_router();
+    fn tool_router(esi: Option<&Result<Arc<esi::Esi>, Issue>>, remember: bool) -> ToolRouter<Self> {
+        let mut router = Self::shared_tool_router() + Self::market_router();
+        router.merge(Self::profile_write_router());
+        router.merge(Self::desktop_router());
+        if let Some(provider) = esi {
+            router.merge(Self::esi_router());
+            router.merge(Self::esi_refresh_router());
+            if remember {
+                router.merge(Self::remembered_esi_router());
+            }
+            if !matches!(provider, Ok(client) if client.allow_fitting_writes) {
+                router.remove_route("manage_esi_fittings");
+            }
+        }
         router
     }
 }
 
-#[cfg(windows)]
-#[tool_router(router = windows_tool_router)]
+#[tool_router(router = esi_router)]
+impl Server {
+    #[tool(
+        description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose access and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The default request reads skills and saved fittings. If remember_grant is true, tell the player that continuing saves read-only access for this OS user. If the operator enables fitting changes, the player can choose that additional access on the local page."
+    )]
+    fn begin_esi_connection(&self) -> Result<Json<esi::BeginResult>, Json<Issue>> {
+        self.esi()?.begin().map(Json).map_err(Json)
+    }
+
+    #[tool(
+        input_schema = object_schema::<esi::ConnectionQuery>(),
+        output_schema = object_schema::<esi::ConnectionResult>(),
+        description = r#"Use attempt from begin_esi_connection to check sign-in. Wait while the player signs in. Start again if the attempt expires. A connected result includes the character, granted scopes and connection handle. Use {"operation":"list"} to see this session's active connections in character ID then handle order. Each handle has its own row, even for the same character. Listing reads local state only. Optional startup_check describes the selected remembered account separately. Use an existing active handle first. Otherwise wait while checking, call resume_esi_connection when ready or unchecked, retry later if temporarily_unavailable, or ask the player to sign in if sign_in_required. Pass an active handle to read_esi_character or release_esi_connection. A read can require fresh consent."#
+    )]
+    fn get_esi_connection(
+        &self,
+        Parameters(request): Parameters<esi::ConnectionQuery>,
+    ) -> Result<Json<esi::ConnectionResult>, Json<Issue>> {
+        self.esi()?.query(request).map(Json).map_err(Json)
+    }
+
+    #[tool(
+        description = "Cancel an unfinished EVE sign-in by its attempt handle. For a connected character, use release_esi_connection with the connection handle."
+    )]
+    fn cancel_esi_connection(
+        &self,
+        Parameters(request): Parameters<esi::AttemptRequest>,
+    ) -> Result<Json<esi::AttemptStatus>, Json<Issue>> {
+        self.esi()?
+            .status(&request.attempt, true)
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Supply the connection handle and choose resource skills, fittings, or security_status for the connected EVE character. Skills include trained and active levels. Use trained levels for fit skill requirements. Choose security_status for the unrounded EVE security status in data.security_status under the existing connection. For a supported fitting, serialize one entry from data as a JSON string for derive_fit with operation import and format esi. Check revision.notes for the fitting description when nonempty. Keep the original item flags and quantities. Named Cargo, Vexor DroneBay and Thanatos FighterBay rows can produce esi_named_cargo_preserved, esi_named_drone_bay_preserved and esi_named_fighter_bay_preserved warnings. A Thanatos can have a Drone Damage Amplifier II and carry any of the three Firbolg types in FighterBay and Cargo. Compare the imported revision with evaluate_local_fits at All 5. If Rufa reports esi_reauth_required, start a new EVE sign-in."
+    )]
+    async fn read_esi_character(
+        &self,
+        Parameters(request): Parameters<esi::ReadRequest>,
+    ) -> Result<Json<esi::ReadResult>, Json<Issue>> {
+        self.esi()?.read(request).await.map(Json).map_err(Json)
+    }
+
+    #[tool(
+        input_schema = object_schema::<esi::FittingAction>(),
+        output_schema = object_schema::<esi::FittingOutcome>(),
+        description = r#"Manage EVE fittings with a connection that has esi-fittings.write_fittings.v1. Match the character ID and handle from get_esi_connection. Every request includes "connection" and "character_id". For creation add {"action":"preview_post","workspace":1,"revision":1,"loaded_charges":true} for an ESI-exportable revision. Review the body with named EVE locations. For deletion add {"action":"preview_delete","fitting_id":17} or {"action":"preview_delete_all"} (up to 256 fittings). Review every selected ID, name, description and item with the player. Only after approval, send the matching action post, delete (repeat fitting_id) or delete_all with the preview's confirmation on the same connection within five minutes. Use cancel_preview with that confirmation to discard it. Deletion rechecks the selection against EVE and stops on the first failure. Inspect delete_stopped for deleted, refused, unconfirmed and unattempted IDs and the cause. EVE can cache lists and changes are not atomic. To recover a result, repeat only the original confirmation. Check uncertain outcomes in EVE before any new request. No Pyfa credentials or profile writes."#
+    )]
+    async fn manage_esi_fittings(
+        &self,
+        Parameters(request): Parameters<esi::FittingAction>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<esi::FittingOutcome>, Json<Issue>> {
+        self.esi()?
+            .manage_fittings(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Release a connection handle and its tokens from this Rufa process. The player can revoke application consent through EVE Online."
+    )]
+    async fn release_esi_connection(
+        &self,
+        Parameters(request): Parameters<esi::ConnectionRequest>,
+    ) -> Result<Json<esi::ReleaseResult>, Json<Issue>> {
+        self.esi()?
+            .release(&request.connection)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+}
+
+#[tool_router(router = esi_refresh_router)]
+impl Server {
+    #[tool(
+        input_schema = object_schema::<esi::RefreshRequest>(),
+        description = r#"Get Skills for one linked pilot in a managed offline Pyfa profile. Match character_id and eve_character_id from inspect_pyfa_character with include_esi_links=true to the Tranquility connection from get_esi_connection. Use {"operation":"preview","profile":1,"character_id":3,"eve_character_id":123,"connection":"HANDLE"} with your handle. The pilot needs a zero default and known skills. This replaces training with trained levels, clears omitted skills and updates security. Check changes and refresh.security_issue with the player. An empty list clears all skills. To save the latest preview on this connection within five minutes, repeat with operation commit, profile_generation from the attachment, a new operation_id and character_revision as expected_character_revision. Retry that commit to recover a lost receipt. No Pyfa sign-in or EVE writes."#
+    )]
+    async fn refresh_saved_character(
+        &self,
+        Parameters(request): Parameters<esi::RefreshRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<rufa::preview::RefreshedCharacter>, Json<Issue>> {
+        self.esi()?
+            .refresh_character(&self.preview, request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+}
+
+#[tool_router(router = market_router)]
+impl Server {
+    #[tool(
+        description = "Resolve prices for 1 to 32 distinct catalog type IDs using an attached Pyfa profile. This explicit request may send the missing or expired marketable type IDs to the selected Pyfa provider and same-server fallbacks. It uses the saved hub, honors disabled market access and requires a direct HTTPS connection. Providers are Fuzzwork, CEve Market Serenity and Tranquility, and EveTycoon. Select purpose ordinary for 24-hour success freshness and a 30-second fetch deadline. This is the default. Select purpose replacement for the two-hour freshness and 10-second deadline used by Pyfa MultiBuy. Fresh and positive retained prices can contribute to quotes. Missing, zero and unrepresentable prices produce null quotes. Reported attempts explain provider, scope and errors for partial results. Use quotes for supported items in estimate_fit_price or plan_saved_fit_purchase. For fixed bay prices with provider access disabled, use items[].stored records with status fetch_success. For Hobgoblin I or Warrior II on a drone-only Dominix, or Firbolg I on a fighter-only Thanatos, match each derive_fit revision group by type_id and multiply items[].stored.unit_isk by the group's quantity. A successful stored zero is known and an absent record is missing in this offline workflow. Use the resolver outcome for other statuses. Sum known costs for stowed and active groups for the Drones subtotal. Include it in Total when Pyfa's Drones switch is on. The result leaves the profile and cache unchanged."
+    )]
+    async fn resolve_market_quotes(
+        &self,
+        Parameters(request): Parameters<ResolveMarketQuotes>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<market::MarketQuotes>, Json<Issue>> {
+        self.market
+            .resolve(self.preview.clone(), request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+}
+
+#[tool_router(router = profile_write_router)]
 impl Server {
     #[tool(
         description = r#"Preview or commit Pyfa clipboard lines for an attached saved combat library. Try {"operation":"preview","profile":1,"kind":"damage_patterns","text":"DamageProfile = Example,10,20,30,40"}. For kind targets, supply TargetProfile or TargetResists lines. Review line outcomes and reusable fitting values, then send operation commit with the same profile, kind and text plus profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Commit requires an operator-managed offline profile. A partial result identifies the persisted lines and any malformed, invalid or unprocessed lines. Retry the same request and operation ID to recover the receipt."#
@@ -595,95 +669,6 @@ impl Server {
     }
 
     #[tool(
-        description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose access and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The default request reads skills and saved fittings. If remember_grant is true, tell the player that continuing saves read-only access for this Windows user. If the operator enables fitting changes, the player can choose that additional access on the local page."
-    )]
-    fn begin_esi_connection(&self) -> Result<Json<esi::BeginResult>, Json<Issue>> {
-        self.esi()?.begin().map(Json).map_err(Json)
-    }
-
-    #[tool(
-        input_schema = object_schema::<esi::ConnectionQuery>(),
-        output_schema = object_schema::<esi::ConnectionResult>(),
-        description = r#"Use attempt from begin_esi_connection to check sign-in. Wait while the player signs in. Start again if the attempt expires. A connected result includes the character, granted scopes and connection handle. Use {"operation":"list"} to see this session's active connections in character ID then handle order. Each handle has its own row, even for the same character. Listing reads local state only. Optional startup_check describes the selected remembered account separately. Use an existing active handle first. Otherwise wait while checking, call resume_esi_connection when ready or unchecked, retry later if temporarily_unavailable, or ask the player to sign in if sign_in_required. Pass an active handle to read_esi_character or release_esi_connection. A read can require fresh consent."#
-    )]
-    fn get_esi_connection(
-        &self,
-        Parameters(request): Parameters<esi::ConnectionQuery>,
-    ) -> Result<Json<esi::ConnectionResult>, Json<Issue>> {
-        self.esi()?.query(request).map(Json).map_err(Json)
-    }
-
-    #[tool(
-        description = "Cancel an unfinished EVE sign-in by its attempt handle. For a connected character, use release_esi_connection with the connection handle."
-    )]
-    fn cancel_esi_connection(
-        &self,
-        Parameters(request): Parameters<esi::AttemptRequest>,
-    ) -> Result<Json<esi::AttemptStatus>, Json<Issue>> {
-        self.esi()?
-            .status(&request.attempt, true)
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
-        description = "Supply the connection handle and choose resource skills, fittings, or security_status for the connected EVE character. Skills include trained and active levels. Use trained levels for fit skill requirements. Choose security_status for the unrounded EVE security status in data.security_status under the existing connection. For a supported fitting, serialize one entry from data as a JSON string for derive_fit with operation import and format esi. Check revision.notes for the fitting description when nonempty. Keep the original item flags and quantities. Named Cargo, Vexor DroneBay and Thanatos FighterBay rows can produce esi_named_cargo_preserved, esi_named_drone_bay_preserved and esi_named_fighter_bay_preserved warnings. A Thanatos can have a Drone Damage Amplifier II and carry any of the three Firbolg types in FighterBay and Cargo. Compare the imported revision with evaluate_local_fits at All 5. If Rufa reports esi_reauth_required, start a new EVE sign-in."
-    )]
-    async fn read_esi_character(
-        &self,
-        Parameters(request): Parameters<esi::ReadRequest>,
-    ) -> Result<Json<esi::ReadResult>, Json<Issue>> {
-        self.esi()?.read(request).await.map(Json).map_err(Json)
-    }
-
-    #[tool(
-        input_schema = object_schema::<esi::RefreshRequest>(),
-        description = r#"Get Skills for one linked pilot in a managed offline Pyfa profile. Match character_id and eve_character_id from inspect_pyfa_character with include_esi_links=true to the Tranquility connection from get_esi_connection. Use {"operation":"preview","profile":1,"character_id":3,"eve_character_id":123,"connection":"HANDLE"} with your handle. The pilot needs a zero default and known skills. This replaces training with trained levels, clears omitted skills and updates security. Check changes and refresh.security_issue with the player. An empty list clears all skills. To save the latest preview on this connection within five minutes, repeat with operation commit, profile_generation from the attachment, a new operation_id and character_revision as expected_character_revision. Retry that commit to recover a lost receipt. No Pyfa sign-in or EVE writes."#
-    )]
-    async fn refresh_saved_character(
-        &self,
-        Parameters(request): Parameters<esi::RefreshRequest>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<rufa::preview::RefreshedCharacter>, Json<Issue>> {
-        self.esi()?
-            .refresh_character(&self.preview, request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
-        input_schema = object_schema::<esi::FittingAction>(),
-        output_schema = object_schema::<esi::FittingOutcome>(),
-        description = r#"Manage EVE fittings with a connection that has esi-fittings.write_fittings.v1. Match the character ID and handle from get_esi_connection. Every request includes "connection" and "character_id". For creation add {"action":"preview_post","workspace":1,"revision":1,"loaded_charges":true} for an ESI-exportable revision. Review the body with named EVE locations. For deletion add {"action":"preview_delete","fitting_id":17} or {"action":"preview_delete_all"} (up to 256 fittings). Review every selected ID, name, description and item with the player. Only after approval, send the matching action post, delete (repeat fitting_id) or delete_all with the preview's confirmation on the same connection within five minutes. Use cancel_preview with that confirmation to discard it. Deletion rechecks the selection against EVE and stops on the first failure. Inspect delete_stopped for deleted, refused, unconfirmed and unattempted IDs and the cause. EVE can cache lists and changes are not atomic. To recover a result, repeat only the original confirmation. Check uncertain outcomes in EVE before any new request. No Pyfa credentials or profile writes."#
-    )]
-    async fn manage_esi_fittings(
-        &self,
-        Parameters(request): Parameters<esi::FittingAction>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<esi::FittingOutcome>, Json<Issue>> {
-        self.esi()?
-            .manage_fittings(&self.preview, request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
-        description = "Release a connection handle and its tokens from this Rufa process. The player can revoke application consent through EVE Online."
-    )]
-    async fn release_esi_connection(
-        &self,
-        Parameters(request): Parameters<esi::ConnectionRequest>,
-    ) -> Result<Json<esi::ReleaseResult>, Json<Issue>> {
-        self.esi()?
-            .release(&request.connection)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
         description = r#"Preview or commit English Pyfa Implant Set Editor clipboard text for High-grade Crystal Alpha through Omega and Low-grade Crystal Omega. Use {"operation":"preview","profile":1,"text":"[Crystal]\nHigh-grade Crystal Omega"} to see the planned set destinations, one-based line outcomes and library_revision. Comments starting with # and blank lines are skipped. The first implant in a block for each slot wins. A saved occupant keeps its type and active state. New implants enter active. Repeated headers for an existing name merge into its latest saved ID, while repeated headers for a new name create separate sets. Use up to 64 KiB, 128 lines and 32 headers with names of up to 4096 UTF-8 bytes. To commit use a registered offline attachment, setting operation to commit. Supply the same text and profile, profile_generation from attach_profile, expected_library_revision from preview and a new operation_id. The preview revision binds the exact text and matching saved rows. Libraries can contain up to 4096 saved sets and 1024 matching joined rows. Changed sets and a protected pre-write backup are returned in a committed or partial result. A partial result commits valid sets and lists skipped unrecognized, non-implant or pre-header lines. Unchanged and no_sets results make no write. After an uncertain commit retry the same inputs and operation_id to recover its original result. Inspect the returned set IDs with inspect_saved_implant_set and apply a saved High-grade Crystal set with derive_fit."#
     )]
     async fn import_saved_implant_sets(
@@ -709,19 +694,6 @@ impl Server {
         self.preview
             .edit_saved_implant_set(request, &context.ct)
             .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
-        description = "Read the saved Recently Used Market items with {\"profile\":1}. Supports settings up to 4 KiB and 64 item IDs. Entries preserve the saved order and duplicates, with English catalog records or null for unresolved IDs. Both Pyfa position arrays use zero-based positions in entries. They show the visits on a fresh Pyfa service read and the items left in its memory afterward. This call is read-only."
-    )]
-    fn browse_recent_market_items(
-        &self,
-        Parameters(request): Parameters<rufa::preview::BrowseRecentMarketItems>,
-    ) -> Result<Json<rufa::preview::RecentMarketItems>, Json<Issue>> {
-        self.preview
-            .browse_recent_market_items(request)
             .map(Json)
             .map_err(Json)
     }
@@ -816,6 +788,107 @@ impl Server {
             .map_err(Json)
     }
 
+    #[tool(
+        description = "To save a new Caracal to a registered offline profile, use an untouched bare revision from derive_fit create or a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI. You can save an edit or fork of an import. Check its title, notes, high slots, cargo and import issues first. Only Rocket Launcher I with optional Mjolnir Rocket and Mjolnir Rocket cargo are supported. Call inspect_pyfa_preferences with include_new_fit_defaults=true. Use mode create_new and pass new_fit_defaults.pilot_id, set expected_pilot_revision to new_fit_defaults.pilot_revision, and set expected_settings_revision to new_fit_defaults.settings_revision, alongside profile, profile_generation, workspace, revision and operation_id. The saved title and any ESI description come from the selected revision. New fits use All 5, null security and empty character implants. The receipt records new_fit and its protected preimage without copied_from. Use browse_saved_fits for its ID and capture_fit with combat_profiles=true to inspect it. Open the saved fit in Pyfa's Ship Browser. A requested offline open remains pending because Rufa cannot confirm manual opening. For a named Kestrel copy, capture all 13 saved positions and change high slot 0 from charge 210 to 211 or edit the cargo offline. The copy gets new creation dates and uses Uniform incoming damage. For a named Caracal copy use all 17 saved positions, a rocket-only loadout, All 5, Uniform and no target. Keep high security with fit implants or Pyfa's new-fit defaults with null security and empty character implants. To edit loose Scourge or Inferno Light Missiles on the four-launcher Kestrel, use a registered offline profile, mode create, all 13 saved positions and the custom default level 3 pilot with Missile Launcher Operation IV. Use add_cargo or set_cargo_quantity on 210 or 211. They affect the first matching stack. Setting zero removes it. Keep the charges or also switch launcher 0 from 210 to 211. Save supports 256 cargo changes since capture across forks. Replay the same edits in order for an identical retry. Recapture its saved_fit_id. To open a copy with loose missiles, request open_after_save=true, finish desktop edits, then recover its receipt on managed Pyfa with live_kestrel_cargo_presentation. For Caracal, use capture_fit with combat_profiles=true. Keep installed Rocket Launcher I and optional Mjolnir Rocket cargo. A candidate can change launchers between active, online and offline, load or unload Mjolnir Rocket and move launchers within the high rack. On a managed desktop check live_caracal_copy and, for new-fit defaults, live_caracal_defaults. For automatic opening use local settings and non-null Notes with LF line breaks. For the archived Vexor, use a registered offline profile, capture_fit with combat_profiles=true and derive_fit to change drone deployment between zero and five. Create keeps the 16 physical rows, loaded railgun, carried rounds and built-in All 5 pilot. To present the verified Vexor copy, start the matching managed desktop and recover the same operation ID with apply_to_desktop=true. For the qualified Crystal Kestrel, use a registered offline profile and capture_fit with crystal_implants=true from its committed character-source state. Create a named copy of that revision or of the fit-local graph produced by adding High-grade Crystal Omega (20161). The receipt records copied_from and crystal_implant_source. Use capture_fit with crystal_implants=true to reopen the saved ID, and use evaluate_fits with the captured pilot and metrics.kind shield_repair. Open the saved Crystal copy manually from the Ship Browser in Pyfa. For an eligible live-derived Kestrel candidate set mode to replace and supply the expected_effective_revision from the live capture plus the source and pilot revisions from its save_base. Replacement keeps the active fit name and ID and supports 210 or 211 in the first launcher. For captured candidates use the attached profile, registered profile_generation, workspace, revision, source_fit_id and the source and pilot revisions from the capture. The server operator selects the offline profile or managed Pyfa desktop at startup. Retry identical inputs with the same operation_id. Changing open_after_save or any command input with that operation ID returns a conflict. A committed receipt identifies the saved fit and verified pre-write backup. Caracal, Vexor and Crystal copies also report copied_from. Check desktop_visibility and open_action separately. With an offline save, a requested open stays pending. Recover uncertain outcomes with recover_save_receipt. Use the same operation ID to present a supported copy after releasing the workspace. The candidate stays in its workspace if the save fails."
+    )]
+    async fn save_fit(
+        &self,
+        Parameters(request): Parameters<SaveFitRequest>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, Json<Issue>> {
+        if let Some(desktop) = &self.live {
+            return match request {
+                SaveFitRequest::Captured(request) => desktop
+                    .save(&self.preview, request, &context.ct)
+                    .await
+                    .map(|result| result.map_receipt(Into::into)),
+                SaveFitRequest::New(_) => Err(Issue::new(
+                    "unsupported_save",
+                    "mode",
+                    "New Caracal creation requires a registered offline profile.",
+                    false,
+                )),
+            }
+            .map(Json)
+            .map_err(Json);
+        }
+        match request {
+            SaveFitRequest::Captured(request) => {
+                self.preview.save_fit_scoped(request, &context.ct).await
+            }
+            SaveFitRequest::New(request) => self
+                .preview
+                .save_new_fit(request, &context.ct)
+                .await
+                .map(|result| result.map_receipt(Into::into)),
+        }
+        .map(Json)
+        .map_err(Json)
+    }
+
+    #[tool(
+        description = "Verify a durable receipt after restart or an uncertain save. Supply the attached profile, registered profile_generation and operation_id. Recovery needs no workspace and never repeats the write. If a Kestrel copy reports saved_revision_changed after an upgrade, Pyfa may have added pilot skills. Use capture_fit with saved_fit_id to check the current fit and pilot before another save. For metadata edits inspect capture_fit. For a new Caracal or Crystal copy open saved_fit_id manually in Pyfa's Ship Browser. Inspect a Crystal copy with crystal_implants=true. To present a supported fit attach to the same managed desktop profile and set apply_to_desktop=true. Pyfa selects the verified fit when the receipt has open_after_save=true. Otherwise only the Ship Browser refreshes. Finish pending edits, keep local pilot and damage choices, and use non-null Notes with LF line breaks for opening. Check attach_profile access flags for restored fits (live_restored_caracal_presentation, live_restored_vexor_presentation or live_restored_kestrel_presentation for loose missiles). For copies check live_vexor_copy_presentation, live_caracal_copy plus live_caracal_defaults for new-fit settings, or live_kestrel_cargo_presentation for loose missiles. Check the active ID with inspect_live_tabs, then compare capture_live_fit with capture_fit."
+    )]
+    async fn recover_save_receipt(
+        &self,
+        Parameters(request): Parameters<RecoverSaveReceipt>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, Json<Issue>> {
+        if let Some(desktop) = &self.live {
+            return desktop
+                .recover(&self.preview, request, &context.ct)
+                .await
+                .map(Json)
+                .map_err(Json);
+        }
+        self.preview
+            .recover_save_receipt_scoped(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = "Recover a qualified deleted fit from an attested receipt in the registered offline profile. A rocket Caracal, Kestrel with loose missiles or archived Vexor needs the deletion receipt for that exact fit. A copy or restore receipt cannot authorize recovery. Restore preserves cargo IDs, order, duplicates and zero quantities. A Kestrel with an empty hold also accepts a qualified create or replacement receipt. Use recover_save_receipt to verify Crystal copy receipts. Supply the attached profile, matching profile_generation, original_operation_id, a fresh operation_id and explicit open_after_save. Rejects existing IDs, changed pilot or settings, unattested backups and conflicts. Retry identical inputs with the same operation_id. Recovery preserves unrelated fits and returns its durable receipt. With open_after_save=true the receipt records a pending open. Reattach to the same profile in managed Pyfa, then call recover_save_receipt with the restore operation ID and apply_to_desktop=true. Check access.live_restored_caracal_presentation for a Caracal, access.live_restored_vexor_presentation for a Vexor and access.live_restored_kestrel_presentation for a Kestrel with loose missiles. Follow manual guidance for unsafe Notes. With open_after_save=false presentation refreshes only the Ship Browser."
+    )]
+    async fn recover_deleted_fit(
+        &self,
+        Parameters(request): Parameters<RecoverDeletedFit>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<SaveResult>, Json<Issue>> {
+        if self.live.is_some() {
+            return Err(Json(Issue::new(
+                "profile_busy",
+                "profile",
+                "Selective recovery requires the managed desktop to be closed and the offline profile registered.",
+                true,
+            )));
+        }
+        self.preview
+            .recover_deleted_fit(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+
+    #[tool(
+        description = r#"Clear every cached market price in one Pyfa profile, including items outside the selected fit. Preview with {"operation":"preview","profile":1}. Check rows_before. Stop here to cancel. To confirm deletion in a managed offline profile, use operation commit with profile, profile_generation from attach_profile, cache_revision as expected_cache_revision and a unique operation_id. Empty caches return unchanged without a backup. Retry an identical commit to recover the protected backup receipt. current_rows includes prices added since that commit, which survive retry. Verify a saved fit with estimate_fit_price using quote_source pyfa_cache. No provider is contacted."#
+    )]
+    async fn clear_price_cache(
+        &self,
+        Parameters(request): Parameters<ClearPriceCache>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<PriceCacheClear>, Json<Issue>> {
+        self.preview
+            .clear_price_cache(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(Json)
+    }
+}
+
+#[tool_router(router = desktop_router)]
+impl Server {
     #[tool(
         description = "Read the managed Pyfa notebook in tab order, including blank tabs, and identify the selected tab and active saved fit. Use the attached profile and profile_generation from the attach_profile access result when live_tab_inventory is true. The read works independently of fitting capture support. When live_fit_selection is true, the response includes a token for select_live_fit. When live_tab_notes is true, use include_notes:true to read the active Notes editor, its committed text and its scheduled save. When access.live_tab_notes_label is true, also set include_notes_label:true to compare notes_label.extra_text for the current draft with displayed_extra_text on the Notes tab. They can differ until Pyfa saves. character_count counts Unicode code points. A blank tab omits notes_label. With access.live_damage_patterns, set include_damage_patterns:true. Read damage_patterns.active for the selected fit or null on a blank tab. Selected Ammo can differ from damage_patterns.service, the running selection Pyfa applies when switching fits with use_global_damage_pattern enabled. A null service means no pattern is selected. For a saved Kestrel report with global_incoming_damage=true copy incoming_damage_weights from the desired pattern. The full private response fits within 16 KiB."
     )]
@@ -945,7 +1018,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Capture the active, visible Pyfa fit from the cooperating Windows desktop into an immutable workspace revision. Supply the attached profile and profile_generation from the attach_profile access result. Omit workspace to create one. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. The four-launcher Kestrel supports Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. With access.live_kestrel_missile_cargo, the same Kestrel may carry up to 128 loose Scourge or Inferno Light Missile stacks. Read revision.cargo in physical order, including duplicate and zero stacks. For copies with cargo use capture_fit and a registered offline profile. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Compare with pilots [\"captured\"] and metrics omitted. With access.live_kestrel_heat_capture, enable the Heat column and select the Kestrel with only three Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2, active or overheated. Compare with pilots [\"captured\"] and metrics.kind rack_heat. Overload and Undo in Pyfa, then capture again in the same workspace. Heat revisions support read-only comparison. With access.live_crystal_implant_capture, select the Implant pane of the high-security Crystal Kestrel with four active Light Missile Launcher I loaded with Scourge Light Missiles, medium slots 0–3 holding active 439 and 399 and online 1195 and 377, online 12274 and 2046 in low slots 0–1, empty rigs and a custom saved All 5 pilot. Keep six active High-grade Crystals on the fit and the same clone implants with Omega disabled. Capture preserves both lists and the selected source. Use the stock Implant radio and Undo to change source, then capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind shield_repair. With access.live_caracal_ammunition_capture, capture a selected Caracal with zero to five Rocket Launcher I in physical high slots, active, online or offline, with optional Mjolnir Rocket charges and cargo. Compare the Caracal with pilots [\"captured\"]. Omit metrics for fitting resources and paper damage, or use metrics.kind fitted_ammunition for magazines. With access.live_vexor_drone_capture, capture the archived Vexor with offline Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I in the first positions of their racks. Load Antimatter Charge M in the rail and carry a separate stack of 200 rounds. Keep one stack of five Hobgoblin I, all stowed or deployed. Recapture in the same workspace after changing drone deployment in Pyfa. Compare with pilots [\"captured\"] and metrics omitted. The three-launcher Kestrel, Caracal and Vexor use built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. With access.live_caracal_defaults the Caracal can also use Pyfa's new-fit defaults, null security and empty character implants. With those defaults a bare Caracal supports only fitted_ammunition. With access.live_projected_targeting_capture, set projected_targeting=true for the capacitor example Kestrel with built-in All 5, high security, fit implants and default combat settings. In Pyfa, select the Projected pane and show State, Base Name, Ammo and Projection Range. Capture zero or one uncharged Target Painter II (19806), active or disabled, with range unset or 10000 m. Change the projection or Undo in Pyfa and capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind revision_incoming_targeting. These revisions support read-only comparison. For Vexor evaluation use fitting metrics only. Except for projected targeting, pass workspace and revision to inspect_pyfa_character.fit_requirements for training with a preset or committed pilot."
+        description = "Capture the active, visible Pyfa fit from the cooperating Pyfa desktop into an immutable workspace revision. Supply the attached profile and profile_generation from the attach_profile access result. Omit workspace to create one. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. The four-launcher Kestrel supports Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. With access.live_kestrel_missile_cargo, the same Kestrel may carry up to 128 loose Scourge or Inferno Light Missile stacks. Read revision.cargo in physical order, including duplicate and zero stacks. For copies with cargo use capture_fit and a registered offline profile. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Compare with pilots [\"captured\"] and metrics omitted. With access.live_kestrel_heat_capture, enable the Heat column and select the Kestrel with only three Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2, active or overheated. Compare with pilots [\"captured\"] and metrics.kind rack_heat. Overload and Undo in Pyfa, then capture again in the same workspace. Heat revisions support read-only comparison. With access.live_crystal_implant_capture, select the Implant pane of the high-security Crystal Kestrel with four active Light Missile Launcher I loaded with Scourge Light Missiles, medium slots 0–3 holding active 439 and 399 and online 1195 and 377, online 12274 and 2046 in low slots 0–1, empty rigs and a custom saved All 5 pilot. Keep six active High-grade Crystals on the fit and the same clone implants with Omega disabled. Capture preserves both lists and the selected source. Use the stock Implant radio and Undo to change source, then capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind shield_repair. With access.live_caracal_ammunition_capture, capture a selected Caracal with zero to five Rocket Launcher I in physical high slots, active, online or offline, with optional Mjolnir Rocket charges and cargo. Compare the Caracal with pilots [\"captured\"]. Omit metrics for fitting resources and paper damage, or use metrics.kind fitted_ammunition for magazines. With access.live_vexor_drone_capture, capture the archived Vexor with offline Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I in the first positions of their racks. Load Antimatter Charge M in the rail and carry a separate stack of 200 rounds. Keep one stack of five Hobgoblin I, all stowed or deployed. Recapture in the same workspace after changing drone deployment in Pyfa. Compare with pilots [\"captured\"] and metrics omitted. The three-launcher Kestrel, Caracal and Vexor use built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. With access.live_caracal_defaults the Caracal can also use Pyfa's new-fit defaults, null security and empty character implants. With those defaults a bare Caracal supports only fitted_ammunition. With access.live_projected_targeting_capture, set projected_targeting=true for the capacitor example Kestrel with built-in All 5, high security, fit implants and default combat settings. In Pyfa, select the Projected pane and show State, Base Name, Ammo and Projection Range. Capture zero or one uncharged Target Painter II (19806), active or disabled, with range unset or 10000 m. Change the projection or Undo in Pyfa and capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind revision_incoming_targeting. These revisions support read-only comparison. For Vexor evaluation use fitting metrics only. Except for projected targeting, pass workspace and revision to inspect_pyfa_character.fit_requirements for training with a preset or committed pilot."
     )]
     async fn capture_live_fit(
         &self,
@@ -976,115 +1049,23 @@ impl Server {
         };
         result.map(Json).map_err(Json)
     }
-
-    #[tool(
-        description = "To save a new Caracal to a registered offline profile, use an untouched bare revision from derive_fit create or a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI. You can save an edit or fork of an import. Check its title, notes, high slots, cargo and import issues first. Only Rocket Launcher I with optional Mjolnir Rocket and Mjolnir Rocket cargo are supported. Call inspect_pyfa_preferences with include_new_fit_defaults=true. Use mode create_new and pass new_fit_defaults.pilot_id, set expected_pilot_revision to new_fit_defaults.pilot_revision, and set expected_settings_revision to new_fit_defaults.settings_revision, alongside profile, profile_generation, workspace, revision and operation_id. The saved title and any ESI description come from the selected revision. New fits use All 5, null security and empty character implants. The receipt records new_fit and its protected preimage without copied_from. Use browse_saved_fits for its ID and capture_fit with combat_profiles=true to inspect it. Open the saved fit in Pyfa's Ship Browser. A requested offline open remains pending because Rufa cannot confirm manual opening. For a named Kestrel copy, capture all 13 saved positions and change high slot 0 from charge 210 to 211 or edit the cargo offline. The copy gets new creation dates and uses Uniform incoming damage. For a named Caracal copy use all 17 saved positions, a rocket-only loadout, All 5, Uniform and no target. Keep high security with fit implants or Pyfa's new-fit defaults with null security and empty character implants. To edit loose Scourge or Inferno Light Missiles on the four-launcher Kestrel, use a registered offline profile, mode create, all 13 saved positions and the custom default level 3 pilot with Missile Launcher Operation IV. Use add_cargo or set_cargo_quantity on 210 or 211. They affect the first matching stack. Setting zero removes it. Keep the charges or also switch launcher 0 from 210 to 211. Save supports 256 cargo changes since capture across forks. Replay the same edits in order for an identical retry. Recapture its saved_fit_id. To open a copy with loose missiles, request open_after_save=true, finish desktop edits, then recover its receipt on managed Pyfa with live_kestrel_cargo_presentation. For Caracal, use capture_fit with combat_profiles=true. Keep installed Rocket Launcher I and optional Mjolnir Rocket cargo. A candidate can change launchers between active, online and offline, load or unload Mjolnir Rocket and move launchers within the high rack. On a managed desktop check live_caracal_copy and, for new-fit defaults, live_caracal_defaults. For automatic opening use local settings and non-null Notes with LF line breaks. For the archived Vexor, use a registered offline profile, capture_fit with combat_profiles=true and derive_fit to change drone deployment between zero and five. Create keeps the 16 physical rows, loaded railgun, carried rounds and built-in All 5 pilot. To present the verified Vexor copy, start the matching managed desktop and recover the same operation ID with apply_to_desktop=true. For the qualified Crystal Kestrel, use a registered offline profile and capture_fit with crystal_implants=true from its committed character-source state. Create a named copy of that revision or of the fit-local graph produced by adding High-grade Crystal Omega (20161). The receipt records copied_from and crystal_implant_source. Use capture_fit with crystal_implants=true to reopen the saved ID, and use evaluate_fits with the captured pilot and metrics.kind shield_repair. Open the saved Crystal copy manually from the Ship Browser in Pyfa. For an eligible live-derived Kestrel candidate set mode to replace and supply the expected_effective_revision from the live capture plus the source and pilot revisions from its save_base. Replacement keeps the active fit name and ID and supports 210 or 211 in the first launcher. For captured candidates use the attached profile, registered profile_generation, workspace, revision, source_fit_id and the source and pilot revisions from the capture. The server operator selects the offline profile or managed Pyfa desktop at startup. Retry identical inputs with the same operation_id. Changing open_after_save or any command input with that operation ID returns a conflict. A committed receipt identifies the saved fit and verified pre-write backup. Caracal, Vexor and Crystal copies also report copied_from. Check desktop_visibility and open_action separately. With an offline save, a requested open stays pending. Recover uncertain outcomes with recover_save_receipt. Use the same operation ID to present a supported copy after releasing the workspace. The candidate stays in its workspace if the save fails."
-    )]
-    async fn save_fit(
-        &self,
-        Parameters(request): Parameters<SaveFitRequest>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, Json<Issue>> {
-        match (request, &self.live) {
-            (SaveFitRequest::Captured(request), Some(desktop)) => desktop
-                .save(&self.preview, request, &context.ct)
-                .await
-                .map(|result| result.map_receipt(Into::into)),
-            (SaveFitRequest::Captured(request), None) => {
-                self.preview.save_fit_scoped(request, &context.ct).await
-            }
-            (SaveFitRequest::New(request), None) => self
-                .preview
-                .save_new_fit(request, &context.ct)
-                .await
-                .map(|result| result.map_receipt(Into::into)),
-            (SaveFitRequest::New(_), Some(_)) => Err(Issue::new(
-                "unsupported_save",
-                "mode",
-                "New Caracal creation requires a registered offline profile.",
-                false,
-            )),
-        }
-        .map(Json)
-        .map_err(Json)
-    }
-
-    #[tool(
-        description = "Verify a durable receipt after restart or an uncertain save. Supply the attached profile, registered profile_generation and operation_id. Recovery needs no workspace and never repeats the write. If a Kestrel copy reports saved_revision_changed after an upgrade, Pyfa may have added pilot skills. Use capture_fit with saved_fit_id to check the current fit and pilot before another save. For metadata edits inspect capture_fit. For a new Caracal or Crystal copy open saved_fit_id manually in Pyfa's Ship Browser. Inspect a Crystal copy with crystal_implants=true. To present a supported fit attach to the same managed desktop profile and set apply_to_desktop=true. Pyfa selects the verified fit when the receipt has open_after_save=true. Otherwise only the Ship Browser refreshes. Finish pending edits, keep local pilot and damage choices, and use non-null Notes with LF line breaks for opening. Check attach_profile access flags for restored fits (live_restored_caracal_presentation, live_restored_vexor_presentation or live_restored_kestrel_presentation for loose missiles). For copies check live_vexor_copy_presentation, live_caracal_copy plus live_caracal_defaults for new-fit settings, or live_kestrel_cargo_presentation for loose missiles. Check the active ID with inspect_live_tabs, then compare capture_live_fit with capture_fit."
-    )]
-    async fn recover_save_receipt(
-        &self,
-        Parameters(request): Parameters<RecoverSaveReceipt>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, Json<Issue>> {
-        match &self.live {
-            Some(desktop) => desktop.recover(&self.preview, request, &context.ct).await,
-            None => {
-                self.preview
-                    .recover_save_receipt_scoped(request, &context.ct)
-                    .await
-            }
-        }
-        .map(Json)
-        .map_err(Json)
-    }
-
-    #[tool(
-        description = "Recover a qualified deleted fit from an attested receipt in the registered offline profile. A rocket Caracal, Kestrel with loose missiles or archived Vexor needs the deletion receipt for that exact fit. A copy or restore receipt cannot authorize recovery. Restore preserves cargo IDs, order, duplicates and zero quantities. A Kestrel with an empty hold also accepts a qualified create or replacement receipt. Use recover_save_receipt to verify Crystal copy receipts. Supply the attached profile, matching profile_generation, original_operation_id, a fresh operation_id and explicit open_after_save. Rejects existing IDs, changed pilot or settings, unattested backups and conflicts. Retry identical inputs with the same operation_id. Recovery preserves unrelated fits and returns its durable receipt. With open_after_save=true the receipt records a pending open. Reattach to the same profile in managed Pyfa, then call recover_save_receipt with the restore operation ID and apply_to_desktop=true. Check access.live_restored_caracal_presentation for a Caracal, access.live_restored_vexor_presentation for a Vexor and access.live_restored_kestrel_presentation for a Kestrel with loose missiles. Follow manual guidance for unsafe Notes. With open_after_save=false presentation refreshes only the Ship Browser."
-    )]
-    async fn recover_deleted_fit(
-        &self,
-        Parameters(request): Parameters<RecoverDeletedFit>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult>, Json<Issue>> {
-        if self.live.is_some() {
-            return Err(Json(Issue::new(
-                "profile_busy",
-                "profile",
-                "Selective recovery requires the managed desktop to be closed and the offline profile registered.",
-                true,
-            )));
-        }
-        self.preview
-            .recover_deleted_fit(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
-        description = "Resolve prices for 1 to 32 distinct catalog type IDs using an attached Pyfa profile. This explicit request may send the missing or expired marketable type IDs to the selected Pyfa provider and same-server fallbacks. It uses the saved hub, honors disabled market access and requires a direct HTTPS connection. Providers are Fuzzwork, CEve Market Serenity and Tranquility, and EveTycoon. Select purpose ordinary for 24-hour success freshness and a 30-second fetch deadline. This is the default. Select purpose replacement for the two-hour freshness and 10-second deadline used by Pyfa MultiBuy. Fresh and positive retained prices can contribute to quotes. Missing, zero and unrepresentable prices produce null quotes. Reported attempts explain provider, scope and errors for partial results. Use quotes for supported items in estimate_fit_price or plan_saved_fit_purchase. For fixed bay prices with provider access disabled, use items[].stored records with status fetch_success. For Hobgoblin I or Warrior II on a drone-only Dominix, or Firbolg I on a fighter-only Thanatos, match each derive_fit revision group by type_id and multiply items[].stored.unit_isk by the group's quantity. A successful stored zero is known and an absent record is missing in this offline workflow. Use the resolver outcome for other statuses. Sum known costs for stowed and active groups for the Drones subtotal. Include it in Total when Pyfa's Drones switch is on. The result leaves the profile and cache unchanged."
-    )]
-    async fn resolve_market_quotes(
-        &self,
-        Parameters(request): Parameters<ResolveMarketQuotes>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<market::MarketQuotes>, Json<Issue>> {
-        self.market
-            .resolve(self.preview.clone(), request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
-
-    #[tool(
-        description = r#"Clear every cached market price in one Pyfa profile, including items outside the selected fit. Preview with {"operation":"preview","profile":1}. Check rows_before. Stop here to cancel. To confirm deletion in a managed offline profile, use operation commit with profile, profile_generation from attach_profile, cache_revision as expected_cache_revision and a unique operation_id. Empty caches return unchanged without a backup. Retry an identical commit to recover the protected backup receipt. current_rows includes prices added since that commit, which survive retry. Verify a saved fit with estimate_fit_price using quote_source pyfa_cache. No provider is contacted."#
-    )]
-    async fn clear_price_cache(
-        &self,
-        Parameters(request): Parameters<ClearPriceCache>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<PriceCacheClear>, Json<Issue>> {
-        self.preview
-            .clear_price_cache(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
-    }
 }
 
 #[tool_router(router = shared_tool_router)]
 impl Server {
+    #[tool(
+        description = "Read the saved Recently Used Market items with {\"profile\":1}. Supports settings up to 4 KiB and 64 item IDs. Entries preserve the saved order and duplicates, with English catalog records or null for unresolved IDs. Both Pyfa position arrays use zero-based positions in entries. They show the visits on a fresh Pyfa service read and the items left in its memory afterward. This call is read-only."
+    )]
+    fn browse_recent_market_items(
+        &self,
+        Parameters(request): Parameters<rufa::preview::BrowseRecentMarketItems>,
+    ) -> Result<Json<rufa::preview::RecentMarketItems>, Json<Issue>> {
+        self.preview
+            .browse_recent_market_items(request)
+            .map(Json)
+            .map_err(Json)
+    }
+
     #[tool(
         description = r#"Find types in the pinned catalog. The default raw view matches an English literal substring of at least three characters. Use view=ships for Pyfa's ship and structure search, with space-separated terms and * as a wildcard. Use view=market for Pyfa's default Market item search, for example {"view":"market","text":"shield sml booster"}. Market terms match in any order. It expands whole jargon terms before the minimum search length, and * matches zero or more word characters and ? matches zero or one. Prefix re: for a bounded regex subset with literals, simple classes, plain and noncapturing groups, alternation, repetition counts without spaces and i, m, s, u flags. Unsupported syntax returns invalid_market_regex. Market uses normal publication and all meta buttons selected. For saved abbreviations pass the attached profile, for example {"view":"market","profile":1,"text":"shield sml booster"}. Check jargon.file_sha256 across pages. A null digest means no user_jargon.yaml. Use Pyfa's indented ASCII block lists up to 65536 bytes, 512 keys of up to 64 bytes and 32 replacements of up to 256 bytes per key. Unsupported definitions return unsupported_market_jargon. Omit profile for bundled jargon only. Live Market selections are unavailable.
 Ships and Market accept the effective game_data_language (defaults to en) for matching and returned names. Pyfa checks publication after the first 100 matching candidates. Raw, Ships and Market use type ID order.
@@ -1270,7 +1251,6 @@ Optional category_id, group_id and published filters select raw fields within th
         &self,
         Parameters(request): Parameters<AttachProfile>,
     ) -> Result<Json<AttachProfileResponse>, Json<Issue>> {
-        #[cfg(windows)]
         if let Some(desktop) = &self.live {
             let mut result = AttachProfileResponse::from(
                 desktop
@@ -1437,7 +1417,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = "Inspect persisted Pyfa preferences for an attached Windows profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields describe saved choices. For the managed desktop's startup selectors see attach_profile. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. When entering Charges from a group and returning without clicks, marketMGSearchMode.value.selection 0 keeps meta_group_ids, 1 omits them only in Charges, and 2 omits them in both views. This assumes marketMGMarketSelectMode and marketMGEmptyMode are 0. Apply the filters explicitly to browse_market_items. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. Set include_proxy_settings=true for the saved proxy mode and field presence without addresses or credentials. Direct ignores saved authentication. Automatic depends on host detection. Manual blocks Rufa market refresh even if pricing_allowed is true. Cached quotes remain available. Set include_esi_settings=true for Pyfa’s saved ESI page and export switches. Use esi_settings.export_charges.value as loaded_charges on export_fit for ESI. Pyfa starts its sign-in server only for automatic login on Tranquility. The expiration checkbox reopens checked even if the saved setting is false. These preferences do not change Rufa connections. Send {\"profile\":1,\"include_damage_stats_options\":true} for the saved Damage Stats choices. For the registered All 5 Kestrel missile_time_graph, pass damage_stats_options.apply_projected_items.value as apply_projected. When ignore_target_resists.value is true, pass [0,0,0,0] as target_resistances. When false, pass the chosen target's resistance fractions in EM, thermal, kinetic and explosive order. Send {\"profile\":1,\"include_application_profile_options\":true} for Application Profile's independent choices. Use application_profile_options.ignore_target_resists.value to choose zero or the target's resistance fractions for application_profile. The supported Kestrel has no projected effects, so apply_projected_effects reports the saved switch only. Set include_drone_graph_options=true to read drone_graph_options. Pass mode.value, ignore_lock_range.value and ignore_drone_control_range.value together as drone_options for an Ishtar target_damage_graph. files.graphSettings identifies the saved file or its absence. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's new Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa preferences for an attached Pyfa profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields describe saved choices. For the managed desktop's startup selectors see attach_profile. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. When entering Charges from a group and returning without clicks, marketMGSearchMode.value.selection 0 keeps meta_group_ids, 1 omits them only in Charges, and 2 omits them in both views. This assumes marketMGMarketSelectMode and marketMGEmptyMode are 0. Apply the filters explicitly to browse_market_items. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. Set include_proxy_settings=true for the saved proxy mode and field presence without addresses or credentials. Direct ignores saved authentication. Automatic depends on host detection. Manual blocks Rufa market refresh even if pricing_allowed is true. Cached quotes remain available. Set include_esi_settings=true for Pyfa’s saved ESI page and export switches. Use esi_settings.export_charges.value as loaded_charges on export_fit for ESI. Pyfa starts its sign-in server only for automatic login on Tranquility. The expiration checkbox reopens checked even if the saved setting is false. These preferences do not change Rufa connections. Send {\"profile\":1,\"include_damage_stats_options\":true} for the saved Damage Stats choices. For the registered All 5 Kestrel missile_time_graph, pass damage_stats_options.apply_projected_items.value as apply_projected. When ignore_target_resists.value is true, pass [0,0,0,0] as target_resistances. When false, pass the chosen target's resistance fractions in EM, thermal, kinetic and explosive order. Send {\"profile\":1,\"include_application_profile_options\":true} for Application Profile's independent choices. Use application_profile_options.ignore_target_resists.value to choose zero or the target's resistance fractions for application_profile. The supported Kestrel has no projected effects, so apply_projected_effects reports the saved switch only. Set include_drone_graph_options=true to read drone_graph_options. Pass mode.value, ignore_lock_range.value and ignore_drone_control_range.value together as drone_options for an Ishtar target_damage_graph. files.graphSettings identifies the saved file or its absence. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's new Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,
@@ -1461,7 +1441,6 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 },
             )
             .map_err(Json)?;
-        #[cfg(windows)]
         let new_fit_defaults = request
             .include_new_fit_defaults
             .then(|| self.preview.new_fit_defaults_for_mcp(&snapshot.preferences))
@@ -1475,7 +1454,6 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
             damage_stats_options: snapshot.damage_stats_options,
             drone_graph_options: snapshot.drone_graph_options,
             application_profile_options,
-            #[cfg(windows)]
             new_fit_defaults,
         }))
     }
@@ -1598,7 +1576,7 @@ For Helios deployment, see describe_environment.local_fitting. Apply {"edit":"se
 For Helios travel, register the typed fit with explicit module states and use {"edit":"set_state","slot":"high","slot_index":1,"state":"active"} to activate a fitted nullifier in high slot 1. Use offline, online or active for each installed travel module. Compare the child and parent with All 5 in evaluate_local_fits.
 For a Kestrel mutator comparison, create the hull or register the qualified scrambler rack. Install Warp Scrambler II (448) in a medium slot, then use {"edit":"set_module_mutation","slot":"med","slot_index":0,"mutation":{"base_type_id":448,"mutaplasmid_type_id":47730,"attribute_values":{"54":10600}}}. An empty attribute_values map resets the Abyssal roll. Use mutation=null to revert the slot to Warp Scrambler II. Out-of-range rolls clip to the nearest endpoint. Read warnings on edited or registered revisions for the requested and applied meters under mutation_clamp. Compare parent and child in evaluate_local_fits with All 5 and metrics=warp_scramblers.
 To paste Pyfa Copy Module to Clipboard text onto a created or registered Kestrel, use {"operation":"edit","workspace":1,"base":1,"edits":{"fitted_module_text":"Warp Scrambler II\n  Unstable Warp Scrambler Mutaplasmid\n  capacitorNeed 6.0, cpu 36.0, maxRange 10600.0"}}. Start with a bare hull or one ordinary Warp Scrambler II and no other equipment. The child gains an active Abyssal Warp Scrambler in the first free physical medium slot. Omit rolls for defaults. The last successfully parsed value for each attribute takes precedence. Finite range rolls use their pasted precision and clip at 7200 and 10800 m. CPU and capacitor rolls require their base values. Check warnings for skipped pairs, extra lines and clipping. Use up to 4,096 UTF-8 bytes, 32 lines and 16 attribute pairs. Read the child revision with All 5 and metrics=warp_scramblers in evaluate_local_fits.
-To import one linked mutation, use edits.dynamic_item on the same Kestrel or a registered drone-only Dominix. Use {"dynamic_item":{"source":"provided","link":"<url=showinfo:47732//12345>Abyssal Warp Scrambler</url>","type_id":47732,"item_id":12345,"response":{"source_type_id":448,"mutator_type_id":47730,"dogma_attributes":[{"attribute_id":54,"value":10600}]}}} as edits to replay an ESI response offline. To look up the first item in a link on Windows, use {"dynamic_item":{"source":"eve","link":"<url=showinfo:60478//123>Light Mutated Drone</url>"}} with the actual link. This sends only its numeric IDs in a direct public EVE Tranquility request. No EVE sign-in or Pyfa profile is used. Lookup requires direct access without a proxy. Use up to 4096 UTF-8 bytes and 32 lines for the link and 1 to 512 dogma attributes. Read dynamic_item for the selected IDs and source. Check warnings for skipped or repeated attributes and clipped rolls. A linked drone adds one stowed stack. Ordinary text paste stays offline.
+To import one linked mutation, use edits.dynamic_item on the same Kestrel or a registered drone-only Dominix. Use {"dynamic_item":{"source":"provided","link":"<url=showinfo:47732//12345>Abyssal Warp Scrambler</url>","type_id":47732,"item_id":12345,"response":{"source_type_id":448,"mutator_type_id":47730,"dogma_attributes":[{"attribute_id":54,"value":10600}]}}} as edits to replay an ESI response offline. To look up the first item in a link, use {"dynamic_item":{"source":"eve","link":"<url=showinfo:60478//123>Light Mutated Drone</url>"}} with the actual link. This sends only its numeric IDs in a direct public EVE Tranquility request. No EVE sign-in or Pyfa profile is used. Lookup requires direct access without a proxy. Use up to 4096 UTF-8 bytes and 32 lines for the link and 1 to 512 dogma attributes. Read dynamic_item for the selected IDs and source. Check warnings for skipped or repeated attributes and clipped rolls. A linked drone adds one stowed stack. Ordinary text paste stays offline.
 For the archived Tengu subsystem fit in describe_environment.local_fitting, import its EFT text. To replace the existing defensive subsystem, use {"edit":"install_module","slot":"subsystem","slot_index":0,"type_id":45590}. Use remove_module at the fitted offensive subsystem's physical position to remove it. Both edits publish a child, leaving the original available for comparison in evaluate_local_fits.
 For the charged Tengu use {"operation":"import","inputs":["[Tengu, Subsystems]\nTengu Core - Electronic Efficiency Gate\nTengu Defensive - Supplemental Screening\nTengu Offensive - Accelerated Ejection Bay\nTengu Propulsion - Fuel Catalyst\nHeavy Missile Launcher II, Scourge Heavy Missile"]}. Install Covert Reconfiguration (45589) over the fitted Defensive subsystem at position 1. Compare both revisions at All 5 to see the changed rack capacities and subsystem_attributes. The launcher and its loaded charge remain fitted.
 Import describe_environment.capacitor.example_eft or register its schedule_fits Merlin with 125mm Railgun I and Iron Charge S. Add {"edit":"add_booster","type_id":9950} for Standard Blue Pill. Add replaces a different slot 1 booster with a clean active one. Read variation_type_ids with inspect_catalog_item. Use {"edit":"set_booster_variation","main_type_id":9950,"type_id":10155} to keep activation and shared side effects. Use the new fitted type ID for later edits. Select {"edit":"set_booster_side_effect","type_id":10155,"effect_id":2739,"active":true} for the Improved turret optimal range penalty. Standard (9950), Improved (10155) and Strong (10156) also offer 2737 for shield capacity, 2745 for capacitor capacity and 2749 for missile explosion velocity. Synth (28670), Nugoehuvi Synth (32248) and AIR Overclocker III (63821) clear the selections. AIR has no Variations menu. Use set_booster_active with type_id and active to toggle the fitted booster, or remove_booster with type_id to remove it.
@@ -1638,18 +1616,15 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
         Parameters(request): Parameters<DeriveFit>,
         context: RequestContext<RoleServer>,
     ) -> Result<Json<DeriveResult>, Json<Issue>> {
-        #[cfg(windows)]
         let result = self
             .preview
             .derive_with_lookup(request, &context.ct, |key| self.dynamic_items.lookup(key))
             .await;
-        #[cfg(not(windows))]
-        let result = self.preview.derive(request, &context.ct).await;
         result.map(Json).map_err(Json)
     }
 
     #[tool(
-        description = "Import up to 32 in-memory revisions from 1 to 8 absolute local paths in order. For Pyfa's multi-fit XML view, sort imported rows by English ship name (inspect_catalog_item with revision.ship_type_id), then revision.title. Keep each row's input and issues. Use workspace and revision.id to select a fit, never the display position. Files can use up to 64 KiB of UTF-8 with optional BOM or BOM-marked UTF-16. XML declaration takes priority over filename. Bracketed headings indicate EFT Config, with the hull from the filename before its first dot regardless of extension. Kestrel and Helios Config preserve sections and notes using Pyfa's first-occurrence slicing for repeated headings. Helios Config retains active drones and reports fitting_diagnostics. Also supports Kestrel and rocket Caracal DNA and fitting links. ESI JSON keeps nonempty descriptions in revision.notes, including Kestrel and Vexor. Caracal keeps Mjolnir Rocket cargo. Thanatos keeps the fitted amplifier. Vexor DroneBay and Thanatos FighterBay preserve the supplied quantities. ESI uses the same limits, flags and correction warnings as derive_fit. XML supports ordinary Kestrel (602), Rifter (587) and Caracal (621) fits with notes and up to 128 ordered published cargo stacks. Drones and fighters go to the bay regardless of flag. Rifter and Caracal admit Hobgoblin I stacks. Full racks, unavailable hardpoints, duplicate Damage Control I and unresolved or unpublished XML hardware produce omissions. XML uses Pyfa's note tag replacement. XML and Config resolve pinned aliases. Known out-of-scope hardware rejects its fit. Unreadable, unrecognized or malformed XML or JSON files abort before publication. Progress reports parsed files. Cancellation before publication leaves the workspace untouched."
+        description = "Import up to 32 in-memory revisions from 1 to 8 absolute local paths in order. On Linux and macOS use single-link fitting files. Pyfa database and journal filenames are reserved. For Pyfa's multi-fit XML view, sort imported rows by English ship name (inspect_catalog_item with revision.ship_type_id), then revision.title. Keep each row's input and issues. Use workspace and revision.id to select a fit, never the display position. Files can use up to 64 KiB of UTF-8 with optional BOM or BOM-marked UTF-16. XML declaration takes priority over filename. Bracketed headings indicate EFT Config, with the hull from the filename before its first dot regardless of extension. Kestrel and Helios Config preserve sections and notes using Pyfa's first-occurrence slicing for repeated headings. Helios Config retains active drones and reports fitting_diagnostics. Also supports Kestrel and rocket Caracal DNA and fitting links. ESI JSON keeps nonempty descriptions in revision.notes, including Kestrel and Vexor. Caracal keeps Mjolnir Rocket cargo. Thanatos keeps the fitted amplifier. Vexor DroneBay and Thanatos FighterBay preserve the supplied quantities. ESI uses the same limits, flags and correction warnings as derive_fit. XML supports ordinary Kestrel (602), Rifter (587) and Caracal (621) fits with notes and up to 128 ordered published cargo stacks. Drones and fighters go to the bay regardless of flag. Rifter and Caracal admit Hobgoblin I stacks. Full racks, unavailable hardpoints, duplicate Damage Control I and unresolved or unpublished XML hardware produce omissions. XML uses Pyfa's note tag replacement. XML and Config resolve pinned aliases. Known out-of-scope hardware rejects its fit. Unreadable, unrecognized or malformed XML or JSON files abort before publication. Progress reports parsed files. Cancellation before publication leaves the workspace untouched."
     )]
     async fn import_fit_files(
         &self,
@@ -1927,26 +1902,23 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Windows save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 
-pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
-    const USAGE: &str = "Usage: rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH]";
-    let (Some(flag), Some(path)) = (args.next(), args.next()) else {
-        return Err(USAGE.into());
-    };
-    if flag != "--eve-db" {
-        return Err(USAGE.into());
-    }
-    let eve_db = PathBuf::from(path);
-    let remaining: Vec<_> = args.collect();
-    #[cfg(windows)]
-    let (remaining, check_on_start) = match remaining.as_slice() {
+struct EsiOptions<'a> {
+    registration: Option<&'a std::path::Path>,
+    remember: Option<&'a str>,
+    check_on_start: bool,
+}
+
+fn esi_options(
+    args: &[OsString],
+) -> Result<(&[OsString], EsiOptions<'_>), Box<dyn std::error::Error>> {
+    let (remaining, check_on_start) = match args {
         [before @ .., flag] if flag == "--esi-check-on-start" => (before, true),
         args => (args, false),
     };
-    #[cfg(windows)]
     let (remaining, esi_remember) = match remaining {
         [previous @ .., registration_flag, _, flag, slot]
             if registration_flag == "--esi-registration" && flag == "--esi-remember" =>
@@ -1963,97 +1935,79 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         }
         previous => (previous, None),
     };
-    #[cfg(windows)]
-    let (remaining, esi_registration) = match remaining {
+    let (remaining, registration) = match remaining {
         [previous @ .., flag, path] if flag == "--esi-registration" => {
-            (previous, Some(PathBuf::from(path)))
+            (previous, Some(std::path::Path::new(path)))
         }
         previous => (previous, None),
     };
-    let preview = Preview::open(&eve_db)?;
-    #[cfg(windows)]
-    let (preview, live) = {
-        let mut preview = preview;
-        let live = match remaining {
-            [] => None,
-            [flag, profile, backup_flag, backup]
-                if flag == "--offline-profile" && backup_flag == "--offline-backup" =>
-            {
-                preview
-                    .register_offline_deployment(
-                        std::path::Path::new(profile),
-                        std::path::Path::new(backup),
-                    )
-                    .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
-                None
-            }
-            [flag, registration, hash_flag, hash]
-                if flag == "--live-registration" && hash_flag == "--registration-sha256" =>
-            {
-                let hash = hash.to_str().ok_or("Invalid registration hash")?;
-                let client = LiveClient::launch(std::path::Path::new(registration), hash)
-                    .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
-                if client.game_db() != eve_db.canonicalize()? {
-                    return Err("The registered game database differs from MCP game data.".into());
-                }
-                Some(LiveDesktop::new(client))
-            }
-            _ => return Err(USAGE.into()),
-        };
-        (preview, live)
+    Ok((
+        remaining,
+        EsiOptions {
+            registration,
+            remember: esi_remember,
+            check_on_start,
+        },
+    ))
+}
+
+pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    const USAGE: &str = "Usage: rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH]";
+    let (Some(flag), Some(path)) = (args.next(), args.next()) else {
+        return Err(USAGE.into());
     };
-    #[cfg(not(windows))]
-    if !remaining.is_empty() {
-        return Err("Managed profile saves require Windows.".into());
+    if flag != "--eve-db" {
+        return Err(USAGE.into());
     }
+    let eve_db = PathBuf::from(path);
+    let remaining: Vec<_> = args.collect();
+    let (remaining, options) = esi_options(&remaining)?;
+    let mut preview = Preview::open(&eve_db)?;
+    let mut live = None;
+    match remaining {
+        [] => {}
+        [flag, profile, backup_flag, backup]
+            if flag == "--offline-profile" && backup_flag == "--offline-backup" =>
+        {
+            preview
+                .register_offline_deployment(
+                    std::path::Path::new(profile),
+                    std::path::Path::new(backup),
+                )
+                .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
+        }
+        [flag, registration, hash_flag, hash]
+            if flag == "--live-registration" && hash_flag == "--registration-sha256" =>
+        {
+            let hash = hash.to_str().ok_or("Invalid registration hash")?;
+            let client = LiveClient::launch(std::path::Path::new(registration), hash)
+                .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
+            if client.game_db() != eve_db.canonicalize()? {
+                return Err("The registered game database differs from MCP game data.".into());
+            }
+            live = Some(LiveDesktop::new(client));
+        }
+        _ => return Err(USAGE.into()),
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        #[cfg(windows)]
-        let esi = esi_registration.map(|path| {
-            esi::Registration::load(&path)
-                .and_then(|registration| esi::Esi::launch(registration, esi_remember))
+        let esi = options.registration.map(|path| {
+            esi::Registration::load(path)
+                .and_then(|registration| esi::Esi::launch(registration, options.remember))
         });
-        #[cfg(windows)]
-        let tool_router = {
-            let mut router = Server::tool_router();
-            if esi_remember.is_some() {
-                router.merge(Server::remembered_esi_router());
-            }
-            if !matches!(&esi, Some(Ok(client)) if client.allow_fitting_writes) {
-                router.remove_route("manage_esi_fittings");
-            }
-            if esi.is_none() {
-                for tool in ESI_TOOLS {
-                    router.remove_route(tool);
-                }
-            }
-            router
-        };
-        #[cfg(not(windows))]
-        let tool_router = Server::tool_router();
+        let tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
         let server = Server {
             preview: Arc::new(preview),
             tool_router,
-            #[cfg(windows)]
             live,
-            #[cfg(windows)]
             esi,
-            #[cfg(windows)]
             market: Arc::new(market::MarketClient::default()),
-            #[cfg(windows)]
             dynamic_items: Arc::default(),
         };
         let (input, output) = stdio();
-        serve_mcp(
-            server,
-            input,
-            output,
-            #[cfg(windows)]
-            check_on_start,
-        )
-        .await?;
+        serve_mcp(server, input, output, options.check_on_start).await?;
         Ok(())
     })
 }
@@ -2062,9 +2016,8 @@ async fn serve_mcp(
     server: Server,
     input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     output: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
-    #[cfg(windows)] check_on_start: bool,
+    check_on_start: bool,
 ) -> Result<(), String> {
-    #[cfg(windows)]
     let check = match &server.esi {
         Some(Ok(client)) if check_on_start => {
             Some(client.start_check().map_err(|issue| issue.detail)?)
@@ -2083,7 +2036,6 @@ async fn serve_mcp(
         Err(error) => Err(error.to_string()),
     };
     // Allow a bounded startup refresh to finish saving its result even on early EOF.
-    #[cfg(windows)]
     if let Some(task) = check {
         task.await.map_err(|e| e.to_string())?;
     }

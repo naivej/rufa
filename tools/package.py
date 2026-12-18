@@ -8,6 +8,9 @@ import sys
 import tomllib
 from zipfile import ZIP_DEFLATED, ZipFile
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pyfa_adapter.launcher import install_names
+
 
 def write_notices(source, destination):
     """Group identical texts while crediting every package and original file."""
@@ -28,15 +31,18 @@ def write_notices(source, destination):
     with index.open(encoding="utf-8", newline="") as stream:
         for row in csv.DictReader(stream, delimiter="\t"):
             crate = f"{row['package']}-{row['version']}"
+            targets = ", ".join(key for key in ("windows", "linux", "macos") if row[key] == "yes")
+            label = f"{crate} ({row['license']}) [{targets or 'source only'}]"
             vendor = source / "rufa/vendor" / crate
             for base, column in ((vendor, "vendor_notice_paths"), (notices, "supplemental_paths")):
                 for path in filter(None, row[column].split("; ")):
-                    add(base / path, f"{crate} ({row['license']})  {path}")
+                    add(base / path, f"{label}  {path}")
 
     with destination.open("w", encoding="utf-8", newline="\n") as output:
         output.write("Rufa third-party notices\n\n"
                      "Each text applies to all files listed above it. The matching source\n"
-                     "download contains the original files and notices/cargo-packages.tsv.\n")
+                     "download contains the original files and notices/cargo-packages.tsv.\n"
+                     "Brackets identify each platform's resolved Cargo graph, including build dependencies.\n")
         for text, labels in groups.items():
             output.write("\n" + "=" * 72 + "\n")
             output.write("\n".join(labels) + "\n\n")
@@ -49,18 +55,15 @@ def package(asset):
     source = product.parent
     release = product / "target/release"
     windows = sys.platform == "win32"
-    binary = "rufa.exe" if windows else "rufa"
+    library, binary = install_names(sys.platform)
     version = tomllib.loads((product / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     if subprocess.check_output([release / binary, "--version"], text=True).strip() != f"rufa {version}":
         raise ValueError("Unexpected executable version")
 
     stage = source.parent / "stage"
     stage.mkdir()
-    for path in (release / binary, product / "LICENSE"):
+    for path in (release / binary, release / library, product / "pyfa_adapter/launcher.py", product / "LICENSE"):
         shutil.copy2(path, stage)
-    if windows:
-        shutil.copy2(release / "rufa.dll", stage)
-        shutil.copy2(product / "pyfa_adapter/launcher.py", stage)
 
     write_notices(source, stage / "THIRD_PARTY_NOTICES.txt")
     if windows:

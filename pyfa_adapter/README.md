@@ -7,6 +7,6 @@ cargo +nightly-2026-11-16 build --release --locked --features mcp-preview
 cargo +nightly-2026-11-16 rustc --release --locked --features mcp-preview --lib --crate-type cdylib
 ```
 
-Use the resulting `target/release/rufa.exe` and `target/release/rufa.dll` with
-this checkout's `launcher.py`. Follow the [Windows setup in use-rufa](../skills/use-rufa/managed-pyfa.md)
+Use the executable and native library from `target/release` with this
+checkout's `launcher.py`. Follow the [host setup in use-rufa](../skills/use-rufa/managed-pyfa.md)
 for the private runtime, profile, logging and registration.

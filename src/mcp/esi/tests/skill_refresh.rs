@@ -71,7 +71,8 @@ fn controlled_refresh() {
         for id in [123, 124] {
             fitting_session::connect(&esi, id, false);
         }
-        let mut tool_router = Server::tool_router();
+        let esi = Some(Ok(Arc::new(esi)));
+        let mut tool_router = Server::tool_router(esi.as_ref(), false);
         for tool in tool_router.list_all() {
             if !matches!(
                 tool.name.as_ref(),
@@ -87,7 +88,7 @@ fn controlled_refresh() {
         let server = Server {
             preview,
             tool_router,
-            esi: Some(Ok(Arc::new(esi))),
+            esi,
             dynamic_items: Arc::default(),
             live: None,
             market: Default::default(),

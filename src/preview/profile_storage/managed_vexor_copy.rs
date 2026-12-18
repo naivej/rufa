@@ -1,7 +1,7 @@
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Issue, ManagedBackup, OfflineSaveCommand,
-    OfflineSaveReceipt, PersistedFit, check_cancel, content_hash, metadata, params, problem,
-    saved_fit, saved_revisions, storage_error,
+    OfflineSaveReceipt, PersistedFit, SaveSources, check_cancel, content_hash, metadata, params,
+    problem, saved_fit, saved_revisions, storage_error,
 };
 use crate::{
     preview::{profile_settings::ProfileSettings, vexor::check_archived_shape},
@@ -65,7 +65,7 @@ fn check_persisted(db: &Connection, id: i64, loaded: &PersistedFit) -> Result<()
 impl CoordinatedOfflineProfile {
     pub(super) fn stage_vexor_copy(
         &self,
-        tx: &Connection,
+        SaveSources { tx, backup_source }: SaveSources<'_>,
         command: &OfflineSaveCommand,
         source_id: i64,
         key: &str,
@@ -121,7 +121,7 @@ impl CoordinatedOfflineProfile {
             ));
         }
         let (backup_id, backup_attestation, backup) = self.prepare_backup(
-            tx,
+            backup_source,
             BackupGuard::Vexor {
                 source: source_id,
                 fit_revision: &fit_revision,

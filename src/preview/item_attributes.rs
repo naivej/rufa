@@ -239,7 +239,6 @@ impl AttributeIndex {
 
     // Pyfa keys an item's overrides by internal name, although the database
     // key uses the attribute ID. Never target a different same-name entry.
-    #[cfg(windows)]
     pub(super) fn override_name_collision(
         &self,
         type_id: TypeId,

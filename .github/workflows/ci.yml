@@ -67,6 +67,11 @@ jobs:
           cargo test --locked --test mcp_stdio -- --ignored --exact
           stdio_negotiates_and_returns_structured_results_and_tool_errors
           stdio_discovery_and_inline_requests_close_cleanly
+          stdio_session_registration_exposes_only_the_consented_esi_routes
+      - name: Exercise persisted provider settings and guarded skill refresh
+        run: |
+          cargo test --locked --bin rufa native_provider_fallback -- --ignored
+          cargo test --locked --lib native_linked_refresh -- --ignored
 
   test:
     if: ${{ inputs.full || github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref_type == 'tag') }}
@@ -95,13 +100,16 @@ jobs:
       - name: Format
         if: runner.os == 'Linux'
         run: cargo fmt --check
+      - name: Provision a disposable Secret Service
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends dbus gnome-keyring
+      - name: Fetch locked build inputs
+        run: cargo fetch --locked
       - name: Clippy
-        if: runner.os != 'macOS'
-        run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Test
-        run: cargo test --locked
-      - name: Exercise MCP discovery, fitting import and errors
-        run: >-
-          cargo test --locked --test mcp_stdio -- --ignored --exact
-          stdio_negotiates_and_returns_structured_results_and_tool_errors
-          stdio_discovery_and_inline_requests_close_cleanly
+        run: cargo clippy --offline --locked --all-targets -- -D warnings
+      # No interactive Pyfa desktop here. Run display, human edit and
+      # shutdown qualification on a disposable native GUI before sign-off.
+      - name: Offline native build, MCP, saves, accounts, IPC and shared library
+        run: python -B tools/check_native.py

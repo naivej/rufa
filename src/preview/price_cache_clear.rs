@@ -8,7 +8,7 @@ use tokio_util::sync::CancellationToken;
 use super::{
     Issue, Preview,
     profile_storage::managed_save::{
-        inspect_profile_generation, preview_cache_clear, validate_operation_id,
+        inspect_profile_identity, preview_cache_clear, validate_operation_id,
     },
 };
 
@@ -96,7 +96,7 @@ impl Preview {
             let _permit = permit;
             match request {
                 ClearPriceCache::Preview { .. } => attachment.read_snapshot(|db| {
-                    let generation = inspect_profile_generation(attachment.directory_checked()?)?;
+                    let generation = inspect_profile_identity(attachment.directory_checked()?)?;
                     preview_cache_clear(db, &generation, &cancellation)
                 }),
                 ClearPriceCache::Commit {

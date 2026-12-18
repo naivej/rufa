@@ -1,7 +1,8 @@
 //! Launcher copies and saved-fit operations that preserve ordered cargo.
 use super::{
     BackupGuard, Connection, CoordinatedOfflineProfile, Fit, Issue, ManagedBackup,
-    OfflineSaveCommand, OfflineSaveReceipt, PersistedFit, check_cancel, check_kestrel_save_pilot,
+    OfflineSaveCommand, OfflineSaveReceipt, PersistedFit, SaveSources, check_cancel,
+    check_kestrel_save_pilot,
     combat_profile_import::{RECEIPT_SCHEMA, check_table},
     content_hash, metadata, params, problem,
     recovery_graph::KESTREL_MODULE_ROWS,
@@ -411,7 +412,7 @@ fn edit_cargo(
 impl CoordinatedOfflineProfile {
     pub(super) fn stage_launcher_copy(
         &self,
-        tx: &Connection,
+        SaveSources { tx, backup_source }: SaveSources<'_>,
         command: &OfflineSaveCommand,
         source_id: i64,
         (key, request_hash): (&str, String),
@@ -468,7 +469,7 @@ impl CoordinatedOfflineProfile {
         saved_fit::reject_standalone_triggers(tx, "unsupported_save")?;
         reject_cargo_triggers(tx, "unsupported_save")?;
         let (backup_id, backup_attestation, backup) = self.prepare_backup(
-            tx,
+            backup_source,
             BackupGuard::LauncherCopy {
                 hull,
                 source: source_id,

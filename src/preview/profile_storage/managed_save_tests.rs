@@ -14,10 +14,332 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+fn provision_lease(path: &Path) {
+    let mut options = fs::File::options();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    options.write(true).create_new(true).open(path).unwrap();
+}
+
 static NEXT_TEST: AtomicU64 = AtomicU64::new(0);
 
 #[test]
-#[ignore = "requires a marked disposable M6 handoff profile and NTFS"]
+#[ignore = "requires RUFA_EVE_DB"]
+fn native_linked_refresh_rejects_wrong_account_and_recovers_without_a_grant() {
+    use crate::preview::{AttachProfile, CharacterRefreshCommit, Preview, ProfileAccess};
+    use std::sync::Arc;
+    let eve_db = PathBuf::from(std::env::var_os("RUFA_EVE_DB").unwrap());
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let token = CancellationToken::new();
+    for journal in ["delete", "wal"] {
+        let root = DisposableRoot::new(&format!("refresh-{journal}"));
+        let profile = root.0.join("p");
+        let backups = root.0.join("b");
+        provision_test_root(&profile).unwrap();
+        provision_test_root(&backups).unwrap();
+        provision_lease(&profile.join("rufa-profile.lease"));
+        let path = profile.join("saveddata.db");
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "journal_mode", journal).unwrap();
+        db.execute_batch(concat!(
+            include_str!("../../../tests/fixtures/pyfa-schema-51.sql"),
+            include_str!("../../../tests/fixtures/linked-character.sql")
+        ))
+        .unwrap();
+        drop(db);
+        let mut preview = Preview::open(&eve_db).unwrap();
+        preview
+            .register_offline_deployment(&profile, &backups)
+            .unwrap();
+        let preview = Arc::new(preview);
+        let attached = preview
+            .attach_profile(AttachProfile {
+                save_directory: profile.to_string_lossy().into_owned(),
+            })
+            .unwrap();
+        let ProfileAccess::ManagedOffline {
+            profile_generation, ..
+        } = attached.access
+        else {
+            panic!("expected a private profile")
+        };
+        let handle = attached.profile;
+        runtime.block_on(async {
+            assert_eq!(preview.character_refresh_target(handle, 3, 124, &token).await.err().unwrap().code, "esi_character_not_saved");
+            let target = preview.character_refresh_target(handle, 3, 123, &token).await.unwrap();
+            let plan = preview.prepare_skill_refresh(target, BTreeMap::from([(3319, 4)]), Ok(1.0)).unwrap();
+            let revision = plan.result().edit.character_revision;
+            let request = || CharacterRefreshCommit {
+                profile: handle, character_id: 3, eve_character_id: 123, profile_generation: profile_generation.clone(),
+                operation_id: "native-refresh".into(), expected_character_revision: revision.clone(),
+            };
+            let saved = preview.commit_skill_refresh(request(), Some(Arc::new(plan)), &token).await.unwrap();
+            let receipt = saved.edit.receipt.unwrap();
+            let recovered = preview.commit_skill_refresh(request(), None, &token).await.unwrap();
+            assert_eq!(recovered.edit.receipt.unwrap().backup_id, receipt.backup_id);
+            let backup = managed_save::open_immutable_backup(&backups.join(receipt.backup_id)).unwrap();
+            let count = |db: &Connection| db.query_row("SELECT count(*) FROM characterSkills WHERE characterID=3 AND itemID=3319 AND _Skill__level=4", [], |row| row.get::<_, i64>(0)).unwrap();
+            assert_eq!(count(&backup), 0);
+            assert_eq!(count(&Connection::open(&path).unwrap()), 1);
+        });
+    }
+}
+
+#[test]
+fn price_clear_attests_committed_pages_and_retries_after_a_refresh() {
+    use managed_save::preview_cache_clear;
+    use sha2::{Digest, Sha256};
+    for journal in ["delete", "wal"] {
+        let root = DisposableRoot::new(&format!("cache-{journal}"));
+        let profile = root.0.join("p");
+        let backups = root.0.join("b");
+        provision_test_root(&profile).unwrap();
+        provision_test_root(&backups).unwrap();
+        provision_lease(&profile.join("rufa-profile.lease"));
+        let writer = Connection::open(profile.join("saveddata.db")).unwrap();
+        writer.pragma_update(None, "journal_mode", journal).unwrap();
+        writer.execute_batch("PRAGMA user_version=51;
+            PRAGMA wal_autocheckpoint=0;
+            CREATE TABLE miscdata (fieldName VARCHAR NOT NULL, fieldValue VARCHAR, PRIMARY KEY (fieldName));
+            CREATE TABLE prices (typeID INTEGER NOT NULL, price FLOAT, time INTEGER NOT NULL, status INTEGER NOT NULL, PRIMARY KEY (typeID));
+            INSERT INTO prices VALUES (34,4.5,120,2);").unwrap();
+        let open = || CoordinatedOfflineProfile::open(&profile, &backups).unwrap();
+        let original = open();
+        let token = CancellationToken::new();
+        let generation = original.generation();
+        let preview = preview_cache_clear(&writer, generation, &token).unwrap();
+        let clear = |deployment: &CoordinatedOfflineProfile| {
+            deployment.clear_price_cache(generation, "cache-1", &preview.cache_revision, &token)
+        };
+        writer.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert_eq!(clear(&original).err().unwrap().code, "profile_busy");
+        writer.execute_batch("ROLLBACK").unwrap();
+        let saved = clear(&original).unwrap();
+        let receipt = saved.receipt.unwrap();
+        let path = backups.join(&receipt.backup_id);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(fs::read(&path).unwrap())),
+            receipt.backup_sha256
+        );
+        let backup = managed_save::open_immutable_backup(&path).unwrap();
+        assert_eq!(
+            backup
+                .query_row("SELECT typeID FROM prices", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            34
+        );
+        assert_eq!(saved.current_rows, 0);
+        writer
+            .execute("INSERT INTO prices VALUES (35,5,125,2)", [])
+            .unwrap();
+        let retry = clear(&open()).unwrap();
+        assert_eq!(retry.receipt.unwrap().backup_id, receipt.backup_id);
+        assert_eq!(retry.current_rows, 1);
+        assert_eq!(
+            writer
+                .query_row("SELECT typeID FROM prices", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            35
+        );
+    }
+}
+
+#[test]
+fn process_exit_releases_lease_and_recovers_uncommitted_pages() {
+    use managed_backup::ManagedBackup;
+    use managed_save::inspect_profile_generation;
+    use std::{ffi::OsStr, process::Command};
+    const CHILD: &str = "RUFA_TEST_INTERRUPTED_SAVE";
+    if let Some(path) = std::env::var_os(CHILD) {
+        let root = PathBuf::from(path);
+        let profile = root.join("p");
+        let backups = root.join("b");
+        assert_eq!(
+            fs::read_to_string(root.join("rufa-fixture-owner")).unwrap(),
+            std::env::var("RUFA_TEST_OWNER").unwrap()
+        );
+        let generation = inspect_profile_generation(&profile).unwrap();
+        let live = ManagedLiveProfile::acquire(&profile, &backups, &generation);
+        if std::env::var_os("RUFA_TEST_BUSY").is_some() {
+            assert_eq!(live.err().unwrap().code, "profile_busy");
+            return;
+        }
+        let _lease = live.unwrap();
+        let _stage = ManagedBackup::create(&backups, OsStr::new("rufa-interrupted.db")).unwrap();
+        let db = Connection::open_with_flags(
+            profile.join("saveddata.db"),
+            OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )
+        .unwrap();
+        db.execute_batch(
+            "PRAGMA cache_size=3; BEGIN IMMEDIATE;
+            UPDATE example SET value=zeroblob(524288);",
+        )
+        .unwrap();
+        // Bypass Drop for the writer, profile lease and backup root.
+        std::process::exit(91);
+    }
+    for journal in ["delete", "wal"] {
+        let root = DisposableRoot::new(&format!("exit-{journal}"));
+        let owner = uuid::Uuid::new_v4().to_string();
+        fs::write(root.0.join("rufa-fixture-owner"), &owner).unwrap();
+        let profile = root.0.join("p");
+        let backups = root.0.join("b");
+        provision_test_root(&profile).unwrap();
+        provision_test_root(&backups).unwrap();
+        provision_lease(&profile.join("rufa-profile.lease"));
+        let path = profile.join("saveddata.db");
+        let db = Connection::open(&path).unwrap();
+        db.pragma_update(None, "journal_mode", journal).unwrap();
+        db.execute_batch(
+            "PRAGMA user_version=51; CREATE TABLE example(value);
+            INSERT INTO example VALUES('committed');",
+        )
+        .unwrap();
+        drop(db);
+        let generation = inspect_profile_generation(&profile).unwrap();
+        let live = ManagedLiveProfile::acquire(&profile, &backups, &generation).unwrap();
+        let child = |busy| {
+            let mut cmd = Command::new(std::env::current_exe().unwrap());
+            cmd.args(["--exact", "preview::profile_storage::managed_save_tests::process_exit_releases_lease_and_recovers_uncommitted_pages"])
+                .env(CHILD, &root.0).env("RUFA_TEST_OWNER", &owner);
+            if busy {
+                cmd.env("RUFA_TEST_BUSY", "1");
+            }
+            cmd.output().unwrap()
+        };
+        let contender = child(true);
+        assert!(contender.status.success(), "{contender:?}");
+        drop(live);
+        let interrupted = child(false);
+        assert_eq!(interrupted.status.code(), Some(91), "{interrupted:?}");
+        let suffix = if journal == "wal" { "-wal" } else { "-journal" };
+        assert!(
+            fs::metadata(profile.join(format!("saveddata.db{suffix}")))
+                .unwrap()
+                .len()
+                > 0
+        );
+        assert!(backups.join("rufa-stage.tmp").is_file());
+        // Reopen offline first. A live startup or a writable test connection
+        // would conceal a failure to recover a hot rollback journal.
+        if journal == "delete" {
+            assert!(ProfileStorage::open(&profile).is_err());
+            let other = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(profile.join("rufa-profile.lease"))
+                .unwrap();
+            other.try_lock().unwrap();
+            let denied = CoordinatedOfflineProfile::open(&profile, &backups)
+                .err()
+                .unwrap();
+            assert_eq!(denied.code, "profile_busy");
+            assert!(profile.join("saveddata.db-journal").is_file());
+        }
+        let offline = CoordinatedOfflineProfile::open(&profile, &backups).unwrap();
+        assert_eq!(offline.generation(), generation);
+        let recovered = connect(&profile).unwrap();
+        assert_eq!(
+            recovered
+                .query_row("SELECT value FROM example", [], |row| row
+                    .get::<_, String>(0))
+                .unwrap(),
+            "committed"
+        );
+        assert_eq!(
+            recovered
+                .query_row("PRAGMA quick_check", [], |row| row.get::<_, String>(0))
+                .unwrap(),
+            "ok"
+        );
+        drop(recovered);
+        let _next = ManagedLiveProfile::acquire(&profile, &backups, &generation).unwrap();
+        drop(ManagedBackup::create(&backups, OsStr::new("rufa-retry.db")).unwrap());
+        assert!(!backups.join("rufa-stage.tmp").exists());
+        assert!(!backups.join("rufa-interrupted.db").exists());
+    }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_private_root_rejects_extended_acl_even_when_mode_is_owner_only() {
+    use std::{os::unix::fs::PermissionsExt, process::Command};
+    let root = DisposableRoot::new("macos-acl");
+    let directory = root.0.join("empty");
+    provision_test_root(&directory).unwrap();
+    crate::unix_files::directory(&directory).unwrap();
+    let chmod = |args: &[&str]| {
+        assert!(
+            Command::new("/bin/chmod")
+                .args(args)
+                .arg(&directory)
+                .status()
+                .unwrap()
+                .success()
+        );
+    };
+    chmod(&["+a", "everyone allow readattr"]);
+    let mode = fs::metadata(&directory).unwrap().permissions().mode() & 0o777;
+    let result = crate::unix_files::directory(&directory);
+    chmod(&["-N"]);
+    assert_eq!(mode, 0o700);
+    assert!(result.unwrap_err().to_string().contains("extended ACL"));
+    crate::unix_files::directory(&directory).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn managed_profiles_reject_shared_roots_leases_and_database_aliases() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let root = DisposableRoot::new("unix-profile");
+    let profile = root.0.join("p");
+    let backups = root.0.join("b");
+    provision_test_root(&profile).unwrap();
+    provision_test_root(&backups).unwrap();
+    let path = profile.join("saveddata.db");
+    Connection::open(&path)
+        .unwrap()
+        .pragma_update(None, "user_version", 51)
+        .unwrap();
+    let lease = profile.join("rufa-profile.lease");
+    let open = || CoordinatedOfflineProfile::open(&profile, &backups);
+    symlink(&path, &lease).unwrap();
+    assert!(open().is_err());
+    fs::remove_file(&lease).unwrap();
+    provision_lease(&lease);
+    open().unwrap();
+    for name in [&profile, &lease, &backups] {
+        let before = fs::metadata(name).unwrap().permissions();
+        fs::set_permissions(name, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(open().is_err());
+        fs::set_permissions(name, before).unwrap();
+    }
+    for name in [&lease, &path] {
+        let link = root.0.join("alias");
+        fs::hard_link(name, &link).unwrap();
+        assert!(open().is_err());
+        fs::remove_file(&link).unwrap();
+        fs::rename(name, &link).unwrap();
+        symlink(&link, name).unwrap();
+        assert!(open().is_err());
+        fs::remove_file(name).unwrap();
+        fs::rename(&link, name).unwrap();
+    }
+    let generation = open().unwrap().generation().to_owned();
+    fs::rename(&path, profile.join("old.db")).unwrap();
+    fs::copy(profile.join("old.db"), &path).unwrap();
+    assert_ne!(open().unwrap().generation(), generation);
+}
+
+#[test]
+#[ignore = "requires a marked disposable M6 handoff profile"]
 fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
     use super::managed_save::SelectiveRestoreCommand;
     let seed = PathBuf::from(std::env::var_os("RUFA_RECOVERY_TEST_SEED").unwrap());
@@ -26,7 +348,7 @@ fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
         let root = DisposableRoot::new(journal);
         let profile = root.0.join("profile");
         let backups = root.0.join("backups");
-        fs::create_dir(&profile).unwrap();
+        provision_test_root(&profile).unwrap();
         fs::create_dir(profile.join("settings")).unwrap();
         for entry in fs::read_dir(seed.join("settings")).unwrap() {
             let entry = entry.unwrap();
@@ -45,7 +367,7 @@ fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
                 [profile.join("saveddata.db").to_str().unwrap()],
             )
             .unwrap();
-        fs::write(profile.join("rufa-profile.lease"), [0]).unwrap();
+        provision_lease(&profile.join("rufa-profile.lease"));
         provision_test_root(&backups).unwrap();
         let db = Connection::open(profile.join("saveddata.db")).unwrap();
         db.pragma_update(None, "journal_mode", journal).unwrap();
@@ -317,7 +639,7 @@ fn selective_restore_preserves_newer_fit_and_rejects_conflicts_and_replays() {
 }
 
 #[test]
-#[ignore = "requires a marked disposable M6 handoff profile and NTFS"]
+#[ignore = "requires a marked disposable M6 handoff profile"]
 fn burst_retains_each_attested_checkpoint_and_rejects_ninth_write() {
     let seed = PathBuf::from(std::env::var_os("RUFA_RECOVERY_TEST_SEED").unwrap());
     assert!(seed.join("rufa-fixture-owner").is_file());
@@ -325,7 +647,7 @@ fn burst_retains_each_attested_checkpoint_and_rejects_ninth_write() {
         let root = DisposableRoot::new(journal);
         let profile = root.0.join("profile");
         let backups = root.0.join("backups");
-        fs::create_dir(&profile).unwrap();
+        provision_test_root(&profile).unwrap();
         fs::create_dir(profile.join("settings")).unwrap();
         for entry in fs::read_dir(seed.join("settings")).unwrap() {
             let entry = entry.unwrap();
@@ -344,7 +666,7 @@ fn burst_retains_each_attested_checkpoint_and_rejects_ninth_write() {
                 [profile.join("saveddata.db").to_str().unwrap()],
             )
             .unwrap();
-        fs::write(profile.join("rufa-profile.lease"), [0]).unwrap();
+        provision_lease(&profile.join("rufa-profile.lease"));
         provision_test_root(&backups).unwrap();
         let db = Connection::open(profile.join("saveddata.db")).unwrap();
         db.pragma_update(None, "journal_mode", journal).unwrap();
@@ -424,6 +746,10 @@ impl DisposableRoot {
                 ))
             });
         fs::create_dir(&path).unwrap();
+        // macOS TMPDIR often starts at /var, an alias of /private/var.
+        // Use the physical fixture path for SQLite's NOFOLLOW assertions.
+        #[cfg(unix)]
+        let path = path.canonicalize().unwrap();
         Self(path, export.is_some())
     }
 }
@@ -437,7 +763,7 @@ impl Drop for DisposableRoot {
 }
 
 #[test]
-#[ignore = "requires the generated disposable Pyfa profile and a local NTFS volume"]
+#[ignore = "requires the generated disposable Pyfa profile"]
 fn managed_save_rejects_conflicts_and_retries_the_same_receipt() {
     for journal in ["delete", "wal"] {
         verify_managed_save(journal);
@@ -445,7 +771,7 @@ fn managed_save_rejects_conflicts_and_retries_the_same_receipt() {
 }
 
 #[test]
-#[ignore = "requires a marked disposable Pyfa profile on a local NTFS volume"]
+#[ignore = "requires a marked disposable Pyfa profile"]
 fn live_replace_preserves_row_identity_and_undo_survives_a_retried_operation() {
     for journal in ["delete", "wal"] {
         verify_live_replacement(journal);
@@ -503,7 +829,7 @@ fn ordered_rows(db: &Connection, sql: &str) -> Vec<Vec<rusqlite::types::Value>> 
 }
 
 #[test]
-#[ignore = "requires a marked disposable Pyfa profile, pinned eve.db and NTFS"]
+#[ignore = "requires a marked disposable Pyfa profile, pinned eve.db"]
 fn combat_profile_import_preserves_preimages_rolls_back_and_resolves_receipts() {
     use crate::preview::{
         CombatProfileKind, Preview,
@@ -519,7 +845,7 @@ fn combat_profile_import_preserves_preimages_rolls_back_and_resolves_receipts() 
         let root = DisposableRoot::new(&format!("combat-import-{journal}"));
         let profile = root.0.join("profile");
         let backups = root.0.join("backups");
-        fs::create_dir(&profile).unwrap();
+        provision_test_root(&profile).unwrap();
         let settings = profile.join("settings");
         fs::create_dir(&settings).unwrap();
         for entry in fs::read_dir(seed.join("settings")).unwrap() {
@@ -529,7 +855,7 @@ fn combat_profile_import_preserves_preimages_rolls_back_and_resolves_receipts() 
             }
         }
         let lease_path = profile.join("rufa-profile.lease");
-        fs::write(&lease_path, [0]).unwrap();
+        provision_lease(&lease_path);
         let database = profile.join("saveddata.db");
         connect(&seed)
             .unwrap()
@@ -885,9 +1211,9 @@ fn verify_live_replacement(journal: &str) {
     let root = DisposableRoot::new(&format!("replace-{journal}"));
     let profile = root.0.join("profile");
     let backup = root.0.join("backup");
-    fs::create_dir(&profile).unwrap();
+    provision_test_root(&profile).unwrap();
     fs::write(profile.join("rufa-fixture-owner"), "rufa-replacement-test").unwrap();
-    fs::write(profile.join("rufa-profile.lease"), [0]).unwrap();
+    provision_lease(&profile.join("rufa-profile.lease"));
     fs::create_dir(profile.join("settings")).unwrap();
     for entry in fs::read_dir(seed.join("settings")).unwrap() {
         let entry = entry.unwrap();
@@ -1249,7 +1575,7 @@ fn verify_managed_save(journal: &str) {
     let root = DisposableRoot::new(journal);
     let profile_dir = root.0.join("profile");
     let backup_dir = root.0.join("backup");
-    fs::create_dir(&profile_dir).unwrap();
+    provision_test_root(&profile_dir).unwrap();
     fs::write(
         profile_dir.join("rufa-fixture-owner"),
         "rufa-managed-save-pilot\n",
@@ -1270,7 +1596,7 @@ fn verify_managed_save(journal: &str) {
         .execute("VACUUM INTO ?1", [database.to_str().unwrap()])
         .unwrap();
     let lease_path = profile_dir.join("rufa-profile.lease");
-    fs::write(&lease_path, [0]).unwrap();
+    provision_lease(&lease_path);
     let initial = Connection::open(&database).unwrap();
     initial
         .pragma_update(None, "journal_mode", journal)
@@ -1678,8 +2004,8 @@ fn verify_managed_save(journal: &str) {
 
     // The live guard takes the raw lease before inspecting the schema.
     let raw_dir = root.0.join("raw-startup-profile");
-    fs::create_dir(&raw_dir).unwrap();
-    fs::write(raw_dir.join("rufa-profile.lease"), [0]).unwrap();
+    provision_test_root(&raw_dir).unwrap();
+    provision_lease(&raw_dir.join("rufa-profile.lease"));
     let raw_database = raw_dir.join("saveddata.db");
     initial
         .execute("VACUUM INTO ?1", [raw_database.to_str().unwrap()])
@@ -1687,6 +2013,11 @@ fn verify_managed_save(journal: &str) {
     let raw_generation = super::managed_save::inspect_profile_generation(&raw_dir).unwrap();
     let insecure_backup = root.0.join("unprotected-backup");
     fs::create_dir(&insecure_backup).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&insecure_backup, fs::Permissions::from_mode(0o755)).unwrap();
+    }
     assert_eq!(
         ManagedLiveProfile::acquire(&raw_dir, &insecure_backup, &raw_generation)
             .err()
@@ -1737,6 +2068,15 @@ fn verify_managed_save(journal: &str) {
                 > 32
         );
     }
+    let predecessor_generation = managed_save::inspect_profile_generation(&raw_dir).unwrap();
+    assert_ne!(predecessor_generation, raw_generation);
+    assert_eq!(
+        ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &raw_generation)
+            .err()
+            .unwrap()
+            .code,
+        "profile_changed"
+    );
     // A stale operator registration must not publish a pre-upgrade copy.
     let entries_before = fs::read_dir(&backup_dir).unwrap().count();
     assert_eq!(
@@ -1767,7 +2107,7 @@ fn verify_managed_save(journal: &str) {
     )
     .unwrap();
     assert_eq!(
-        ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &raw_generation)
+        ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &predecessor_generation)
             .err()
             .unwrap()
             .code,
@@ -1776,7 +2116,7 @@ fn verify_managed_save(journal: &str) {
     assert_eq!(upgrade_files(&backup_dir), before_upgrades);
     drop(held);
     let migration_backup_started = Instant::now();
-    let raw = ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &raw_generation).unwrap();
+    let raw = ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &predecessor_generation).unwrap();
     eprintln!(
         "{journal} private schema-50 startup backup took {:?}",
         migration_backup_started.elapsed()
@@ -1795,7 +2135,7 @@ fn verify_managed_save(journal: &str) {
         .find(|name| !before_upgrades.contains(name))
         .unwrap();
     let capture_suffix = filename
-        .strip_prefix(&format!("rufa-upgrade-50-51-{raw_generation}-"))
+        .strip_prefix(&format!("rufa-upgrade-50-51-{predecessor_generation}-"))
         .unwrap()
         .strip_suffix(".db")
         .unwrap();
@@ -1803,9 +2143,7 @@ fn verify_managed_save(journal: &str) {
         capture_suffix.parse::<u128>().is_ok(),
         "upgrade filename must include its capture timestamp"
     );
-    let predecessor =
-        Connection::open_with_flags(backup_dir.join(filename), OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
+    let predecessor = managed_save::open_immutable_backup(&backup_dir.join(filename)).unwrap();
     assert_eq!(
         predecessor
             .pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))
@@ -1840,7 +2178,7 @@ fn verify_managed_save(journal: &str) {
         .unwrap();
     }
     assert_eq!(
-        ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &raw_generation)
+        ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &predecessor_generation)
             .err()
             .unwrap()
             .code,
@@ -1870,7 +2208,7 @@ fn verify_managed_save(journal: &str) {
         .unwrap();
     }
     let independent =
-        ManagedLiveProfile::acquire(&raw_dir, &independent_root, &raw_generation).unwrap();
+        ManagedLiveProfile::acquire(&raw_dir, &independent_root, &predecessor_generation).unwrap();
     assert_eq!(upgrade_files(&independent_root).len(), 1);
     drop(independent);
     // A root filled with unrelated entries cannot force an unbounded startup scan.
@@ -1880,7 +2218,7 @@ fn verify_managed_save(journal: &str) {
         fs::write(crowded_root.join(format!("unrelated-{i}")), []).unwrap();
     }
     assert_eq!(
-        ManagedLiveProfile::acquire(&raw_dir, &crowded_root, &raw_generation)
+        ManagedLiveProfile::acquire(&raw_dir, &crowded_root, &predecessor_generation)
             .err()
             .unwrap()
             .code,
@@ -1893,11 +2231,27 @@ fn verify_managed_save(journal: &str) {
             .unwrap(),
         50
     );
+    // A completed in-place upgrade must retire the predecessor registration.
+    raw_connection
+        .pragma_update(None, "user_version", 51)
+        .unwrap();
+    assert_eq!(
+        managed_save::inspect_profile_generation(&raw_dir).unwrap(),
+        raw_generation
+    );
+    assert_eq!(
+        ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &predecessor_generation)
+            .err()
+            .unwrap()
+            .code,
+        "profile_changed"
+    );
+    ManagedLiveProfile::acquire(&raw_dir, &backup_dir, &raw_generation).unwrap();
     drop(raw_connection);
 
     let copy_dir = root.0.join("copied-profile");
-    fs::create_dir(&copy_dir).unwrap();
-    fs::write(copy_dir.join("rufa-profile.lease"), [0]).unwrap();
+    provision_test_root(&copy_dir).unwrap();
+    provision_lease(&copy_dir.join("rufa-profile.lease"));
     initial
         .execute(
             "VACUUM INTO ?1",

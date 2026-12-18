@@ -1,12 +1,13 @@
 //! Schema-51 creation and live replacement under a cooperating profile lease.
+#[cfg(windows)]
+use std::os::windows::{
+    ffi::OsStrExt,
+    fs::{MetadataExt, OpenOptionsExt},
+    io::AsRawHandle,
+};
 use std::{
     ffi::OsStr,
-    fs::{File, OpenOptions, TryLockError},
-    os::windows::{
-        ffi::OsStrExt,
-        fs::{MetadataExt, OpenOptionsExt},
-        io::AsRawHandle,
-    },
+    fs::{File, TryLockError},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -16,6 +17,7 @@ use rusqlite::{
 };
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+#[cfg(windows)]
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
 };
@@ -113,7 +115,9 @@ const BACKUP_SCAN_LIMIT: usize = 256;
 // Upgrade copies have their own retention budget and cannot be displaced by saves.
 const UPGRADE_BACKUP_LIMIT_FILES: usize = 4;
 const UPGRADE_BACKUP_PREFIX: &str = "rufa-upgrade-50-51-";
+#[cfg(windows)]
 const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+#[cfg(windows)]
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
 
 /// An attached profile generation in a deployment where every Pyfa launch uses
@@ -137,8 +141,9 @@ pub fn verify_live_install(root: &Path) -> Result<(), Issue> {
         .map_err(|e| problem("unmanaged_install", "install", e.to_string()))
 }
 
-/// Inspect the raw database identity without requiring a supported schema.
-pub fn inspect_profile_generation(profile: &Path) -> Result<String, Issue> {
+/// Identity of an already schema-checked attachment. Never open another
+/// descriptor to the database during a write reservation.
+pub(in crate::preview) fn inspect_profile_identity(profile: &Path) -> Result<String, Issue> {
     if !profile.is_absolute() {
         return Err(problem(
             "unmanaged_profile",
@@ -149,7 +154,64 @@ pub fn inspect_profile_generation(profile: &Path) -> Result<String, Issue> {
     database_generation(&profile.canonicalize().map_err(storage_error)?)
 }
 
+// Keep the original schema-51 generation for existing receipts. Bind the
+// sole supported predecessor to a different, upgrade-only registration.
+fn predecessor_generation(identity: &str) -> Result<String, Issue> {
+    Ok(format!(
+        "{:x}",
+        content_hash(&(identity, 50), "profile_generation")?
+    ))
+}
+
+/// Inspect a live registration before startup. Read committed schema through
+/// SQLite so that a schema change still in the WAL is included.
+pub fn inspect_profile_generation(profile: &Path) -> Result<String, Issue> {
+    let identity = inspect_profile_identity(profile)?;
+    let directory = profile.canonicalize().map_err(storage_error)?;
+    let version = super::schema_version(&connect(&directory)?).map_err(super::db_error)?;
+    ensure_profile_generation(&directory, &identity)?;
+    if version == 50 {
+        return predecessor_generation(&identity);
+    }
+    super::check_version(version)?;
+    Ok(identity)
+}
+
+fn registration_identity(directory: &Path, registered: &str) -> Result<String, Issue> {
+    let identity = database_generation(directory)?;
+    if registered != identity && registered != predecessor_generation(&identity)? {
+        return Err(changed_registration());
+    }
+    Ok(identity)
+}
+
+fn changed_registration() -> Issue {
+    problem(
+        "profile_changed",
+        "profile_generation",
+        "The profile database or schema changed. Inspect the generation and renew the registration.",
+    )
+}
+
+/// Accept only the schema-51 identity of the file registered at launch, after
+/// the leased Pyfa process reports readiness and has finished any migration.
+pub(in crate::preview) fn confirm_live_generation(
+    directory: &Path,
+    registered: &str,
+) -> Result<String, Issue> {
+    let identity = registration_identity(directory, registered)?;
+    check_schema(&connect(directory)?)?;
+    ensure_profile_generation(directory, &identity)?;
+    Ok(identity)
+}
+
 impl ManagedLiveProfile {
+    #[cfg(unix)]
+    pub(crate) fn lease_fd(&self) -> std::os::fd::RawFd {
+        use std::os::fd::AsRawFd;
+        self.lease.as_raw_fd()
+    }
+
     pub(crate) fn current_replacement_revision(&self, fit_id: u64) -> Result<String, Issue> {
         Ok(self
             .capture_saved_source(fit_id, false)?
@@ -173,6 +235,9 @@ impl ManagedLiveProfile {
         Ok(source)
     }
     pub fn generation(&self) -> Result<String, Issue> {
+        #[cfg(unix)]
+        crate::unix_files::verify(&self.directory.join(LEASE_NAME), &self.lease)
+            .map_err(storage_error)?;
         ensure_profile_generation(&self.directory, &self.expected_generation)?;
         Ok(self.expected_generation.clone())
     }
@@ -188,11 +253,13 @@ impl ManagedLiveProfile {
                 "Use absolute managed directories.",
             ));
         }
+        #[cfg(unix)]
+        crate::unix_files::directory(profile).map_err(storage_error)?;
         let directory = profile.canonicalize().map_err(storage_error)?;
         // Take the raw profile lease and check the operator's exact generation
         // before opening the backup root or inspecting any SQLite content.
         let lease = acquire_lease(&directory)?;
-        ensure_profile_generation(&directory, expected_generation)?;
+        let identity = registration_identity(&directory, expected_generation)?;
         let backup_directory = backup.canonicalize().map_err(backup_error)?;
         if backup_directory.starts_with(&directory) || directory.starts_with(&backup_directory) {
             return Err(problem(
@@ -202,11 +269,16 @@ impl ManagedLiveProfile {
             ));
         }
         ManagedBackup::validate_root(backup).map_err(backup_error)?;
-        prepare_live_schema(&directory, &backup_directory, expected_generation)?;
+        prepare_live_schema(
+            &directory,
+            &backup_directory,
+            &identity,
+            expected_generation,
+        )?;
         Ok(Self {
             directory,
             backup_directory,
-            expected_generation: expected_generation.to_owned(),
+            expected_generation: identity,
             lease,
         })
     }
@@ -616,17 +688,7 @@ impl CoordinatedOfflineProfile {
         }
         let request_hash = format!("{:x}", content_hash(command, "selective_restore")?);
         let key = format!("rufa.operation.v1/{}", command.operation_id);
-        let mut db = Connection::open_with_flags(
-            self.storage.directory().join("saveddata.db"),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(storage_error)?;
-        db.busy_timeout(Duration::from_millis(100))
-            .map_err(storage_error)?;
-        db.pragma_update(None, "foreign_keys", true)
-            .map_err(storage_error)?;
-        db.pragma_update(None, "synchronous", "FULL")
-            .map_err(storage_error)?;
+        let (mut db, backup_source) = write_connection(self.storage.directory())?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -755,18 +817,30 @@ impl CoordinatedOfflineProfile {
         reject_replacement_links(&tx, fit_id)?;
         let mut held =
             HeldBackup::open(&self.backup_directory, &original.backup_id).map_err(backup_error)?;
-        if held
-            .sha256(BACKUP_LIMIT_BYTES as u64)
-            .map_err(backup_error)?
-            != attestation.sha256
-        {
-            return Err(problem(
-                "backup_unavailable",
-                "backup",
-                "The backup digest differs from its receipt.",
-            ));
-        }
-        let source = open_immutable_backup(held.path())?;
+        #[cfg(windows)]
+        let source = {
+            let digest = held
+                .sha256(BACKUP_LIMIT_BYTES as u64)
+                .map_err(backup_error)?;
+            if digest != attestation.sha256 {
+                return Err(problem(
+                    "backup_unavailable",
+                    "backup",
+                    "The backup digest differs from its receipt.",
+                ));
+            }
+            open_immutable_backup(held.path())?
+        };
+        #[cfg(unix)]
+        let source = {
+            let snapshot = held
+                .snapshot(BACKUP_LIMIT_BYTES as u64, &attestation.sha256)
+                .map_err(backup_error)?;
+            let mut db = Connection::open_in_memory().map_err(backup_error)?;
+            db.deserialize("main", snapshot, true)
+                .map_err(backup_error)?;
+            db
+        };
         check_schema(&source)?;
         metadata::check_independent_local_fit(&source, fit_id)?;
         let check: String = source
@@ -854,7 +928,7 @@ impl CoordinatedOfflineProfile {
         let rows = shape.load_rows(&source, &tx, fit_id, &loaded)?;
         let (backup_id, _, staged_backup) = shape.stage_backup(
             self,
-            &tx,
+            &backup_source,
             BackupGuard::Absent(fit_id, pilot_id, &loaded.raw_pilot_revision),
             &settings,
             cancellation,
@@ -943,11 +1017,15 @@ impl CoordinatedOfflineProfile {
                 "Use absolute managed directories.",
             ));
         }
-        let storage = ProfileStorage::open(profile)?;
-        let backup_directory = backup_directory.canonicalize().map_err(backup_error)?;
-        if backup_directory.starts_with(storage.directory())
-            || storage.directory().starts_with(&backup_directory)
+        #[cfg(unix)]
         {
+            crate::unix_files::directory(profile).map_err(storage_error)?;
+            database_generation(profile)?;
+            ManagedBackup::validate_root(backup_directory).map_err(backup_error)?;
+        }
+        let directory = ProfileStorage::resolve(profile)?;
+        let backup_directory = backup_directory.canonicalize().map_err(backup_error)?;
+        if backup_directory.starts_with(&directory) || directory.starts_with(&backup_directory) {
             return Err(problem(
                 "backup_unavailable",
                 "backup",
@@ -955,10 +1033,11 @@ impl CoordinatedOfflineProfile {
             ));
         }
         // The cooperating launcher or provisioner establishes a persistent lease file.
-        drop(open_lease(&storage.directory().join(LEASE_NAME))?);
-        let generation = database_generation(storage.directory())?;
+        drop(open_lease(&directory.join(LEASE_NAME))?);
+        let generation = database_generation(&directory)?;
+        check_offline_schema(&directory, &backup_directory, &generation)?;
         Ok(Self {
-            storage,
+            storage: ProfileStorage { directory },
             generation,
             backup_directory,
         })
@@ -1066,7 +1145,7 @@ impl CoordinatedOfflineProfile {
                 "The command refers to a different profile generation.",
             ));
         }
-        let mut db = write_connection(profile)?;
+        let (mut db, backup_source) = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -1106,9 +1185,13 @@ impl CoordinatedOfflineProfile {
             }
         }
         if let Some(base) = captured.filter(|_| scoped_copy) {
+            let sources = SaveSources {
+                tx: &tx,
+                backup_source: &backup_source,
+            };
             let (receipt, backup) = if let Some(source) = crystal {
                 self.stage_crystal_copy(
-                    &tx,
+                    sources,
                     command,
                     source_fit_id,
                     source,
@@ -1117,7 +1200,7 @@ impl CoordinatedOfflineProfile {
                 )?
             } else if launcher {
                 self.stage_launcher_copy(
-                    &tx,
+                    sources,
                     command,
                     source_fit_id,
                     (&key, request_hash),
@@ -1126,7 +1209,7 @@ impl CoordinatedOfflineProfile {
                 )?
             } else {
                 self.stage_vexor_copy(
-                    &tx,
+                    sources,
                     command,
                     source_fit_id,
                     &key,
@@ -1236,7 +1319,7 @@ impl CoordinatedOfflineProfile {
         };
         let before_history = undo_fit_revision(command.source_fit_id, &loaded, &settings)?;
         let (backup_id, backup_attestation) = self.backup(
-            &tx,
+            &backup_source,
             BackupGuard::Existing {
                 source: source_fit_id,
                 fit_revision: &fit_revision,
@@ -1431,25 +1514,27 @@ impl CoordinatedOfflineProfile {
 
     fn backup(
         &self,
-        tx: &Connection,
+        source: &BackupSource,
         guard: BackupGuard<'_>,
         settings: &ProfileSettings,
         cancellation: &CancellationToken,
     ) -> Result<(String, Option<BackupAttestation>), Issue> {
-        let (id, attestation, file) = self.prepare_backup(tx, guard, settings, cancellation)?;
+        let (id, attestation, file) = self.prepare_backup(source, guard, settings, cancellation)?;
         file.publish().map_err(backup_error)?;
         Ok((id, attestation))
     }
 
     fn prepare_checked_backup(
         &self,
-        tx: &Connection,
+        source: &BackupSource,
         cancellation: &CancellationToken,
     ) -> Result<(String, Connection, ManagedBackup), Issue> {
-        let pages: i64 = tx
+        let pages: i64 = source
+            .0
             .query_row("PRAGMA page_count", [], |row| row.get(0))
             .map_err(backup_error)?;
-        let page_size: i64 = tx
+        let page_size: i64 = source
+            .0
             .query_row("PRAGMA page_size", [], |row| row.get(0))
             .map_err(backup_error)?;
         if pages.saturating_mul(page_size) > BACKUP_LIMIT_BYTES {
@@ -1496,41 +1581,7 @@ impl CoordinatedOfflineProfile {
                 }
             }
         }
-        let source_db = connect(self.storage.directory())?;
-        let mut target = Connection::open_with_flags(
-            file.path(),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(backup_error)?;
-        {
-            let backup = Backup::new(&source_db, &mut target).map_err(backup_error)?;
-            let deadline = Instant::now() + Duration::from_secs(10);
-            loop {
-                check_cancel(cancellation)?;
-                if Instant::now() >= deadline {
-                    return Err(problem(
-                        "backup_unavailable",
-                        "backup",
-                        "The SQLite backup exceeded 10 seconds.",
-                    ));
-                }
-                match backup.step(128).map_err(backup_error)? {
-                    StepResult::Done => break,
-                    StepResult::Busy | StepResult::Locked => {
-                        std::thread::sleep(Duration::from_millis(10))
-                    }
-                    StepResult::More => {}
-                    _ => {
-                        return Err(problem(
-                            "backup_unavailable",
-                            "backup",
-                            "SQLite returned an unknown backup status.",
-                        ));
-                    }
-                }
-            }
-        }
-        target.close().map_err(|(_, error)| backup_error(error))?;
+        source.copy_to(&file, Some(cancellation))?;
         let backup_db = open_immutable_backup(file.path())?;
         check_schema(&backup_db)?;
         let check: String = backup_db
@@ -1549,11 +1600,11 @@ impl CoordinatedOfflineProfile {
 
     fn attest_library_backup(
         &self,
-        tx: &Connection,
+        source: &BackupSource,
         cancellation: &CancellationToken,
         verify: impl FnOnce(&Connection) -> Result<(), Issue>,
     ) -> Result<(String, String, ManagedBackup), Issue> {
-        let (id, db, mut file) = self.prepare_checked_backup(tx, cancellation)?;
+        let (id, db, mut file) = self.prepare_checked_backup(source, cancellation)?;
         verify(&db)?;
         db.close().map_err(|(_, error)| backup_error(error))?;
         let sha256 = file
@@ -1564,12 +1615,12 @@ impl CoordinatedOfflineProfile {
 
     fn prepare_backup(
         &self,
-        tx: &Connection,
+        source: &BackupSource,
         guard: BackupGuard<'_>,
         settings: &ProfileSettings,
         cancellation: &CancellationToken,
     ) -> Result<(String, Option<BackupAttestation>, ManagedBackup), Issue> {
-        let (id, backup_db, mut file) = self.prepare_checked_backup(tx, cancellation)?;
+        let (id, backup_db, mut file) = self.prepare_checked_backup(source, cancellation)?;
         let attested = match guard {
             BackupGuard::Existing {
                 source,
@@ -1739,7 +1790,29 @@ enum BackupGuard<'a> {
 
 // The protected handle makes the database immutable for this reader. Ignore
 // sidecar files, which are not included in the attested main-file digest.
-fn open_immutable_backup(path: &Path) -> Result<Connection, Issue> {
+#[cfg(unix)]
+pub(super) fn open_immutable_backup(path: &Path) -> Result<Connection, Issue> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut uri = String::from("file:");
+    for &byte in path.as_os_str().as_bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'_' | b'.' | b'~') {
+            uri.push(byte as char);
+        } else {
+            uri.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    uri.push_str("?immutable=1&mode=ro");
+    Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+    )
+    .map_err(backup_error)
+}
+
+#[cfg(windows)]
+pub(super) fn open_immutable_backup(path: &Path) -> Result<Connection, Issue> {
     let text = path
         .to_str()
         .ok_or_else(|| backup_error("Backup path is not Unicode."))?;
@@ -1782,39 +1855,60 @@ fn pilot_raw_revision(db: &Connection, id: i64) -> Result<String, Issue> {
     )
 }
 
+// A committed-only attachment must never recover a journal. An explicitly
+// managed restart may ask SQLite to do so under the same lease as a save.
+fn check_offline_schema(profile: &Path, backup: &Path, generation: &str) -> Result<(), Issue> {
+    use rusqlite::ffi::{SQLITE_READONLY_RECOVERY, SQLITE_READONLY_ROLLBACK};
+
+    let version = super::schema_version(&connect(profile)?);
+    match version {
+        Ok(version) => super::check_version(version),
+        Err(rusqlite::Error::SqliteFailure(error, _))
+            if matches!(
+                error.extended_code,
+                SQLITE_READONLY_ROLLBACK | SQLITE_READONLY_RECOVERY
+            ) =>
+        {
+            let _lease = acquire_lease(profile)?;
+            ensure_profile_generation(profile, generation)?;
+            ManagedBackup::validate_root(backup).map_err(backup_error)?;
+            let db = Connection::open_with_flags(profile.join("saveddata.db"), read_write_flags())
+                .map_err(storage_error)?;
+            db.busy_timeout(Duration::from_millis(100))
+                .map_err(storage_error)?;
+            check_schema(&db)?;
+            ensure_profile_generation(profile, generation)
+        }
+        Err(error) => Err(super::db_error(error)),
+    }
+}
+
 fn prepare_live_schema(
     profile: &Path,
     backup_directory: &Path,
-    expected_generation: &str,
+    generation: &str,
+    registered: &str,
 ) -> Result<(), Issue> {
-    ensure_profile_generation(profile, expected_generation)?;
-    let generation = expected_generation;
-    let mut db = Connection::open_with_flags(
-        profile.join("saveddata.db"),
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(storage_error)?;
+    ensure_profile_generation(profile, generation)?;
+    let mut db = Connection::open_with_flags(profile.join("saveddata.db"), read_write_flags())
+        .map_err(storage_error)?;
     db.busy_timeout(Duration::from_millis(100))
         .map_err(storage_error)?;
+    let source = BackupSource(connect(profile)?);
     // A write reservation prevents noncooperating SQLite writers from changing
     // the committed snapshot before its backup is verified and published.
     let tx = db
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .map_err(begin_error)?;
-    ensure_profile_generation(profile, expected_generation)?;
+    ensure_profile_generation(profile, generation)?;
     let schema: i64 = tx
         .query_row("PRAGMA user_version", [], |r| r.get(0))
         .map_err(storage_error)?;
     match schema {
-        51 => {
-            if database_generation(profile)? != generation {
-                return Err(problem(
-                    "profile_changed",
-                    "profile_generation",
-                    "The profile changed during startup.",
-                ));
-            }
-            return tx.rollback().map_err(storage_error);
+        51 if registered != generation => return Err(changed_registration()),
+        51 => return tx.rollback().map_err(storage_error),
+        50 if registered != predecessor_generation(generation)? => {
+            return Err(changed_registration());
         }
         50 => {}
         _ => {
@@ -1845,7 +1939,7 @@ fn prepare_live_schema(
         .map_err(backup_error)?
         .as_nanos();
     // The protected filename records operation, schema transition, profile generation, and capture time.
-    let id = format!("{UPGRADE_BACKUP_PREFIX}{generation}-{timestamp}.db");
+    let id = format!("{UPGRADE_BACKUP_PREFIX}{registered}-{timestamp}.db");
     let file = ManagedBackup::create(backup_directory, OsStr::new(&id)).map_err(backup_error)?;
     let mut count = 0usize;
     for (index, entry) in std::fs::read_dir(backup_directory)
@@ -1872,40 +1966,7 @@ fn prepare_live_schema(
             }
         }
     }
-    let source = connect(profile)?;
-    let mut target = Connection::open_with_flags(
-        file.path(),
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(backup_error)?;
-    {
-        let backup = Backup::new(&source, &mut target).map_err(backup_error)?;
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
-            if Instant::now() >= deadline {
-                return Err(problem(
-                    "backup_unavailable",
-                    "backup",
-                    "The pre-upgrade SQLite backup exceeded 10 seconds.",
-                ));
-            }
-            match backup.step(128).map_err(backup_error)? {
-                StepResult::Done => break,
-                StepResult::Busy | StepResult::Locked => {
-                    std::thread::sleep(Duration::from_millis(10))
-                }
-                StepResult::More => {}
-                _ => {
-                    return Err(problem(
-                        "backup_unavailable",
-                        "backup",
-                        "SQLite returned an unknown pre-upgrade backup status.",
-                    ));
-                }
-            }
-        }
-    }
-    target.close().map_err(|(_, error)| backup_error(error))?;
+    source.copy_to(&file, None)?;
     let saved = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(backup_error)?;
     let backup_schema: i64 = saved
@@ -1945,8 +2006,33 @@ fn ensure_profile_generation(profile: &Path, expected: &str) -> Result<(), Issue
     Ok(())
 }
 
+#[cfg(unix)]
 fn database_generation(profile: &Path) -> Result<String, Issue> {
-    let file = OpenOptions::new()
+    use crate::{preview::profiles::DatabaseIdentity, unix_files};
+    use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+    // stat only, including when called from within the write reservation.
+    let data = std::fs::symlink_metadata(profile.join("saveddata.db")).map_err(storage_error)?;
+    if !data.is_file() || data.nlink() != 1 || data.mode() & 0o022 != 0 || !unix_files::owner(&data)
+    {
+        return Err(problem(
+            "unmanaged_profile",
+            "profile",
+            "Use a regular saveddata.db owned by the current user, with one link and no other writers.",
+        ));
+    }
+    let identity = (
+        profile.as_os_str().as_bytes(),
+        DatabaseIdentity::from_metadata(&data),
+    );
+    Ok(format!(
+        "{:x}",
+        content_hash(&identity, "profile_generation")?
+    ))
+}
+
+#[cfg(windows)]
+fn database_generation(profile: &Path) -> Result<String, Issue> {
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
         .open(profile.join("saveddata.db"))
@@ -2555,19 +2641,76 @@ fn replace_charge(tx: &Connection, fit_id: i64, change: &ReplacedCharge) -> Resu
     Ok(())
 }
 
-fn write_connection(profile: &Path) -> Result<Connection, Issue> {
-    let db = Connection::open_with_flags(
-        profile.join("saveddata.db"),
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(storage_error)?;
+// The SQLite backup API needs a separate committed reader. Open it before
+// BEGIN IMMEDIATE and keep both connections alive until commit or rollback.
+// No descriptor outside SQLite may be opened on the database mid-transaction.
+struct BackupSource(Connection);
+
+impl BackupSource {
+    fn copy_to(
+        &self,
+        file: &ManagedBackup,
+        cancellation: Option<&CancellationToken>,
+    ) -> Result<(), Issue> {
+        let mut target =
+            Connection::open_with_flags(file.path(), read_write_flags()).map_err(backup_error)?;
+        let backup = Backup::new(&self.0, &mut target).map_err(backup_error)?;
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            if let Some(token) = cancellation {
+                check_cancel(token)?;
+            }
+            if Instant::now() >= deadline {
+                return Err(problem(
+                    "backup_unavailable",
+                    "backup",
+                    "The SQLite backup exceeded 10 seconds.",
+                ));
+            }
+            match backup.step(128).map_err(backup_error)? {
+                StepResult::Done => break,
+                StepResult::Busy | StepResult::Locked => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                StepResult::More => {}
+                _ => {
+                    return Err(problem(
+                        "backup_unavailable",
+                        "backup",
+                        "SQLite returned an unknown backup status.",
+                    ));
+                }
+            }
+        }
+        drop(backup);
+        target.close().map_err(|(_, error)| backup_error(error))
+    }
+}
+
+// Staging a fit copy needs the writer's view and its matching committed
+// preimage. Both stay live until the caller publishes or rolls back.
+struct SaveSources<'a> {
+    tx: &'a Connection,
+    backup_source: &'a BackupSource,
+}
+
+fn read_write_flags() -> OpenFlags {
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    #[cfg(unix)]
+    let flags = flags | OpenFlags::SQLITE_OPEN_NOFOLLOW;
+    flags
+}
+
+fn write_connection(profile: &Path) -> Result<(Connection, BackupSource), Issue> {
+    let db = Connection::open_with_flags(profile.join("saveddata.db"), read_write_flags())
+        .map_err(storage_error)?;
     db.busy_timeout(Duration::from_millis(100))
         .map_err(storage_error)?;
     db.pragma_update(None, "foreign_keys", true)
         .map_err(storage_error)?;
     db.pragma_update(None, "synchronous", "FULL")
         .map_err(storage_error)?;
-    Ok(db)
+    Ok((db, BackupSource(connect(profile)?)))
 }
 
 fn check_commit(result: rusqlite::Result<()>, db: &Connection) -> Result<(), Issue> {
@@ -2580,8 +2723,26 @@ fn check_commit(result: rusqlite::Result<()>, db: &Connection) -> Result<(), Iss
     Ok(())
 }
 
+#[cfg(unix)]
 fn open_lease(path: &Path) -> Result<File, Issue> {
-    let file = OpenOptions::new()
+    use crate::unix_files;
+    let root = path
+        .parent()
+        .ok_or_else(|| problem("unmanaged_profile", "profile", "Missing profile directory."))?;
+    let denied = |e: std::io::Error| {
+        problem(
+            "unmanaged_profile",
+            "profile",
+            format!("Cannot open the managed profile lease. {e}"),
+        )
+    };
+    let dir = unix_files::directory(root).map_err(denied)?;
+    unix_files::open(&dir, path, libc::O_RDWR).map_err(denied)
+}
+
+#[cfg(windows)]
+fn open_lease(path: &Path) -> Result<File, Issue> {
+    let file = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .share_mode(3)
@@ -2608,7 +2769,11 @@ fn open_lease(path: &Path) -> Result<File, Issue> {
 fn acquire_lease(profile: &Path) -> Result<File, Issue> {
     let file = open_lease(&profile.join(LEASE_NAME))?;
     match file.try_lock() {
-        Ok(()) => Ok(file),
+        Ok(()) => {
+            #[cfg(unix)]
+            crate::unix_files::verify(&profile.join(LEASE_NAME), &file).map_err(storage_error)?;
+            Ok(file)
+        }
         Err(TryLockError::WouldBlock) => Err(Issue::new(
             "profile_busy",
             "profile",

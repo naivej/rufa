@@ -10,7 +10,7 @@ use jsonwebtoken::{
     Algorithm, DecodingKey, Validation, decode, decode_header,
     jwk::{AlgorithmParameters, JwkSet, KeyAlgorithm, KeyOperations, PublicKeyUse},
 };
-use reqwest::{Client, Response, StatusCode, redirect::Policy};
+use reqwest::{Client, Response, StatusCode};
 use rufa::preview::Issue;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -228,11 +228,8 @@ impl EveProvider {
                 false,
             ));
         }
-        let client = Client::builder()
+        let client = crate::mcp::public_http::client_builder()
             .https_only(true)
-            .no_proxy()
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
             .user_agent("Rufa/0.1.0 EVE fitting tool")
@@ -769,10 +766,7 @@ impl EsiProvider for EveProvider {
 #[cfg(test)]
 impl EveProvider {
     pub(super) fn with_esi_fixture(mut self, port: u16) -> Self {
-        self.client = Client::builder()
-            .no_proxy()
-            .redirect(Policy::none())
-            .retry(reqwest::retry::never())
+        self.client = crate::mcp::public_http::client_builder()
             .timeout(Duration::from_secs(3))
             .build()
             .unwrap();
@@ -915,10 +909,8 @@ mod tests {
             "http://127.0.0.1:34567/esi/callback".into(),
         )
         .unwrap();
-        provider.client = Client::builder()
+        provider.client = crate::mcp::public_http::client_builder()
             .https_only(true)
-            .no_proxy()
-            .redirect(Policy::none())
             .resolve("login.eveonline.com", listener.local_addr().unwrap())
             .timeout(Duration::from_millis(300))
             .build()

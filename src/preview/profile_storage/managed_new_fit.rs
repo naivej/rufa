@@ -277,7 +277,7 @@ impl CoordinatedOfflineProfile {
                 "The request refers to a different profile generation.",
             ));
         }
-        let mut db = write_connection(profile)?;
+        let (mut db, backup_source) = write_connection(profile)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -336,7 +336,7 @@ impl CoordinatedOfflineProfile {
         }
 
         let (backup_id, _, mut backup) = self.prepare_backup(
-            &tx,
+            &backup_source,
             BackupGuard::NewFit {
                 pilot_id,
                 pilot_revision: &pilot_revision,

@@ -23,7 +23,6 @@ pub struct Issue {
     pub fitting_limit: Option<Box<FittingLimit>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mutation_clamp: Option<Box<MutationClamp>>,
-    #[cfg(windows)]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub conflict: Option<Box<ReplacementConflict>>,
 }
@@ -71,7 +70,6 @@ pub enum FittingLimit {
     },
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub struct ReplacementConflict {
     pub fit_id: u64,
@@ -101,7 +99,6 @@ impl Issue {
             retryable,
             fitting_limit: None,
             mutation_clamp: None,
-            #[cfg(windows)]
             conflict: None,
         }
     }
@@ -1176,13 +1173,11 @@ pub enum ProfileAccess {
     /// The profile provides committed reads.
     CommittedOnly { issue: Issue },
     /// The profile matches the operator's registered offline deployment.
-    #[cfg(windows)]
     ManagedOffline {
         profile_generation: String,
         backup_status: &'static str,
     },
     /// The profile matches the registered desktop and its negotiated capabilities.
-    #[cfg(windows)]
     ManagedLive {
         profile_generation: String,
         effective_fit_capture: bool,
@@ -1222,7 +1217,6 @@ pub struct CaptureFit {
     pub workspace: Option<u64>,
 }
 
-#[cfg(windows)]
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct CaptureLiveFit {
@@ -1691,13 +1685,11 @@ pub enum RevisionOrigin {
     Saved {
         capture: Box<SavedProvenance>,
     },
-    #[cfg(windows)]
     Live {
         capture: Box<LiveProvenance>,
     },
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct LiveProvenance {
     pub source_state: &'static str,
@@ -1725,7 +1717,6 @@ pub struct LiveProvenance {
     pub settings_revision: String,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LiveSaveBase {
@@ -1740,7 +1731,6 @@ pub enum LiveSaveBase {
     },
 }
 
-#[cfg(windows)]
 #[derive(Clone, Copy, Debug, JsonSchema, Serialize)]
 pub struct LiveSettingsProvenance {
     pub security: &'static str,
@@ -1751,7 +1741,6 @@ pub struct LiveSettingsProvenance {
     pub incoming_damage_weights: &'static str,
 }
 
-#[cfg(windows)]
 #[derive(Clone, Copy, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveSkillEdit {

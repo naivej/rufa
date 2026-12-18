@@ -1,0 +1,79 @@
+{
+  "name": "eve_partial_then_fuzzwork",
+  "type_ids": [
+    602,
+    499
+  ],
+  "trace": [
+    {
+      "provider": "evetycoon",
+      "scope": "hub",
+      "url": "https://evetycoon.com/api/v1/market/stats/10000002/602",
+      "params": {
+        "locationId": [
+          "60003760"
+        ]
+      },
+      "timeout": 10.0
+    },
+    {
+      "provider": "evetycoon",
+      "scope": "hub",
+      "url": "https://evetycoon.com/api/v1/market/stats/10000002/499",
+      "params": {
+        "locationId": [
+          "60003760"
+        ]
+      },
+      "timeout": 10.0
+    },
+    {
+      "provider": "fuzzwork market",
+      "scope": "hub",
+      "url": "https://market.fuzzwork.co.uk/aggregates/",
+      "params": {
+        "types": [
+          "499"
+        ],
+        "station": [
+          "60003760"
+        ]
+      },
+      "timeout": 13.333333333333334
+    }
+  ],
+  "replies": [
+    [
+      200,
+      "{\"sellAvgFivePercent\": 81}"
+    ],
+    [
+      429,
+      "{}"
+    ],
+    [
+      200,
+      "{\"499\": {\"sell\": {\"percentile\": \"45\"}}}"
+    ]
+  ],
+  "expected": [
+    {
+      "type_id": 602,
+      "unit_isk": 81.0,
+      "outcome": {
+        "kind": "resolved",
+        "provider": "evetycoon",
+        "received_isk": 81.0
+      }
+    },
+    {
+      "type_id": 499,
+      "unit_isk": 45.0,
+      "outcome": {
+        "kind": "resolved",
+        "provider": "fuzzwork market",
+        "received_isk": 45.0
+      }
+    }
+  ]
+}

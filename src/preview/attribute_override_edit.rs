@@ -10,7 +10,7 @@ use super::{
     catalog_browse::BrowseIndex,
     item_attributes::AttributeIndex,
     profile_storage::managed_save::{
-        export_overrides, inspect_profile_generation, preview_overrides, validate_operation_id,
+        export_overrides, inspect_profile_identity, preview_overrides, validate_operation_id,
     },
 };
 
@@ -197,7 +197,7 @@ impl Preview {
                     });
                 }
                 EditAttributeOverrides::Preview { edit, .. } => attachment.read_snapshot(|db| {
-                    let generation = inspect_profile_generation(attachment.directory_checked()?)?;
+                    let generation = inspect_profile_identity(attachment.directory_checked()?)?;
                     preview_overrides(
                         db,
                         preview.override_editor(&edit, &generation),

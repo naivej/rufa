@@ -1,10 +1,24 @@
-//! Bounded anonymous GETs for fixed market and public ESI endpoints.
+//! Common transport policy and bounded anonymous market and public ESI requests.
 
 use std::{sync::OnceLock, time::Duration};
 
+#[cfg(target_os = "macos")]
+use core_foundation::{
+    base::{CFType, TCFType},
+    dictionary::{CFDictionary, CFDictionaryRef},
+    number::CFNumber,
+    string::CFString,
+};
 use reqwest::{Client, Url, redirect::Policy};
 use schemars::JsonSchema;
 use serde::Serialize;
+
+pub(super) fn client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .no_proxy()
+        .redirect(Policy::none())
+        .retry(reqwest::retry::never())
+}
 
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 
@@ -31,12 +45,7 @@ pub(super) struct DirectTransport {
 impl DirectTransport {
     #[cfg(test)]
     pub(super) fn loopback() -> Self {
-        let client = Client::builder()
-            .redirect(Policy::none())
-            .no_proxy()
-            .retry(reqwest::retry::never())
-            .build()
-            .unwrap();
+        let client = client_builder().build().unwrap();
         Self {
             client: OnceLock::from(Ok(client)),
         }
@@ -50,11 +59,8 @@ impl DirectTransport {
         let client = self
             .client
             .get_or_init(|| {
-                Client::builder()
+                client_builder()
                     .https_only(true)
-                    .redirect(Policy::none())
-                    .no_proxy()
-                    .retry(reqwest::retry::never())
                     .user_agent(concat!("Rufa/", env!("CARGO_PKG_VERSION")))
                     .build()
                     .map_err(|_| ())
@@ -87,7 +93,62 @@ impl DirectTransport {
     }
 }
 
-pub(super) fn has_windows_proxy() -> Result<bool, ()> {
+pub(super) fn has_system_proxy() -> Result<bool, ()> {
+    if std::env::vars_os().any(|(key, value)| {
+        !value.is_empty()
+            && ["http_proxy", "https_proxy", "all_proxy"]
+                .iter()
+                .any(|name| key.as_encoded_bytes().eq_ignore_ascii_case(name.as_bytes()))
+    }) {
+        return Ok(true);
+    }
+    #[cfg(target_os = "linux")]
+    return Ok(false); // Pyfa uses urllib's environment proxy discovery here.
+    #[cfg(not(target_os = "linux"))]
+    platform_proxy()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_proxy() -> Result<bool, ()> {
+    #[link(name = "CFNetwork", kind = "framework")]
+    unsafe extern "C" {
+        fn CFNetworkCopySystemProxySettings() -> CFDictionaryRef;
+    }
+
+    // SAFETY: Copy returns a retained dictionary of string keys and CF values.
+    // Inspect only enable flags. A missing or unreadable dictionary fails closed.
+    let raw = unsafe { CFNetworkCopySystemProxySettings() };
+    if raw.is_null() {
+        return Err(());
+    }
+    let config = unsafe { CFDictionary::<CFString, CFType>::wrap_under_create_rule(raw) };
+    proxy_enabled(&config)
+}
+
+#[cfg(target_os = "macos")]
+fn proxy_enabled(config: &CFDictionary<CFString, CFType>) -> Result<bool, ()> {
+    for key in [
+        "HTTPEnable",
+        "HTTPSEnable",
+        "SOCKSEnable",
+        "ProxyAutoConfigEnable",
+        "ProxyAutoDiscoveryEnable",
+    ] {
+        if let Some(value) = config.find(CFString::new(key))
+            && value
+                .downcast::<CFNumber>()
+                .and_then(|n| n.to_i32())
+                .ok_or(())?
+                != 0
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+#[cfg(windows)]
+fn platform_proxy() -> Result<bool, ()> {
     use std::ptr;
 
     use windows_sys::{
@@ -98,12 +159,6 @@ pub(super) fn has_windows_proxy() -> Result<bool, ()> {
         w,
     };
 
-    if ["http_proxy", "https_proxy", "all_proxy"]
-        .into_iter()
-        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()))
-    {
-        return Ok(true);
-    }
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");
     let mut enabled = 0u32;
     let mut size = std::mem::size_of::<u32>() as u32;
@@ -150,4 +205,46 @@ fn request_failure(error: reqwest::Error) -> RequestFailure {
     } else {
         RequestFailure::TransportError
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_proxy_flags_block_direct_requests_and_malformed_values_fail_closed() {
+    let flag = |key, value| {
+        proxy_enabled(&CFDictionary::from_CFType_pairs(&[(
+            CFString::new(key),
+            value,
+        )]))
+    };
+    for name in [
+        "HTTPEnable",
+        "HTTPSEnable",
+        "SOCKSEnable",
+        "ProxyAutoConfigEnable",
+        "ProxyAutoDiscoveryEnable",
+    ] {
+        assert_eq!(
+            flag(name, CFNumber::from(1).as_CFType()),
+            Ok(true),
+            "{name}"
+        );
+        assert_eq!(
+            flag(name, CFNumber::from(0).as_CFType()),
+            Ok(false),
+            "{name}"
+        );
+        assert_eq!(
+            flag(name, CFString::new("invalid").as_CFType()),
+            Err(()),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        flag("HTTPPort", CFNumber::from(8080).as_CFType()),
+        Ok(false)
+    );
+    assert_eq!(
+        proxy_enabled(&CFDictionary::from_CFType_pairs(&[])),
+        Ok(false)
+    );
 }

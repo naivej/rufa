@@ -17,7 +17,6 @@ use std::{
     collections::HashMap,
     io::Read,
     net::{Ipv4Addr, SocketAddrV4},
-    os::windows::io::AsRawSocket,
     path::Path,
     sync::{Arc, Mutex},
     time::{Duration, Instant},
@@ -436,11 +435,11 @@ impl Esi {
             .as_ref()
             .map(|remembered| remembered.try_lock())
             .transpose()?;
-        let mut store = self.store()?;
         if let Some(remembered) = &self.remembered {
-            remembered.require_idle(&mut store)?;
+            remembered.require_idle(&mut *self.store()?)?;
             remembered.require_empty()?;
         }
+        let mut store = self.store()?;
         if store.connections.len() >= MAX_CONNECTIONS {
             return Err(issue(
                 "esi_capacity",
@@ -654,7 +653,9 @@ impl Esi {
                     let current = tokens.as_ref().ok_or_else(reauthorize)?;
                     if current.access_token.as_str() == refreshed.as_str() {
                         if let Some(remembered) = &self.remembered {
-                            remembered.clear()?;
+                            let refresh =
+                                current.refresh_token.as_deref().ok_or_else(reauthorize)?;
+                            remembered.consume(current.identity.id, refresh)?;
                         }
                         *tokens = None;
                         return Err(reauthorize());
@@ -702,7 +703,7 @@ impl Esi {
             .provider
             .refresh(refresh.as_str(), &mut || {
                 if let Some(remembered) = &self.remembered {
-                    remembered.clear()?;
+                    remembered.consume(connection.character.id, refresh)?;
                 }
                 guard.discard = true;
                 Ok(())
@@ -942,11 +943,24 @@ fn random_secret() -> Result<String, Issue> {
 }
 
 fn listen_loopback(port: u16) -> std::io::Result<tokio::net::TcpListener> {
+    let socket = tokio::net::TcpSocket::new_v4()?;
+    #[cfg(windows)]
+    exclusive_binding(&socket)?;
+    // A previous callback response may still be in TIME_WAIT. Unix can
+    // reuse that address without sharing a live listener (no SO_REUSEPORT).
+    #[cfg(unix)]
+    socket.set_reuseaddr(true)?;
+    socket.bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into())?;
+    socket.listen(16)
+}
+
+#[cfg(windows)]
+fn exclusive_binding(socket: &tokio::net::TcpSocket) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
     use windows_sys::Win32::Networking::WinSock::{
         SO_EXCLUSIVEADDRUSE, SOCKET_ERROR, SOL_SOCKET, WSAGetLastError, setsockopt,
     };
 
-    let socket = tokio::net::TcpSocket::new_v4()?;
     let enabled: i32 = 1;
     // SAFETY: `socket` owns its Winsock handle throughout the call. `enabled`
     // is an initialized Winsock BOOL and the supplied size matches it.
@@ -965,6 +979,5 @@ fn listen_loopback(port: u16) -> std::io::Result<tokio::net::TcpListener> {
             WSAGetLastError()
         }));
     }
-    socket.bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, port).into())?;
-    socket.listen(16)
+    Ok(())
 }

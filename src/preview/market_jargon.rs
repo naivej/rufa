@@ -102,7 +102,12 @@ fn read(directory: &Path) -> Result<Option<(Handle, Vec<u8>)>, Issue> {
     options.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::OpenOptionsExt;
+        use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+        if metadata.nlink() != 1 {
+            return Err(unsupported(
+                "Use a single-link user_jargon.yaml inside the profile.",
+            ));
+        }
         options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     }
     #[cfg(windows)]

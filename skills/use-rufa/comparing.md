@@ -25,6 +25,8 @@ and inspect the saved rows again.
 
 Use `derive_fit` for fitting text. Identify EFT Config explicitly.
 Use `import_fit_files` for files, including multi-fit XML and Config sections.
+On Linux and macOS select a single-link file. Rufa reserves `saveddata.db`
+and its journal filenames to protect SQLite locks.
 Keep file index, fitting index, outcome, revision ID and ordered issues together.
 Sort a separate display list and use the original revision ID for `export_fit`.
 
@@ -35,7 +37,7 @@ states, loaded versus carried charges, stack grouping, title and notes.
 
 - For mutations, keep source, effective values, clipping warnings, stack identity
   and draws. Replay draws against the same parent. Clipboard data and supplied
-  ESI payloads stay offline. Public lookup makes a Windows network request.
+  ESI payloads stay offline. Public lookup makes a network request to ESI.
 - For ESI JSON, translate the saved charge preference from `inspect_pyfa_preferences`
   explicitly. Export stays offline. [Posting to EVE](esi.md#consented-fitting-post-and-delete)
   requires a separate preview and approval.
@@ -114,7 +116,9 @@ and direct repairs separately. Evaluate stored targeting effects with
 Fix quote inputs and inclusion choices across `estimate_fit_price` calls.
 Separate caller quotes, committed Pyfa cache reads and explicit online requests
 through `resolve_market_quotes`. Check network permission and proxy settings
-before refreshing. Use the [protected write protocol](pyfa-profiles.md#protected-write-protocol-and-guards)
+before refreshing. If a proxy is configured or cannot be checked, keep proxy
+settings intact and report which prices the cache can supply.
+Use the [protected write protocol](pyfa-profiles.md#protected-write-protocol-and-guards)
 for `clear_price_cache`.
 
 A caller's zero is a known price for ordinary estimates. Cache and provider

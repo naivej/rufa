@@ -10,7 +10,7 @@ use reqwest::Url;
 use rufa::preview::{DynamicItemKey, DynamicItemResponse, Issue};
 use tokio::sync::watch;
 
-use super::public_http::{DirectTransport, RequestFailure, has_windows_proxy};
+use super::public_http::{DirectTransport, RequestFailure, has_system_proxy};
 
 const MAX_REQUESTS: usize = 4;
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -35,6 +35,38 @@ fn unavailable() -> Issue {
     )
 }
 
+#[test]
+fn configured_proxy_prevents_building_a_direct_item_request() {
+    // Exercise the process environment without mutating another test's
+    // transport or making a request to the public endpoint.
+    const PROXY: &str = "http://127.0.0.1:1";
+    if std::env::var("HtTpS_pRoXy").as_deref() == Ok(PROXY) {
+        let key = DynamicItemKey {
+            type_id: 47732,
+            item_id: 12345,
+        };
+        let issue = DynamicItems::default().url(key).unwrap_err();
+        assert_eq!(issue.code, "unsupported_dynamic_item_proxy");
+        return;
+    }
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mcp::dynamic_items::configured_proxy_prevents_building_a_direct_item_request",
+        ])
+        .env_remove("http_proxy")
+        .env_remove("HTTP_PROXY")
+        .env_remove("https_proxy")
+        .env_remove("HTTPS_PROXY")
+        .env_remove("all_proxy")
+        .env_remove("ALL_PROXY")
+        .env("HtTpS_pRoXy", PROXY)
+        .output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert!(String::from_utf8_lossy(&result.stdout).contains("1 passed"));
+}
+
 impl DynamicItems {
     #[cfg(test)]
     pub(super) fn loopback(port: u16) -> Self {
@@ -54,7 +86,7 @@ impl DynamicItems {
         if let Some(port) = self.fixture_port {
             return Ok(Url::parse(&format!("http://127.0.0.1:{port}{path}")).unwrap());
         }
-        match has_windows_proxy() {
+        match has_system_proxy() {
             Ok(false) => (),
             Ok(true) => {
                 return Err(Issue::new(

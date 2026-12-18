@@ -1,25 +1,19 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
 mod addition_paste;
-#[cfg(windows)]
 mod attribute_override_edit;
 mod builtin_implant_sets;
 #[path = "preview/catalog.rs"]
 mod catalog_browse;
 mod catalog_prices;
 mod character_links;
-#[cfg(windows)]
 mod character_refresh;
-#[cfg(windows)]
 mod character_roster_edit;
-#[cfg(windows)]
 mod character_skill_edit;
 pub use character_links::SavedEsiLink;
 mod characters;
-#[cfg(windows)]
 mod combat_profile_edit;
 mod combat_profile_export;
-#[cfg(windows)]
 mod combat_profile_import;
 mod combat_profile_library;
 mod combat_profiles;
@@ -38,19 +32,14 @@ mod fit_files;
 mod fitting_restrictions;
 mod fleet;
 mod implant_library;
-#[cfg(windows)]
 mod implant_set_edit;
-#[cfg(windows)]
 mod implant_set_import;
 mod item_attributes;
 mod item_effects;
-#[cfg(windows)]
 pub mod live_client;
-#[cfg(windows)]
 mod live_mcp;
 mod market_jargon;
 mod market_overrides;
-#[cfg(windows)]
 mod market_recent;
 mod market_search;
 mod market_tree;
@@ -58,16 +47,13 @@ mod model;
 mod multi_buy;
 mod mutated_drone;
 mod mutated_module;
-#[cfg(windows)]
 mod offline_mcp;
 mod override_comparison;
-#[cfg(windows)]
 mod override_csv;
 mod pilot_security;
 mod powergrid_limits;
 mod preferences;
 mod price;
-#[cfg(windows)]
 mod price_cache_clear;
 mod profile_settings;
 mod profile_storage;
@@ -105,7 +91,6 @@ use crate::{
     refine_fighters,
     refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
 };
-#[cfg(windows)]
 pub use attribute_override_edit::{
     AttributeOverrideResult, EditAttributeOverrides, EditedAttributeOverrides,
     ExportedAttributeOverrides, OverrideEdit, OverrideEditOutcome, OverrideEditReceipt,
@@ -119,19 +104,16 @@ pub use catalog_browse::{
 pub use catalog_prices::{
     CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
 };
-#[cfg(windows)]
 pub use character_refresh::{
     CharacterRefreshCommit, CharacterRefreshTarget, PreparedSkillRefresh, RefreshedCharacter,
     SecurityRefreshIssue, SkillRefresh,
 };
-#[cfg(windows)]
 pub use character_roster_edit::{
     CharacterClone, CharacterCloneChange, CharacterImplantChange, CharacterRosterEdit,
     CharacterRosterImplant, CharacterRosterSource, CharacterSecurityChange,
     EditSavedCharacterRoster, EditedCharacterRoster, EsiLinkChange, EvemonImportSummary,
     EvemonSkipReason, EvemonSkippedSkill, SavedCharacterState,
 };
-#[cfg(windows)]
 pub use character_skill_edit::{
     CharacterSkillEdit, CharacterSkillEditOutcome, CharacterSkillEditReceipt, CharacterSkillLevel,
     EditSavedCharacterSkills, EditedCharacterSkills,
@@ -141,7 +123,6 @@ pub use characters::{
     CharacterSkill, CharacterSkillSource, InspectPyfaCharacter, PyfaCharacter, SavedCharacter,
     SavedCharacterPage,
 };
-#[cfg(windows)]
 pub use combat_profile_edit::{
     CombatClearCounts, CombatGeometryInfinity, CombatGeometryValue, CombatProfileEdit,
     CombatProfileEditOutcome, CombatProfileEditResult, CombatProfileEditRow,
@@ -149,7 +130,6 @@ pub use combat_profile_edit::{
     StoredCombatGeometry,
 };
 pub use combat_profile_export::{ExportCombatProfiles, ExportedCombatProfiles};
-#[cfg(windows)]
 pub use combat_profile_import::{
     CombatImportLineIssue, CombatImportLineOutcome, CombatImportOutcome, CombatImportReceipt,
     ImportCombatProfiles, ImportedCombatProfileLine, ImportedCombatProfiles,
@@ -170,34 +150,28 @@ pub use implant_library::{
     BrowseSavedImplantSets, ExportSavedImplantSets, ExportedSavedImplantSets,
     InspectSavedImplantSet, SavedImplantSetDetail, SavedImplantSetPage,
 };
-#[cfg(windows)]
 pub use implant_set_edit::{
     EditSavedImplantSet, EditedSavedImplantSet, ImplantSetEdit, ImplantSetEditOutcome,
     ImplantSetEditRow, ImplantSetEditSnapshot,
 };
-#[cfg(windows)]
 pub use implant_set_import::{
     BlockOutcome, ImplantImportReceipt, ImportOutcome, ImportSavedImplantSets, ImportedBlock,
     ImportedLine, ImportedSavedImplantSets, LineOutcome,
 };
 pub use item_attributes::{AttributeComparison, CatalogAttribute};
 pub use item_effects::CatalogEffect;
-#[cfg(windows)]
 pub(crate) use live_mcp::inspect_live_replacement;
-#[cfg(windows)]
 pub use live_mcp::{
     InspectLiveHistory, InspectLiveTabs, LiveDesktop, LiveHistory, LiveLogging, LiveLoggingAction,
     LiveTabs, ManageLiveLogging, SelectLiveFit, SelectedLiveFit, StepLiveHistory,
     SteppedLiveHistory,
 };
 pub use market_overrides::{AttributeOverrides, OverridePage, SavedOverride, UnresolvedOverride};
-#[cfg(windows)]
 pub use market_recent::{BrowseRecentMarketItems, RecentMarketItems};
 pub use market_tree::{
     BrowseMarketGroups, BrowseMarketItems, FitMarketCharges, MarketGroup, MarketGroupPage,
     MarketItemColumns, MarketItemPage, MarketMember,
 };
-#[cfg(windows)]
 pub use model::CaptureLiveFit;
 use model::{
     AdjustedState, CapacitorEnvironment, CapturedPropulsionContext, Change, CrystalImplantContext,
@@ -215,12 +189,10 @@ pub use model::{
     ProjectedTargetingModule, ReactiveArmorPattern, ReleaseResult, ReleaseWorkspace,
     SavedFitRestrictionInspection,
 };
-#[cfg(windows)]
 pub use offline_mcp::{
     CopySavedFit, DeleteSavedFit, RecoverDeletedFit, RecoverSaveReceipt, SaveFit, SaveFitRequest,
     SaveResult,
 };
-#[cfg(windows)]
 pub use offline_mcp::{
     EditSavedFitNotes, EditSavedFitNotesResult, RenameSavedFit, RenameSavedFitResult,
     SelectSavedFitCombatProfiles, SelectSavedFitCombatProfilesResult, SelectSavedFitPilot,
@@ -237,21 +209,17 @@ pub use preferences::{
     ApplicationProfileOptions, DamageStatsOptions, DroneGraphPreferences, PreferenceGroups,
     PyfaPreferencesInspection,
 };
-#[cfg(windows)]
 #[doc(hidden)]
 pub use price::market::{
     MarketNetwork, MarketPriceInputs, MarketPriceItem, MarketProvider, MarketQuotePurpose, Quote,
     ResolveMarketQuotes, StoredPrice,
 };
 pub use price::{EstimateFitPrice, PriceEstimate};
-#[cfg(windows)]
 pub use price_cache_clear::{
     ClearPriceCache, PriceCacheClear, PriceCacheClearOutcome, PriceCacheClearReceipt,
 };
-#[cfg(windows)]
 #[doc(hidden)]
 pub use profile_storage::managed_save::NewFitDefaults;
-#[cfg(windows)]
 pub use profile_storage::managed_save::{
     CoordinatedOfflineProfile, HistoryDirection, HistoryStep, HistoryStepReceipt,
     LiveHistoryStepWrite, LiveReplacement, ManagedLiveProfile, ManagedWrite, OfflineSaveCommand,
@@ -363,9 +331,7 @@ pub struct Preview {
     scheduler: Scheduler,
     comparisons: Semaphore,
     searches: search::Searches,
-    #[cfg(windows)]
     offline_registration: Option<offline_mcp::OfflineRegistration>,
-    #[cfg(windows)]
     library_imports: Arc<Semaphore>,
     saved_capture_reads: Arc<Semaphore>,
 }
@@ -393,9 +359,7 @@ impl Preview {
             engine,
             comparisons: Semaphore::new(MAX_COMPARISONS),
             searches: search::Searches::new(),
-            #[cfg(windows)]
             offline_registration: None,
-            #[cfg(windows)]
             library_imports: Arc::new(Semaphore::new(2)),
             saved_capture_reads: Arc::new(Semaphore::new(2)),
         })
@@ -729,8 +693,8 @@ impl Preview {
                 ewar_coverage: "Register a Kestrel with one or two matching modules in active or online states. Use web with Stasis Webifier II 527, neutralizer with Medium Energy Neutralizer II 12267, lock_range_damp with Remote Sensor Dampener II 1969 and script 29015, ecm_strength with Radar ECM II 2575, tracking_disruptor_optimal with Tracking Disruptor II 2109 and script 29005, guidance_disruptor_range with Guidance Disruptor II 37546 and script 40334, or target_painter_strength with Target Painter II 19806. ECM returns the sum of each module's strongest sensor strength. Tracking disruption returns turret optimal range reduction, guidance disruption returns missile flight range reduction, and target painting returns signature radius increase. The distance limit is 400000 m for lock_range_damp, 500000 m for target_painter_strength, and 300000 m for the other series. Use All 0 or All 5 with no incoming projections.",
                 target_damage_graph_coverage: "Register an Ishtar with one online Drone Damage Amplifier II in low slot 0 and five Ogre II drones, with active_quantity from zero through five. For the Ishtar only, drone_options takes mode (auto, stick_to_target or stick_to_attacker), ignore_lock_range and ignore_drone_control_range. Omitting it uses auto with both ranges enforced. To reproduce Pyfa pass the three values from inspect_pyfa_preferences with include_drone_graph_options. The Ishtar moves at 120 m/s at 25 degrees unless you supply attacker with speed_percent from 0 through 100 of its fitted maximum and angle_deg from -180 through 180. Pyfa starts at 0 percent and 90 degrees. Or register a Stormbringer with one active Medium Vorton Projector I in high slot 0 loaded with GalvaSurge Condenser Pack M. Or register a Vedmak with one active Heavy Entropic Disintegrator I in high slot 0 loaded with Tetryon Exotic Plasma M. The Vedmak graph uses a moving source at 120 m/s and 25 degrees. With Pyfa's Time input blank and a full-spool default, the graph uses the revision's stored cycle selection (0 through 31) or full spool when the selection is unset. Use All 5 and either the small moving target (radius 25 m, signature 38 m, speed 350 m/s) or large slow target (radius 250 m, signature 400 m, speed 60 m/s), both with angle 90 degrees. The Ishtar accepts either target at 0 through 10000 m/s and angles from -180 through 180 degrees. Auto follows through 2062.5 m/s and uses attacker tracking above that speed. Request 1 to 201 increasing ship-surface distances from 0 through 100000 m. Returns component paper and applied DPS with the ship lock range, drone control range, Vorton cutoff or fitted turret optimal, falloff and tracking.",
                 fighter_range_graph_coverage: "Use an All 5 typed Thanatos revision. Set target_revision to select a bare Kestrel or one with an online or offline Small Shield Extender I in the same workspace. For a registered target, set target_pilot to all_0 or all_5. The default target is a bare All 5 Kestrel, and registered targets also default to All 5. Supply 1 to 201 ordered ranges from 0 through 500000 m and the target's speed as a percentage of its maximum under the selected pilot. Set plot_range_m to include Pyfa plot samples. Set factor_reload to true for steady DPS with reload. Optional settings ignore the source lock cutoff or apply the target's shield resistances.",
-                missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1Ã¢â‚¬â€œ201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
-                application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0Ã¢â‚¬â€œ100000 m and DPS is HP/s: provide 1Ã¢â‚¬â€œ201 ordered markers and optionally the full 251-point segment over the chosen 0Ã¢â‚¬â€œ100 km range. Omit series or use dps for HP/s; use volley for HP per four-launcher volley at markers and plot points. The T2 crossover reports marker_ammunition in marker order and its transition volley per launcher; the single-segment T1 slice reports its winner in ammo. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
+                missile_graph_coverage: "Use the example Kestrel with All 5, active afterburner and shield booster, no projections, and one of two target profiles: radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees; or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees. Source speed is 120 m/s at 25 degrees. Supply 1–201 ordered distances from 0 to 300000 m. Captured hisec Kestrels with fit implants, no projections and reload off support this graph. Use capture_fit with combat_profiles=true. Omitted physical target and resistance fractions independently inherit from the captured target. Its target angle is fixed at 90 degrees. Explicit values override the corresponding component. Use All 5 or an equivalent captured pilot.",
+                application_profile_coverage: "Use the original Kestrel, All 5 and the two documented missile targets; t1/navy/all ammunition and zero, mixed [0.6,0.1,0,0.9] or full kinetic [0,0,1,0] resistance. Distance is 0–100000 m and DPS is HP/s: provide 1–201 ordered markers and optionally the full 251-point segment over the chosen 0–100 km range. Omit series or use dps for HP/s; use volley for HP per four-launcher volley at markers and plot points. The T2 crossover reports marker_ammunition in marker order and its transition volley per launcher; the single-segment T1 slice reports its winner in ammo. The admitted view imposes no lock cutoff, applies target resistance and has no projected effects; projected fits are rejected. Attacker speed is 120 m/s at 25 degrees. The pinned fixture enables Ignore Lock Range and Apply Projected. An EFT fit with four Light Missile Launcher II supports the large target at zero resistance and All ammunition tier. It reports Pyfa marker ammunition and separate plot segments at the transition.",
                 spool_time_graph_coverage: "Register the Vedmak capacitor schedule fit (47270, one active 47273 with 47886), All 5, no drones or projections. Damage Stats time markers use 1-201 increasing seconds from 0 to 600, begin at zero spool and include the initial volley. The only admitted physical target has radius 100 m, signature 400 m, speed 0 and angle 0, at 10000 m with zero resists; ignore lock range is true. Attacker speed is zero. Reload occurs outside this window. Select dps, volley or damage. This request returns markers.",
                 missile_time_graph_coverage: "Use the example Kestrel with All 5, four active Light Missile Launcher I with Scourge Light Missile, and the same two explicit targets and resistance fractions as missile_graph. Supply up to 201 ordered times and one optional plot range from 0 to 2500 seconds. Use series dps, volley, or damage. Supply distance_m to apply range and the requested lock cutoff. To check a web projection, replace Cap Recharger I in medium slot 2 with an active Stasis Webifier II (527). apply_projected defaults to true and applies the fitted web at the requested distance. With no distance it applies its full effect. Pyfa's time graph includes the missile magazine reload. For a saved Kestrel without a web, use the same capture, settings and pilot as missile_graph. Copy target and target_resistances from its resolved profiles into each time request. Other projections are outside this scope.",
             },
@@ -831,20 +795,7 @@ impl Preview {
 
     pub fn attach_profile(&self, request: AttachProfile) -> Result<AttachResult, Issue> {
         self.attach_profile_with(request, |attachment| {
-            #[cfg(windows)]
-            {
-                self.offline_profile_access(attachment)
-            }
-            #[cfg(not(windows))]
-            {
-                let _ = attachment;
-                Err(Issue::new(
-                    "offline_not_configured",
-                    "profile",
-                    "Managed offline and live profile access require Windows.",
-                    false,
-                ))
-            }
+            self.offline_profile_access(attachment)
         })
     }
 
@@ -1121,7 +1072,6 @@ impl Preview {
             .inspect_pyfa_preferences(&request, groups)
     }
 
-    #[cfg(windows)]
     #[doc(hidden)]
     pub fn new_fit_defaults_for_mcp(
         &self,
@@ -1286,7 +1236,6 @@ impl Preview {
     }
 
     /// Render the approved revision using the named locations required by EVE.
-    #[cfg(windows)]
     pub async fn prepare_esi_post(
         &self,
         workspace: u64,
@@ -1496,7 +1445,6 @@ impl Preview {
         let quantities = self.engine.dna_charges();
         let origin = match &revision.source {
             RevisionSource::Saved(saved) => dna::ExportOrigin::Saved(&saved.module_positions),
-            #[cfg(windows)]
             RevisionSource::Live(_) if revision.is_captured_caracal() => {
                 dna::ExportOrigin::RocketCaracal
             }
@@ -1695,7 +1643,7 @@ impl Preview {
     ) -> Result<DeriveResult, Issue> {
         self.derive_with_lookup(request, cancellation, |_| async {
             Err(Issue::new("dynamic_item_offline", dynamic_item::FIELD,
-                "Public EVE lookup requires Rufa MCP on Windows. Use source provided with a recorded ESI response.", false))
+                "Public EVE lookup requires Rufa MCP. Use source provided with a recorded ESI response.", false))
         }).await
     }
 
@@ -4520,7 +4468,6 @@ enum RevisionSource {
     Typed,
     Purchase(Arc<purchase_revision::PurchaseRevisionSource>),
     Saved(Arc<SavedSource>),
-    #[cfg(windows)]
     Live(Arc<live_mcp::LiveSource>),
 }
 
@@ -4638,7 +4585,6 @@ impl Revision {
             // PurchaseDraft reads in saved position order and replaces modules in place.
             RevisionSource::Purchase(_) => return admitted,
             // The desktop adapter walks fit.modules in Pyfa position order.
-            #[cfg(windows)]
             RevisionSource::Live(_) => return admitted,
             RevisionSource::Saved(saved) => Some(&saved.module_positions),
             _ => None,
@@ -4723,12 +4669,10 @@ impl Revision {
     }
 
     fn has_captured_context(&self) -> bool {
-        match self.source {
-            RevisionSource::Saved(_) => true,
-            #[cfg(windows)]
-            RevisionSource::Live(_) => true,
-            _ => false,
-        }
+        matches!(
+            self.source,
+            RevisionSource::Saved(_) | RevisionSource::Live(_)
+        )
     }
 
     fn is_typed_thanatos(&self) -> bool {
@@ -4746,7 +4690,6 @@ impl Revision {
 
     fn is_live_kestrel_heat(&self) -> bool {
         match &self.source {
-            #[cfg(windows)]
             RevisionSource::Live(source) => source.kestrel_heat,
             _ => false,
         }
@@ -4754,7 +4697,6 @@ impl Revision {
 
     fn is_live_crystal(&self) -> bool {
         match &self.source {
-            #[cfg(windows)]
             RevisionSource::Live(source) => source.crystal_implants.is_some(),
             _ => false,
         }
@@ -4762,7 +4704,6 @@ impl Revision {
 
     fn is_live_projected_targeting(&self) -> bool {
         match &self.source {
-            #[cfg(windows)]
             RevisionSource::Live(source) => source.projected_targeting,
             _ => false,
         }
@@ -4798,7 +4739,6 @@ impl Revision {
     fn crystal_implants(&self) -> Option<&CrystalImplantContext> {
         match &self.source {
             RevisionSource::Saved(saved) => saved.crystal_implants.as_ref(),
-            #[cfg(windows)]
             RevisionSource::Live(source) => source.crystal_implants.as_ref(),
             _ => None,
         }
@@ -5113,7 +5053,6 @@ impl Revision {
                 false,
             ));
         }
-        #[cfg(windows)]
         if matches!(&self.source, RevisionSource::Live(_))
             && !matches!(&metrics, ComparisonRequest::Fitting)
         {
@@ -5404,7 +5343,6 @@ impl Revision {
                 RevisionSource::Saved(source) => RevisionOrigin::Saved {
                     capture: Box::new(source.provenance.clone()),
                 },
-                #[cfg(windows)]
                 RevisionSource::Live(source) => RevisionOrigin::Live {
                     capture: Box::new(source.provenance.clone()),
                 },
@@ -5426,7 +5364,6 @@ impl Revision {
     fn fitting_settings(&self, pilot: PilotPreset) -> Settings {
         match (&self.source, pilot) {
             (RevisionSource::Saved(source), PilotPreset::Captured) => source.provenance.settings,
-            #[cfg(windows)]
             (RevisionSource::Live(source), PilotPreset::Captured) => source.provenance.settings,
             _ => SETTINGS,
         }
@@ -5578,7 +5515,6 @@ impl Revision {
         if pilot != PilotPreset::Captured {
             return Ok((ScheduledPilot::Preset(pilot), None));
         }
-        #[cfg(windows)]
         if let RevisionSource::Live(source) = &self.source {
             let scenario = source.scenario.clone();
             let scenario_hash = source.scenario_hash;
@@ -7576,7 +7512,6 @@ mod tests {
                 .unwrap_err();
             assert_eq!(timeline.code, "unsupported_fleet_fit");
 
-            #[cfg(windows)]
             for mode in ["create", "replace"] {
                 let issue = preview
                     .resolve_save(

@@ -33,6 +33,7 @@ async fn check(esi: &Arc<Esi>, expected: &str) {
 }
 
 #[test]
+#[cfg_attr(unix, ignore = "requires an isolated native secret store")]
 fn only_an_explicit_resume_turns_a_ready_check_into_a_fresh_handle() {
     test_runtime().block_on(async {
         let directory = DisposableDirectory::new();
@@ -73,6 +74,80 @@ fn only_an_explicit_resume_turns_a_ready_check_into_a_fresh_handle() {
 }
 
 #[test]
+#[cfg_attr(unix, ignore = "requires an isolated native secret store")]
+fn a_ready_check_cannot_resume_a_grant_removed_in_the_meantime() {
+    test_runtime().block_on(async {
+        let directory = DisposableDirectory::new();
+        let provider = Arc::new(FakeEve::default());
+        consent(&service(&directory.0, provider.clone())).await;
+        let esi = service(&directory.0, provider.clone());
+        check(&esi, "ready").await;
+        assert!(esi.remembered.as_ref().unwrap().clear().unwrap());
+        expect_issue(esi.resume().await, "esi_reauth_required");
+        assert_eq!(
+            list(&esi),
+            json!({"connections":[], "startup_check":"sign_in_required"})
+        );
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+    });
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+#[ignore = "requires disposable login and session collections"]
+fn a_new_default_collection_blocks_ready_resume_rotation_and_forget() {
+    use dbus_secret_service::{EncryptionType, SecretService};
+    require_disposable_bus();
+    let secrets = SecretService::connect_with_max_prompt_timeout(EncryptionType::Dh, 0).unwrap();
+    let initial = secrets.get_default_collection().unwrap();
+    let other = secrets.get_collection_by_alias("session").unwrap();
+    assert_ne!(initial.path, other.path);
+    // The harness runs on a private bus with no player keyrings.
+    let bus = dbus::blocking::Connection::new_session().unwrap();
+    let proxy = bus.with_proxy(
+        "org.freedesktop.secrets",
+        "/org/freedesktop/secrets",
+        Duration::from_secs(2),
+    );
+    let set_default = |path: &dbus::Path<'static>| {
+        let _: () = proxy
+            .method_call(
+                "org.freedesktop.Secret.Service",
+                "SetAlias",
+                ("default", path),
+            )
+            .unwrap();
+    };
+    test_runtime().block_on(async {
+        let directory = DisposableDirectory::new();
+        let provider = Arc::new(FakeEve::default());
+        consent(&service(&directory.0, provider.clone())).await;
+        let esi = service(&directory.0, provider.clone());
+        check(&esi, "ready").await;
+        set_default(&other.path);
+        let resumed = esi.resume().await;
+        let saved = esi
+            .remembered
+            .as_ref()
+            .unwrap()
+            .save(&grant("wrong", "wrong", 60));
+        let forgotten = esi.forget().await;
+        set_default(&initial.path);
+        expect_issue(resumed, "esi_vault_unavailable");
+        expect_issue(saved, "esi_vault_save_failed");
+        expect_issue(forgotten, "esi_vault_unavailable");
+        assert_eq!(
+            list(&esi),
+            json!({"connections":[], "startup_check":"temporarily_unavailable"})
+        );
+        assert_eq!(provider.refreshes.load(Ordering::SeqCst), 1);
+        connected(esi.resume().await.unwrap());
+        esi.forget().await.unwrap();
+    });
+}
+
+#[test]
+#[cfg_attr(unix, ignore = "requires an isolated native secret store")]
 fn an_empty_installation_cannot_resume_a_grant_saved_elsewhere() {
     test_runtime().block_on(async {
         let saved = DisposableDirectory::new();
@@ -95,6 +170,7 @@ fn an_empty_installation_cannot_resume_a_grant_saved_elsewhere() {
 }
 
 #[test]
+#[cfg_attr(unix, ignore = "requires an isolated native secret store")]
 fn denial_changed_identity_or_added_writes_require_new_consent_across_restarts() {
     test_runtime().block_on(async {
         for case in ["denied", "changed character", "write scopes"] {
@@ -123,6 +199,7 @@ fn denial_changed_identity_or_added_writes_require_new_consent_across_restarts()
 }
 
 #[test]
+#[cfg_attr(unix, ignore = "requires an isolated native secret store")]
 fn failed_discovery_preserves_the_grant_for_manual_retry() {
     test_runtime().block_on(async {
         let directory = DisposableDirectory::new();
@@ -140,6 +217,7 @@ fn failed_discovery_preserves_the_grant_for_manual_retry() {
 }
 
 #[test]
+#[cfg_attr(unix, ignore = "requires an isolated native secret store")]
 fn a_check_near_expiry_must_refresh_again_before_resume() {
     test_runtime().block_on(async {
         let directory = DisposableDirectory::new();
@@ -280,6 +358,7 @@ fn eof_finishes_a_dispatched_check_and_the_next_launch_can_disable_checks() {
 }
 
 #[test]
+#[cfg_attr(unix, ignore = "requires an isolated native secret store")]
 fn forget_interrupts_a_pending_check_before_or_after_dispatch_and_survives_restart() {
     test_runtime().block_on(async {
         for dispatched in [false, true] {

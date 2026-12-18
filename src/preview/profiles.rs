@@ -1,7 +1,8 @@
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 use rusqlite::Connection;
-use same_file::Handle;
+#[cfg(windows)]
+use same_file::Handle as DatabaseIdentity;
 
 use super::{
     combat_profiles::SavedCombatProfiles,
@@ -66,7 +67,7 @@ impl Profiles {
 
 pub(super) struct Attachment {
     storage: ProfileStorage,
-    identity: Handle,
+    identity: DatabaseIdentity,
 }
 
 pub(super) struct Captured {
@@ -162,7 +163,6 @@ impl Attachment {
             SnapshotScope::CrystalImplants => Some(CaptureSettings::CrystalImplants),
             SnapshotScope::CombatProfiles => Some(CaptureSettings::CombatProfiles),
             SnapshotScope::Propulsion { .. } => None,
-            #[cfg(windows)]
             SnapshotScope::Replacement { .. } => None,
         };
         let (mut loaded, before) =
@@ -437,8 +437,28 @@ pub(super) fn saved_pilot_revision(
     ))
 }
 
-fn database_identity(directory: &Path) -> Result<Handle, Issue> {
-    Handle::from_path(directory.join("saveddata.db")).map_err(|error| {
+// Closing *any* descriptor for the database can release every POSIX record
+// lock this process holds on it, including SQLite's pending transaction.
+// stat does not open the file. Birth time is stable across ordinary edits.
+#[cfg(unix)]
+#[derive(PartialEq, serde::Serialize)]
+pub(super) struct DatabaseIdentity(u64, u64, Option<std::time::SystemTime>);
+
+#[cfg(unix)]
+impl DatabaseIdentity {
+    pub(super) fn from_metadata(data: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self(data.dev(), data.ino(), data.created().ok())
+    }
+}
+
+fn database_identity(directory: &Path) -> Result<DatabaseIdentity, Issue> {
+    let path = directory.join("saveddata.db");
+    #[cfg(windows)]
+    let result = DatabaseIdentity::from_path(path);
+    #[cfg(unix)]
+    let result = std::fs::metadata(path).map(|m| DatabaseIdentity::from_metadata(&m));
+    result.map_err(|error| {
         Issue::new(
             "profile_unavailable",
             "save_directory",
@@ -460,6 +480,69 @@ impl Attachment {
     }
 }
 
+// SQLite tracks same-process writers itself. Only an independent process can
+// prove that a read or identity check did not release the kernel's locks.
+#[cfg(all(test, unix))]
+pub(super) mod writer_probe {
+    use std::{env, fs, path::Path, process::Command, time::Duration};
+
+    const DIRECTORY: &str = "RUFA_TEST_LOCK_DIRECTORY";
+    const OWNER: &str = "RUFA_TEST_LOCK_OWNER";
+
+    pub(in crate::preview) fn assert_locked(directory: &Path) {
+        let nonce = uuid::Uuid::new_v4().to_string();
+        let marker = directory.join("rufa-fixture-owner");
+        fs::write(&marker, &nonce).unwrap();
+        let result = Command::new(env::current_exe().unwrap())
+            .args([
+                "--ignored",
+                "--exact",
+                "preview::profiles::writer_probe::competing_writer",
+                "--nocapture",
+            ])
+            .env(DIRECTORY, directory)
+            .env(OWNER, &nonce)
+            .output()
+            .unwrap();
+        fs::remove_file(marker).unwrap();
+        assert!(
+            result.status.success() && String::from_utf8_lossy(&result.stdout).contains(&nonce),
+            "{result:?}"
+        );
+    }
+
+    #[test]
+    #[ignore = "spawned against a marked, locked disposable database"]
+    fn competing_writer() {
+        let Some(directory) = env::var_os(DIRECTORY) else {
+            return;
+        };
+        let directory = Path::new(&directory).canonicalize().unwrap();
+        assert_eq!(
+            directory.parent().unwrap(),
+            env::temp_dir().canonicalize().unwrap()
+        );
+        let nonce = env::var(OWNER).unwrap();
+        assert_eq!(
+            fs::read_to_string(directory.join("rufa-fixture-owner")).unwrap(),
+            nonce
+        );
+        let db = rusqlite::Connection::open_with_flags(
+            directory.join("saveddata.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .unwrap();
+        db.busy_timeout(Duration::ZERO).unwrap();
+        assert_eq!(
+            db.execute_batch("BEGIN IMMEDIATE")
+                .unwrap_err()
+                .sqlite_error_code(),
+            Some(rusqlite::ErrorCode::DatabaseBusy)
+        );
+        println!("{nonce}");
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,11 +551,7 @@ mod tests {
     struct DisposableProfile(PathBuf);
 
     impl DisposableProfile {
-        fn copy() -> Self {
-            let source = PathBuf::from(
-                std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE")
-                    .expect("set RUFA_PYFA_DISPOSABLE_PROFILE to the generated profile"),
-            );
+        fn empty() -> Self {
             let directory = std::env::temp_dir().join(format!(
                 "rufa-attachment-{}-{}",
                 std::process::id(),
@@ -482,9 +561,38 @@ mod tests {
                     .as_nanos()
             ));
             fs::create_dir(&directory).unwrap();
-            let profile = Self(directory);
+            Self(directory)
+        }
+
+        fn copy() -> Self {
+            let source = PathBuf::from(
+                std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE")
+                    .expect("set RUFA_PYFA_DISPOSABLE_PROFILE to the generated profile"),
+            );
+            let profile = Self::empty();
             fs::copy(source.join("saveddata.db"), profile.0.join("saveddata.db")).unwrap();
             profile
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn identity_checks_preserve_sqlite_writer_locks() {
+        use crate::preview::profile_storage::managed_save::inspect_profile_identity;
+        for mode in ["DELETE", "WAL"] {
+            let profile = DisposableProfile::empty();
+            let path = profile.0.join("saveddata.db");
+            let db = Connection::open(&path).unwrap();
+            db.pragma_update(None, "journal_mode", mode).unwrap();
+            db.pragma_update(None, "user_version", SAVED_DATA_SCHEMA)
+                .unwrap();
+            let attachment = Attachment::open(&profile.0).unwrap();
+            let generation = inspect_profile_identity(&profile.0).unwrap();
+            db.execute_batch("BEGIN IMMEDIATE").unwrap();
+            attachment.directory_checked().unwrap();
+            assert_eq!(inspect_profile_identity(&profile.0).unwrap(), generation);
+            writer_probe::assert_locked(&profile.0);
+            db.execute_batch("ROLLBACK").unwrap();
         }
     }
 

@@ -72,6 +72,8 @@ mod refine_target_damage_graph;
 mod refine_tengu;
 #[cfg(feature = "mcp-preview")]
 mod time_graph;
+#[cfg(all(feature = "mcp-preview", unix))]
+mod unix_files;
 
 #[doc(hidden)]
 pub use catalog::PYFA_ORACLE_SOURCE_SHA256;
@@ -138,5 +140,5 @@ pub use refine_target_damage_graph::{
 /// Rufa's Cargo package version.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-#[cfg(all(windows, feature = "mcp-preview"))]
+#[cfg(feature = "mcp-preview")]
 mod live_abi;

@@ -18,7 +18,6 @@ use crate::{CargoStack, Slot, TypeId, refine_cargo::MAX_CARGO_STACKS, refine_dat
 
 pub(super) mod cache;
 use cache::{CacheSnapshot, PriceCache, PriceProviderSettings, observation_time};
-#[cfg(windows)]
 pub(super) mod market;
 
 #[derive(Debug, JsonSchema)]

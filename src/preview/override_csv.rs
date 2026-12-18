@@ -148,7 +148,8 @@ pub(super) fn encode(rows: impl IntoIterator<Item = (u32, u32, f64)>) -> String 
     let mut output = String::new();
     for (item, attribute, value) in rows {
         // csv.writer emits CRLF and Windows text mode translates LF a second time.
-        write!(output, "{item},{attribute},{}\r\r\n", python_float(value)).unwrap();
+        let ending = if cfg!(windows) { "\r\r\n" } else { "\r\n" };
+        write!(output, "{item},{attribute},{}{ending}", python_float(value)).unwrap();
     }
     output
 }
@@ -207,7 +208,7 @@ mod tests {
     }
 
     #[test]
-    fn windows_csv_matches_python_float_spelling_and_round_trips() {
+    fn platform_csv_matches_python_float_spelling_and_round_trips() {
         let values = [
             1.0,
             0.0,
@@ -224,15 +225,15 @@ mod tests {
         ];
         let rows = values.map(|v| (499, 50, v));
         let text = encode(rows);
-        assert_eq!(
-            text,
-            concat!(
-                "499,50,1.0\r\r\n499,50,0.0\r\r\n499,50,-0.0\r\r\n499,50,1e+20\r\r\n",
-                "499,50,1e+16\r\r\n499,50,1000000000000000.0\r\r\n499,50,0.0001\r\r\n",
-                "499,50,1e-05\r\r\n499,50,-1.23e-05\r\r\n499,50,1e-06\r\r\n",
-                "499,50,1e-10\r\r\n499,50,5e-324\r\r\n"
-            )
+        let expected = concat!(
+            "499,50,1.0\r\r\n499,50,0.0\r\r\n499,50,-0.0\r\r\n499,50,1e+20\r\r\n",
+            "499,50,1e+16\r\r\n499,50,1000000000000000.0\r\r\n499,50,0.0001\r\r\n",
+            "499,50,1e-05\r\r\n499,50,-1.23e-05\r\r\n499,50,1e-06\r\r\n",
+            "499,50,1e-10\r\r\n499,50,5e-324\r\r\n"
         );
+        #[cfg(unix)]
+        let expected = expected.replace("\r\r\n", "\r\n");
+        assert_eq!(text, expected);
         assert_eq!(parse(&text).unwrap(), rows);
     }
 

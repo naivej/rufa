@@ -89,7 +89,6 @@ impl Revision {
                     .as_ref()
                     .map_or(source.scenario.implant_source, |crystal| crystal.source))
             }
-            #[cfg(windows)]
             RevisionSource::Live(source) if !source.projected_targeting => {
                 Ok(source.scenario.implant_source)
             }
@@ -134,7 +133,6 @@ impl SkillIndex {
         match implant_source {
             ImplantSource::Fit => {
                 match (&revision.source, revision.propulsion_context()) {
-                    #[cfg(windows)]
                     (RevisionSource::Live(source), _)
                         if plan && source.crystal_implants.is_some() =>
                     {

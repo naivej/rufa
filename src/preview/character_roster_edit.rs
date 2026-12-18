@@ -21,7 +21,7 @@ use super::{
         db_error, level,
         managed_save::{
             character_roster_raw_revision, check_character_implant_edit_schema,
-            check_character_roster_schema, inspect_profile_generation, next_character_implant_id,
+            check_character_roster_schema, inspect_profile_identity, next_character_implant_id,
             plan_character_implant_change, plan_link, read_deletion_implant_ids,
             validate_operation_id,
         },
@@ -369,7 +369,7 @@ impl Preview {
             match request {
                 EditSavedCharacterRoster::Preview { edit, .. } => attachment.read_snapshot(|db| {
                     let directory = attachment.directory_checked()?;
-                    let generation = inspect_profile_generation(directory)?;
+                    let generation = inspect_profile_identity(directory)?;
                     let strict = strict_levels(directory)?;
                     check_character_roster_schema(db, &edit)?;
                     let plan = plan_roster(

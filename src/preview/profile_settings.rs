@@ -20,7 +20,6 @@ const MAX_ID_LIST_FILE_BYTES: u64 = 4096;
 const MAX_SETTING_IDS: usize = 64;
 const SETTING_IDS_LIMIT: &str = "settings ID list exceeds the 64-entry limit";
 const MAX_SHORT_MEMO_ENTRIES: usize = u8::MAX as usize + 1;
-#[cfg(windows)]
 const RECENT_MARKET: &str = "pyfaMarketRecentlyUsedModules";
 pub(super) const NETWORK: &str = "pyfaServiceNetworkSettings";
 pub(super) const GRAPH: &str = "graphSettings";
@@ -104,12 +103,10 @@ pub(super) enum CaptureSettings {
 }
 
 impl ProfileSettings {
-    #[cfg(any(windows, test))]
     pub(super) fn read(save_dir: &Path) -> Result<Self, Issue> {
         Self::read_for_capture(save_dir, None)
     }
 
-    #[cfg(windows)]
     pub(super) fn read_new_fit_defaults(save_dir: &Path) -> Result<Self, Issue> {
         let settings = Self::read(save_dir)?;
         let (hash, fitting) = read_primitive_settings(save_dir, FITTING, false)?;
@@ -250,7 +247,6 @@ pub(super) fn read_graph_settings(
     Ok((settings_hash(bytes.as_deref()), map))
 }
 
-#[cfg(windows)]
 pub(super) fn read_recent_market_settings(
     save_dir: &Path,
 ) -> Result<(Option<String>, Option<Vec<i64>>), Issue> {
@@ -290,7 +286,6 @@ pub(super) fn read_id_list_settings(
 }
 
 /// Revalidate a settings file already decoded for the operation.
-#[cfg(windows)]
 pub(super) fn primitive_settings_hash(
     save_dir: &Path,
     name: &str,
@@ -309,6 +304,25 @@ fn read_settings_bytes(
     require_containment: bool,
     max_bytes: u64,
 ) -> Result<Option<Vec<u8>>, Issue> {
+    let Some(file) = open_setting(save_dir, name, require_containment)? else {
+        return Ok(None);
+    };
+    let mut bytes = Vec::new();
+    file.take(max_bytes + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| io_issue(name, e))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(unsupported(name, "settings file exceeds the size limit"));
+    }
+    Ok(Some(bytes))
+}
+
+#[cfg(windows)]
+fn open_setting(
+    save_dir: &Path,
+    name: &str,
+    require_containment: bool,
+) -> Result<Option<File>, Issue> {
     let path = save_dir.join("settings").join(name);
     if require_containment {
         match std::fs::canonicalize(save_dir.join("settings")) {
@@ -328,20 +342,14 @@ fn read_settings_bytes(
             if require_containment {
                 verify_containment(&file, &path, save_dir, name)?;
             }
-            let mut bytes = Vec::new();
-            file.take(max_bytes + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|e| io_issue(name, e))?;
-            if bytes.len() as u64 > max_bytes {
-                return Err(unsupported(name, "settings file exceeds the size limit"));
-            }
-            Ok(Some(bytes))
+            Ok(Some(file))
         }
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(io_issue(name, e)),
     }
 }
 
+#[cfg(windows)]
 fn verify_containment(file: &File, path: &Path, save_dir: &Path, name: &str) -> Result<(), Issue> {
     let resolved = opened_path(file, path).map_err(|e| io_issue(name, e))?;
     if !resolved.starts_with(save_dir) {
@@ -382,12 +390,40 @@ pub(super) fn opened_path(file: &File, _path: &Path) -> io::Result<std::path::Pa
     Ok(std::path::PathBuf::from(OsString::from_wide(&buffer)))
 }
 
-#[cfg(not(windows))]
-fn opened_path(_file: &File, _path: &Path) -> io::Result<std::path::PathBuf> {
-    Err(io::Error::new(
-        io::ErrorKind::Unsupported,
-        "preference handle containment is supported on Windows only",
-    ))
+#[cfg(unix)]
+fn open_setting(save_dir: &Path, name: &str, _: bool) -> Result<Option<File>, Issue> {
+    use crate::unix_files::child;
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
+
+    // Pin both directories. Resolving the full pathname a second time
+    // could follow a concurrently replaced settings link.
+    let root = File::options()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(save_dir)
+        .map_err(|e| io_issue(name, e))?;
+    let result = child(&root, "settings".as_ref(), libc::O_DIRECTORY)
+        .and_then(|dir| child(&dir, name.as_ref(), libc::O_RDONLY));
+    match result {
+        Ok(file) => {
+            let metadata = file.metadata().map_err(|e| io_issue(name, e))?;
+            if !metadata.is_file() || metadata.nlink() != 1 {
+                return Err(unsupported(
+                    name,
+                    "use a regular, single-link settings file",
+                ));
+            }
+            Ok(Some(file))
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) if matches!(e.raw_os_error(), Some(libc::ELOOP | libc::ENOTDIR)) => {
+            Err(unsupported(
+                name,
+                "use a real settings directory and a regular single-link file",
+            ))
+        }
+        Err(e) => Err(io_issue(name, e)),
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -677,18 +713,12 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{
-        fs,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-    static NEXT: AtomicU64 = AtomicU64::new(0);
+    use std::fs;
+
     fn profile() -> std::path::PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "rufa-settings-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(path.join("settings")).unwrap();
+        let path = std::env::temp_dir().join(format!("rufa-settings-{}", uuid::Uuid::new_v4()));
+        fs::create_dir(&path).unwrap();
+        fs::create_dir(path.join("settings")).unwrap();
         path
     }
     fn pickle(body: &[u8]) -> Vec<u8> {
@@ -784,7 +814,6 @@ mod tests {
         );
     }
 
-    #[cfg(windows)]
     #[test]
     fn reads_stock_disabled_network_settings_and_retains_the_original_hash() {
         // Body written by Pyfa NetworkSettings.save(), with address and port sharing "".
@@ -877,6 +906,34 @@ mod tests {
             "decoded settings strings exceed the size limit"
         );
     }
+    #[cfg(unix)]
+    #[test]
+    fn rejects_redirected_settings_directory_and_file_even_for_fit_capture() {
+        use std::os::unix::fs::symlink;
+
+        let root = profile();
+        let other = profile();
+        let file = other.join("settings").join(FITTING);
+        fs::write(&file, pickle(b"}\x94.")).unwrap();
+        let settings = root.join("settings");
+        let target = settings.join(FITTING);
+        symlink(&file, &target).unwrap();
+        assert_eq!(
+            ProfileSettings::read(&root).unwrap_err().code,
+            "unsupported_profile_settings"
+        );
+        fs::remove_file(&target).unwrap();
+        fs::hard_link(&file, &target).unwrap();
+        assert!(read_primitive_settings(&root, FITTING, true).is_err());
+        fs::remove_file(&target).unwrap();
+        fs::remove_dir(&settings).unwrap();
+        symlink(other.join("settings"), &settings).unwrap();
+        assert!(ProfileSettings::read(&root).is_err());
+        assert!(read_network_settings(&root).is_err());
+        fs::remove_dir_all(root).unwrap();
+        fs::remove_dir_all(other).unwrap();
+    }
+
     #[cfg(windows)]
     #[test]
     fn preference_handle_must_resolve_inside_attached_profile() {

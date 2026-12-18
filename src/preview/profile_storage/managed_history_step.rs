@@ -150,7 +150,7 @@ impl ManagedLiveProfile {
         let directory = profile.storage.directory();
         check_cancel(cancellation)?;
         profile.check_identity()?;
-        let mut db = write_connection(directory)?;
+        let (mut db, backup_source) = write_connection(directory)?;
         let tx = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(begin_error)?;
@@ -227,7 +227,7 @@ impl ManagedLiveProfile {
         }
         let (fit_revision, pilot_revision) = saved_revisions(command.fit_id, &loaded, &settings)?;
         let (backup_id, backup_attestation) = profile.backup(
-            &tx,
+            &backup_source,
             BackupGuard::Existing {
                 source: fit_id,
                 fit_revision: &fit_revision,

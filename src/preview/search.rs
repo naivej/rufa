@@ -202,7 +202,6 @@ impl Preview {
             (super::RevisionSource::Saved(source), PilotPreset::Captured) => {
                 source.provenance.settings
             }
-            #[cfg(windows)]
             (super::RevisionSource::Live(source), PilotPreset::Captured) => {
                 source.provenance.settings
             }

@@ -1,4 +1,4 @@
-//! Windows backup file inside an already provisioned, private managed directory.
+//! Protected backup file inside an already provisioned, private managed directory.
 //!
 //! This does not provision or authenticate the parent path. The caller must use
 //! a managed root under its exclusive control, never an arbitrary profile path.
@@ -7,33 +7,54 @@
 //! the managed root's authority and control its ancestors.
 
 use std::{
-    ffi::{OsStr, c_void},
-    fs::{self, File},
+    ffi::OsStr,
+    fs::File,
     io,
-    os::windows::{
-        ffi::OsStrExt,
-        io::{AsRawHandle, FromRawHandle},
-    },
-    path::{Component, Path, PathBuf},
-    ptr,
+    path::{Path, PathBuf},
 };
-use windows_sys::Win32::{
-    Foundation::{GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE, LocalFree},
-    Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT},
-    Security::{
-        ACCESS_ALLOWED_ACE, ACL, DACL_SECURITY_INFORMATION, EqualSid, GetAce,
-        GetSecurityDescriptorControl, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-        PSECURITY_DESCRIPTOR, PSID, SE_DACL_PROTECTED, TOKEN_QUERY, TOKEN_USER, TokenUser,
-    },
-    Storage::FileSystem::{
-        BY_HANDLE_FILE_INFORMATION, CREATE_NEW, CreateFileW, FILE_ALL_ACCESS,
-        FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS,
-        FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
-        GetFileInformationByHandle, GetVolumeInformationByHandleW, MOVEFILE_WRITE_THROUGH,
-        MoveFileExW, OPEN_ALWAYS, OPEN_EXISTING, READ_CONTROL,
-    },
-    System::Threading::{GetCurrentProcess, OpenProcessToken},
-};
+
+#[cfg(any(windows, test))]
+use std::fs;
+
+#[cfg(unix)]
+#[path = "managed_backup/unix.rs"]
+mod platform;
+#[cfg(windows)]
+#[path = "managed_backup/windows.rs"]
+mod platform;
+
+#[cfg(test)]
+pub(in crate::preview) use platform::provision_test_root;
+#[cfg(windows)]
+pub(in crate::preview) const LIBRARY: &str = "rufa.dll";
+#[cfg(target_os = "macos")]
+pub(in crate::preview) const LIBRARY: &str = "librufa.dylib";
+#[cfg(target_os = "linux")]
+pub(in crate::preview) const LIBRARY: &str = "librufa.so";
+pub(in crate::preview) const VERIFIER: &str = if cfg!(windows) { "rufa.exe" } else { "rufa" };
+const INSTALL_FILES: [&str; 4] = [LIBRARY, VERIFIER, "registration.json", "launcher.py"];
+
+pub(in crate::preview) use platform::verify_install_root;
+
+fn validate_name(root: &Path, name: &str) -> io::Result<()> {
+    let stem = name
+        .strip_prefix("rufa-")
+        .and_then(|s| s.strip_suffix(".db"));
+    if root.is_absolute()
+        && name.len() <= 128
+        && stem.is_some_and(|s| {
+            !s.is_empty()
+                && s.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        })
+    {
+        Ok(())
+    } else {
+        Err(invalid(
+            "Backup requires an absolute managed directory and a rufa-<id>.db file name.",
+        ))
+    }
+}
 
 pub(in crate::preview) struct ManagedBackup {
     directory: File,
@@ -44,73 +65,25 @@ pub(in crate::preview) struct ManagedBackup {
     published: bool,
 }
 
-/// A validated private backup, held against replacement or modification.
+/// A validated private backup, opened once for attested recovery.
 pub(in crate::preview) struct HeldBackup {
     _directory: File,
     file: File,
+    #[cfg(any(windows, test))]
     path: PathBuf,
 }
 
 impl HeldBackup {
     pub(in crate::preview) fn open(root: &Path, name: &str) -> io::Result<Self> {
-        let stem = name
-            .strip_prefix("rufa-")
-            .and_then(|s| s.strip_suffix(".db"));
-        if !root.is_absolute()
-            || name.len() > 128
-            || !stem.is_some_and(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            })
-            || !matches!(
-                Path::new(name).components().collect::<Vec<_>>().as_slice(),
-                [Component::Normal(_)]
-            )
-        {
-            return Err(invalid("Invalid managed backup identity."));
-        }
-        let user_buffer = current_user()?;
-        let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-        let directory = open(
-            root,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
-        let dir_info = info(&directory, true)?;
-        check_ntfs(&directory)?;
-        check_acl(&directory, user, true)?;
-        let lock = open(
-            &root.join("rufa-backup.lock"),
-            OPEN_EXISTING,
-            FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
-        let lock_info = info(&lock, false)?;
-        if lock_info.dwVolumeSerialNumber != dir_info.dwVolumeSerialNumber {
-            return Err(invalid("Backup lock changed volumes."));
-        }
-        check_acl(&lock, user, false)?;
-        lock.try_lock()
-            .map_err(|e| io::Error::other(format!("Backup root is busy: {e}")))?;
-        let path = root.join(name);
-        let file = open_validation(&path, false)?;
-        let file_info = info(&file, false)?;
-        if file_info.dwVolumeSerialNumber != dir_info.dwVolumeSerialNumber {
-            return Err(invalid("Backup changed volumes."));
-        }
-        check_acl(&file, user, false)?;
-        // The file handle denies write and delete sharing, so it remains pinned
-        // after releasing the root lock for the recovery's own pre-write backup.
-        drop(lock);
-        Ok(Self {
-            _directory: directory,
-            file,
-            path,
-        })
+        validate_name(root, name)?;
+        Self::open_validated(root, name)
     }
+
+    #[cfg(any(windows, test))]
     pub(in crate::preview) fn path(&self) -> &Path {
         &self.path
     }
+    #[cfg(any(windows, test))]
     pub(in crate::preview) fn sha256(&mut self, limit: u64) -> io::Result<String> {
         backup_sha256(&mut self.file, limit)
     }
@@ -145,305 +118,10 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, message)
 }
 
-fn wide(value: &OsStr) -> io::Result<Vec<u16>> {
-    let mut result: Vec<u16> = value.encode_wide().collect();
-    if result.contains(&0) {
-        return Err(invalid("Path contains a NUL character."));
-    }
-    result.push(0);
-    Ok(result)
-}
-
-fn open(path: &Path, disposition: u32, flags: u32) -> io::Result<File> {
-    let path = wide(path.as_os_str())?;
-    // SAFETY: the UTF-16 path is NUL terminated, and the returned handle is
-    // either invalid or transferred exactly once to File. No delete sharing
-    // is granted, so these opened objects cannot be replaced while held.
-    let handle = unsafe {
-        CreateFileW(
-            path.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE | READ_CONTROL,
-            FILE_SHARE_READ | FILE_SHARE_WRITE,
-            ptr::null(),
-            disposition,
-            flags,
-            ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_handle(handle) })
-}
-
-fn open_validation(path: &Path, directory: bool) -> io::Result<File> {
-    let path = wide(path.as_os_str())?;
-    let flags = FILE_FLAG_OPEN_REPARSE_POINT
-        | if directory {
-            FILE_FLAG_BACKUP_SEMANTICS
-        } else {
-            0
-        };
-    let handle = unsafe {
-        CreateFileW(
-            path.as_ptr(),
-            GENERIC_READ | READ_CONTROL,
-            FILE_SHARE_READ,
-            ptr::null(),
-            OPEN_EXISTING,
-            flags,
-            ptr::null_mut(),
-        )
-    };
-    if handle == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(unsafe { File::from_raw_handle(handle) })
-}
-
-pub(in crate::preview) fn verify_install_root(root: &Path) -> io::Result<()> {
-    if !root.is_absolute() {
-        return Err(invalid("Installation root must be absolute."));
-    }
-    let user_buffer = current_user()?;
-    let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-    let directory = open_validation(root, true)?;
-    let root_info = info(&directory, true)?;
-    check_ntfs(&directory)?;
-    check_acl(&directory, user, true)?;
-    for name in ["rufa.dll", "rufa.exe", "registration.json", "launcher.py"] {
-        let file = open_validation(&root.join(name), false)?;
-        let file_info = info(&file, false)?;
-        if file_info.dwVolumeSerialNumber != root_info.dwVolumeSerialNumber {
-            return Err(invalid("Installation file changed volumes."));
-        }
-        check_acl(&file, user, false)?;
-    }
-    Ok(())
-}
-
-struct LocalDescriptor(PSECURITY_DESCRIPTOR);
-impl Drop for LocalDescriptor {
-    fn drop(&mut self) {
-        unsafe {
-            LocalFree(self.0);
-        }
-    }
-}
-
-// The vector keeps the TOKEN_USER and its SID alive during all comparisons.
-fn current_user() -> io::Result<Vec<usize>> {
-    let mut token = ptr::null_mut();
-    // SAFETY: output pointers are valid and GetCurrentProcess is a pseudo-handle.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let token = unsafe { File::from_raw_handle(token) };
-    let mut needed = 0;
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            ptr::null_mut(),
-            0,
-            &mut needed,
-        );
-    }
-    if needed == 0 || needed > 64 * 1024 {
-        return Err(invalid("Cannot identify the current user."));
-    }
-    let mut buffer = vec![0usize; (needed as usize).div_ceil(size_of::<usize>())];
-    if unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenUser,
-            buffer.as_mut_ptr().cast(),
-            needed,
-            &mut needed,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(buffer)
-}
-
-fn info(file: &File, directory: bool) -> io::Result<BY_HANDLE_FILE_INFORMATION> {
-    let mut result = BY_HANDLE_FILE_INFORMATION::default();
-    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut result) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let attrs = result.dwFileAttributes;
-    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0
-        || (attrs & FILE_ATTRIBUTE_DIRECTORY != 0) != directory
-    {
-        return Err(invalid(
-            "Backup object has an unexpected type or is a reparse point.",
-        ));
-    }
-    if !directory && result.nNumberOfLinks != 1 {
-        return Err(invalid("Backup file has more than one link."));
-    }
-    Ok(result)
-}
-
-fn check_ntfs(file: &File) -> io::Result<()> {
-    let mut name = [0u16; 32];
-    if unsafe {
-        GetVolumeInformationByHandleW(
-            file.as_raw_handle(),
-            ptr::null_mut(),
-            0,
-            ptr::null_mut(),
-            ptr::null_mut(),
-            ptr::null_mut(),
-            name.as_mut_ptr(),
-            name.len() as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let len = name.iter().position(|&c| c == 0).unwrap_or(name.len());
-    if name[..len] != [b'N' as u16, b'T' as u16, b'F' as u16, b'S' as u16] {
-        return Err(invalid("Backup requires NTFS."));
-    }
-    Ok(())
-}
-
-fn check_acl(file: &File, user: PSID, directory: bool) -> io::Result<()> {
-    let mut owner: PSID = ptr::null_mut();
-    let mut acl: *mut ACL = ptr::null_mut();
-    let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
-    let code = unsafe {
-        GetSecurityInfo(
-            file.as_raw_handle(),
-            SE_FILE_OBJECT,
-            OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
-            &mut owner,
-            ptr::null_mut(),
-            &mut acl,
-            ptr::null_mut(),
-            &mut descriptor,
-        )
-    };
-    if code != 0 {
-        return Err(io::Error::from_raw_os_error(code as i32));
-    }
-    let _descriptor = LocalDescriptor(descriptor);
-    if owner.is_null() || acl.is_null() || unsafe { EqualSid(owner, user) } == 0 {
-        return Err(invalid(
-            "Backup owner or DACL does not match the current user.",
-        ));
-    }
-    let mut control = 0;
-    let mut revision = 0;
-    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    if directory && control & SE_DACL_PROTECTED == 0 {
-        return Err(invalid("Backup directory DACL must be protected."));
-    }
-    if unsafe { (*acl).AceCount } != 1 {
-        return Err(invalid("Backup DACL must contain exactly one ACE."));
-    }
-    let mut raw: *mut c_void = ptr::null_mut();
-    if unsafe { GetAce(acl, 0, &mut raw) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let ace = unsafe { &*(raw as *const ACCESS_ALLOWED_ACE) };
-    // Accept only one full-access current-user ACE with the expected inheritance.
-    let flags = if directory { 0x03 } else { 0x10 };
-    let ace_sid = (&ace.SidStart as *const u32).cast_mut().cast();
-    if ace.Header.AceType != 0
-        || ace.Header.AceFlags != flags
-        || ace.Mask != FILE_ALL_ACCESS
-        || unsafe { EqualSid(ace_sid, user) } == 0
-    {
-        return Err(invalid("Backup DACL is not the required owner-only rule."));
-    }
-    Ok(())
-}
-
 impl ManagedBackup {
-    /// Validate a pre-provisioned private NTFS root without creating a backup.
-    pub(in crate::preview) fn validate_root(private_root: &Path) -> io::Result<()> {
-        if !private_root.is_absolute() {
-            return Err(invalid("Backup root must be absolute."));
-        }
-        let user_buffer = current_user()?;
-        let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-        let directory = open(
-            private_root,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
-        info(&directory, true)?;
-        check_ntfs(&directory)?;
-        check_acl(&directory, user, true)
-    }
     pub(in crate::preview) fn create(private_root: &Path, file_name: &OsStr) -> io::Result<Self> {
-        let name = file_name.to_str().unwrap_or("");
-        let stem = name
-            .strip_prefix("rufa-")
-            .and_then(|s| s.strip_suffix(".db"));
-        if !private_root.is_absolute()
-            || name.len() > 128
-            || !stem.is_some_and(|s| {
-                !s.is_empty()
-                    && s.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
-            })
-            || !matches!(
-                Path::new(file_name)
-                    .components()
-                    .collect::<Vec<_>>()
-                    .as_slice(),
-                [Component::Normal(_)]
-            )
-        {
-            return Err(invalid(
-                "Backup requires an absolute managed directory and a rufa-<id>.db file name.",
-            ));
-        }
-        let user_buffer = current_user()?;
-        let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-        let directory = open(
-            private_root,
-            OPEN_EXISTING,
-            FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
-        let dir_info = info(&directory, true)?;
-        check_ntfs(&directory)?;
-        check_acl(&directory, user, true)?;
-        let lock = open(
-            &private_root.join("rufa-backup.lock"),
-            OPEN_ALWAYS,
-            FILE_FLAG_OPEN_REPARSE_POINT,
-        )?;
-        let lock_info = info(&lock, false)?;
-        if lock_info.dwVolumeSerialNumber != dir_info.dwVolumeSerialNumber {
-            return Err(invalid("Backup lock changed volumes."));
-        }
-        check_acl(&lock, user, false)?;
-        lock.try_lock()
-            .map_err(|e| io::Error::other(format!("Backup root is busy: {e}")))?;
-        let path = private_root.join("rufa-stage.tmp");
-        remove_staging(private_root, &dir_info, user)?;
-        let file = open(&path, CREATE_NEW, FILE_FLAG_OPEN_REPARSE_POINT)?;
-        let file_info = info(&file, false)?;
-        if file_info.dwVolumeSerialNumber != dir_info.dwVolumeSerialNumber {
-            return Err(invalid("Backup file changed volumes."));
-        }
-        check_acl(&file, user, false)?;
-        Ok(Self {
-            directory,
-            _lock: lock,
-            file: Some(file),
-            path,
-            final_path: private_root.join(file_name),
-            published: false,
-        })
+        validate_name(private_root, file_name.to_str().unwrap_or(""))?;
+        Self::create_validated(private_root, file_name)
     }
 
     pub(in crate::preview) fn path(&self) -> &Path {
@@ -477,158 +155,8 @@ impl ManagedBackup {
         if !self.published {
             return Err(invalid("Backup has not been published."));
         }
-        fs::remove_file(&self.final_path)?;
-        self.directory.sync_all()
+        self.remove_published()
     }
-
-    fn publish_staged(&mut self) -> io::Result<()> {
-        self.file
-            .as_ref()
-            .ok_or_else(|| invalid("Backup staging file is unavailable."))?
-            .sync_all()?;
-        // No other backup operation can use this root while its lock is held.
-        // Close the staging handle so Windows can rename it; the directory is
-        // private and the managed caller controls its ancestors.
-        drop(self.file.take());
-        let source = wide(self.path.as_os_str())?;
-        let destination = wide(self.final_path.as_os_str())?;
-        // MOVEFILE_REPLACE_EXISTING is deliberately absent. The final name is
-        // published atomically on the already verified same NTFS volume.
-        if unsafe {
-            MoveFileExW(
-                source.as_ptr(),
-                destination.as_ptr(),
-                MOVEFILE_WRITE_THROUGH,
-            )
-        } == 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        self.published = true;
-        self.directory.sync_all()
-    }
-}
-
-fn remove_staging(
-    root: &Path,
-    directory: &BY_HANDLE_FILE_INFORMATION,
-    user: PSID,
-) -> io::Result<()> {
-    for name in [
-        "rufa-stage.tmp",
-        "rufa-stage.tmp-journal",
-        "rufa-stage.tmp-wal",
-        "rufa-stage.tmp-shm",
-    ] {
-        let path = root.join(name);
-        let file = match open(&path, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT) {
-            Ok(file) => file,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
-            Err(e) => return Err(e),
-        };
-        let found = info(&file, false)?;
-        if found.dwVolumeSerialNumber != directory.dwVolumeSerialNumber {
-            return Err(invalid("Staging file changed volumes."));
-        }
-        check_acl(&file, user, false)?;
-        drop(file);
-        fs::remove_file(path)?;
-    }
-    Ok(())
-}
-
-impl Drop for ManagedBackup {
-    fn drop(&mut self) {
-        if !self.published {
-            drop(self.file.take());
-            // If cleanup fails, the next lock owner validates and reclaims the
-            // fixed staging names before it starts a new backup.
-            if let (Ok(dir), Ok(user_buffer)) = (info(&self.directory, true), current_user()) {
-                let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-                let _ = remove_staging(self.path.parent().unwrap_or(Path::new("")), &dir, user);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-fn create_private_directory(path: &Path) -> io::Result<()> {
-    use windows_sys::Win32::{
-        Security::{
-            Authorization::{
-                ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            },
-            SECURITY_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_OWNER,
-            TokenOwner,
-        },
-        Storage::FileSystem::CreateDirectoryW,
-    };
-    let user_buffer = current_user()?;
-    let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-    // Elevated Windows runners can assign new files to Administrators. Exercise
-    // the same owner-only directory, lock and staging files as a desktop user.
-    // Only the test process changes its default owner, never the backup checks.
-    let mut token = ptr::null_mut();
-    // SAFETY: the handle belongs to this process and user_buffer keeps the SID alive.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let token = unsafe { File::from_raw_handle(token) };
-    let owner = TOKEN_OWNER { Owner: user };
-    if unsafe {
-        SetTokenInformation(
-            token.as_raw_handle(),
-            TokenOwner,
-            ptr::from_ref(&owner).cast(),
-            size_of::<TOKEN_OWNER>() as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let mut sid_string = ptr::null_mut();
-    if unsafe { ConvertSidToStringSidW(user, &mut sid_string) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let sid_owner = LocalDescriptor(sid_string.cast());
-    let mut len = 0;
-    unsafe {
-        while *sid_string.add(len) != 0 {
-            len += 1;
-        }
-    }
-    let sid = String::from_utf16(unsafe { std::slice::from_raw_parts(sid_string, len) })
-        .map_err(|_| invalid("Invalid current user SID."))?;
-    drop(sid_owner);
-    let sddl = wide(OsStr::new(&format!("D:P(A;OICI;FA;;;{sid})")))?;
-    let mut descriptor = ptr::null_mut();
-    if unsafe {
-        ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl.as_ptr(),
-            1,
-            &mut descriptor,
-            ptr::null_mut(),
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
-    let _descriptor = LocalDescriptor(descriptor);
-    let attributes = SECURITY_ATTRIBUTES {
-        nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-        lpSecurityDescriptor: descriptor,
-        bInheritHandle: 0,
-    };
-    let path = wide(path.as_os_str())?;
-    if unsafe { CreateDirectoryW(path.as_ptr(), &attributes) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-pub(in crate::preview) fn provision_test_root(path: &Path) -> io::Result<()> {
-    create_private_directory(path)
 }
 
 #[cfg(test)]
@@ -667,7 +195,9 @@ mod tests {
         assert!(held.sha256(1).is_err());
         assert!(HeldBackup::open(&path, "../rufa-backup.db").is_err());
         assert!(HeldBackup::open(&path, "rufa-backup.db:stream").is_err());
+        #[cfg(windows)]
         assert!(fs::write(path.join("rufa-backup.db"), b"changed").is_err());
+        #[cfg(windows)]
         assert!(fs::remove_file(path.join("rufa-backup.db")).is_err());
         drop(held);
         let collision = ManagedBackup::create(&path, OsStr::new("rufa-backup.db")).unwrap();
@@ -683,6 +213,7 @@ mod tests {
         drop(saved);
         assert!(ManagedBackup::create(&path, OsStr::new("../escape.db")).is_err());
         assert!(ManagedBackup::create(&path, OsStr::new("rufa-backup.db:stream")).is_err());
+        #[cfg(windows)]
         assert!(
             ManagedBackup::create(&std::env::temp_dir(), OsStr::new("rufa-not-created.db"))
                 .is_err()
@@ -704,7 +235,13 @@ mod tests {
         ));
         provision_test_root(&root).unwrap();
         for suffix in ["", "-journal", "-wal", "-shm"] {
-            fs::write(root.join(format!("rufa-stage.tmp{suffix}")), b"abandoned").unwrap();
+            let path = root.join(format!("rufa-stage.tmp{suffix}"));
+            fs::write(&path, b"abandoned").unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+            }
         }
         let backup = ManagedBackup::create(&root, OsStr::new("rufa-recovery.db")).unwrap();
         assert_eq!(fs::metadata(backup.path()).unwrap().len(), 0);
@@ -717,6 +254,114 @@ mod tests {
         fs::remove_dir(root).unwrap();
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn private_open_is_bound_to_the_held_parent_even_after_replacement() {
+        use crate::unix_files;
+        let root = std::env::temp_dir().join(format!("rufa-parent-{}", uuid::Uuid::new_v4()));
+        let moved = root.with_extension("moved");
+        provision_test_root(&root).unwrap();
+        let dir = unix_files::directory(&root).unwrap();
+        fs::rename(&root, &moved).unwrap();
+        provision_test_root(&root).unwrap();
+        let path = root.join("rufa-stage.tmp");
+        let opened = unix_files::open(&dir, &path, libc::O_RDWR | libc::O_CREAT | libc::O_EXCL);
+        assert!(opened.is_err());
+        assert!(!path.exists());
+        assert!(!moved.join("rufa-stage.tmp").exists());
+        fs::remove_dir(&root).unwrap();
+        fs::remove_dir(&moved).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn recovery_authenticates_the_original_wal_bytes_before_opening_a_private_image() {
+        use rusqlite::Connection;
+        let root = std::env::temp_dir().join(format!("rufa-image-{}", uuid::Uuid::new_v4()));
+        provision_test_root(&root).unwrap();
+        let stage = ManagedBackup::create(&root, OsStr::new("rufa-source.db")).unwrap();
+        let db = Connection::open(stage.path()).unwrap();
+        db.execute_batch(
+            "PRAGMA journal_mode=WAL; CREATE TABLE saved(value); INSERT INTO saved VALUES(7);",
+        )
+        .unwrap();
+        db.close().unwrap();
+        stage.publish().unwrap();
+        let mut source = HeldBackup::open(&root, "rufa-source.db").unwrap();
+        let original = fs::read(source.path()).unwrap();
+        assert_eq!(&original[18..20], &[2, 2]);
+        let size = original.len() as u64;
+        let digest = source.sha256(size).unwrap();
+        let image = source.snapshot(size, &digest).unwrap();
+        assert_eq!(fs::read(source.path()).unwrap(), original);
+        // A change after validation must affect neither the recovered data
+        // nor the connection's read-only protection.
+        fs::write(source.path(), vec![0; size as usize]).unwrap();
+        assert!(source.snapshot(size, &digest).is_err());
+        let mut reader = Connection::open_in_memory().unwrap();
+        reader.deserialize("main", image, true).unwrap();
+        assert_eq!(
+            reader
+                .query_row("SELECT value FROM saved", [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            7
+        );
+        assert!(reader.execute("DELETE FROM saved", []).is_err());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_backup_rejects_aliases_and_never_removes_a_replacement() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let root = std::env::temp_dir().join(format!("rufa-swap-{}", uuid::Uuid::new_v4()));
+        provision_test_root(&root).unwrap();
+        let stage = root.join("rufa-stage.tmp");
+        let saved = root.join("rufa-copy.db");
+        let other = root.join("other");
+        let create = || ManagedBackup::create(&root, OsStr::new("rufa-copy.db"));
+        let make_private = |path: &Path| {
+            fs::write(path, b"preserve").unwrap();
+            fs::set_permissions(path, fs::Permissions::from_mode(0o600)).unwrap();
+        };
+        make_private(&other);
+        for name in ["rufa-backup.lock", "rufa-stage.tmp", "rufa-stage.tmp-wal"] {
+            let alias = root.join(name);
+            symlink(&other, &alias).unwrap();
+            assert!(create().is_err());
+            fs::remove_file(&alias).unwrap();
+            fs::hard_link(&other, &alias).unwrap();
+            assert!(create().is_err());
+            fs::remove_file(&alias).unwrap();
+        }
+        assert_eq!(fs::read(&other).unwrap(), b"preserve");
+        let backup = create().unwrap();
+        fs::rename(&stage, &other).unwrap();
+        make_private(&stage);
+        assert!(backup.publish().is_err());
+        assert_eq!(fs::read(&stage).unwrap(), b"preserve");
+        fs::remove_file(&stage).unwrap();
+        let backup = create().unwrap().publish_for_commit().unwrap();
+        assert_eq!(
+            fs::metadata(&saved).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        fs::rename(&saved, &other).unwrap();
+        make_private(&saved);
+        assert!(backup.remove_after_rollback().is_err());
+        assert_eq!(fs::read(&saved).unwrap(), b"preserve");
+        let mut held = HeldBackup::open(&root, "rufa-copy.db").unwrap();
+        fs::rename(&saved, &other).unwrap();
+        make_private(&saved);
+        fs::write(&saved, b"changed").unwrap();
+        let digest = held.sha256(8).unwrap();
+        let image = held.snapshot(8, &digest).unwrap();
+        assert_eq!(&*rusqlite::serialize::Data::Owned(image), b"preserve");
+        assert!(held.snapshot(7, &digest).is_err());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(windows)]
     #[test]
     #[ignore = "requires permission to change a disposable Windows DACL"]
     fn rejects_an_extra_directory_access_rule_before_creating_a_file() {
@@ -743,6 +388,7 @@ mod tests {
         fs::remove_dir(path).unwrap();
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore = "requires permission to create a disposable Windows junction"]
     fn rejects_a_reparse_point_for_the_managed_root() {

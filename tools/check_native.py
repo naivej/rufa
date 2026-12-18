@@ -1,0 +1,110 @@
+"""Build and exercise the native release offline with the pinned eve.db and disposable profiles."""
+
+from contextlib import closing
+import os
+from pathlib import Path
+import pickle
+import platform
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pyfa_adapter.launcher import PLATFORMS, install_names
+
+TARGETS = {
+    "win32": "x86_64-pc-windows-msvc",
+    "linux": "x86_64-unknown-linux-gnu",
+    "darwin": "aarch64-apple-darwin",
+}
+
+
+def cargo(action, *args, env=None):
+    command = ["cargo", action, "--locked", "--offline", *args]
+    print(" ".join(command), flush=True)
+    subprocess.run(command, check=True, env=env)
+
+
+def check_linkage(path):
+    if sys.platform == "win32":
+        return  # Loading each native artifact exercises the Windows runtime.
+    command = ["ldd"] if sys.platform == "linux" else ["otool", "-L"]
+    links = subprocess.check_output([*command, path], text=True)
+    print(links, flush=True)
+    if any(name in links for name in ("not found", "libssl.", "libcrypto.", "libdbus-", "libsecret-")):
+        raise RuntimeError(f"Unexpected native runtime dependency for {path.name}")
+
+
+def check_profiles():
+    """Produce the same disposable handoff used by the full Pyfa recovery replay."""
+    fixtures = Path("tests/fixtures")
+    with tempfile.TemporaryDirectory(prefix="rufa-save-") as temp:
+        work = Path(temp)
+        seed = work / "seed"
+        settings = seed / "settings"
+        settings.mkdir(parents=True)
+        (seed / "rufa-fixture-owner").write_text("rufa-native-test", encoding="ascii")
+        eos = {"useStaticAdaptiveArmorHardener": False, "strictSkillLevels": True,
+               "globalDefaultSpoolupPercentage": 1.0}
+        (settings / "pyfaEOSSettings").write_bytes(pickle.dumps(eos, protocol=5))
+        with closing(sqlite3.connect(seed / "saveddata.db")) as db:
+            for name in ("pyfa-schema-51.sql", "kestrel-save.sql"):
+                db.executescript((fixtures / name).read_text(encoding="utf-8"))
+            if db.execute("PRAGMA foreign_key_check").fetchall():
+                raise RuntimeError("Invalid disposable Pyfa profile")
+        # Only the first test exports. It renumbers the source to 42 and
+        # creates the sibling copy that the selective restore must preserve.
+        env = os.environ | {"RUFA_PYFA_DISPOSABLE_PROFILE": str(seed)}
+        env.pop("RUFA_M6_DISPOSABLE_EXPORT", None)
+        create = "managed_save_rejects_conflicts_and_retries_the_same_receipt"
+        cargo("test", "--lib", create, "--", "--ignored",
+              env=env | {"RUFA_M6_DISPOSABLE_EXPORT": temp})
+        recovery = work / "delete/profile"
+        if not (recovery / "rufa-fixture-owner").is_file():
+            raise RuntimeError("Missing disposable recovery profile")
+        cargo("test", "--lib", "--", "--ignored", "preview::profile_storage::",
+              "preview::profiles::tests::", "preview::fit_files::tests::",
+              "--skip", create, "--test-threads=1",
+              env=env | {"RUFA_RECOVERY_TEST_SEED": str(recovery)})
+
+
+def main():
+    target = TARGETS[sys.platform]
+    machine, *_ = PLATFORMS[sys.platform]
+    library, binary = install_names(sys.platform)
+    version = subprocess.check_output(["rustc", "-vV"], text=True)
+    if f"host: {target}" not in version.splitlines() or platform.machine().lower() != machine:
+        raise RuntimeError(f"Run natively on {target} with matching Python")
+    db = Path(os.environ["RUFA_EVE_DB"]).resolve(strict=True)
+    release = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "release"
+    os.environ.update(RUFA_EVE_DB=str(db), RUFA_FIXTURE_PYTHON=sys.executable, RUFA_NATIVE_BUILD=str(release))
+    cargo("build", "--release", "--bin", "rufa")
+    cargo("rustc", "--release", "--features", "mcp-preview", "--lib", "--crate-type", "cdylib")
+    for name in (binary, library):
+        check_linkage(release / name)
+    cargo("test")
+    cargo("test", "--lib", "preview::live_client::tests::", "--", "--ignored", "--test-threads=1")
+    check_profiles()
+    cargo("test", "--bin", "rufa", "native_provider_fallback", "--", "--ignored")
+    # The full stock Get Skills replay has a separate Pyfa fixture. Vault
+    # and startup tests below must run only inside isolated secret stores.
+    cargo("test", "--bin", "rufa", "mcp::esi::tests::", "--", "--ignored",
+          "--skip", "skill_refresh::", "--skip", "startup::", "--skip", "development_vault::")
+    subprocess.run([sys.executable, "-B", "tools/test_vault.py"], check=True)
+    with tempfile.TemporaryDirectory(prefix="rufa-standalone-") as temp:
+        root = Path(temp)
+        shutil.copy2(release / binary, root)
+        shutil.copyfile(db, root / "eve.db")
+        standalone = os.environ | {"RUFA_STDIO_BINARY": str(root / binary), "RUFA_EVE_DB": str(root / "eve.db")}
+        cargo("test", "--test", "mcp_stdio", "--", "--ignored", "--exact",
+              "stdio_discovery_and_inline_requests_close_cleanly",
+              "stdio_negotiates_and_returns_structured_results_and_tool_errors",
+              "stdio_session_registration_exposes_only_the_consented_esi_routes", env=standalone)
+        if set(root.iterdir()) != {root / binary, root / "eve.db"}:
+            raise RuntimeError("Standalone operation left unexpected files")
+
+
+if __name__ == "__main__":
+    main()

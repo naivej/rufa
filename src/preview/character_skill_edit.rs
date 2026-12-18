@@ -19,7 +19,7 @@ use super::{
     profile_storage::{
         db_error, level,
         managed_save::{
-            character_skill_raw_revision, check_character_skill_schema, inspect_profile_generation,
+            character_skill_raw_revision, check_character_skill_schema, inspect_profile_identity,
             validate_operation_id,
         },
         visit_pilot_skills,
@@ -271,7 +271,7 @@ impl Preview {
                     ..
                 } => attachment.read_snapshot(|db| {
                     let directory = attachment.directory_checked()?;
-                    let generation = inspect_profile_generation(directory)?;
+                    let generation = inspect_profile_identity(directory)?;
                     let strict = strict_levels(directory)?;
                     check_character_skill_schema(db)?;
                     let plan = plan_edit(

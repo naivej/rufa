@@ -24,16 +24,13 @@ use super::{
     skill_text::SkillIndex,
 };
 mod command_layouts;
-#[cfg(windows)]
 pub(super) mod managed_backup;
-#[cfg(windows)]
 pub(super) mod managed_save;
-#[cfg(all(test, windows))]
+#[cfg(test)]
 mod managed_save_tests;
 #[cfg(test)]
 mod offline_save_probe;
 mod propulsion;
-#[cfg(windows)]
 use crate::FitImplant;
 use crate::{
     CargoStack, DroneStack, Fit, ImplantSource, Module, ModuleState, Pilot, Slot, TypeId,
@@ -57,7 +54,6 @@ pub(super) enum SnapshotScope<'a> {
         skills: &'a SkillIndex,
         cancellation: &'a CancellationToken,
     },
-    #[cfg(windows)]
     Replacement {
         undo_history: bool,
     },
@@ -124,10 +120,15 @@ pub(super) fn connect(directory: &Path) -> Result<Connection, Issue> {
     .map_err(db_error)
 }
 
+fn schema_version(db: &Connection) -> rusqlite::Result<i64> {
+    db.query_row("PRAGMA user_version", [], |r| r.get(0))
+}
+
 pub(super) fn check_schema(db: &Connection) -> Result<(), Issue> {
-    let version: i64 = db
-        .query_row("PRAGMA user_version", [], |r| r.get(0))
-        .map_err(db_error)?;
+    check_version(schema_version(db).map_err(db_error)?)
+}
+
+fn check_version(version: i64) -> Result<(), Issue> {
     let expected = super::profiles::SAVED_DATA_SCHEMA;
     if version != i64::from(expected) {
         return Err(problem(
@@ -142,7 +143,7 @@ pub(super) fn check_schema(db: &Connection) -> Result<(), Issue> {
 }
 
 impl ProfileStorage {
-    pub(super) fn open(save_dir: &Path) -> Result<Self, Issue> {
+    fn resolve(save_dir: &Path) -> Result<PathBuf, Issue> {
         let directory = std::fs::canonicalize(save_dir).map_err(|e| {
             problem(
                 "profile_unavailable",
@@ -157,6 +158,11 @@ impl ProfileStorage {
                 "The save path is not a directory.",
             ));
         }
+        Ok(directory)
+    }
+
+    pub(super) fn open(save_dir: &Path) -> Result<Self, Issue> {
+        let directory = Self::resolve(save_dir)?;
         let db = connect(&directory)?;
         check_schema(&db)?;
         Ok(Self { directory })
@@ -202,7 +208,6 @@ impl ProfileStorage {
             SnapshotScope::CombatProfiles => {
                 read_versioned_fit(&tx, fit_id, FitRead::CaptureWithProfiles, false)?
             }
-            #[cfg(windows)]
             SnapshotScope::Replacement { undo_history } => {
                 managed_save::reject_replacement_links(&tx, fit_id)?;
                 read_versioned_fit(&tx, fit_id, FitRead::Fit, undo_history)?
@@ -213,7 +218,6 @@ impl ProfileStorage {
     }
 }
 
-#[cfg(windows)]
 fn read_fit_with_revisions(db: &Connection, fit_id: i64) -> Result<PersistedFit, Issue> {
     read_versioned_fit(db, fit_id, FitRead::Fit, false)
 }
@@ -1095,7 +1099,6 @@ fn read_pilot_levels(
     })
 }
 
-#[cfg(windows)]
 const CRYSTAL_OMEGA: TypeId = crate::refine_data::HIGH_GRADE_CRYSTALS[5];
 
 fn has_saved_crystal_module_layout(
@@ -1118,7 +1121,6 @@ fn has_saved_crystal_module_layout(
     .map_err(db_error)
 }
 
-#[cfg(windows)]
 fn check_saved_crystal_copy_shape(
     db: &Connection,
     id: i64,

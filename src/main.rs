@@ -3,10 +3,12 @@ use std::{env, process::ExitCode};
 mod differential;
 #[cfg(feature = "mcp-preview")]
 mod mcp;
+#[cfg(all(feature = "mcp-preview", unix))]
+mod unix_files;
 
-#[cfg(all(windows, feature = "mcp-preview"))]
-const ESI_OPTIONS: &str = "\n       On Windows, append --esi-remember SLOT [--esi-check-on-start] after --esi-registration PATH for remembered read-only access.";
-#[cfg(not(all(windows, feature = "mcp-preview")))]
+#[cfg(feature = "mcp-preview")]
+const ESI_OPTIONS: &str = "\n       Append --esi-remember SLOT [--esi-check-on-start] after --esi-registration PATH for remembered read-only access.";
+#[cfg(not(feature = "mcp-preview"))]
 const ESI_OPTIONS: &str = "";
 
 const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local|refine-catalog] [--metric FIELD ...]\n       rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH] (mcp-preview feature, enabled by default)";
@@ -15,7 +17,7 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
 
     let command = args.next();
-    #[cfg(all(feature = "mcp-preview", windows))]
+    #[cfg(feature = "mcp-preview")]
     if command.as_deref() == Some(std::ffi::OsStr::new("inspect-profile-generation")) {
         let (Some(profile), None) = (args.next(), args.next()) else {
             return ExitCode::from(2);
@@ -31,7 +33,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(all(feature = "mcp-preview", windows))]
+    #[cfg(feature = "mcp-preview")]
     if command.as_deref() == Some(std::ffi::OsStr::new("verify-live-install")) {
         let (Some(path), None) = (args.next(), args.next()) else {
             return ExitCode::from(2);
@@ -47,7 +49,7 @@ fn main() -> ExitCode {
             }
         };
     }
-    #[cfg(all(feature = "mcp-preview", windows))]
+    #[cfg(feature = "mcp-preview")]
     if command.as_deref() == Some(std::ffi::OsStr::new("verify-offline-save")) {
         return verify_offline_save(args);
     }
@@ -90,7 +92,7 @@ fn main() -> ExitCode {
     ExitCode::SUCCESS
 }
 
-#[cfg(all(feature = "mcp-preview", windows))]
+#[cfg(feature = "mcp-preview")]
 fn verify_offline_save(mut args: impl Iterator<Item = std::ffi::OsString>) -> ExitCode {
     use std::{ffi::OsStr, path::PathBuf};
     let (Some(profile_flag), Some(profile), Some(operation_flag), Some(operation_id), None) = (

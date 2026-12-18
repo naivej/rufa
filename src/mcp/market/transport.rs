@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use rufa::{TypeId, preview::MarketProvider};
 
-use super::super::public_http::has_windows_proxy;
+use super::super::public_http::has_system_proxy;
 pub(super) use super::super::public_http::{DirectTransport, RequestFailure, Response};
 
 const FUZZWORK: &str = "https://market.fuzzwork.co.uk/aggregates/";
@@ -122,7 +122,7 @@ pub(super) trait Transport: Send + Sync {
 
 impl Transport for DirectTransport {
     fn has_proxy(&self) -> Result<bool, ()> {
-        has_windows_proxy()
+        has_system_proxy()
     }
 
     fn get<'a>(&'a self, request: &'a Request) -> GetResponse<'a> {

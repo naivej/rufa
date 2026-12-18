@@ -238,7 +238,6 @@ impl SkillIndex {
         self.skills.contains(&id)
     }
 
-    #[cfg(windows)]
     pub(super) fn all_skills(&self) -> impl Iterator<Item = TypeId> + '_ {
         self.skills.iter().copied()
     }
@@ -382,7 +381,6 @@ impl SkillIndex {
         self.alpha_clones.get(&id)
     }
 
-    #[cfg(windows)]
     pub(super) fn single_alpha_clone_id(&self) -> Option<i64> {
         let mut ids = self.alpha_clones.keys().copied().filter(|&id| id > 0);
         let id = ids.next()?;

@@ -8,7 +8,7 @@ what blocks the requested access.
 
 - `committed_only` reads persisted state. The evaluator pin does not establish
   the profile's originating Pyfa version.
-- `managed_offline` adds guarded writes on the registered Windows profile with
+- `managed_offline` adds guarded writes on the registered local profile with
   Pyfa closed.
 - `managed_live` adds the capabilities negotiated with the registered desktop.
   Check the specific capability for each action, including presentation.
@@ -81,6 +81,11 @@ another Critical record.
 | `inspect_live_tabs` | `selection_token` → `select_live_fit` |
 | Caller | `operation_id` → guarded write and its receipt recovery |
 | `delete_saved_fit` receipt | deletion `operation_id` → `original_operation_id` for `recover_deleted_fit` with a fresh `operation_id` |
+
+For example, call `clear_price_cache` with `{"operation":"preview","profile":1}`
+using the attached profile ID. Show `rows_before` and explain that this removes
+cached prices for the whole profile. A retry returns the original receipt and
+`current_rows` includes any prices added after the commit.
 
 ## Saving and recovering fits
 
