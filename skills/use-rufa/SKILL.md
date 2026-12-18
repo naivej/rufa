@@ -24,6 +24,9 @@ the player asks to save, change the desktop or act on an account.
 
 ## Establish what can be compared
 
+For unfamiliar fitting terms or shorthand, see the
+[EVE fitting glossary](references/glossary.md).
+
 Use the connected server's tool descriptions and schemas for arguments and
 examples. Check `describe_environment` for the data build, settings and limits.
 The top-level `supported_hull` describes the Kestrel preview. For other fits,
