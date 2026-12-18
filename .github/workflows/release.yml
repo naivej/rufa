@@ -11,6 +11,8 @@ permissions:
 jobs:
   checks:
     uses: ./.github/workflows/ci.yml
+    with:
+      full: true
 
   source:
     runs-on: ubuntu-22.04
