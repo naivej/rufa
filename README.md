@@ -4,6 +4,8 @@
 
 **Ru**st **F**itting **A**ssistant is a Model Context Protocol (MCP) server that lets an AI agent build and compare EVE Online ship fits with you. Rufa uses [Pyfa](https://github.com/pyfa-org/Pyfa)'s game data and [Refine](https://github.com/DarkFenX/refine) for fitting calculations.
 
+**Disclaimer**: Using pyfa does not make a pilot a theorycrafting expert; likewise, rufa provides agents with tools but does not guarantee good fits. 
+
 ## What it does
 
 Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also lets you:
@@ -16,8 +18,8 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 ## Quick start
 
-- Install the [use-rufa skill](skills/use-rufa/SKILL.md) with your agent's skill installer or run `npx skills add naivej/rufa`.
-- Ask your agent, “Use Rufa to set up local fitting for this workspace and verify the connection.” The agent reuses a working setup or installs Rufa and the matching game database locally. It reports where the MCP server is configured, what it can access and which checks passed.
+- Install the skill by running `npx skills add naivej/rufa`.
+- Ask your agent to `/use-rufa to set up Rufa for this MCP client and verify the connection`. Your agent downloads Rufa and the matching Pyfa game database, configures your MCP client and checks that Rufa responds.
 - You can also ask your agent to set up saving to Pyfa, a live Pyfa desktop or an EVE account connection.
 
 ## License
