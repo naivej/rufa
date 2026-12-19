@@ -60,7 +60,10 @@ impl Preview {
                 item: u32::try_from(type_id)
                     .ok()
                     .and_then(|id| self.browse_index.item(id))
-                    .cloned(),
+                    .map(|item| CatalogItem {
+                        name: self.browse_index.display_name(item),
+                        ..item.clone()
+                    }),
             })
             .collect();
 

@@ -1,0 +1,270 @@
+{
+  "attach_profile": {
+    "description": "传入存档目录的绝对路径 save_directory，取得 profile 句柄，供 browse_saved_fits 或 capture_fit 读取已提交的数据（数据库架构 51）。access.mode 为 managed_offline 表示启动时登记的离线档案，managed_live 表示已协商能力的桌面，committed_only 表示只能读取已提交数据，原因见 issue。若有 access.startup_language，将其 ui_locale 和 game_data_language 传给 browse_ship_groups，browse_catalog 市场搜索只传后者。保存或操作桌面时复用 access.profile_generation。服务会再次检查登记信息和版本条件。",
+    "title": "连接 Pyfa 档案"
+  },
+  "backup_saved_fits": {
+    "description": "将已连接档案中的装配备份为新的 EVE XML 文件。传入 profile 和绝对路径 path，文件名不含点时补 .xml。现有文件不会覆盖，发布前取消不会留下新文件。最多 32 套茶隼级、裂谷级或狞獾级装配。允许轻型导弹发射器 I、火箭发射器 I、小型护盾回充增量器 I、1MN加力燃烧器 I、小型护盾扩展装置 I、电容回充器 I、损伤控制 I、弹道控制系统 I，以及符合 XML 文件导入规则的地精灵 I 和已发布货物。有超范围装配或单一类型总数量超出 u32 时整批停止。\nXML 保留标题和限制内的备注（400 字符），会丢失装备状态、空槽、无人机出战数、属性覆盖、投射、档案设置、驾驶员和装配关系。弹药与货物按类型合并。恢复时重新应用默认装配限制，可能跳过装备，如裂谷级的第三个发射器。核对返回的装配 ID 顺序、路径、字节数和 SHA-256，用 import_fit_files 复查警告与无人机分舱，或在 Pyfa 中打开文件并保存。",
+    "title": "备份已保存的装配"
+  },
+  "begin_esi_connection": {
+    "description": "发起有效期五分钟的登录，把 sign_in_url 交给玩家。由玩家在运行 Rufa 的机器上打开本地页面、选择权限，再到 EVE Online 登录。不要索取账号密码或回调数据。用 attempt 调用 get_esi_connection 查看结果。默认只读技能和已保存的装配。若 remember_grant 为 true，明确说明继续会为当前系统用户保存只读授权。仅在服务已启用装配写入时，玩家才能在本地页面另选装配修改权限。",
+    "title": "发起 EVE 登录"
+  },
+  "browse_builtin_implant_sets": {
+    "description": "无需档案。传 {} 列出 Pyfa 的全部内置植入体套装，或传 {\"name\":\"Crystal\"} 精确查找水晶套装。结果包含名称、等级（无等级时为 null）及有序的物品 ID。对已登记的水晶茶隼级，选定 High-grade、Mid-grade 或 Low-grade，用一次 derive_fit 对每个 ID 执行一项 add_implant 编辑，再用 evaluate_local_fits 和 metrics=shield_repair 比较父子版本。",
+    "title": "浏览内置植入体套装"
+  },
+  "browse_catalog": {
+    "description": "在锁定的 Pyfa 目录里查物品。省略 view 时按原始目录的字面子串搜索，中文至少 2 个字符，其他语言至少 3 个。中文模式默认 game_data_language=\"zh\"，按英文检索可传 \"en\"。用 {\"view\":\"ships\",\"text\":\"茶隼\"} 搜索舰船和建筑，用 {\"view\":\"market\",\"text\":\"轻型导弹发射器\"} 搜索市场。空格分词，顺序不限，* 为通配符。舰船和市场先取前 100 个匹配候选再检查可见性。原始目录、舰船和市场结果按 type_id 排列。\n市场先展开完整的俗称词条再检查最短长度，* 匹配任意个单词字符，? 匹配零或一个。re: 支持受限的正则语法，包括字面量、简单字符类、普通组、非捕获组、分支、无空格重复次数和 i/m/s/u 标志。语法不支持时返回 invalid_market_regex。默认采用正常发布规则并选中所有衍生等级。传 profile 可应用已保存的 user_jargon.yaml，翻页时核对 jargon.file_sha256，null 表示没有该文件。支持缩进的 ASCII 块列表，最多 65536 字节、512 个键，每键最多 64 字节和 32 个替换项，每项最多 256 字节。省略 profile 只使用内置词表。unsupported_market_jargon 表示自定义词表不符合要求。无法读取实时市场选择。\n用 {\"view\":\"skills\",\"text\":\"射击学\"} 搜索技能。词条不能为空，* 匹配任意序列，% 和 _ 按字面匹配。按技能组和类型 ID 先取 100 个匹配，再按名称排序。可向 inspect_pyfa_character 的 skill_type_ids 传入最多 64 个 ID。可选 category_id、group_id 和 published 过滤原始字段。若返回 market_search_busy，等当前扫描结束后重试。按返回的 type_id 调用 inspect_catalog_item 核对详情。",
+    "title": "搜索舰船、装备和技能"
+  },
+  "browse_combat_profiles": {
+    "description": "列出 Pyfa 的承受伤害分布或目标配置及其计算参数。传 {\"kind\":\"damage_patterns\"} 查看内置分布，指定已连接的 profile 可读自定义项。按 next_after_id 翻页。受支持的装配可将数值传给 evaluate_fits 的 metrics.profiles。逐行检查 issue，确认数据是否缺失或不符合比较条件。",
+    "title": "浏览伤害分布和目标配置"
+  },
+  "browse_market_groups": {
+    "description": "传 {} 查看 Pyfa 市场根分类，或传返回的 market_group_id 查看子分类。按 ID 排序，默认显示中文名。has_types 是 Pyfa 检查实际内容后的结果，declared_has_types 是原始数据库标志。用 browse_market_items 查看分类下的物品。",
+    "title": "浏览市场分类"
+  },
+  "browse_market_items": {
+    "description": "market_group_id、fit_charges 和 attribute_overrides 三选一。传 market_group_id 浏览市场分类，默认展开可用衍生型。设 include_variations=false 仅列直接或强制归入的成员，debug=true 使用 Pyfa 调试发布规则。用 meta_group_ids 选择有效衍生组，0 表示无组，[3,4,52] 对应势力，传空数组则无结果。按 type_id 排序。正常展开的分类或兼容弹药视图可设 include_shortcuts=true，返回整个筛选结果的 Alt+1 至 Alt+9 快捷键 ID，顺序沿用 Pyfa 英文市场，与当前页无关。如 {\"market_group_id\":640,\"meta_group_ids\":[3,4,52],\"include_shortcuts\":true}。已保存的筛选见 inspect_pyfa_preferences.market_meta_filters。\n传 fit_charges: {workspace, revision} 查看普通茶隼级或狞獾级装配的可用弹药。按实际槽位装备的基础弹药组和尺寸去重，含未装填和离线的轻型导弹发射器 I（499）、火箭发射器 I（10629），不含突变或投射装配。在 describe_environment.modules 核对可计算的 charge_type_ids，再用 derive_fit 装填。\n传 attribute_overrides: {profile} 读取已提交的属性覆盖和基础值。base_value 与 modified 同为 null 表示属性在表格中不存在。核对 unresolved。此操作不清理记录，也不检查桌面开关。普通装配捕获仍要求无覆盖。limit 按过滤前物品类型计数，每页最多 4096 行，同一物品不可拆页。所有视图都要保持选择条件和筛选器不变，空页也要按 next_after_type_id 赋给 after_type_id 继续。include_item_columns=true 可显示 Omega 标志、图标 ID、基础能量栅格（MW）和 CPU（tf），零值保留，缺失为 null。",
+    "title": "列出市场物品和兼容弹药"
+  },
+  "browse_recent_market_items": {
+    "description": "传 {\"profile\":1} 只读查看已保存的市场历史。支持最多 4 KiB 的设置和 64 个物品 ID。entries 保留顺序和重复项，无法解析的物品为 null。两个位置数组以 entries 的下标 0 为起点，分别表示 Pyfa 首次读取时访问的位置及读取后保留的位置。",
+    "title": "查看最近使用的市场物品"
+  },
+  "browse_saved_characters": {
+    "description": "列出已连接档案中已提交的角色名、固定 ID、All 0 / All 5 标记及 Alpha 克隆 ID。重名角色按 ID 区分，超过 1024 个 UTF-8 字节的名字省略并标记。结果按角色 ID 排列，将 next_after_id 作为 after_id 继续，直到 null。每一页独立读取最新已提交快照。用返回的 ID 调用 inspect_pyfa_character。",
+    "title": "列出 Pyfa 角色"
+  },
+  "browse_saved_fits": {
+    "description": "读取已连接的 Pyfa 档案。省略 mode 时按 ID 分页，可按舰船、标题或舰船名中的词、已保存装备过滤。{\"profile\":1,\"module_filter\":{\"kind\":\"command_bursts\"}} 查找指挥脉冲装配，含投射及离线装备。空页也要按 next_after_id 继续。检查 invalid_hull_fit_ids，遇到 unknown_type 时保留存档 ID。unresolved_name_matches 统计因名称过长而无法确认的候选。ship_name 为 null 时按 type_id 用 inspect_catalog_item 区分未知物品与非舰船类型。逐项保留 fit_id 和 capture_fit 诊断，使用捕获的驾驶员评估后释放工作区。\nmode=command_sources 配合 profile 和 fit_id 读取受益舰船的指挥装配与通用链接，包括禁用项。任一类超过 100 条或链接类型超过 4096 个 UTF-8 字节会整体失败。区分 missing_fit 与未知链接。include_layouts=true 可读取一艘茶隼级和最多五艘各装两部指挥脉冲装备的兀鹫级（可带护盾指挥思维网络芯片），总计最多八条链接。要求非空标题不超过 128 个 UTF-8 字节、内置 All 5、高安、装配自带植入体、均匀伤害且无目标。用 derive_fit 的 register 在同一工作区登记各 title 和 fit，所得版本没有保存基底。evaluate_fits 中将保存 ID 映射到参与者，复制 pilot 和各 command_boost 的 active。仅强度 0–5 的 shield_harmonizing 可转为茶隼级的 generic_command_boost，保留 strength、mindlink、active。\nmode=recent 按修改时间和旧时间戳降序取前 50 项，保留无法解析和非舰船类型。mode=title_pattern 按 ID 取前 100 个标题匹配，按英文舰船分组、本地化船名、完整标题排序，仅 * 是通配符。两者返回 modified_source，标题和备注超过 4096 个 UTF-8 字节时省略并标记。\nmode=add_fits 按空白分词，每个词都须在标题、本地化船名或简称中出现，不区分大小写。每次最多扫描 1000 行，未解析类型的装配 ID 计入页长。排除指定 ID，空查询还应隐藏已暂选项。添加时按显示顺序暂存不同 ID，移除时恢复原行。按 ship_name、name 稳定排序。检查 name_oversize。中文模式默认用中文船名，复现 Pyfa 时优先采用 access.startup_language.game_data_language 或已保存的 pyfa_item_name_locale。",
+    "title": "查找已保存的装配"
+  },
+  "browse_saved_implant_sets": {
+    "description": "按保存 ID 列出已连接档案里的命名植入体套装。按 next_after_id 继续，使用返回的 ID 调用 inspect_saved_implant_set 查看详情。",
+    "title": "浏览已保存的植入体套装"
+  },
+  "browse_ship_groups": {
+    "description": "传 {} 按 ID 列出分组，或传 group_id 按类型 ID 列出可见舰船。复现 Pyfa 根列表时按名称的 Unicode 码点排序。{\"group_id\":25,\"races\":[]} 按种族和名称列出护卫舰，返回各舰船的种族（无种族时为 null）以及 hide_empty 前的 available_races。用 [\"caldari\"] 等已提供键过滤，同时保留无种族舰船。所选种族均不可用时显示全部。game_data_language 控制组名和船名，默认 zh。ui_locale 仅控制 -1 组“限量版舰船”的名称，默认 zh_CN。复现受管 Pyfa 时沿用 attach_profile 的 access.startup_language，保存配置见 inspect_pyfa_preferences。传 profile 可统计已保存装配，hide_empty=true 隐藏无装配的组和船。核对 pyfa_item_name_locale。按 profile 和 ship_type_id 调用 browse_saved_fits。",
+    "title": "浏览舰船和建筑分组"
+  },
+  "cancel_esi_connection": {
+    "description": "用 attempt 句柄取消尚未完成的登录。若角色已经连接，请改用 connection 句柄调用 release_esi_connection。",
+    "title": "取消 EVE 登录"
+  },
+  "cancel_job": {
+    "description": "请求取消搜索。当前候选处理完才停止，可能在取消前已经完成。轮询 get_job 直到进入终态，并检查保留的部分结果。",
+    "title": "取消装配搜索"
+  },
+  "capture_fit": {
+    "description": "传 profile、fit_id 将已提交的装配和驾驶员读入不可变版本，省略 workspace 时新建工作区。用 evaluate_fits 和 pilots=[\"captured\"] 评估。备注最多 64 KiB，缺失原因见 notes_issue。茶隼级普通读取可保留最多 128 行鞭挞或炼狱轻型导弹货舱记录（含重复和零数量），见 revision.cargo。驾驶员被删除后检查 revision.source.capture.pilot_fallback、stored_character_id 与生效的 pilot_id。重新启动 Pyfa 后再读取以确认分配。\n对四发射器茶隼级传 compare_attribute_overrides=true，在同一快照比较覆盖开关前后的资源、纸面 DPS 和齐射伤害。使用默认三级、导弹发射器操作四级或五级的驾驶员，零安、角色无植入体、不计换弹。支持轻型导弹发射器 I 的 CPU 和能量栅格、1MN加力燃烧器 I 的 CPU、II 的能量栅格、鞭挞轻型导弹的动能伤害。检查各项 fitted_count。只读，不改变开关或创建版本。传 inspect_restrictions=true 时仅同时提供 profile 和 fit_id，检查普通茶隼级的装配限制、实际槽位和空行，不做计算。Pyfa 的 ignore_restrictions 与 derive_fit 单次请求的 enforce_rufa_limits 是两种设置。\n启用 Factor Reload 时省略 combat_profiles。关闭时可传 combat_profiles=true 读取伤害分布和目标。支持空货舱茶隼级 0–3 号高槽的一至三部激活的轻型导弹发射器 I（210、211 或空），0–2 号槽装 210 时可比较热量。还可读零至五部火箭发射器 I 的狞獾级及雷神火箭，或狂怒者级的损伤控制 I、10MN加力燃烧器 I、双联150mm磁轨炮 I、反物质轨道弹 M和地精灵 I 的已提交状态。通常用内置 All 5、高安、装配植入体、默认战斗配置、无全局覆盖。狞獾级弹匣用 fitted_ammunition，新装配默认零安且无角色植入体时，空船限此指标。\n安抚者级用 combat_profiles=true，仅中槽 0 激活小型护盾回充增量器 I，本地 All 5、高安、装配无植入体、均匀伤害、无目标、严格技能等级、不计换弹、无全局覆盖。读取 pilot_security，用 shield_repair 比较。茶隼级推进测试用 propulsion=true，0 号中槽激活 1MN加力燃烧器 I，0 号高槽在线加强型隐形装置 II，检查 propulsion_context 和 propulsion 指标。水晶套装用 crystal_implants=true 同时读取装配和角色植入体及选用来源。切换来源或修改 Pyfa 后应重新捕获。",
+    "title": "读取已保存的装配"
+  },
+  "capture_live_fit": {
+    "description": "从协作中的 Pyfa 桌面捕获当前可见装配。传 attach_profile 返回的 profile 和 profile_generation，省略 workspace 时新建。显示 Ammo、Base Name 和 State 列，关闭编辑器。遇到 desktop_busy 等界面刷新后重试。改变状态或撤销后在同一工作区重新捕获，用 evaluate_fits 和 pilots=[\"captured\"] 比较。以 access 的能力标志为准。\n四发射器茶隼级首发射器可装 210 或 211，零安默认配置、默认三级且导弹发射器操作四或五级的驾驶员。pilot_skill_edits 区分临时与已保存等级。live_kestrel_missile_cargo 允许最多 128 行散装导弹，含重复和零数量。复制含货舱的装配须走离线 capture_fit。\nlive_kestrel_heat_capture 要求显示 Heat 列，茶隼级仅 0–2 号高槽装填鞭挞轻型导弹，激活或超载，用 rack_heat 只读比较。live_crystal_implant_capture 要求选中 Implant 面板，高安水晶茶隼级装四部激活的轻型导弹发射器 I，中槽依次 439、399（激活）、1195、377（在线），低槽 12274、2046（在线），空改装件、自定义 All 5，装配六件高级水晶均启用，克隆中的 Omega 禁用。用 shield_repair 比较。\nlive_caracal_ammunition_capture 允许零至五部火箭发射器 I、可选雷神火箭及货舱。省略 metrics 看资源和纸面伤害，fitted_ammunition 查看弹匣。live_caracal_defaults 下新建空船仅支持后者。live_vexor_drone_capture 支持指定的狂怒者级装配，五架地精灵 I 全部收回或全部出战，只比较装配指标。三发射器茶隼级、狞獾级和狂怒者级通常用内置 All 5、高安、装配植入体、默认战斗配置、不计换弹、无全局覆盖。\nlive_projected_targeting_capture 需设 projected_targeting=true，使用茶隼级电容示例，Projected 面板显示状态、名称、弹药和投射距离。可投射一个不带脚本的目标标记装置 II（19806），激活或禁用、距离留空或 10000 米。用 revision_incoming_targeting 只读比较。除投射目标场景外，可向 inspect_pyfa_character.fit_requirements 传工作区和版本以检查训练需求。",
+    "title": "读取当前 Pyfa 装配"
+  },
+  "clear_price_cache": {
+    "description": "清除一个 Pyfa 档案中的全部价格，包括当前装配以外的物品。先传 {\"operation\":\"preview\",\"profile\":1} 检查 rows_before。若取消，到此为止。确认后在受管离线档案中用 commit，传 profile、profile_generation、从 cache_revision 取得的 expected_cache_revision 和唯一 operation_id。空缓存返回 unchanged，不备份。用原参数重试可恢复备份回执，后续新增价格不会被重删，见 current_rows。可用 estimate_fit_price 和 quote_source=pyfa_cache 验证。全程不访问报价服务。",
+    "title": "预览或清空价格缓存"
+  },
+  "copy_saved_fit": {
+    "description": "仅复制登记的离线档案中的独立茶隼级。传 profile_generation、capture_fit 的源装配及驾驶员版本、fit_id 和唯一 operation_id。原名最多 128 个 UTF-8 字节，副本追加 ' copy'，最长 133 字节，可重名。再次复制前按需缩短。独立复制装配、装备及货舱行，保留备注和共用本地驾驶员，伤害分布采用默认 Uniform。支持含空槽的 13 行指定装配、默认三级且导弹发射器操作四级的本地驾驶员，保留最多 128 行 210 或 211 弹药，含重复和零数量。账号关联、额外装备、指挥或投射关系会阻止复制。若具备 live_kestrel_cargo_presentation，可用 recover_save_receipt 配合 apply_to_desktop=true 刷新，再用 select_live_fit 打开。响应丢失时用相同参数及 operation_id 重试，或查询回执。",
+    "title": "复制已保存的装配"
+  },
+  "delete_saved_fit": {
+    "description": "从受管离线档案中永久删除一套独立装配。先确认目标 fit_id，传 attach_profile 的 profile_generation、capture_fit 的源装配和驾驶员版本以及唯一 operation_id。茶隼级限含空槽的 13 行指定装配、本地默认三级且导弹发射器操作四级的驾驶员。狞獾级、狂怒者级用 combat_profiles=true 捕获，内置 All 5。狞獾级保留 17 行槽位（空或火箭发射器 I、可选雷神火箭），高安装配植入体或新建默认配置、均匀伤害、无目标。狂怒者级须符合指定 16 行装配，包括已装填的炮、货舱和一组五架地精灵。茶隼和狞獾允许最多 128 行相应弹药，重复和零数量一并删除。账号、投射或指挥关联以及不支持的装备会阻止删除。名称最多 133 个 UTF-8 字节。修改前验证受保护的备份。回执记录原 ID 和名称。丢失响应时用完全相同的输入重试或调用 recover_save_receipt。恢复需向 recover_deleted_fit 提供删除操作 ID 和新的操作 ID。",
+    "title": "删除指定的已保存装配"
+  },
+  "derive_fit": {
+    "description": "先用 describe_environment 查明允许的完整装配组合。传 {\"operation\":\"import\",\"inputs\":[\"[茶隼级, 轻导测试]\\n\\n轻型导弹发射器 I, 鞭挞轻型导弹\"]} 即可导入。支持英文全名、无歧义的中文全名及中英文混用，EFT 分隔可用英文逗号或中文全角逗号。物品名称按锁定的数据库精确匹配。保留 inputs 顺序、每项的 outcome、issue 或 issues 和 revision.id。partial 可能已省略装备，不能当作完整导入。没有 workspace 时新建，后续比较使用同一工作区。传 {\"operation\":\"create\",\"title\":\"示例\",\"ship_type_id\":587} 建空船，或用 register、title、fit 登记 describe_environment 中支持的结构化配置。\n编辑示例 {\"operation\":\"edit\",\"workspace\":1,\"base\":2,\"edits\":[{\"edit\":\"set_charge\",\"slot\":\"high\",\"slot_index\":2,\"charge_type_id\":2512}]}。保持原版，用返回的子版本继续编辑。槽位从 0 起，空槽也计数。按顺序先安装空装备，再加载弹药。先释放受限资源再占用。无变化可沿用原版本。默认遵守装配限制，enforce_rufa_limits=false 只放宽当次可覆盖的 Rufa 限制，必须报告警告。不会绕过 Pyfa 的限制。\n输入格式自动识别 EFT、DNA、装配链接、XML、离线 ESI JSON。EFT Config 必须指定 format=eft_cfg，太阳神级还需 ship_type_id=11172。保留多节、备注和多套 XML 时用 import_fit_files。EFT 与 Config 的字节和行数限制见 limits。EFT 将“名称 x数量”的同类弹药合并，混合分段可能压缩空位，按 revision.racks 编辑，核对 eft_rack_observations。DNA 示例 602:499;4:210;100::，可识别的弹药进入货舱。ESI 每个输入是一条序列化后的 JSON 字符串，核对 flag、数量、描述和修正警告，不会向 EVE 写入。\n茶隼级（602）可装 499，支持 210、211 等指定弹药。仅三部轻型导弹发射器 I 在 0–2 号高槽装 210 时可用 set_state 比较 active、overheated 和 rack_heat。损伤控制、改装件和发射器要检查承装限制。裂谷级（587）有三个高槽、两个导弹挂点。狞獾级（621）可装 10629 和 2512，EFT 保留间隔、装填与离线状态，DNA、链接及离线 ESI 默认导入激活但空置的发射器。用 evaluate_fits 的 fitted_ammunition 查看弹匣，evaluate_local_fits 查伤害和资源。幼龙级、兀鹫级、富豪级、狂暴级、狂怒者级及金鹏级仅支持已验证的 EFT 子集。金鹏级可通过 install_module 替换子系统。狂怒者级按出战数检查无人机。\n从 inspect_catalog_item 的 variation_type_ids 确认同系列装备，再用 set_module_variation。茶隼级从货舱换装时依次用 set_cargo_quantity 减少新装备（设 0 删除最后一件）、add_cargo 收回原装备和 set_module_variation 替换实际槽位。复制时不减库存。货舱同类替换按显示顺序清零旧类型后追加新类型及原数量。不同系列保持不变。edits 可改用 {\"cargo_text\":\"鞭挞轻型导弹 x2\\n炼狱轻型导弹 x0\"}。核对剩余货舱、弹匣和实际槽位。货舱规则随舰船、来源和计算指标而异。\n仅无人机的多米尼克斯级（645）支持最多 64 组、256 架地精灵 I/II（2454、2456）或武士 I/II（2486、2488）。add_drone 省略 quantity 按五架添加。用 set_drone_quantity、set_drone_active_quantity、clone_drone_stack、remove_drone_stacks、split_drone_stack、merge_drone_stacks 操作。数量为零删除，减量优先移除未出战部分。索引按每一步后的 revision.drones 重读。set_drone_variation 从所选组开始，核对映射。突变用 set_drone_mutation、randomize_drone_mutation、reset_drone_mutation，保留原始属性、取值范围、抽样和截断警告。绝念级（23911）用 fighters 指定舰载机组及技能效果，按 add_fighter、set_fighter_active、set_fighter_quantity、set_fighter_ability、set_fighter_variation 调整。bay_text 用于粘贴机库文本。比较出战伤害与单体生存能力时分开取值。\n茶隼级中槽跃迁扰频器 II（448）可设 set_module_mutation，mutation 指定 base_type_id=448、mutaplasmid_type_id=47730、attribute_values 中 54 的距离值。空属性表重置数值，null 恢复普通装备。超范围会截断。剪贴板用 fitted_module_text。dynamic_item 的 source=provided 离线重放数据，source=eve 会把链接首个物品的数字 ID 直接发送到 Tranquility 公共接口，须确认允许联网且无代理。最多 4096 字节、32 行和 1–512 项属性。检查忽略、重复和截断警告。\n在电容示例茶隼级的独立分支试验投射。用 set_projected_drones 或 add_projected_fighter 评估 ECM。add_projected_module 后按 revision.projected_modules 中的下标改状态、脚本、距离或衍生型，换型后位置可能变化，距离可能清空。远程感应抑阻器 II（1969）和目标标记装置 II（19806）可用于目标相关比较。直接投射维修与目标效果分开建分支。49770 的 set_projected_module_spool_cycles 可选 0–15 或 null 重置，核对 10500 和 10501 米边界。保留无投射的原版用于导出或保存。\n扎玛德级（49713）和维德马克级（47270）用 set_module_spool_cycles 覆盖逐件预热周期，cycles=null 恢复默认值。水晶茶隼级用 add_implant、remove_implants、toggle_implant_states、set_implant_variation 或 apply_saved_implant_set。高级套装按 browse_builtin_implant_sets 返回的槽位顺序整批添加，注意来源可能切换为装配。增效剂用 add_booster、set_booster_active、set_booster_side_effect、set_booster_variation 和 remove_booster，换型后使用新 ID。断崖级用 set_reactive_armor_pattern，安抚者级用 set_pilot_security，按星系限制的装备或建筑用 set_system_security。忏悔者级（34317）用 set_tactical_mode 选择防御 34319、狙击 34321 或高速 34323。",
+    "title": "导入、创建或修改装配"
+  },
+  "describe_environment": {
+    "description": "评估前用 {} 查看引擎、允许的输入、计算指标、资源字段和验证状态。implementation.pyfa 给出 Pyfa 版本、EVE 客户端构建号及数据导出时间（Unix 秒）。supported_hull 仅代表茶隼级预览，其他组合请分别核对 local_fitting、capacitor、graphs 或 fleet。按 resource_fields 解读装配资源。",
+    "title": "检查计算能力和游戏数据版本"
+  },
+  "edit_attribute_overrides": {
+    "description": "先用 browse_market_items 的 attribute_overrides: {profile} 检查已保存的值。示例 {\"operation\":\"preview\",\"profile\":1,\"edit\":{\"action\":\"change\",\"type_id\":499,\"attribute_id\":50,\"value\":16}}。设置为基础值会移除该覆盖。remove_item 加 type_id 移除该物品的表格记录，clear 无需 ID，影响所有物品并清理未解析 ID。两者均保留已知但不在表格中的属性。检查 removed、unresolved_removed 和 rows_after。确认后原样提交 edit，传离线档案的 profile_generation、预览版本 expected_override_revision 和唯一 operation_id。原样重试可恢复回执和 current_rows。只要仍有覆盖，普通捕获就会拒绝。不会改变桌面开关。\n用 operation=export 导出已提交表格，检查 skipped_hidden 和 skipped_unresolved。按原 UTF-8 字节复制，保留换行。导入时预览 action=import 的无表头 CSV，按 type_id,attribute_id,value 排列。最多 192 KiB 可打印 ASCII、制表符和换行，整条 stdio 请求不超 256 KiB，最多 4096 条非空数字记录、每字段 131072 字符，保存总行数不超 4096。可显式保存基础值，重复键取最后值，仅接收无歧义的表格项。任一记录失败则不写入。检查 inserted、updated、import.records 和 import.distinct_rows，以原文本确认。",
+    "title": "预览、导入或修改属性覆盖"
+  },
+  "edit_combat_profiles": {
+    "description": "先用 browse_combat_profiles 找到已保存的 id。传 operation=inspect、profile、kind、id 查看详情。示例 {\"operation\":\"preview\",\"profile\":1,\"kind\":\"targets\",\"edit\":{\"action\":\"create\",\"name\":\"测试目标\"}}。复制、改名、更新或删除时在 edit 里指定 ID。更新会替换数值，保留精确几何值时同时复用 stored_geometry 和抗性。复制的目标 HP 无上限。确认后以相同编辑、受管离线 profile_generation、唯一 operation_id 和由 library_revision 得到的 expected_library_revision 提交。删除前解除所有引用。action=clear 清空此类的所有已保存条目，包括 Uniform 和无名行，内置项保留。检查 clear.remove，有引用时整体阻止。原样重试恢复回执，clear.current_rows 包括之后新增且会保留的条目。",
+    "title": "管理伤害分布和目标配置"
+  },
+  "edit_saved_character_roster": {
+    "description": "在受管离线档案中预览操作，例如 {\"operation\":\"preview\",\"profile\":1,\"edit\":{\"kind\":\"create\",\"name\":\"第一位驾驶员\"}}。核对后以相同 edit、operation=commit、profile_generation、由 roster_revision 得到的 expected_roster_revision 和唯一 operation_id 提交。响应不确定时原样重试以恢复受保护的备份回执。核对 saved_character_state，按返回的 character_id 用 inspect_pyfa_character 复查。删除重试若 ID 被复用则返回 changed。\nimport_evemon 接收一份 EVEMon 角色表 XML（SerializableCCPCharacter 或 SerializableUriCharacter），不能用训练计划。最多 192 KiB、1024 个技能元素，整个请求最多 256 KiB。每项需要整数 typeID 与 level，重复取最高有效等级。检查 evemon_import 的安全等级、有效技能、已学习 0 级和跳过的行。总是新建本地 Omega，重名仍按 ID 验证。copy 的 source 可用 character_id 或 preset=all_0/all_5。干净副本省略 changes，默认后缀 ' copy'。带待训练改动的 Omega 分支按编辑顺序提供最多 64 个 type_id、level（0–5 或 null），默认后缀 ' * Copy'。副本拥有独立技能行，安全等级为零且无植入体。先用 evaluate_local_fits 验证适用的驾驶员再分配。\nrename 传 character_id 和 name。set_clone 选 alpha 或 omega，核对 clone_change 中原始克隆 ID 和有效技能。用新的 roster_revision 和操作 ID 才可切回。set_security_status 接受 -10 至 5，对比 security_change.before/after 的 stored_value，仅 editor_display 取整。inheriting_fit_ids 最多显示 64 项，若 more_inheriting_fit_ids 为真还有更多。提交时核对全部继承关系，重试只验证角色。用 include_security_status=true 复查。\nadd_implant 支持本地自定义角色的 13237、20121。启用新行并替换同槽原行，即使类型相同。remove_implant 传 include_implants=true 得到的 implant_id。检查 implant_change，预览中实体 ID 为 null。用 propulsion=true 重新捕获相应茶隼级。\nlink_esi 用已在该安装的 Pyfa 中添加的 Tranquility 角色 ID。切换时附上旧 replace_eve_character_id，unlink_esi 指定原 ID。检查 esi_link_change 和 include_esi_links=true 的结果，并在 Pyfa 确认安装。仅改变关联，不登录、不读取技能、不改变安全等级或授予 Rufa 权限。\ndelete 前检查角色 ID、名称、训练和 deletion.fit_ids。每次最多列 64 个引用，重新分配并再次预览直至为空。独立植入体会随角色删除。内置预设、有账号归属或关联的角色受保护。",
+    "title": "管理本地驾驶员和 EVE 关联"
+  },
+  "edit_saved_character_skills": {
+    "description": "适用于本地 Omega 或 Alpha 角色。用 browse_saved_characters 选 ID，再用 inspect_pyfa_character 检查。示例 {\"operation\":\"preview\",\"profile\":1,\"character_id\":3,\"changes\":[{\"type_id\":3319,\"level\":4}]}。按编辑顺序给 1–64 项，0–5 为等级，null 为未学习。严格技能等级可自动补前置或清除依赖。修改选择后重新预览，放弃则不提交。resaved=true 表示等级回到初值但仍记录修改。Alpha 按有效等级比较，结果展示实际训练等级。若上限 III、已训练 V，选择 III 保留 V，选择 IV 则保存 IV。比较普通茶隼级时用 capture_fit 取得 pilot_id，导出 EFT 后本地重新导入，核对槽位及货舱，再用 evaluate_local_fits 和各预览驾驶员比较。确认后原序 commit，传受管离线 profile_generation、唯一 operation_id 和由 character_revision 得到的 expected_character_revision。原样重试可恢复备份回执。不适用于预设、未知克隆、账号关联或归属角色。",
+    "title": "预览或修改角色技能"
+  },
+  "edit_saved_fit_notes": {
+    "description": "关闭受管桌面后，修改已登记离线档案中的独立茶隼级。传 profile、fit_id、profile_generation、capture_fit 的 expected_source_revision 和 expected_pilot_revision、新 operation_id 和明确的 notes。最多 64 KiB UTF-8，空字符串与 SQL NULL（传 null）含义不同。更新修改时间并返回受保护的备份和持久回执。内容相同则 unchanged，无备份及回执。保留最多 128 行散装导弹记录。响应丢失时用相同 operation_id 和参数重试或查 recover_save_receipt。用 capture_fit 确认当前备注。",
+    "title": "编辑已保存装配的备注"
+  },
+  "edit_saved_implant_set": {
+    "description": "用 browse_saved_implant_sets 选 set_id。示例 {\"operation\":\"preview\",\"profile\":1,\"edit\":{\"kind\":\"add_implant\",\"set_id\":1,\"type_id\":20121}}。新增会替换同槽植入体并启用新行，被替换项只出现在 before，新实体 ID 在提交时生成。remove_implant 或 set_active 必须使用 inspect_saved_implant_set 返回的 implant_id。无变化无需提交。可用 evaluate_local_fits 比较 fit.implants 的实际状态，向空装配应用套装会启用新增植入体。delete 会删除整套及所有行。复制和改名要求去空白后未占用的区分大小写的名字。副本保留启用状态且行独立。确认后用相同 edit、profile、离线 profile_generation、expected_library_revision 和新 operation_id 提交。返回前后快照及备份回执。原样重试返回历史结果，当前状态需重新查看。",
+    "title": "管理已保存的植入体套装"
+  },
+  "estimate_fit_price": {
+    "description": "用自带的 ISK 单价估算普通茶隼级，或只读访问已保存装配的 Pyfa 价格缓存。内存装配传 workspace、revision、quotes，支持普通捕获、EFT、DNA、EFT Config、XML、离线 ESI JSON 及相应导入、编辑、分支和采购方案。默认计入货舱。已保存装配示例 {\"profile\":1,\"fit_id\":3,\"quotes\":[{\"type_id\":602,\"unit_isk\":1000000}]}，缓存示例 {\"profile\":1,\"fit_id\":3,\"quote_source\":\"pyfa_cache\"}。\n缓存返回存储时间、单价、状态、在当前或 as_of_unix_seconds 时刻的有效性。成功报价默认有效 86400 秒，validity_override_seconds=0 表示存入即过期。失败和超时使用各自重试期。过期正价可计入小计，缓存零价和缺失行不可用。供应商顺序和星系只说明刷新偏好，无法追溯具体来源。自带报价中 0 为已知价格，省略或 null 为未知。\n读取已保存开关，可用 include_cargo、include_drones_and_fighters、include_implants_and_boosters 覆盖。支持普通装备、势力弹道控制系统、小型同步器和支持的弹药货舱。非空的无人机、舰载机、植入体或增效剂组不受支持时须明确排除。离线装备计价，弹药只计货舱，零数量无需报价。核对来源、快照哈希、有效开关、小计、总计、完整性、缺价 ID 和合并行。重复报价、无效价格、溢出或超范围返回具体问题。",
+    "title": "估算装配价格"
+  },
+  "evaluate_fits": {
+    "description": "比较同一工作区中的版本，例如 {\"workspace\":1,\"revisions\":[1,2],\"pilots\":[\"all_0\",\"all_5\"]}。使用已保存或实时捕获的驾驶员时传 [\"captured\"]。省略 metrics 计算基本装配资源和纸面伤害。逐项检查 variants 的 outcome、issue 和 settings。若环境混合，security 或 implant_source 可为 per_revision，factor_reload 可为 null。启用换弹的已保存茶隼级仅支持 captured 的基本装配指标。货舱较满时检查 resources.cargo_m3 和 fitting_issues。超出支持范围的候选应如实报告。\n水晶茶隼级用 crystal_implants=true 捕获后传 metrics={\"kind\":\"shield_repair\"}，比较不同植入体来源。add_implant 即使类型已装也可能切到装配来源。安抚者级同时比较 pilot_security 的实际值及有效修盾量。推进配置用 propulsion。增效剂用 booster_effects 或 fitted_booster_effects，后者保留装备与副作用记录。三部 499 在高槽 0–2 装 210 时用 rack_heat，普通 EFT 传 all_5，已保存配置用 combat_profiles=true，实时需启用 Heat 列并支持 live_kestrel_heat_capture。读取各槽周期毫秒、冷启动 10 秒和 60 秒后的损伤概率、预计烧毁周期和秒数，未超载时 heat 为 null。\n用 fitted_ammunition 比较实际弹匣、装填与空槽。适用于指定的轻导茶隼级、换装劲弩紧凑型轻型导弹发射器（8089）的分支和火箭狞獾级。已保存装配先用 combat_profiles=true 捕获，实时狞獾需 live_caracal_ammunition_capture。保存或实时的狂怒者级只选装配指标，注意无人机出战数。用 evaluate_local_fits 单独比较允许的本地资源和伤害。\nmetrics.kind=profiles 计算 HP、EHP 及抗性前后伤害。顺序始终为电磁、热能、动能、爆炸。已保存的茶隼级先用 combat_profiles=true 并传 captured。支持的非捕获茶隼级可设 include_ship_geometry=true 读最大速度、半径与信号半径。电容用 {\"kind\":\"capacitor\",\"trace\":{\"starting_cap_gj\":200,\"through_s\":60}}，按事件顺序读取激活后的 [秒,GJ]，含截止时刻，省略 trace 只给摘要。其他配置见 describe_environment.capacitor.schedule_fits。维德马克级事件跟踪 0–120 秒，逐件预热周期优先于 metrics.spool。用 c5_pulsar 比较五级脉冲星环境，bombing 查看炸弹表。\n临时干扰或目标效果分别用 incoming_ecm、incoming_targeting。已写入版本的效果用 revision_incoming_ecm、revision_incoming_targeting，不要再叠加临时投射。每架出战干扰无人机和每个投射干扰的舰载机中队各算一次，检查 jam_chance_pct、选择和实际投射的效果 ID。直接投射维修用 {\"kind\":\"revision_incoming_repair\",\"spool_scale\":0.5} 和 all_5。未设周期的项可选 0、0.5、1，按顺序检查 effective_cycles 及 remote_incoming_per_s.armor（HP/s）。直接投射不含来源舰船或驾驶员加成，有加成时用舰队链接。\n曲线示例 {\"kind\":\"graph\",\"graph\":{\"series\":\"shield_recharge_ehp_per_s\",\"samples_pct\":[0,25,50,100]}}。用 describe_environment.graphs 选择适用配置。按需选 ecm_burst_graph、lock_graph、mobility_graph、warp_graph、ewar_graph、missile_graph、missile_time_graph、application_profile、target_damage_graph、spool_time_graph 或 fighter_range_graph。区分精确标记和采样区间。missile_target_graph 可按速度、速度百分比、信号半径或其百分比扫描，series 可为 dps、volley、damage。省略 distance_m 不计距离截断，省略 time_s 的 DPS 不计弹匣换弹，damage 需要时间。伊什塔级无人机图分别传控制范围和锁定范围开关。维德马克级空白时间按已存 0–31 个周期或重置后的满预热计算。绝念级舰载机曲线可用同一工作区的茶隼级目标，按需计算换弹、锁定限制和目标抗性。\n舰队用 workspace 和 fleet，含 ships、links 及可选 swaps。每艘指定唯一 id、revision 和 pilot，链接由 source 指向 recipient。可选 stasis_web、shield_repair、armor_repair、hull_repair、capacitor_transfer、energy_neutralizer、command_boost、generic_command_boost、fighter_attack。基准结果在首位，各替换相对基准独立比较。相同维修来源用单条链接传总 amount，默认 1，零移除，最多 20，检查 projection_adjustments。区分单舰输出与目标承受的维修，remote_incoming_per_s 是容量和维修阻抗前显示值，电容传输另看阻抗。远程维修曲线使用 remote_repair_graph 或 remote_repair_time_graph，传版本、驾驶员、距离或时间采样及锁定范围开关。",
+    "title": "比较装配性能、曲线和舰队效果"
+  },
+  "evaluate_local_fits": {
+    "description": "最多八个候选，每个提供内联 fit 或 workspace 与 revision，以及完整 pilot。例如 {\"candidates\":[{\"workspace\":1,\"revision\":1,\"pilot\":{\"default_skill_level\":5,\"skill_levels\":{}}}]}。按输入顺序返回版本与结果，逐项检查失败字段、原因和诊断。用 describe_environment.local_fitting 核对整个组合与实际槽位。需要捕获时的 Pyfa 环境时改用 evaluate_fits。\n默认 metrics=fitting。比较茶隼级发射器衍生型、货舱交换、火箭狞獾级或绝念级舰载机时核对资源、纸面伤害、齐射和备用弹药。弹匣另用 evaluate_fits 的 fitted_ammunition。factor_reload=true 在支持的配置中计入换弹。穹顶级（85087）仅一部 85084，可装 85088，候选 target_hp 可取 0–100000，省略表示目标无限。查看纯伤害、齐射和 breacher.launcher_paper_dps。太阳神级旅行配置检查速度、锁定距离、扫描分辨率、扰频状态、拦截泡免疫、无人机带宽与诊断。\ntactical_mode 查看全五级空忏悔者级的模式 ID、信号半径和装甲伤害共振。propulsion 用激活 1MN加力燃烧器 I、在线加强型隐形装置 II 的茶隼级以及 inspect_pyfa_character 返回的驾驶员，比较克隆技能、缺失技能、速度和周期。mining 比较受支持的猎获级采矿配置。warp_scramblers 比较跃迁扰频器及突变属性。activation 比较天梯级微型跳跃力场发生器（37479）和逆戟鲸级大型工业核心 I（58945），按候选选择 hisec 或 nullsec，默认高安。targeting 比较空堡（35832）槽位 0 在线的 37234，省略 system_security 继承版本，显式 null 清空，未设置时按零安处理。structure_service 用于受支持的建筑服务。\nshield_repair 比较茶隼级小型护盾回充增量器 I 与不同水晶套装、魔像级堡垒模式或 16231 携带单件 32780 和 32006 的配置。按电磁、热能、动能、爆炸顺序传非负 incoming_damage_weights，至少一项为正，省略按均匀分布。分开看峰值和持续主动修盾、对应有效修盾及峰值被动回充。factor_reload=true 将换弹计入持续维修。安抚者级传 pilot_security.character（-10 到 5 的未取整数值），省略 override 保留版本选择，null 强制继承，0 明确设零。检查 effective 和 checked。\noutgoing_repairs 返回 remote_outgoing_per_s，电容用 GJ/s，护盾、装甲、结构用 HP/s。扎玛德级检查 armor_spool 的实际周期与最小、最大速率。维德马克级逐件预热设置优先于默认 spool。bay_survival 按 stack_index 比较全五级多米尼克斯级无人机或绝念级舰载机的单体 HP、EHP、被动回充、速度和射程，含未出战组和支持的突变无人机。保持 factor_reload=false 并省略 system_security。出战 DPS 另用 fitting。",
+    "title": "用指定驾驶员评估本地装配"
+  },
+  "export_combat_profiles": {
+    "description": "传已连接的 profile 和 kind=damage_patterns 或 targets。按 Pyfa 顺序导出所有可用的已保存条目，返回最多 64 KiB 的 UTF-8 剪贴板文本。要取得 ID 或供计算复用的参数请用 browse_combat_profiles。",
+    "title": "导出战斗配置库"
+  },
+  "export_fit": {
+    "description": "按 workspace 和 revision 导出一个有效版本。例如 {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}。中文模式的 eft 和 multi_buy 使用无歧义的中文物品名，缺失时保留英文，两个格式默认 loaded_charges=true、include_cargo=true，均省略备注。EFT 保留空槽和离线状态，MultiBuy 按类型合并物品数量，包含出战和未出战的全部无人机，不带价格。XML 沿用英文标准名。交付前核对导入时跳过的项目。\nformat=esi 返回离线 JSON，不访问账号。省略 loaded_charges 对应复制装配，设 true 将弹匣按首次出现顺序合并为独立货舱行。要跟随 Pyfa 的 EVE 导出设置，用 inspect_pyfa_preferences 的 include_esi_settings=true 读取 esi_settings.export_charges.value。ESI 不保留装备状态。标题超过 50 个 Unicode 字符或备注超过 400 时分别截为前 47 或 397 字符再加省略号。format=xml 可给新文件的绝对 path，会保留备注、按保存顺序压紧槽位、合并弹匣和货舱。dna 与 chat_link 合并已装填和备用弹药，省略位置、状态和备注。html_safe 输出转义后的中文 EFT 报告，含 NUL 会报 invalid_html_text。\n普通茶隼级可用 capture_fit 后的版本、编辑子版或分支。带火箭发射器 I 和可选雷神火箭的已保存狞獾级先设 combat_profiles=true，可导出 eft、multi_buy、xml、dna、chat_link、esi。通过 EFT、DNA、游戏链接或 ESI 导入的火箭狞獾级也可使用这些格式。实时捕获无备注，不能导出 XML、ESI。已保存狂怒者级可导出 EFT、MultiBuy，指定的已提交装配及支持的出战调整和分支还能导出 ESI。ESI 的 flag 5 为有序货舱，87 为完整无人机舱。重新导入时炮未装填、无人机已收回。已导入的狂怒者级 ESI 和实时捕获均不能再次导成 ESI。\n突变无人机可传 format={\"mutated_drone\":{\"stack_index\":2}}，默认一架，include_quantity=true 复制整组，供 Pyfa 或 derive_fit 的 bay_text 使用。深渊跃迁扰频器可传 format={\"mutated_module\":{\"slot\":\"med\",\"slot_index\":3}}，按 revision.racks 的实际中槽下标选择。\nstats 中文报告或 efs 0.06 JSON 需 pilot=all_0、all_5 或符合要求的 captured，关闭换弹。支持指定的火箭狞獾级、空茶隼级、0 号高槽一部轻型导弹发射器 I 的茶隼级、describe_environment 的电容示例。茶隼级发射器装鞭挞轻型导弹或全部空置。要保留已保存伤害分布与目标抗性，先用 combat_profiles=true 捕获。global_incoming_damage=true 时按电磁、热能、动能、爆炸顺序提供当前 incoming_damage_weights。用 inspect_live_tabs 的 include_damage_patterns=true 查询 active 和 service。其他导出省略此选项。批量备份用 backup_saved_fits 或 export_saved_html。",
+    "title": "导出装配、采购清单或计算报告"
+  },
+  "export_saved_html": {
+    "description": "传 {\"profile\":1,\"mode\":\"full\"} 返回独立 UTF-8 HTML、字节数和 SHA-256。full 按舰船名和保存 ID 分组，转义标题及 EFT 并保留装备和数量。minimal 仅列标题与可复制的舰船 DNA。两者都报告快照中的 ID。最多 32 套普通茶隼级及空槽裂谷级，可有地精灵 I。超范围装备、突变、投射装备行、已装植入体、增效剂或本地舰载机会阻止导出。省略投射无人机和舰载机。传本地绝对 path 时原子写入新文件，文件名无点则加 .html。保护现有文件，发布前检查取消。文档最大 64 KiB。",
+    "title": "导出装配合集网页"
+  },
+  "export_saved_implant_sets": {
+    "description": "把已连接 Pyfa 档案中的全部植入体套装导出为英文剪贴板文本，最大 64 KiB。无法解析的植入体链接会阻止导出。用 browse_saved_implant_sets 和 inspect_saved_implant_set 检查已保存记录。",
+    "title": "导出植入体套装"
+  },
+  "forget_esi_connection": {
+    "description": "经玩家同意后，忘记当前系统用户所选的 EVE 账号授权，停止该账号的启动检查并断开活动句柄。玩家还可在 EVE Online 单独撤销应用授权。",
+    "title": "忘记 EVE 只读授权"
+  },
+  "get_esi_connection": {
+    "description": "用 begin_esi_connection 的 attempt 检查登录。玩家正在登录时等待，过期后重新发起。connected 返回角色、授权范围和 connection。传 {\"operation\":\"list\"} 只读列出本次会话的活动连接，按角色 ID 和句柄排序，同一角色的不同连接各占一行。可选的 startup_check 单列已记住的账号。优先复用现有连接，否则 checking 时等待，ready 或 unchecked 时调用 resume_esi_connection，temporarily_unavailable 时稍后重试，sign_in_required 时请玩家登录。用活动句柄调用 read_esi_character 或 release_esi_connection，读取可能需要重新授权。",
+    "title": "检查 EVE 登录和连接"
+  },
+  "get_job": {
+    "description": "查询本服务进程中的搜索任务进度和已完成候选的得分。只有两个候选均成功才算完整覆盖。",
+    "title": "查看搜索进度"
+  },
+  "import_combat_profiles": {
+    "description": "先传 {\"operation\":\"preview\",\"profile\":1,\"kind\":\"damage_patterns\",\"text\":\"DamageProfile = 示例,10,20,30,40\"}。目标配置传 targets 和 TargetProfile 或 TargetResists 行。逐行检查结果及可用于计算的数值。确认后用原 profile、kind、text 提交 commit，另传受管离线 profile_generation、唯一 operation_id 和由 library_revision 得到的 expected_library_revision。partial 可能已有部分行写入，检查格式错误、无效和未处理行。用相同请求及操作 ID 重试可恢复回执。",
+    "title": "导入伤害分布或目标配置"
+  },
+  "import_fit_files": {
+    "description": "按顺序读取 1–8 个绝对路径，最多生成 32 个内存版本。Linux 和 macOS 使用单硬链接普通文件。Pyfa 数据库及日志文件名保留。文件上限 64 KiB，支持可带 BOM 的 UTF-8 或有 BOM 的 UTF-16。XML 声明优先于文件名。方括号节头表示 EFT Config，舰船由文件名第一个点之前的部分决定。茶隼级和太阳神级支持分节与备注，重复节按 Pyfa 首次出现位置切分。太阳神级保留出战无人机并提供 fitting_diagnostics。支持茶隼级和火箭狞獾级的 DNA 及装配链接。\nESI JSON 保留非空备注、狞獾级的雷神火箭货舱、绝念级的增效装备，以及狂怒者级无人机舱和绝念级舰载机舱数量。限制和修正警告同 derive_fit。XML 支持普通茶隼级（602）、裂谷级（587）、狞獾级（621）、备注及最多 128 行已发布货物。无人机和舰载机进入对应舱室，裂谷级和狞獾级允许地精灵 I。槽满、无挂点、重复损伤控制 I、未解析或未发布装备可能省略。XML 和 Config 解析旧名称，已知但不支持的装备会拒绝相应装配。文件不可读、无法识别、XML 或 JSON 损坏会在发布前终止，发布前取消不改变工作区。复现 Pyfa 多装配列表时按英文船名再按标题排序，保留每行的输入下标和问题，用 workspace 和 revision.id 选择。",
+    "title": "从本地文件导入装配"
+  },
+  "import_saved_implant_sets": {
+    "description": "预览 Pyfa 植入体编辑器的英文文本，支持 High-grade Crystal Alpha 到 Omega 和 Low-grade Crystal Omega。示例 {\"operation\":\"preview\",\"profile\":1,\"text\":\"[Crystal]\\nHigh-grade Crystal Omega\"}。检查目标、从 1 开始的行结果和 library_revision。跳过 # 注释和空行。每块同一槽位只取第一件，保留已有植入体及启用状态，新增默认启用。已存在名称的重复标题合并到最新 ID，新名称的重复标题各建一套。最多 64 KiB、128 行、32 个标题，每个名字不超 4096 个 UTF-8 字节。库最多 4096 套，匹配联表行最多 1024。确认后用原文、profile、受管离线 profile_generation、expected_library_revision 和新 operation_id 提交。partial 会保存有效套装，记录跳过的行。unchanged 和 no_sets 不写入。用完全相同的输入重试可恢复原回执，按返回的 ID 复查。",
+    "title": "从剪贴板导入植入体套装"
+  },
+  "import_skill_text": {
+    "description": "将 Pyfa 角色编辑器的技能文本转成 evaluate_local_fits 可用的本地驾驶员。传入 text 和明确的自定义基础驾驶员 base。每行写唯一中文全名或精确英文名、空格和 0–5 或大写罗马数字 I–V，例如「射击学 IV」。按行顺序补齐前置并严格清理依赖，未学习按有效等级 0 表示。出现未知名、无效行或超限时整批失败。不会修改档案或剪贴板。",
+    "title": "导入角色技能文本"
+  },
+  "inspect_catalog_item": {
+    "description": "传精确 type_id 或 name，二选一。中文模式支持唯一中文全名和区分大小写的英文名，兼容 Pyfa 的一次旧名转换。重名时先用 browse_catalog 找到 ID。返回 type_id 和标准英文 name，中文在 localized_names.zh。示例 {\"name\":\"茶隼级\",\"include_description\":true,\"include_traits\":true}。说明和加成保留 EVE 原始标记，缺页时省略。game_data_language 可选 en、fr、ja、ko、ru、zh，默认 zh。复现保存配置时用 pyfa_item_name_locale。slot 表示植入体或增效剂槽位。装备计算范围见 derive_fit。\ninclude_item_columns=true 返回 Omega 标志、图标 ID、基础能量栅格（MW）、CPU（tf）及适用的单个货柜容量（m³），缺失值为 null。include_attributes=true 按 attribute_id 列出装配和覆盖前的原始属性，含零值与未发布项。name 为内部键，display_name 为可选英文标签。先查 unit_name 再换算，例如发射器的 speed 用毫秒。value_name 解析类型、组或属性引用。compare_attributes=true 比较 2–512 个衍生型，按位置对齐，按原值稳定排序，空值作 0。反向百分比显示为 (1-value)×100。价格按 type_id 关联。\ninclude_effects=true 按名称列出效果和 active_by_default（是、否、空），无效果时返回 []。assistive 和 offensive 独立，可能同时成立。include_damage_weights=true 依次读取电磁、热能、动能、爆炸伤害，缺失分量为 0，无伤害属性则不返回。对支持的茶隼级可把有限非负数传给 evaluate_fits 的 metrics.profiles.incoming_damage_weights。\npyfa_market 返回有效分组、变体上级及可见性。variation_type_ids 按类型 ID 列出英文衍生系列，包括未发布物品。传 skill_info:{} 查前置树和直接依赖项。parent_index 从 0 起，直接前置为 null。非技能的 dependents 为 null。显示中文名称，按所需等级再按英文名排列，用 next_offset 作为下一次 dependent_offset，dependent_limit 为 1–100，默认 50。传 replacement_rigs:[] 列出替代品或给出已装同步器的 ID。compare_prices:{\"profile\":1} 离线读取同系列缓存价格，排序可选 default、price_ascending 或 price_descending。空白按无穷大排序，检查零价、缺失与有效期。",
+    "title": "查看物品详情、属性和技能要求"
+  },
+  "inspect_live_history": {
+    "description": "access.live_fit_history 为真时，传 profile 和 profile_generation 读取当前装配可撤销或重做的操作、索引及下一条命令名。若支持 live_history_commands，可设 include_commands=true，按从旧到新列出最多 100 条记录，含已撤销项。current_index 对应本快照从 0 起的下标，重名时比较 command_type 和 replacement_operation_id。若超出 16 KiB 回复上限，省略命令列表。符合条件的茶隼级替换操作在 undo_target 或 redo_target 中给出原替换 ID 和 step_live_history 令牌。",
+    "title": "查看 Pyfa 撤销和重做记录"
+  },
+  "inspect_live_tabs": {
+    "description": "access.live_tab_inventory 为真时，传 profile 和 profile_generation 按顺序读取受管 Pyfa 标签页（含空白页）、选中项和当前装配。独立于装配捕获能力。live_fit_selection 提供 select_live_fit 令牌。若支持 live_tab_notes，传 include_notes=true 查看草稿、已提交文本及待执行保存。若支持 live_tab_notes_label，再传 include_notes_label=true 比较 notes_label.extra_text 与 displayed_extra_text，保存前可能不同。character_count 按 Unicode 码点计数，空白页省略标签。若支持 live_damage_patterns，传 include_damage_patterns=true。active 是当前装配的伤害分布，空白页为 null。service 是启用全局伤害分布时切换装配所用的选择，可与当前弹药不同。global_incoming_damage=true 的茶隼级报告须复制所选分布的 incoming_damage_weights。响应上限 16 KiB。",
+    "title": "查看实时标签页、备注和伤害分布"
+  },
+  "inspect_pyfa_character": {
+    "description": "按 browse_saved_characters 的 profile 与 character_id 读取已提交的有效技能，或不连接档案直接选 preset=all_0/all_5。返回的 pilot 可用作 import_skill_text 的 base 或 evaluate_local_fits 的候选驾驶员。skill_type_ids 最多 64 个，返回本地化技能名、有效等级、未封顶等级 uncapped_level、学习状态和来源。已保存 null 表示未学习，按 0 计算。可复用的驾驶员已应用 Alpha 上限，检查略过的过期 ID。include_skill_text=true 以中文名导出全部技能，技能重名时回退到英文名，super_condensed 仅导出超出隐含前置要求的技能。\n传 fit_requirements 指定工作区及版本，逐物品列出缺少的训练，包括收回的无人机，忽略货舱。已保存的狞獾级和狂怒者级先用 combat_profiles=true 捕获。例如 {\"preset\":\"all_0\",\"fit_requirements\":{\"workspace\":1,\"revision\":1,\"export\":\"plain\"}}。剪贴板选 plain、super_condensed 或 evemon，训练文件选 plan_text、plan_xml。按 UTF-8 和 LF 保存 export.text，EMP 用 gzip 压缩 XML 字节。训练采用捕获时的装备和植入体来源，驾驶员用本次指定的预设或已提交角色，不含临时改动。实时投射、已捕获投射装备和突变物品不支持训练计划。\n若选择角色植入体，最多检查 64 行，按保存 ID 取每槽第一件有效植入体，含禁用或未设状态。无档案预设为空。装配植入体则检查版本中保存的列表，含禁用项。include_implants=true 返回原始 implant_id、type_id 和 active，null 表示缺失。试装时另传 fit.implants。include_security_status=true 返回原始 stored_value、未取整的 effective_value、两位小数显示值和来源，已保存的 null 按零处理。include_esi_links=true 列出已保存账号及角色关联，可能来自其他安装，不能证明已经登录或能读取技能。用 edit_saved_character_roster 改关联。",
+    "title": "查看角色技能、植入体和训练计划"
+  },
+  "inspect_pyfa_preferences": {
+    "description": "读取已连接档案的持久设置和文件哈希。fitting 包括全局驾驶员与伤害开关、新装配植入体来源、换弹、严格技能等级和预热比例。实际支持范围由捕获和计算工具决定。语言字段为已保存选择，实时启动语言见 attach_profile。price_includes 分别控制货舱、无人机与舰载机、植入体与增效剂。工作区估价需显式传 include_cargo。context_actions、stat_view_modes、requested_stat_views 分别描述菜单显示、面板和启动加载项。market_meta_filters 返回已保存的市场筛选与英文标签。当 marketMGMarketSelectMode、marketMGEmptyMode 均为 0 时，往返市场分类和弹药且未点击筛选器，marketMGSearchMode.value.selection 为 0 表示保留 meta_group_ids，1 仅在弹药页省略，2 在两处省略。显式传给 browse_market_items。\ninclude_general_controls=true 读取常规开关、附加页签标签和槽位标签可用性。include_reopen_fits=true 返回重开设置及有序 ID，最多 4 KiB、64 项。实时标签页用 inspect_live_tabs。include_network_access=true 读取网络设置，eve_allowed 和 pricing_allowed 同时要求总开关及对应开关。include_proxy_settings=true 只返回代理模式和字段是否存在，无地址或凭据。手动代理阻止在线刷新，自动模式取决于主机，离线缓存仍可用。include_esi_settings=true 读取 Pyfa 的 ESI 页面和导出设置。导出 ESI 时将 export_charges.value 传为 loaded_charges。这些设置不改变 Rufa 连接。\ninclude_damage_stats_options=true 读取伤害统计设置，向 missile_time_graph 传 apply_projected_items.value 作为 apply_projected。忽略抗性时给 [0,0,0,0]，否则按电磁、热能、动能、爆炸顺序给目标抗性比例。include_application_profile_options=true 读取独立的伤害应用设置。include_drone_graph_options=true 读取无人机图表设置，把 mode、ignore_lock_range、ignore_drone_control_range 三项的值一并传给伊什塔级的 drone_options。include_new_fit_defaults=true 取得受管离线档案新建狞獾级的驾驶员、设置及版本，供 save_fit 的 create_new 使用。",
+    "title": "查看 Pyfa 已保存的偏好设置"
+  },
+  "inspect_saved_implant_set": {
+    "description": "用 browse_saved_implant_sets 的 profile 和 set_id，按植入体保存 ID 顺序读取套装，含禁用和未解析的链接。按 next_after_implant_id 继续。用 fit.implants 的 type_id 和 active 试算保存状态。按 Pyfa 装配面板的默认方式应用高级水晶套装时，用 derive_fit 的 apply_saved_implant_set。",
+    "title": "查看已保存的植入体套装"
+  },
+  "manage_esi_fittings": {
+    "description": "仅用于获授 esi-fittings.write_fittings.v1 的连接。按 get_esi_connection 核对 connection 和 character_id，每次都传两者。创建前传 {\"action\":\"preview_post\",\"workspace\":1,\"revision\":1,\"loaded_charges\":true} 预览可导出 ESI 的版本，检查 EVE 舱位名。删除前传 {\"action\":\"preview_delete\",\"fitting_id\":17} 或 {\"action\":\"preview_delete_all\"}（最多 256 套）。与玩家逐项确认 ID、名字、描述和物品。\n取得明确批准后，五分钟内在同一连接用预览的 confirmation 和对应的 post、delete（再传 fitting_id）或 delete_all 执行。用 cancel_preview 加该确认值放弃。删除前重新向 EVE 核对，首次失败即停。检查 delete_stopped 中已删、拒绝、未确认、尚未尝试的 ID 和原因。列表可能有缓存，批量更改并非原子操作。恢复结果只重发原确认，结果不确定时先在游戏中核实再发新请求。无需 Pyfa 凭据，不写档案。",
+    "title": "预览、创建或删除游戏内装配"
+  },
+  "manage_live_logging": {
+    "description": "仅在 access.live_logging 可用时使用。传 profile、profile_generation 和 action=inspect，读取调试标记、开发工具菜单、日志级别、路径及文件模式。普通模式由 Error 触发文件输出。调试模式按级别控制控制台，全部级别写文件。只在玩家明确要求写本地日志且 dump_allowed 为真时使用 dump_logs。它会执行 Pyfa 的 Dump All Logs，可能保存含敏感信息的缓冲记录。重复操作会新增 Critical 记录，响应不确定时先查文件。不会返回日志内容。",
+    "title": "查看或转储 Pyfa 日志"
+  },
+  "plan_saved_fit_purchase": {
+    "description": "按 profile 和 fit_id 为已保存的茶隼级生成只读采购方案。传 quotes 或 quote_source=pyfa_cache 离线读取缓存。替换工作流的成功报价有效期两小时，按当前或 as_of_unix_seconds 判断，过期正价仍可参与。支持普通装配和势力弹道控制系统。已装小型同步器会保留对应势力系列。fitted_synchronizer_module_count 统计已装装备，含离线，不含货舱。比较原方案、建议方案的 MultiBuy 文本和数量，检查并列候选。以 Pyfa 的顺序选第一个最低价，与原件同价则保留原件。零、null 和缺失报价都不能用于替换。loaded_charges、include_cargo 默认为 true。含本地无人机、舰载机或超范围物品的装配不支持。两项均为 true 时可用 materialize_revision=true 从同一快照建立不可变原版和优化版。无替换则 unchanged。实际子版的货舱行为可能与合并采购单不同。用 estimate_fit_price 重新估价并复核 MultiBuy。",
+    "title": "优化装配的批量购买清单"
+  },
+  "read_esi_character": {
+    "description": "传 connection，resource 选择 skills、fittings 或 security_status。技能包含已训练和有效等级，装配训练需求看已训练等级。data.security_status 保留 EVE 未取整数值。把 data 中单条装配序列化为 JSON 字符串，传给 derive_fit 的 operation=import、format=esi。保留物品原 flag 和数量，检查 revision.notes 和命名 Cargo、DroneBay、FighterBay 相关警告。绝念级可装无人机伤害增效装置 II 并在舰载机舱和货舱携带三种掷矛手。用 evaluate_local_fits 和 All 5 评估受支持版本。若出现 esi_reauth_required，重新发起 EVE 登录。",
+    "title": "读取游戏角色、技能和装配"
+  },
+  "recover_deleted_fit": {
+    "description": "在已登记的离线档案中凭验证过的回执恢复装配。火箭狞獾级、带散装导弹的茶隼级和指定的狂怒者级须用该装配的删除回执，副本和恢复回执不能代替。空货舱茶隼级也允许符合条件的创建或替换回执。水晶副本用 recover_save_receipt 核实。传 profile、匹配的 profile_generation、original_operation_id、新 operation_id 和明确的 open_after_save。若 ID 已存在、驾驶员或设置已变、备份未验证或冲突则拒绝。保留货舱 ID、顺序、重复及零数量，不影响其他装配。以原参数和操作 ID 重试。若要求打开，重新以受管桌面连接同一档案，检查对应的 live_restored_caracal_presentation、live_restored_vexor_presentation 或 live_restored_kestrel_presentation，再用恢复操作 ID 与 apply_to_desktop=true 查询回执。备注不适合自动打开时按手动提示操作。未要求打开时只刷新舰船浏览器。",
+    "title": "恢复已删除的装配"
+  },
+  "recover_save_receipt": {
+    "description": "重启或保存结果不确定时，用已连接的 profile、登记的 profile_generation 和 operation_id 核实持久回执，无需工作区，不会重复写入。升级后若茶隼副本提示 saved_revision_changed，Pyfa 可能新增了驾驶员技能，再用 saved_fit_id 调用 capture_fit 检查。元数据编辑也应重新捕获。新建狞獾和水晶副本从舰船浏览器手动打开，后者设 crystal_implants=true。要在受管桌面显示受支持的装配，连接同一档案并设 apply_to_desktop=true。回执中 open_after_save=true 时选择已验证的装配，否则只刷新浏览器。先完成编辑，使用本地驾驶员与伤害设置，备注非 null 且换行为 LF。检查对应舰船的 live_restored_*_presentation 或副本能力标志。用 inspect_live_tabs 核实活动 ID，再比较 capture_live_fit 和 capture_fit。",
+    "title": "核实保存回执"
+  },
+  "refresh_saved_character": {
+    "description": "仅用于受管离线档案。用 include_esi_links=true 查看 character_id 和 eve_character_id，与 get_esi_connection 中的 Tranquility 连接核对。示例 {\"operation\":\"preview\",\"profile\":1,\"character_id\":3,\"eve_character_id\":123,\"connection\":\"HANDLE\"}。角色须默认零级且技能已知。本次按已训练等级替换技能，清除缺失项并更新安全等级。空列表会清除全部技能。请和玩家检查 changes 及 refresh.security_issue。五分钟内在同一连接确认最新预览，以 commit、profile_generation、新 operation_id 和由 character_revision 得到的 expected_character_revision 提交。原样重试恢复回执。无需 Pyfa 登录，不写入 EVE。",
+    "title": "用 EVE 技能刷新已关联角色"
+  },
+  "release_esi_connection": {
+    "description": "从当前 Rufa 进程释放 connection 句柄和对应令牌。玩家可另行到 EVE Online 撤销应用授权。",
+    "title": "断开 EVE 连接"
+  },
+  "release_job": {
+    "description": "释放已完成或已取消的内存搜索任务及结果。正在运行的任务须先取消并等待实际停止。",
+    "title": "释放搜索任务"
+  },
+  "release_workspace": {
+    "description": "释放已完成的工作区及其所有版本句柄。请先导出所需装配或核实保存结果。内存中的版本会在释放或服务退出时消失。",
+    "title": "释放装配工作区"
+  },
+  "rename_saved_fit": {
+    "description": "重命名登记的离线档案中的独立茶隼级。传 profile_generation、fit_id、operation_id，分别将 capture_fit 的 revision.source.capture.saved_fit_revision 和 pilot_revision 作为 expected_source_revision 和 expected_pilot_revision。原名最多 133 个 UTF-8 字节，新名最多 128 字节且非空、不含 NUL，允许重名。限四发射器茶隼级，驾驶员为无账号关联的本地角色，默认三级且导弹发射器操作四级。保留最多 128 行散装导弹的顺序、数量和 ID。fits 或 miscdata 表含自定义触发器时拒绝。名称变化时返回受保护的备份和持久回执。以原参数和操作 ID 重试或查 recover_save_receipt。名称相同返回 unchanged，不创建备份或回执。",
+    "title": "重命名已保存的装配"
+  },
+  "resolve_market_quotes": {
+    "description": "传已连接的 profile 和 1–32 个互异的物品类型 ID。此操作可能把缺失或过期的可交易 ID 发给 Pyfa 选定的报价商及同服备用服务。使用已保存的市场中心，遵循网络开关，要求直连 HTTPS。支持 Fuzzwork、CEve Market 的 Serenity 与 Tranquility、EveTycoon。默认 purpose=ordinary，成功报价有效 24 小时、请求限时 30 秒。MultiBuy 替换用 replacement，有效两小时、限时 10 秒。保留的正价可用于报价，缺失、零或不可表示的价格返回 null。查看 attempts 中的服务、范围和错误。结果可传给 estimate_fit_price 或 plan_saved_fit_purchase。禁用网络的固定舱室估价可用 items[].stored 中 fetch_success 的单价乘各组数量，按 type_id 对齐。适用于纯无人机多米尼克斯级的地精灵 I 或武士 II，以及纯舰载机绝念级的 掷矛手 I。此离线流程中成功存储的零价是已知值。合计收回与出战组，按 Pyfa 的 Drones 开关决定是否计入总价。不会改写档案或缓存。",
+    "title": "获取或复用市场报价"
+  },
+  "resume_esi_connection": {
+    "description": "无需浏览器即可恢复此槽位中的 EVE 账号。若启动检查为 ready，直接使用已刷新的只读连接。检查中请等待，暂时不可用则稍后再试，要求重新登录时请玩家重新连接。",
+    "title": "恢复已记住的只读连接"
+  },
+  "save_fit": {
+    "description": "保存前核对玩家批准的装配与目标。只适用于启动时登记的受管离线档案或协作桌面。提供 profile、profile_generation、workspace、revision、唯一 operation_id。捕获版本还要 source_fit_id 和源装配、驾驶员的预期版本。丢失回复时参数完全不变地重试，或查 recover_save_receipt。同一操作 ID 改动任何参数（包括 open_after_save）都会冲突。检查已保存 ID、写入前备份、desktop_visibility 和 open_action。离线请求打开会保留为待处理，失败时工作区候选仍在。\n新建狞獾级使用 create 创建后未改动的空船，或 EFT、DNA、装配链接、离线 ESI 导入的火箭配置及其编辑版或分支。仅火箭发射器 I、可选雷神火箭与对应货舱。核对标题、备注、高槽、货舱和导入问题。用 inspect_pyfa_preferences 的 include_new_fit_defaults=true 取 pilot_id、pilot_revision、settings_revision。mode=create_new，后两项传为 expected_pilot_revision 和 expected_settings_revision。使用 All 5、零安、空角色植入体。按返回 ID 用 combat_profiles=true 重新捕获并在 Pyfa 手动打开。\n茶隼级副本 mode=create，捕获含空槽的 13 行，将首高槽从 210 换成 211 或离线修改 210/211 货舱。四发射器配置配默认三级、导弹发射器操作 IV 的本地驾驶员。add_cargo 和 set_cargo_quantity 作用于首个同类型堆叠，设零移除。自捕获起含分支最多 256 次货舱更改，重试须原序重放。显示带货舱的副本需要 live_kestrel_cargo_presentation。实时替换仅限合格的茶隼级，mode=replace 需实时捕获的 expected_effective_revision 和 save_base 的源及驾驶员版本。保留原名称与 ID，首发射器支持 210、211。\n狞獾级副本用 combat_profiles=true，保留 17 行、All 5、均匀伤害、无目标及高安装配植入体或新建默认设置。可切换发射器状态、装卸雷神火箭和在高槽内移动。核对 live_caracal_copy 及需要时的 live_caracal_defaults。自动打开需本地设置和非 null、LF 换行的备注。狂怒者级离线副本同样捕获，允许在 0 与 5 架无人机出战之间切换，保留 16 行、炮内弹药、备用弹药和内置 All 5。用同一操作 ID 和 apply_to_desktop=true 显示。\n水晶茶隼级须从已提交的角色植入体来源用 crystal_implants=true 离线捕获，可复制该版本或装配来源添加高级水晶 Omega（20161）后的版本。检查 copied_from、crystal_implant_source，重新捕获并以 captured 和 shield_repair 评估，手动打开。",
+    "title": "保存新装配、另存副本或替换当前装配"
+  },
+  "select_live_fit": {
+    "description": "live_fit_selection 为真时，传 profile、profile_generation、fit_id 及 inspect_live_tabs 返回的 selection_token。支持空 Herald 和装有激活的 1MN加力燃烧器 I、小型护盾回充增量器 I、四部鞭挞轻型导弹发射器以及在线弹道控制、损伤控制、电容回充器和小盾扩的空改装件茶隼级。live_kestrel_copy_selection 允许无投射茶隼的首发射器装 211 或显式 Uniform。live_kestrel_missile_cargo 允许最多 128 行备用 210/211。副本用 receipt.saved_fit_id。均要求默认三级、无植入体和 Alpha 上限的已保存驾驶员。Pyfa 选择现有页或新开页，已激活则无需操作。切换前完成编辑并关闭全局驾驶员和伤害覆盖。若会改写 NULL 备注则拒绝。响应丢失时用同令牌和 ID 重试。令牌过期或显示不确定时重新读取标签页。",
+    "title": "切换 Pyfa 当前装配"
+  },
+  "select_saved_fit_combat_profiles": {
+    "description": "在受管离线档案中选择茶隼级的伤害分布、目标或两者。限四部鞭挞轻导、激活加力与修盾的电容示例，自定义本地角色有效技能全五级。关闭桌面和 Pyfa 全局伤害、计入换弹设置。用 combat_profiles=true 捕获，提供 profile、fit_id、profile_generation、新 operation_id、由 saved_fit_revision 和 pilot_revision 得到的 expected_source_revision 和 expected_pilot_revision。按 ID 浏览配置，用 captured 和 metrics.kind=profiles 比较。持久配置传 {\"source\":\"persisted\",\"id\":7,\"expected_values\":{\"incoming_damage_weights\":[0,0,100,0]}}，expected_values 从已比较条目原样复制。Uniform 用 {\"source\":\"built_in\",\"id\":-1}，清空目标用 {\"source\":\"clear\"}，省略的一侧保留。改动后返回受保护备份和回执，无改动不写。丢失响应时原样重试或查回执，重新捕获核实两项。",
+    "title": "指定装配的伤害分布或目标"
+  },
+  "select_saved_fit_pilot": {
+    "description": "将指定的驾驶员分配给受管离线档案中独立的 13 槽位、四发射器鞭挞轻导茶隼级电容示例。关闭 Pyfa、全局驾驶员、全局伤害和换弹设置。使用零安、角色植入体、均匀伤害和无目标。两位驾驶员都须为无账号关联、无植入体的本地自定义 Omega，默认零级，仅导弹发射器操作、轻型导弹和无人机技能可非零。传 profile、fit_id、profile_generation、唯一 operation_id 及 capture_fit 的源装配和驾驶员预期版本。用 browse_saved_characters 选择目标，再用 inspect_pyfa_character 和 include_selection_revision=true 取得 character_id、selection_revision，后者作为 expected_selection_revision。未变更则 unchanged。响应不确定时重发相同输入或查回执，检查 saved_revision_status，重新捕获验证 pilot_id，再以 captured 评估。",
+    "title": "更换已保存装配的驾驶员"
+  },
+  "start_search": {
+    "description": "在内存中比较受支持茶隼级首发射器的 210 和 211。传 workspace、base、pilot、objective（thermal_dps、kinetic_dps 或 total_dps）及 budget（1 或 2）。按 210、211 顺序计算，平局优先 210。源版本与驾驶员在受理前取快照。最多同时运行一项、排队三项、保留八项。用 get_job 跟踪，cancel_job 取消，完成后 release_job 释放。退出服务后句柄失效。",
+    "title": "搜索首具发射器的弹药方案"
+  },
+  "step_live_history": {
+    "description": "仅当 access.step_replacement_history 为真时，撤销或重做当前茶隼级首发射器的一次合格弹药替换。传 profile 和 step，后者包含 profile_generation、fit_id、direction、inspect_live_history 对应目标的令牌 target、capture_live_fit 得到的 expected_effective_revision 和新 operation_id。原样重试返回持久回执。丢失响应时用 recover_save_receipt。若显示未确认，重新选择并捕获当前装配。",
+    "title": "撤销或重做首具发射器换弹"
+  }
+}

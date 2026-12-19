@@ -87,7 +87,8 @@ pub(super) fn render(
     }
     Ok(stats(
         calculated,
-        catalog.export_name(revision.fit.ship_type_id),
+        catalog.locale,
+        catalog.display_name(revision.fit.ship_type_id),
         &revision.title,
     ))
 }
@@ -196,7 +197,7 @@ pub(super) fn validate_fit(fit: &Fit) -> Result<(), Issue> {
     Ok(())
 }
 
-fn stats(report: &FitReport, hull: &str, title: &str) -> String {
+fn stats(report: &FitReport, locale: crate::Locale, hull: &str, title: &str) -> String {
     let amount = |value| format_amount(value, false);
     let ehp = |value| format_amount(value, true);
     let mut text = format!("{title} ({hull})\n\n");
@@ -204,26 +205,29 @@ fn stats(report: &FitReport, hull: &str, title: &str) -> String {
         let dps = amount(report.dps);
         writeln!(
             text,
-            "DPS: {dps} (Weapon: {dps}, Drone: 0, Volley: {})\n",
+            "DPS: {dps} ({}: {dps}, {}: 0, {}: {})\n",
+            locale.text("Weapon", "武器"),
+            locale.text("Drone", "无人机"),
+            locale.text("Volley", "单轮伤害"),
             amount(report.volley)
         )
         .unwrap();
     }
     let layers = [
         (
-            "Shield",
+            locale.text("Shield", "护盾"),
             report.tank.hp.shield,
             report.tank.ehp.shield,
             &report.tank.resonance.shield,
         ),
         (
-            "Armor",
+            locale.text("Armor", "装甲"),
             report.tank.hp.armor,
             report.tank.ehp.armor,
             &report.tank.resonance.armor,
         ),
         (
-            "Hull",
+            locale.text("Hull", "结构"),
             report.tank.hp.hull,
             report.tank.ehp.hull,
             &report.tank.resonance.hull,
@@ -246,9 +250,13 @@ fn stats(report: &FitReport, hull: &str, title: &str) -> String {
         }
     }
     let [em, th, kin, exp] = by_damage.map(ehp);
+    let em_label = locale.text("Em", "电磁");
+    let th_label = locale.text("Th", "热能");
+    let kin_label = locale.text("Kin", "动能");
+    let exp_label = locale.text("Exp", "爆炸");
     writeln!(
         text,
-        "EHP: {} (Em: {em}, Th: {th}, Kin: {kin}, Exp: {exp})",
+        "EHP: {} ({em_label}: {em}, {th_label}: {th}, {kin_label}: {kin}, {exp_label}: {exp})",
         ehp(total)
     )
     .unwrap();
@@ -256,7 +264,7 @@ fn stats(report: &FitReport, hull: &str, title: &str) -> String {
         let [em, th, kin, exp] = channels(resonance).map(|ratio| (1.0 - ratio) * 100.0);
         writeln!(
             text,
-            "{name}: {} (Em: {em:.0}%, Th: {th:.0}%, Kin: {kin:.0}%, Exp: {exp:.0}%)",
+            "{name}: {} ({em_label}: {em:.0}%, {th_label}: {th:.0}%, {kin_label}: {kin:.0}%, {exp_label}: {exp:.0}%)",
             ehp(effective.unwrap_or(hp))
         )
         .unwrap();
@@ -264,14 +272,16 @@ fn stats(report: &FitReport, hull: &str, title: &str) -> String {
     if report.shield_repair != 0.0 {
         write!(
             text,
-            "\nSelf shield repair: {} EHP/s",
+            "\n{}: {} EHP/s",
+            locale.text("Self shield repair", "本地护盾维修"),
             ehp(report.shield_repair)
         )
         .unwrap();
         if report.shield_repair != report.sustained_shield_repair {
             write!(
                 text,
-                " (Sustained: {} EHP/s)",
+                " ({}: {} EHP/s)",
+                locale.text("Sustained", "持续"),
                 ehp(report.sustained_shield_repair)
             )
             .unwrap();
@@ -280,27 +290,44 @@ fn stats(report: &FitReport, hull: &str, title: &str) -> String {
     }
     writeln!(
         text,
-        "\nSpeed: {} m/s\nSignature: {} m",
+        "\n{}: {} m/s\n{}: {} m",
+        locale.text("Speed", "速度"),
         amount(report.speed),
+        locale.text("Signature", "信号半径"),
         ehp(report.signature)
     )
     .unwrap();
     let cap_state = match report.capacitor.as_ref().expect("requested Stats report") {
         CapacitorOutcome::Stable {
             equilibrium_fraction,
-        } => format!("Stable at {:.0}%", 100.0 * equilibrium_fraction),
+        } => format!(
+            "{} {:.0}%",
+            locale.text("Stable at", "稳定在"),
+            100.0 * equilibrium_fraction
+        ),
         CapacitorOutcome::Depletes { duration_s } => {
             let seconds = duration_s.trunc() as u64;
+            let lasts = locale.text("Lasts", "可持续");
             if *duration_s <= 60.0 {
-                format!("Lasts {seconds}s")
+                format!("{lasts} {seconds}s")
             } else {
-                format!("Lasts {}m{}s", seconds / 60, seconds % 60)
+                format!("{lasts} {}m{}s", seconds / 60, seconds % 60)
             }
         }
     };
-    writeln!(text, "Capacitor: {} GJ ({cap_state})\nTargeting range: {} km\nScan resolution: {:.0} mm\nSensor strength: {}",
-        ehp(report.capacity), amount(report.targeting_range / 1000.0), report.scan_resolution,
-        amount(report.sensor_strength)).unwrap();
+    writeln!(
+        text,
+        "{}: {} GJ ({cap_state})\n{}: {} km\n{}: {:.0} mm\n{}: {}",
+        locale.text("Capacitor", "电容"),
+        ehp(report.capacity),
+        locale.text("Targeting range", "锁定距离"),
+        amount(report.targeting_range / 1000.0),
+        locale.text("Scan resolution", "扫描分辨率"),
+        report.scan_resolution,
+        locale.text("Sensor strength", "感应强度"),
+        amount(report.sensor_strength)
+    )
+    .unwrap();
     text
 }
 

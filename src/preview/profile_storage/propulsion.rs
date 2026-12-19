@@ -192,7 +192,7 @@ mod tests {
         let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
         let db = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
-        let catalog = BrowseIndex::load(&db).unwrap();
+        let catalog = BrowseIndex::load(&db, crate::Locale::En).unwrap();
         let index = SkillIndex::load(&db, &catalog).unwrap();
         let fit = serde_json::from_value(serde_json::json!({
             "ship_type_id": 602,

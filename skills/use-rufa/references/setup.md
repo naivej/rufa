@@ -1,5 +1,7 @@
 # Set up Rufa locally
 
+For a Simplified Chinese server, follow [中文安装指南](zh-CN/setup.md). The upstream binaries described below use English.
+
 ## Check the existing connection
 
 Inspect the current client's Rufa tools and relevant MCP entry. If connected,

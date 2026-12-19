@@ -282,6 +282,7 @@ impl Store {
 }
 
 pub(super) struct Esi {
+    locale: rufa::Locale,
     client_id: String,
     redirect_uri: String,
     address: SocketAddrV4,
@@ -338,6 +339,7 @@ impl Esi {
     pub(super) fn launch(
         registration: Registration,
         remember: Option<&str>,
+        locale: rufa::Locale,
     ) -> Result<Arc<Self>, Issue> {
         let port = registration.port().ok_or_else(|| {
             issue(
@@ -377,7 +379,11 @@ impl Esi {
             provider,
         );
         esi.allow_fitting_writes = registration.allow_fitting_writes;
-        let esi = Self { remembered, ..esi };
+        let esi = Self {
+            locale,
+            remembered,
+            ..esi
+        };
         let esi = Arc::new(esi);
         let router = browser::router(esi.clone());
         let closed = esi.listener_closed.clone();
@@ -397,6 +403,7 @@ impl Esi {
         Self {
             client_id,
             redirect_uri,
+            locale: rufa::Locale::En,
             address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, port),
             store: Mutex::new(Store::default()),
             provider,

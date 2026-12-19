@@ -503,8 +503,13 @@ impl Preview {
             groups.localize(
                 &self.browse_index,
                 page,
-                request.game_data_language.unwrap_or_default(),
-                request.ui_locale.unwrap_or_default(),
+                request
+                    .game_data_language
+                    .unwrap_or_else(|| self.locale().into()),
+                request.ui_locale.unwrap_or(match self.locale() {
+                    crate::Locale::En => ShipBrowserUiLocale::English,
+                    crate::Locale::ZhCn => ShipBrowserUiLocale::Chinese,
+                }),
             )
         };
         let Some(profile) = request.profile else {

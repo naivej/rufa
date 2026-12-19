@@ -279,6 +279,10 @@ def source_manifest(source, vendor, revisions, recipe_files):
     for tool in ("tools/check_native.py", "tools/test_vault.py", "tools/test_launcher.py", "tools/pyfa_db.py"):
         if (product / tool).is_file():
             build += (tool,)
+    # These files are compiled into the localized server, also in offline source builds.
+    if (product / "src/mcp/zh_cn.rs").is_file():
+        build += ("src/mcp/zh_cn/instructions.md", "src/mcp/zh_cn/tools.json",
+                  "src/mcp/zh_cn/schema.json", "examples/kestrel-zh-cn.eft")
     # The offline native checks depend on the saved-data schema, synthetic
     # characters, fitting examples and recorded provider replies.
     fixtures = sorted(path for path in (product / "tests/fixtures").glob("*") if path.is_file())

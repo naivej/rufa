@@ -250,17 +250,19 @@ struct RawGroup {
 impl MarketTree {
     pub(super) fn load(
         db: &Connection,
+        locale: crate::Locale,
         items: &[CatalogItem],
         roots: &[u32],
         validity: &BTreeMap<u32, bool>,
         forced_members: &BTreeMap<TypeId, u32>,
     ) -> Result<Self, CatalogError> {
         let mut query = db.prepare(
-            "SELECT marketGroupID, marketGroupName, parentGroupID, hasTypes
+            "SELECT marketGroupID, CASE WHEN ?1 THEN COALESCE(NULLIF(marketGroupName_zh, ''), marketGroupName)
+                     ELSE marketGroupName END, parentGroupID, hasTypes
              FROM invmarketgroups ORDER BY marketGroupID",
         )?;
         let mut raw = query
-            .query_map([], |row| {
+            .query_map([locale == crate::Locale::ZhCn], |row| {
                 Ok((
                     row.get::<_, u32>(0)?,
                     RawGroup {
