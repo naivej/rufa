@@ -8,6 +8,7 @@ use rmcp::{
     tool, tool_handler, tool_router,
     transport::{async_rw::AsyncRwTransport, stdio},
 };
+use rufa::Locale;
 use rufa::preview::ResolveMarketQuotes;
 use rufa::preview::{
     AddFitPage, ApplicationProfileOptions, AttachProfile, AttachResult,
@@ -178,6 +179,7 @@ mod dynamic_items;
 mod esi;
 mod market;
 mod public_http;
+mod zh_cn;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -1335,7 +1337,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 .preview
                 .search_saved_fits_in_language(
                     SearchSavedFits { profile, text },
-                    game_data_language.unwrap_or_default(),
+                    game_data_language.unwrap_or_else(|| self.preview.locale().into()),
                 )
                 .map(SavedFitsResponse::TitlePattern),
             SavedFitsRequest::Paged(request) => {
@@ -1900,9 +1902,24 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        let mut response = self.tool_router.call(call).await?;
+        if self.preview.locale() == Locale::ZhCn
+            && let rmcp::model::CallToolResponse::Complete(result) = &mut response
+        {
+            zh_cn::localize_result(result);
+        }
+        Ok(response)
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions(self.preview.locale().text("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.", zh_cn::INSTRUCTIONS))
     }
 }
 
@@ -1914,6 +1931,7 @@ struct EsiOptions<'a> {
 
 fn esi_options(
     args: &[OsString],
+    locale: Locale,
 ) -> Result<(&[OsString], EsiOptions<'_>), Box<dyn std::error::Error>> {
     let (remaining, check_on_start) = match args {
         [before @ .., flag] if flag == "--esi-check-on-start" => (before, true),
@@ -1925,12 +1943,15 @@ fn esi_options(
         {
             (
                 &remaining[..previous.len() + 2],
-                Some(slot.to_str().ok_or("Invalid ESI slot")?),
+                Some(
+                    slot.to_str()
+                        .ok_or(locale.text("Invalid ESI slot", "无效的 ESI 授权槽位。"))?,
+                ),
             )
         }
         _ if check_on_start => {
             return Err(
-                "--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT".into(),
+                locale.text("--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT", "--esi-check-on-start 需要同时指定 --esi-registration PATH --esi-remember SLOT。").into(),
             );
         }
         previous => (previous, None),
@@ -1951,18 +1972,28 @@ fn esi_options(
     ))
 }
 
-pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn run(
+    mut args: impl Iterator<Item = OsString>,
+    locale: Locale,
+) -> Result<(), Box<dyn std::error::Error>> {
     const USAGE: &str = "Usage: rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH]";
+    let usage = locale.text(USAGE, "用法：rufa --lang zh-CN mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH [--esi-remember SLOT [--esi-check-on-start]]]");
     let (Some(flag), Some(path)) = (args.next(), args.next()) else {
-        return Err(USAGE.into());
+        return Err(usage.into());
     };
     if flag != "--eve-db" {
-        return Err(USAGE.into());
+        return Err(usage.into());
     }
     let eve_db = PathBuf::from(path);
     let remaining: Vec<_> = args.collect();
-    let (remaining, options) = esi_options(&remaining)?;
-    let mut preview = Preview::open(&eve_db)?;
+    let (remaining, options) = esi_options(&remaining, locale)?;
+    let mut preview = Preview::open_with_locale(&eve_db, locale).map_err(|error| match locale {
+        Locale::En => error.to_string(),
+        Locale::ZhCn => format!(
+            "无法载入游戏数据库，请检查路径及 Pyfa 版本（{}）。{error}",
+            rufa::PYFA_BUILD.pyfa_release
+        ),
+    })?;
     let mut live = None;
     match remaining {
         [] => {}
@@ -1979,15 +2010,22 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         [flag, registration, hash_flag, hash]
             if flag == "--live-registration" && hash_flag == "--registration-sha256" =>
         {
-            let hash = hash.to_str().ok_or("Invalid registration hash")?;
+            let hash = hash
+                .to_str()
+                .ok_or(locale.text("Invalid registration hash", "注册文件的校验值无效。"))?;
             let client = LiveClient::launch(std::path::Path::new(registration), hash)
                 .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
             if client.game_db() != eve_db.canonicalize()? {
-                return Err("The registered game database differs from MCP game data.".into());
+                return Err(locale
+                    .text(
+                        "The registered game database differs from MCP game data.",
+                        "注册文件中的游戏数据库与 MCP 使用的数据库不一致。",
+                    )
+                    .into());
             }
             live = Some(LiveDesktop::new(client));
         }
-        _ => return Err(USAGE.into()),
+        _ => return Err(usage.into()),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -1995,9 +2033,12 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
     runtime.block_on(async move {
         let esi = options.registration.map(|path| {
             esi::Registration::load(path)
-                .and_then(|registration| esi::Esi::launch(registration, options.remember))
+                .and_then(|registration| esi::Esi::launch(registration, options.remember, locale))
         });
-        let tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
+        let mut tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
+        if locale == Locale::ZhCn {
+            zh_cn::localize_tools(&mut tool_router);
+        }
         let server = Server {
             preview: Arc::new(preview),
             tool_router,

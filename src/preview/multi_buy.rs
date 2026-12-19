@@ -51,10 +51,10 @@ pub(super) fn ordered_items(
 }
 
 pub(super) fn format_items(catalog: &EftCatalog, hull: TypeId, items: &[MultiBuyItem]) -> String {
-    let mut text = catalog.export_name(hull).to_owned();
+    let mut text = catalog.display_name(hull).to_owned();
     for &MultiBuyItem { type_id, quantity } in items {
         text.push('\n');
-        text.push_str(catalog.export_name(type_id));
+        text.push_str(catalog.display_name(type_id));
         if quantity != 1 {
             write!(text, " x{quantity}").expect("writing to String cannot fail");
         }

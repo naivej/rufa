@@ -74,6 +74,7 @@ mod skill_text;
 mod tengu;
 mod vexor;
 mod xml;
+mod zh_cn;
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -338,15 +339,23 @@ pub struct Preview {
 
 impl Preview {
     pub fn open(eve_db: &Path) -> Result<Self, CatalogError> {
+        Self::open_with_locale(eve_db, crate::Locale::En)
+    }
+
+    pub fn locale(&self) -> crate::Locale {
+        self.browse_index.locale
+    }
+
+    pub fn open_with_locale(eve_db: &Path, locale: crate::Locale) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db)?;
         let engine = Arc::new(RefineEvaluator::from_verified(&db)?);
-        let browse_index = catalog_browse::BrowseIndex::load(&db)?;
+        let browse_index = catalog_browse::BrowseIndex::load(&db, locale)?;
         let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
         Ok(Self {
             drone_rolls: refine_drones::mutation::Rolls::load(&db)?,
             scrambler_bounds: crate::refine_scrambler::OptimalBounds::load(&db)?,
             scrambler_clipboard: mutated_module::ScramblerClipboard::load(&db, &browse_index)?,
-            catalog: EftCatalog::from_verified(&db, browse_index.names())?,
+            catalog: EftCatalog::from_verified(&db, &browse_index)?,
             builtin_implant_sets: builtin_implant_sets::load(&db, &browse_index)?,
             browse_index,
             attributes: item_attributes::AttributeIndex::load(&db)?,
@@ -366,7 +375,7 @@ impl Preview {
     }
 
     pub fn browse_catalog(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
-        request.validate()?;
+        request.validate(self.locale())?;
         let jargon = if let Some(profile) = request.profile {
             self.market_dictionary(profile, &CancellationToken::new())?
         } else {
@@ -389,7 +398,7 @@ impl Preview {
         request: BrowseCatalog,
         cancellation: CancellationToken,
     ) -> Result<CatalogPage, Issue> {
-        request.validate()?;
+        request.validate(self.locale())?;
         let jargon = if let Some(profile) = request.profile {
             market_search::check_cancelled(&cancellation)?;
             let permit = self.jargon_reads.clone().try_acquire_owned().map_err(|_| {
@@ -579,9 +588,17 @@ impl Preview {
                             false,
                         ));
                     }
-                    let id = self.catalog.type_id(eft::port_type_name(&name)).ok_or_else(|| {
-                    Issue::new("unknown_type", "name", "No catalog type has this exact English name after Pyfa's single alias lookup.", false)
-                })?;
+                    let key = eft::port_type_name(&name);
+                    let id = self.catalog.type_id(key).ok_or_else(|| {
+                        if self.catalog.ambiguous_name(key) {
+                            Issue::new("ambiguous_type", "name", "这个中文名对应多个物品。请用 browse_catalog 核对候选项，再按 type_id 查询。", false)
+                        } else {
+                            Issue::new("unknown_type", "name", self.locale().text(
+                                "No catalog type has this exact English name after Pyfa's single alias lookup.",
+                                "未找到完全匹配的中文名或英文名。请先用 browse_catalog 搜索，再按 type_id 查询。",
+                            ), false)
+                        }
+                    })?;
                     (
                         id,
                         replacement_rigs,
@@ -599,7 +616,7 @@ impl Preview {
             rigs.as_deref(),
             description,
             traits,
-            language.unwrap_or_default(),
+            language.unwrap_or_else(|| self.locale().into()),
             item_columns,
         )?;
         if include_damage_weights {
@@ -639,7 +656,7 @@ impl Preview {
     }
 
     pub fn describe(&self) -> Environment {
-        Environment {
+        let mut environment = Environment {
             implementation: implementation(),
             supported_hull: refine_data::KESTREL,
             modules: refine_data::MODULES
@@ -790,7 +807,11 @@ impl Preview {
                 cached_imports: MAX_CACHED_IMPORTS,
                 profiles: MAX_PROFILES,
             },
+        };
+        if self.locale() == crate::Locale::ZhCn {
+            zh_cn::localize(&mut environment);
         }
+        environment
     }
 
     pub fn attach_profile(&self, request: AttachProfile) -> Result<AttachResult, Issue> {
@@ -839,7 +860,7 @@ impl Preview {
     }
 
     pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {
-        self.search_saved_fits_in_language(request, GameDataLanguage::En)
+        self.search_saved_fits_in_language(request, self.locale().into())
     }
 
     pub fn search_saved_fits_in_language(
@@ -1620,6 +1641,7 @@ impl Preview {
                 )?
             }
             ExportFormat::HtmlSafe => report_html::render(
+                self.locale(),
                 &revision.title,
                 &self.catalog.export(
                     &revision.fit,

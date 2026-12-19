@@ -1,5 +1,7 @@
 # Rufa
 
+**English** · [简体中文](README.zh-CN.md)
+
 *In Rust We Trust*
 
 **Ru**st **F**itting **A**ssistant is a Model Context Protocol (MCP) server that lets an AI agent build and compare EVE Online ship fits with you. Rufa uses [Pyfa](https://github.com/pyfa-org/Pyfa)'s game data and [Refine](https://github.com/DarkFenX/refine) for fitting calculations.
@@ -18,7 +20,11 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 ## Quick start
 
-- Install the skill by running `npx skills add naivej/rufa`.
+For the Simplified Chinese server, [build this fork](README.zh-CN.md#手动构建) and put
+`--lang zh-CN` before `mcp`. The upstream v0.1.0 binary only supports English.
+This fork keeps English as the default. The steps below use the upstream server for English.
+
+- Install this fork's bilingual skill by running `npx skills add jimzxn/rufa`.
 - Ask your agent to `/use-rufa to set up Rufa for this MCP client and verify the connection`. Your agent downloads Rufa and the matching Pyfa game database, configures your MCP client and checks that Rufa responds.
 - You can also ask your agent to set up saving to Pyfa, a live Pyfa desktop or an EVE account connection.
 

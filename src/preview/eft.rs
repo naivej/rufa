@@ -132,6 +132,9 @@ pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
     names: HashMap<Arc<str>, TypeId>,
+    // None marks collisions. A translated name alone must never pick one of several IDs.
+    chinese_names: HashMap<Arc<str>, Option<TypeId>>,
+    pub(super) locale: crate::Locale,
     compatible_charges: HashMap<TypeId, Vec<TypeId>>,
     fitting_restrictions: FittingRestrictions,
     export_items: HashMap<TypeId, ExportItem>,
@@ -141,6 +144,7 @@ pub(super) struct EftCatalog {
 
 struct ExportItem {
     name: String,
+    chinese_name: Option<Arc<str>>,
     multi_buy_order: usize,
 }
 
@@ -398,8 +402,22 @@ impl EftCatalog {
 
     pub(super) fn from_verified(
         db: &Connection,
-        names: impl Iterator<Item = (Arc<str>, TypeId)>,
+        index: &super::catalog_browse::BrowseIndex,
     ) -> Result<Self, CatalogError> {
+        let names = index.item_names();
+        let mut by_name = HashMap::with_capacity(names.size_hint().0);
+        let mut chinese_names = HashMap::new();
+        for (item, translation) in names {
+            // Keep Pyfa's first-row rule for canonical English names.
+            let id = item.type_id;
+            by_name.entry(item.name.clone()).or_insert(id);
+            if let Some(translation) = translation.filter(|name| !name.is_empty()) {
+                chinese_names
+                    .entry(Arc::<str>::from(translation))
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(id));
+            }
+        }
         // Detect a wrong or incomplete database before accepting any input.
         let mut find = db.prepare(
             "SELECT c.name, g.name, t.typeName FROM invtypes t
@@ -449,19 +467,25 @@ impl EftCatalog {
                     id,
                     ExportItem {
                         name,
+                        // Keep exports round-trippable when a translation is absent or ambiguous.
+                        chinese_name: index
+                            .translated_type_name(id, index.locale.into())
+                            .filter(|&zh| {
+                                chinese_names.get(zh) == Some(&Some(id))
+                                    && by_name
+                                        .get(port_type_name(zh))
+                                        .is_none_or(|&other| other == id)
+                            })
+                            .map(Arc::from),
                         multi_buy_order,
                     },
                 )
             })
             .collect();
-        let mut by_name = HashMap::with_capacity(names.size_hint().0);
-        // Browse names arrive in type-ID order. Pyfa's pinned name query
-        // returns the first catalog row when multiple types share a name.
-        for (name, id) in names {
-            by_name.entry(name).or_insert(id);
-        }
         Ok(Self {
             names: by_name,
+            chinese_names,
+            locale: index.locale,
             compatible_charges: load_compatible_charges(db)?,
             fitting_restrictions: FittingRestrictions::load(db, &EFT_HULLS)?,
             export_items,
@@ -474,12 +498,41 @@ impl EftCatalog {
         &self.export_items[&id].name
     }
 
+    // EFT and MultiBuy are user-facing. ESI, XML and canonical formats keep export_name().
+    pub(super) fn display_name(&self, id: TypeId) -> &str {
+        let item = &self.export_items[&id];
+        item.chinese_name.as_deref().unwrap_or(&item.name)
+    }
+
     pub(super) fn multi_buy_order(&self, id: TypeId) -> usize {
         self.export_items[&id].multi_buy_order
     }
 
     pub(super) fn type_id(&self, name: &str) -> Option<TypeId> {
-        self.names.get(name).copied()
+        self.names
+            .get(name)
+            .copied()
+            .or_else(|| self.chinese_names.get(name).copied().flatten())
+    }
+
+    pub(super) fn ambiguous_name(&self, name: &str) -> bool {
+        !self.names.contains_key(name) && self.chinese_names.get(name) == Some(&None)
+    }
+
+    fn eft_type(&self, name: &str, line: usize) -> Result<Option<TypeId>, ImportIssue> {
+        let key = port_type_name(name);
+        if self.ambiguous_name(key) {
+            return Err(issue(
+                "ambiguous_type",
+                line,
+                format!("“{name}”对应多个物品，请核对 type_id 后改用英文全名。"),
+            ));
+        }
+        Ok(self.type_id(key))
+    }
+
+    fn separator(&self, ch: char) -> bool {
+        ch == ',' || (self.locale == crate::Locale::ZhCn && ch == '，')
     }
 
     pub(super) fn fitted_group_limit(&self, fit: &Fit, type_id: TypeId) -> Option<usize> {
@@ -553,7 +606,7 @@ impl EftCatalog {
                 write!(
                     text,
                     "{} x{}",
-                    self.export_name(stack.type_id),
+                    self.display_name(stack.type_id),
                     stack.quantity
                 )
                 .unwrap();
@@ -577,7 +630,7 @@ impl EftCatalog {
             write!(
                 text,
                 "{} x{}",
-                self.export_name(stack.type_id),
+                self.display_name(stack.type_id),
                 stack.quantity
             )
             .unwrap();
@@ -617,10 +670,10 @@ impl EftCatalog {
                     rows.push(format!("[Empty {label} slot]"));
                     continue;
                 };
-                let mut row = self.export_name(module.type_id).to_owned();
+                let mut row = self.display_name(module.type_id).to_owned();
                 if let Some(charge) = module.charge_type_id.filter(|_| loaded_charges) {
                     row.push_str(", ");
-                    row.push_str(self.export_name(charge));
+                    row.push_str(self.display_name(charge));
                 }
                 if module.state == Some(ModuleState::Offline) {
                     row.push_str(" /offline");
@@ -631,7 +684,7 @@ impl EftCatalog {
         }
         format!(
             "[{}, {}]\n\n{}",
-            self.export_name(hull),
+            self.display_name(hull),
             title,
             sections.join("\n\n")
         )
@@ -673,7 +726,7 @@ impl EftCatalog {
             .map(|(s, _)| s)
             .ok_or_else(|| issue("invalid_header", header_line, "Expected [ship, fit name]."))?;
         let (ship, title) = header
-            .split_once(',')
+            .split_once(|ch| self.separator(ch))
             .ok_or_else(|| issue("invalid_header", header_line, "Expected [ship, fit name]."))?;
         let (ship, title) = (
             ship.trim_matches(is_pyfa_whitespace),
@@ -686,7 +739,7 @@ impl EftCatalog {
                 "Enter a ship and fit name.",
             ));
         }
-        let hull = match self.type_id(port_type_name(ship)) {
+        let hull = match self.eft_type(ship, header_line)? {
             Some(id) if EFT_HULLS.contains(&id) => id,
             Some(_) => {
                 return Err(issue(
@@ -776,8 +829,10 @@ impl EftCatalog {
                     format!("The item syntax '{line}' is outside the preview."),
                 ));
             }
-            let (name, charge) = match item.split_once(',') {
-                Some((name, charge)) if !charge.contains(',') => (name, Some(charge)),
+            let (name, charge) = match item.split_once(|ch| self.separator(ch)) {
+                Some((name, charge)) if !charge.contains(|ch| self.separator(ch)) => {
+                    (name, Some(charge))
+                }
                 Some(_) => {
                     return Err(issue(
                         "unsupported_syntax",
@@ -791,7 +846,7 @@ impl EftCatalog {
                 name.trim_end_matches(is_pyfa_whitespace).rsplit_once(" x")
                 && !amount.is_empty()
                 && amount.chars().all(char::is_numeric)
-                && let Some(type_id) = self.type_id(port_type_name(base))
+                && let Some(type_id) = self.eft_type(base, line_no)?
             {
                 if hull == VEXOR {
                     if offline
@@ -868,7 +923,7 @@ impl EftCatalog {
             if name.is_empty() || charge == Some("") {
                 continue;
             }
-            let Some(id) = self.type_id(port_type_name(name)) else {
+            let Some(id) = self.eft_type(name, line_no)? else {
                 issues.push(issue("unknown_item", line_no, format!("The pinned catalog has no item named '{name}'. Its slot is empty when the rack can be identified.")));
                 section.push(SectionRow::Stub);
                 continue;
@@ -1202,7 +1257,7 @@ impl EftCatalog {
         else {
             return Ok(None);
         };
-        match self.type_id(port_type_name(charge_name)) {
+        match self.eft_type(charge_name, line)? {
             None => issues.push(issue(
                 "unknown_charge",
                 line,
@@ -1233,6 +1288,8 @@ mod tests {
     fn catalog() -> EftCatalog {
         EftCatalog {
             export_items: HashMap::new(),
+            chinese_names: HashMap::new(),
+            locale: crate::Locale::En,
             compatible_charges: HashMap::new(),
             fitting_restrictions: Default::default(),
             xml_files: Default::default(),

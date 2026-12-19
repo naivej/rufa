@@ -30,6 +30,9 @@ pub struct ImportedSkillText {
 
 pub(super) struct SkillIndex {
     skills: HashSet<TypeId>,
+    // Only other skills make a translation ambiguous when importing skill text.
+    // For instance, 17940 and the non-skill 57207 are both named 采矿驳船操作.
+    localized_skills: HashMap<Arc<str>, Option<TypeId>>,
     requirements: HashMap<TypeId, Vec<(TypeId, u8)>>,
     dependents: HashMap<TypeId, Dependents>,
     alpha_clones: HashMap<i64, HashMap<TypeId, u8>>,
@@ -226,8 +229,18 @@ impl SkillIndex {
                 caps.insert(id, cap);
             }
         }
+        let mut localized_skills = HashMap::new();
+        if catalog.locale == crate::Locale::ZhCn {
+            for item in catalog.skills_by_name() {
+                localized_skills
+                    .entry(catalog.display_name(item))
+                    .and_modify(|id| *id = None)
+                    .or_insert(Some(item.type_id));
+            }
+        }
         Ok(Self {
             skills,
+            localized_skills,
             requirements,
             dependents,
             alpha_clones,
@@ -281,7 +294,7 @@ impl SkillIndex {
                         let item = catalog.item(type_id).expect("indexed catalog dependent");
                         CatalogSkillDependent {
                             type_id,
-                            name: item.name.clone(),
+                            name: catalog.display_name(item),
                             level,
                         }
                     })
@@ -312,7 +325,7 @@ impl SkillIndex {
                 let index = rows.len();
                 rows.push(CatalogSkillRequirement {
                     type_id,
-                    name: item.name.clone(),
+                    name: catalog.display_name(item),
                     level,
                     parent_index,
                 });
@@ -362,6 +375,12 @@ impl SkillIndex {
         let mut text = String::new();
         for skill in catalog.skills_by_name() {
             let level = current(pilot, skill.type_id);
+            let name = catalog.display_name(skill);
+            let name = if self.localized_skills.get(&name) == Some(&None) {
+                &skill.name
+            } else {
+                &name
+            };
             if condensed {
                 if level <= implied.get(&skill.type_id).copied().unwrap_or_default() {
                     continue;
@@ -369,9 +388,9 @@ impl SkillIndex {
                 if !text.is_empty() {
                     text.push('\n');
                 }
-                write!(text, "{}\t{level}", skill.name).expect("writing to a String cannot fail");
+                write!(text, "{name}\t{level}").expect("writing to a String cannot fail");
             } else {
-                writeln!(text, "{} {level}", skill.name).expect("writing to a String cannot fail");
+                writeln!(text, "{name} {level}").expect("writing to a String cannot fail");
             }
         }
         text
@@ -439,13 +458,22 @@ impl SkillIndex {
                     ));
                 }
             };
-            let id = catalog
-                .type_id(name)
-                .filter(|&id| self.contains(id))
+            let id = self
+                .localized_skills
+                .get(name)
+                .copied()
+                .unwrap_or_else(|| catalog.type_id(name).filter(|&id| self.contains(id)))
                 .ok_or_else(|| {
                     invalid(
                         format!("text.line.{count}"),
-                        "Unknown exact English skill name.",
+                        if self.localized_skills.get(name) == Some(&None) {
+                            "技能中文名不唯一，请改用英文全名。"
+                        } else {
+                            catalog.locale.text(
+                                "Unknown exact English skill name.",
+                                "未找到完全匹配的中文或英文技能名。",
+                            )
+                        },
                     )
                 })?;
             self.change_level(&mut pilot, id, Some(level), true, &mut work)?;

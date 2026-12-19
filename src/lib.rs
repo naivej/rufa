@@ -1,5 +1,23 @@
 //! Native fitting evaluation for agents working with Pyfa.
 
+/// Presentation and input defaults for one Rufa session. This never changes
+/// the host's locale, the Pyfa profile or the identifiers used by the engine.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Locale {
+    #[default]
+    En,
+    ZhCn,
+}
+
+impl Locale {
+    pub fn text<'a>(self, english: &'a str, chinese: &'a str) -> &'a str {
+        match self {
+            Self::En => english,
+            Self::ZhCn => chinese,
+        }
+    }
+}
+
 #[cfg(feature = "refine-engine")]
 mod capacitor_plot;
 mod catalog;
