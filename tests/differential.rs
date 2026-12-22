@@ -915,6 +915,105 @@ fn differential_joins_selected_cases_by_id_across_independent_row_orders() {
     }
 }
 
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn differential_reports_only_repairs_outside_the_manifest_tolerances() {
+    use std::collections::BTreeSet;
+    let fixtures = Fixtures::load();
+    let inputs = TemporaryFile::new("repair-inputs.jsonl");
+    let results = TemporaryFile::new("repair-expected.jsonl");
+    let manifest = TemporaryFile::new("repair-manifest.json");
+    let mut pins: Value =
+        serde_json::from_slice(&fs::read(fixtures.expected("manifest.json")).unwrap()).unwrap();
+    let absolute = pins["comparison"]["absolute_tolerance"].as_f64().unwrap();
+    let relative = pins["comparison"]["relative_tolerance"].as_f64().unwrap();
+    let metrics = [
+        (
+            "effective_shield_repair_hp_per_s",
+            "effective_tank_hp_per_s",
+        ),
+        (
+            "effective_sustained_shield_repair_hp_per_s",
+            "effective_sustainable_tank_hp_per_s",
+        ),
+    ];
+    let mut cases = String::new();
+    let mut answers = String::new();
+    let mut outside = BTreeSet::new();
+    for reload in [false, true] {
+        let original = format!("cyclone-ancillary-shield-reload-{reload}");
+        let input = row(&fixtures.inputs("scenarios.jsonl"), &original);
+        let reference = row(&fixtures.expected("scenarios.jsonl"), &original);
+        for state in ["active", "online", "offline"] {
+            let mut given = input.clone();
+            given["fit"]["modules"][0]["state"] = json!(state);
+            let mut expected = json!({"status":"calculated"});
+            for (_, source) in metrics {
+                // Pyfa records the active repair. The other states have no active repair.
+                let repair = reference["expected"][source]["shieldRepair"]
+                    .as_f64()
+                    .unwrap();
+                assert!(repair * relative > absolute);
+                expected[source] =
+                    json!({"shieldRepair": if state == "active" {repair} else {0.0}});
+            }
+            for (metric, source) in metrics {
+                let actual = expected[source]["shieldRepair"].as_f64().unwrap();
+                let tolerance = absolute.max(actual * relative);
+                // Avoid an exact tie where decimal round trips can cross the boundary.
+                for step in (-39_i32..=39).filter(|step| step.abs() != 32) {
+                    let id = format!("{reload}-{state}-{metric}-{step}");
+                    given["id"] = json!(id);
+                    let mut changed = expected.clone();
+                    changed[source]["shieldRepair"] =
+                        json!(actual + tolerance * f64::from(step) / 32.);
+                    if step.abs() > 32 {
+                        outside.insert(format!("{id} expected.{metric}"));
+                    }
+                    cases.push_str(&format!("{given}\n"));
+                    answers.push_str(&format!("{}\n", json!({"id":id, "expected":changed})));
+                }
+            }
+        }
+    }
+    pins["input_files"][inputs.name()] = artifact_pin(&cases);
+    pins["files"][results.name()] = artifact_pin(&answers);
+    write_json(&manifest.0, &pins);
+    fs::write(&inputs.0, &cases).unwrap();
+    fs::write(&results.0, &answers).unwrap();
+    let output = fixtures
+        .comparison(&manifest.0, &inputs.0, &results.0, &[])
+        .args([
+            "--engine",
+            "refine-local",
+            "--all",
+            "--metric",
+            metrics[0].0,
+            "--metric",
+            metrics[1].0,
+        ])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    let count = cases.lines().count();
+    assert!(
+        stderr.contains(&format!(
+            "Matched {} of {count} cases. {} differed",
+            count - outside.len(),
+            outside.len()
+        )),
+        "{stderr}"
+    );
+    let found = stderr
+        .lines()
+        .filter_map(|line| line.split_once(": case "))
+        .map(|(_, error)| error.split_once(':').unwrap().0.to_owned())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(found, outside);
+}
+
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
 fn differential_reports_changed_and_missing_fields_and_rows() {
