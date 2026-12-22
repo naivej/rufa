@@ -252,7 +252,7 @@ impl Preview {
                 .and_then(|id| u32::try_from(id).ok())
                 .and_then(|id| self.browse_index.item(id))
                 .filter(|item| matches!(item.category_id, 6 | 65))
-                .map(|item| item.name.to_string());
+                .map(|item| self.browse_index.display_name(item).to_string());
         }
         Ok(sources)
     }
@@ -297,7 +297,7 @@ impl Preview {
             // The recent service resolves the stored ID without requiring a hull category.
             fit.ship_name = fit
                 .catalog_type(&self.browse_index)
-                .map(|item| item.name.to_string());
+                .map(|item| self.browse_index.display_name(item).to_string());
             if fit.ship_name.is_none() {
                 invalid_hull_fit_ids.push(fit.fit_id);
             }
@@ -395,7 +395,9 @@ impl Attachment {
         cancellation: CancellationToken,
     ) -> Result<AddFitPage, Issue> {
         validate_saved_fit_page(request.limit, request.text.as_deref())?;
-        let language = request.game_data_language.unwrap_or_default();
+        let language = request
+            .game_data_language
+            .unwrap_or_else(|| catalog.locale.into());
         let tokens: Vec<String> = request
             .text
             .as_deref()
@@ -527,13 +529,20 @@ impl Attachment {
                     {
                         return true;
                     }
-                    row.ship_name = row
+                    let hull = row
                         .catalog_type(catalog)
-                        .filter(|item| matches!(item.category_id, 6 | 65))
-                        .map(|item| item.name.to_string());
+                        .filter(|item| matches!(item.category_id, 6 | 65));
+                    row.ship_name = hull.map(|item| catalog.display_name(item).to_string());
                     let name = row.name.as_deref().unwrap_or("").to_lowercase();
                     let ship = row.ship_name.as_deref().unwrap_or("").to_lowercase();
-                    if tokens.iter().all(|t| name.contains(t) || ship.contains(t)) {
+                    let english = hull
+                        .filter(|_| catalog.locale == crate::Locale::ZhCn)
+                        .map(|item| item.name.to_lowercase());
+                    if tokens.iter().all(|t| {
+                        name.contains(t)
+                            || ship.contains(t)
+                            || english.as_ref().is_some_and(|alias| alias.contains(t))
+                    }) {
                         if row.ship_name.is_none()
                             && let Some(invalid) = &mut invalid_hull_fit_ids
                         {

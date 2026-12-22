@@ -330,14 +330,15 @@ pub(super) fn requested_skills(
         .enumerate()
         .map(|(index, id)| {
             let item = catalog.item(id).filter(|item| item.category_id == 16);
-            item.map(|item| (id, item.name.clone())).ok_or_else(|| {
-                Issue::new(
-                    "invalid_skill_type",
-                    format!("skill_type_ids[{index}]"),
-                    "Use a skill type ID from the pinned game catalog.",
-                    false,
-                )
-            })
+            item.map(|item| (id, catalog.display_name(item)))
+                .ok_or_else(|| {
+                    Issue::new(
+                        "invalid_skill_type",
+                        format!("skill_type_ids[{index}]"),
+                        "Use a skill type ID from the pinned game catalog.",
+                        false,
+                    )
+                })
         })
         .collect()
 }

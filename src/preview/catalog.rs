@@ -20,7 +20,7 @@ use super::{
     replacements::{MarketReplacements, ReplacementIndex},
     skill_text::{CatalogSkillInfo, InspectCatalogSkills},
 };
-use crate::{TypeId, catalog::CatalogError};
+use crate::{Locale, TypeId, catalog::CatalogError};
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -149,6 +149,15 @@ pub enum GameDataLanguage {
     Ko,
     Ru,
     Zh,
+}
+
+impl From<Locale> for GameDataLanguage {
+    fn from(locale: Locale) -> Self {
+        match locale {
+            Locale::En => Self::En,
+            Locale::ZhCn => Self::Zh,
+        }
+    }
 }
 
 impl GameDataLanguage {
@@ -289,6 +298,7 @@ pub enum InspectCatalogItem {
 }
 
 pub(super) struct BrowseIndex {
+    pub(super) locale: Locale,
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     meta_levels: Box<[u8]>,
@@ -391,7 +401,7 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 impl BrowseIndex {
-    pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
+    pub(super) fn load(db: &Connection, locale: Locale) -> Result<Self, CatalogError> {
         let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.iconID, t.typeDescription, t.typeDescription_fr, t.typeDescription_ja, t.typeDescription_ko, t.typeDescription_ru, t.typeDescription_zh FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
@@ -564,6 +574,7 @@ impl BrowseIndex {
         }
         let market_tree = MarketTree::load(
             db,
+            locale,
             &items,
             &MARKET.market_roots,
             &MARKET.market_group_validity,
@@ -578,6 +589,7 @@ impl BrowseIndex {
                 .map(|item| (effective_group(item).0, item)),
         )?;
         Ok(Self {
+            locale,
             market_search: MarketSearch::new(&items),
             items,
             folded_names,
@@ -614,18 +626,25 @@ impl BrowseIndex {
         self.skills_by_name.iter().map(|&i| &self.items[i])
     }
 
-    pub(super) fn names(&self) -> impl Iterator<Item = (Arc<str>, u32)> + '_ {
-        self.items
-            .iter()
-            .map(|item| (item.name.clone(), item.type_id))
+    pub(super) fn item_names(&self) -> impl Iterator<Item = (&CatalogItem, Option<&str>)> {
+        let language = GameDataLanguage::from(self.locale).translation_index();
+        self.items.iter().enumerate().map(move |(i, item)| {
+            (
+                item,
+                language.and_then(|lang| self.translated_name(i, lang)),
+            )
+        })
     }
+
     pub(super) fn browse(
         &self,
         request: BrowseCatalog,
         jargon: Option<&Dictionary>,
     ) -> Result<CatalogPage, Issue> {
+        let language = request
+            .game_data_language
+            .unwrap_or_else(|| self.locale.into());
         if request.view == CatalogView::Market {
-            let language = request.game_data_language.unwrap_or_default();
             let matches =
                 self.market_search
                     .read(&request.text, language, jargon, |cancellation| {
@@ -636,62 +655,63 @@ impl BrowseIndex {
         if matches!(request.view, CatalogView::Ships | CatalogView::Skills) {
             let needle = request.text.to_ascii_lowercase();
             let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
+            let matches = |&&index: &&usize| {
+                let name = match language.translation_index() {
+                    None => Cow::Borrowed(self.folded_names[index].as_str()),
+                    Some(language) => {
+                        let Some(name) = self.translated_name(index, language) else {
+                            return false;
+                        };
+                        if tokens.is_empty() || !name.bytes().any(|byte| byte.is_ascii_uppercase())
+                        {
+                            Cow::Borrowed(name)
+                        } else {
+                            Cow::Owned(name.to_ascii_lowercase())
+                        }
+                    }
+                };
+                tokens
+                    .iter()
+                    .all(|token| catalog_token_matches(&name, token))
+            };
             if request.view == CatalogView::Skills {
                 let mut visible: Vec<_> = self
                     .skills_by_group
                     .iter()
-                    .filter(|&&index| {
-                        tokens
-                            .iter()
-                            .all(|token| catalog_token_matches(&self.folded_names[index], token))
-                    })
+                    .filter(matches)
                     .take(100)
-                    .map(|&index| &self.items[index])
-                    .filter(|item| item.published && request.matches_filters(item))
+                    .copied()
+                    .filter(|&i| self.items[i].published && request.matches_filters(&self.items[i]))
                     .collect();
-                visible.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-                return Ok(request.page(visible.into_iter()));
+                visible.sort_unstable_by_key(|&i| self.localized_name(i, language));
+                return Ok(self.localized_page(
+                    &request,
+                    visible.into_iter().map(|i| &self.items[i]),
+                    language,
+                ));
             }
-            // The pinned SQLite plan scans the Ship and Structure candidates in type ID order.
-            // Pyfa limits this set before applying its effective publication overrides.
-            let language = request.game_data_language.unwrap_or_default();
+            // Pyfa limits candidates before applying effective publication overrides.
             let visible = self
                 .ship_indices
                 .iter()
-                .filter(|&&index| {
-                    let name = match language.translation_index() {
-                        None => Cow::Borrowed(self.folded_names[index].as_str()),
-                        Some(language) => {
-                            let Some(name) = self.translated_name(index, language) else {
-                                return false;
-                            };
-                            if tokens.is_empty()
-                                || !name.bytes().any(|byte| byte.is_ascii_uppercase())
-                            {
-                                Cow::Borrowed(name)
-                            } else {
-                                Cow::Owned(name.to_ascii_lowercase())
-                            }
-                        }
-                    };
-                    tokens
-                        .iter()
-                        .all(|token| catalog_token_matches(&name, token))
-                })
+                .filter(matches)
                 .take(100)
                 .map(|&index| &self.items[index])
                 .filter(|item| market_publication(item, false) && request.matches_filters(item));
             return Ok(self.localized_page(&request, visible, language));
         }
         let needle = request.text.to_lowercase();
-        let matches = self
-            .items
-            .iter()
-            .zip(&self.folded_names)
-            .filter_map(|(item, name)| {
-                (request.matches_filters(item) && name.contains(&needle)).then_some(item)
-            });
-        Ok(request.page(matches))
+        let caseless = needle.to_uppercase() == needle;
+        let matches = self.items.iter().enumerate().filter_map(|(i, item)| {
+            let found = || match language.translation_index() {
+                None => self.folded_names[i].contains(&needle),
+                Some(lang) => self.translated_name(i, lang).is_some_and(|name| {
+                    name.contains(&needle) || (!caseless && name.to_lowercase().contains(&needle))
+                }),
+            };
+            (request.matches_filters(item) && found()).then_some(item)
+        });
+        Ok(self.localized_page(&request, matches, language))
     }
 
     pub(super) async fn browse_market_async(
@@ -703,7 +723,9 @@ impl BrowseIndex {
         + Send
         + 'static,
     ) -> Result<CatalogPage, Issue> {
-        let language = request.game_data_language.unwrap_or_default();
+        let language = request
+            .game_data_language
+            .unwrap_or_else(|| self.locale.into());
         let indices = self
             .market_search
             .read_async(&request.text, language, jargon, cancellation, scan)
@@ -786,7 +808,7 @@ impl BrowseIndex {
 }
 
 impl BrowseCatalog {
-    pub(super) fn validate(&self) -> Result<(), Issue> {
+    pub(super) fn validate(&self, locale: Locale) -> Result<(), Issue> {
         if self.profile.is_some() && self.view != CatalogView::Market {
             return Err(Issue::new(
                 "invalid_profile",
@@ -795,7 +817,8 @@ impl BrowseCatalog {
                 false,
             ));
         }
-        if matches!(self.view, CatalogView::Raw | CatalogView::Skills)
+        if locale == Locale::En
+            && matches!(self.view, CatalogView::Raw | CatalogView::Skills)
             && self.game_data_language.is_some()
         {
             return Err(Issue::new(
@@ -813,12 +836,22 @@ impl BrowseCatalog {
                 false,
             ));
         }
-        if self.text.len() > 256 || (self.view == CatalogView::Raw && self.text.chars().count() < 3)
+        let chinese =
+            self.game_data_language.unwrap_or_else(|| locale.into()) == GameDataLanguage::Zh;
+        let minimum = if chinese { 2 } else { 3 };
+        if self.text.len() > 256
+            || (self.view == CatalogView::Raw && self.text.chars().count() < minimum)
         {
             return Err(Issue::new(
                 "invalid_text",
                 "text",
-                "Supply at most 256 UTF-8 bytes. Raw catalog search requires at least three characters.",
+                if locale == Locale::ZhCn {
+                    format!(
+                        "搜索词最长为 256 个 UTF-8 字节。原始目录搜索至少需要 {minimum} 个字符。"
+                    )
+                } else {
+                    "Supply at most 256 UTF-8 bytes. Raw catalog search requires at least three characters.".into()
+                },
                 false,
             ));
         }
@@ -994,11 +1027,17 @@ impl BrowseIndex {
         }
     }
 
+    pub(super) fn display_name(&self, item: &CatalogItem) -> Arc<str> {
+        self.translated_type_name(item.type_id, self.locale.into())
+            .map(Arc::from)
+            .unwrap_or_else(|| item.name.clone())
+    }
+
     fn market_member(&self, index: usize, meta_group_id: u32, columns: bool) -> MarketMember {
         let item = &self.items[index];
         MarketMember {
             type_id: item.type_id,
-            name: item.name.clone(),
+            name: self.display_name(item),
             meta_group_id,
             direct_member: None,
             item_columns: columns

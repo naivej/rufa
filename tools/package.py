@@ -65,6 +65,13 @@ def package(asset):
     for path in (release / binary, release / library, product / "pyfa_adapter/launcher.py", product / "LICENSE"):
         shutil.copy2(path, stage)
 
+    if (product / "README.zh-CN.md").is_file():
+        shutil.copy2(product / "README.md", stage)
+        guide = (product / "README.zh-CN.md").read_text(encoding="utf-8")
+        (stage / "README.zh-CN.md").write_text(
+            guide.replace("](pyfa_adapter/launcher.py)", "](launcher.py)"), encoding="utf-8")
+        shutil.copytree(product / "skills/use-rufa", stage / "skills/use-rufa")
+        shutil.copytree(product / "examples", stage / "examples")
     write_notices(source, stage / "THIRD_PARTY_NOTICES.txt")
     if windows:
         # Source tar entries use the Unix epoch. ZIP dates start in 1980.
