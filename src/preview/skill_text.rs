@@ -153,6 +153,11 @@ pub(super) struct SkillEdges {
 }
 
 impl SkillEdges {
+    pub(super) fn extend(&mut self, other: Self) {
+        self.skills.extend(other.skills);
+        self.requirements.extend(other.requirements);
+        self.reverse_edges.extend(other.reverse_edges);
+    }
     pub(super) fn insert(
         &mut self,
         id: TypeId,

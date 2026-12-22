@@ -398,11 +398,31 @@ impl EftCatalog {
             .map_or(&[], Vec::as_slice)
     }
 
-    pub(super) fn from_verified(
-        db: &Connection,
+    pub(super) fn from_catalog(
+        data: EftRules,
         index: &super::catalog_browse::BrowseIndex,
         snapshot: &crate::refine_data::Snapshot,
     ) -> Result<Self, CatalogError> {
+        Ok(Self {
+            names: index.name_index(false),
+            compatible_charges: data.compatible_charges,
+            fitting_restrictions: FittingRestrictions::load(snapshot, &EFT_HULLS)?,
+            export_items: data.export_items,
+            xml_files: data.xml_files,
+            cache: Mutex::new(VecDeque::new()),
+        })
+    }
+}
+
+// These queries depend only on the pinned database. Run them alongside
+// the inventory scan before binding imports to the completed name index.
+pub(super) struct EftRules {
+    compatible_charges: HashMap<TypeId, Vec<TypeId>>,
+    export_items: HashMap<TypeId, ExportItem>,
+    xml_files: super::xml::FileRules,
+}
+impl EftRules {
+    pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
         // Detect a wrong or incomplete database before accepting any input.
         let mut find = db.prepare(
             "SELECT c.name, g.name, t.typeName FROM invtypes t
@@ -458,15 +478,13 @@ impl EftCatalog {
             })
             .collect();
         Ok(Self {
-            names: index.name_index(false),
             compatible_charges: load_compatible_charges(db)?,
-            fitting_restrictions: FittingRestrictions::load(snapshot, &EFT_HULLS)?,
             export_items,
             xml_files: super::xml::FileRules::load(db)?,
-            cache: Mutex::new(VecDeque::new()),
         })
     }
-
+}
+impl EftCatalog {
     pub(super) fn export_name(&self, id: TypeId) -> &str {
         &self.export_items[&id].name
     }

@@ -58,7 +58,7 @@ impl Snapshot {
     /// ordered type rows while a second reader prepares the shared attributes.
     pub(crate) fn with_inventory<T>(
         db: &VerifiedDb,
-        read: impl FnOnce(&Connection) -> Result<(Vec<InventoryType>, T), CatalogError>,
+        read: impl FnOnce(&VerifiedDb) -> Result<(Vec<InventoryType>, T), CatalogError>,
     ) -> Result<(Self, T), CatalogError> {
         let reader = db.reader()?;
         std::thread::scope(|scope| {

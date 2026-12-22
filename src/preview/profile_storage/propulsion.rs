@@ -184,15 +184,14 @@ pub(super) fn check_prerequisites(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::preview::catalog_browse::CatalogIndexes;
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
     fn saved_propulsion_rejects_unmet_indirect_prerequisites() {
         let database = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
-        let db = Connection::open_with_flags(database, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-            .unwrap();
-        let index = CatalogIndexes::load(&db).unwrap().1.skills;
+        let index = crate::preview::Preview::open(std::path::Path::new(&database))
+            .unwrap()
+            .skill_index;
         let fit = serde_json::from_value(serde_json::json!({
             "ship_type_id": 602,
             "modules": [

@@ -198,6 +198,7 @@ impl ShipGroups {
     pub(super) fn load<'a>(
         db: &Connection,
         hulls: impl Iterator<Item = (i64, &'a CatalogItem)>,
+        races: Box<[(u32, ShipRace)]>,
     ) -> Result<Self, CatalogError> {
         // Pinned Market hides Prototype Exploration Ship and creates its own limited-issue group.
         let mut query = db.prepare(
@@ -285,11 +286,11 @@ impl ShipGroups {
             groups,
             raw_names,
             localized_names,
-            races: Self::load_races(db)?,
+            races,
         })
     }
 
-    fn load_races(db: &Connection) -> Result<Box<[(u32, ShipRace)]>, CatalogError> {
+    pub(super) fn load_races(db: &Connection) -> Result<Box<[(u32, ShipRace)]>, CatalogError> {
         // Visit the ship and structure groups first so SQLite uses invtypes' group index.
         let mut hull_query = db.prepare(
             "SELECT t.typeID, g.categoryID, t.factionID, t.raceID, t.reqskills

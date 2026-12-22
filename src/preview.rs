@@ -347,13 +347,22 @@ impl Preview {
     }
 
     fn from_database(db: catalog::VerifiedDb) -> Result<Self, CatalogError> {
-        let text_db = db.reader()?;
+        // The smaller reference tables are independent of the main type scan.
+        let reader = db.reader()?;
         std::thread::scope(|scope| {
-            let text = std::thread::Builder::new()
-                .name("rufa-item-text".into())
-                .spawn_scoped(scope, move || item_text::ItemText::load(&text_db))?;
-            let (snapshot, indexes) =
-                refine_data::Snapshot::with_inventory(&db, catalog_browse::CatalogIndexes::load)?;
+            let reference = std::thread::Builder::new()
+                .name("rufa-references".into())
+                .spawn_scoped(scope, move || -> Result<_, CatalogError> {
+                    let tables = catalog_browse::Reference::load(&reader)?;
+                    let rules = eft::EftRules::load(&reader)?;
+                    Ok((tables, rules))
+                })?;
+            let (snapshot, inventory) =
+                refine_data::Snapshot::with_inventory(&db, catalog_browse::Inventory::load)?;
+            let (tables, rules) = reference.join().map_err(|_| {
+                CatalogError::Refine("catalog reference preparation stopped".into())
+            })??;
+            let indexes = inventory.index(&db, tables)?;
             let snapshot = Arc::new(snapshot);
             let browse_index = indexes.browse;
             let skill_index = indexes.skills;
@@ -363,10 +372,8 @@ impl Preview {
                 item_attributes::AttributeIndex::load(&db, Arc::clone(&snapshot.attributes))?;
             let scrambler_clipboard = mutated_module::ScramblerClipboard::load(&db, &browse_index)?;
             let builtin_implant_sets = builtin_implant_sets::load(&db, &browse_index)?;
-            let catalog = EftCatalog::from_verified(&db, &browse_index, &snapshot)?;
-            let item_text = text
-                .join()
-                .map_err(|_| CatalogError::Refine("catalog text preparation stopped".into()))??;
+            let catalog = EftCatalog::from_catalog(rules, &browse_index, &snapshot)?;
+            let item_text = indexes.text;
             Ok(Self {
                 drone_rolls: snapshot.drone_rolls,
                 scrambler_bounds: snapshot.scrambler.bounds,

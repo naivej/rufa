@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::{CatalogError, TypeId, catalog::VerifiedDb};
+use crate::{CatalogError, TypeId};
 use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
 use rusqlite::Connection;
 
@@ -22,7 +22,8 @@ struct Location {
 type Translations = [Option<Location>; 6];
 
 #[derive(Default)]
-struct TextBuilder {
+pub(super) struct TextBuilder {
+    entries: Vec<(TypeId, Translations)>,
     blocks: [Vec<Box<[u8]>>; 6],
     pending: [Vec<u8>; 6],
     // Many adjacent variants have identical descriptions. Keep the most
@@ -30,44 +31,22 @@ struct TextBuilder {
     recent: [Vec<Option<Location>>; 6],
 }
 
-struct Table {
+pub(super) struct Table {
     entries: Box<[(TypeId, Translations)]>,
     blocks: [Vec<Box<[u8]>>; 6],
 }
 
 pub(super) struct ItemText {
-    descriptions: [Table; 2],
+    descriptions: Vec<Table>,
     traits: Table,
 }
 
 impl ItemText {
-    pub(super) fn load(db: &VerifiedDb) -> Result<Self, CatalogError> {
-        // The largest catalog field is independent for each type. Read disjoint
-        // key ranges on the same verified image, keeping the text blocks local.
-        let middle: TypeId =
-            db.query_row("SELECT max(typeID) / 2 FROM invtypes", [], |r| r.get(0))?;
-        let second = db.reader()?;
-        std::thread::scope(|scope| {
-            let upper = std::thread::Builder::new()
-                .name("rufa-item-text-upper".into())
-                .spawn_scoped(scope, move || {
-                    Table::descriptions(&second, middle + 1, TypeId::MAX)
-                })?;
-            let lower = Table::descriptions(db, 0, middle)?;
-            let traits = Table::load(
-                db,
-                "SELECT typeID, traitText, traitText_fr, traitText_ja,
-                  traitText_ko, traitText_ru, traitText_zh FROM invtraits ORDER BY typeID",
-                [],
-            )?;
-            let upper = upper
-                .join()
-                .map_err(|_| CatalogError::Refine("catalog text preparation stopped".into()))??;
-            Ok(Self {
-                descriptions: [lower, upper],
-                traits,
-            })
-        })
+    pub(super) fn new(descriptions: Vec<Table>, traits: Table) -> Self {
+        Self {
+            descriptions,
+            traits,
+        }
     }
 
     pub(super) fn description(&self, id: TypeId, language: usize) -> Option<Arc<str>> {
@@ -84,11 +63,15 @@ impl ItemText {
 }
 
 impl TextBuilder {
-    fn append(&mut self, row: &rusqlite::Row<'_>) -> Result<Translations, CatalogError> {
+    pub(super) fn append(
+        &mut self,
+        row: &rusqlite::Row<'_>,
+        first: usize,
+    ) -> Result<(), CatalogError> {
         let mut translations = [None; 6];
         for (language, location) in translations.iter_mut().enumerate() {
             let Some(value) = row
-                .get_ref(1 + language)?
+                .get_ref(first + language)?
                 .as_str_or_null()
                 .map_err(rusqlite::Error::from)?
             else {
@@ -123,7 +106,10 @@ impl TextBuilder {
             buffer.extend_from_slice(value.as_bytes());
             self.recent[language][size] = *location;
         }
-        Ok(translations)
+        if translations.iter().any(Option::is_some) {
+            self.entries.push((row.get(0)?, translations));
+        }
+        Ok(())
     }
 
     fn flush(&mut self, language: usize) {
@@ -131,16 +117,26 @@ impl TextBuilder {
         self.blocks[language].push(compress_prepend_size(buffer).into_boxed_slice());
         buffer.clear();
     }
+    pub(super) fn finish(mut self) -> Table {
+        for language in 0..6 {
+            if !self.pending[language].is_empty() {
+                self.flush(language);
+            }
+        }
+        Table {
+            entries: self.entries.into_boxed_slice(),
+            blocks: self.blocks,
+        }
+    }
 }
 
 impl Table {
-    fn descriptions(db: &Connection, from: TypeId, to: TypeId) -> Result<Self, CatalogError> {
+    pub(super) fn traits(db: &Connection) -> Result<Self, CatalogError> {
         Self::load(
             db,
-            "SELECT typeID, typeDescription, typeDescription_fr,
-              typeDescription_ja, typeDescription_ko, typeDescription_ru, typeDescription_zh
-              FROM invtypes WHERE typeID BETWEEN ? AND ? AND typeName IS NOT NULL ORDER BY typeID",
-            [from, to],
+            "SELECT typeID, traitText, traitText_fr, traitText_ja,
+                 traitText_ko, traitText_ru, traitText_zh FROM invtraits ORDER BY typeID",
+            [],
         )
     }
 
@@ -152,22 +148,10 @@ impl Table {
         let mut builder = TextBuilder::default();
         let mut query = db.prepare(sql)?;
         let mut rows = query.query(params)?;
-        let mut entries = Vec::new();
         while let Some(row) = rows.next()? {
-            let translations = builder.append(row)?;
-            if translations.iter().any(Option::is_some) {
-                entries.push((row.get(0)?, translations));
-            }
+            builder.append(row, 1)?;
         }
-        for language in 0..6 {
-            if !builder.pending[language].is_empty() {
-                builder.flush(language);
-            }
-        }
-        Ok(Self {
-            entries: entries.into_boxed_slice(),
-            blocks: builder.blocks,
-        })
+        Ok(builder.finish())
     }
 
     fn get(&self, id: TypeId, language: usize) -> Option<Arc<str>> {

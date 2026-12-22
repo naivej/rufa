@@ -967,13 +967,9 @@ mod tests {
     fn catalog() -> BrowseIndex {
         let eve_db =
             std::env::var_os("RUFA_EVE_DB").expect("Set RUFA_EVE_DB to the pinned Pyfa eve.db");
-        let eve_db =
-            Connection::open_with_flags(eve_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
-        crate::preview::catalog_browse::CatalogIndexes::load(&eve_db)
+        crate::preview::Preview::open(std::path::Path::new(&eve_db))
             .unwrap()
-            .1
-            .browse
+            .browse_index
     }
 
     #[test]
