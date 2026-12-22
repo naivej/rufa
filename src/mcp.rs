@@ -239,7 +239,7 @@ struct PyfaPreferencesResponse {
 #[derive(Clone)]
 struct Server {
     preview: Arc<Preview>,
-    tool_router: ToolRouter<Self>,
+    tool_router: tool_catalog::Published,
     live: Option<LiveDesktop>,
     esi: Option<Result<Arc<esi::Esi>, Issue>>,
     market: Arc<market::MarketClient>,
@@ -1905,6 +1905,13 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
+        #[cfg(not(rufa_bundled_tools))]
+        return self.tool_router.get(name).cloned();
+        #[cfg(rufa_bundled_tools)]
+        self.tool_router.get_tool(name)
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_instructions("Call describe_environment for supported coverage. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
@@ -2003,6 +2010,8 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
                 .and_then(|registration| esi::Esi::launch(registration, options.remember))
         });
         let tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
+        #[cfg(rufa_bundled_tools)]
+        let tool_router = tool_catalog::SessionTools::new(tool_router);
         let server = Server {
             preview: Arc::new(preview),
             tool_router,

@@ -633,6 +633,9 @@ fn stdio_session_registration_exposes_only_the_consented_esi_routes() {
                 .starts_with(&format!("http://127.0.0.1:{port}/"))
         );
         assert!(TcpListener::bind(("127.0.0.1", port)).is_err());
+        // Dispatch releases the decoded schema tree. Rediscovery must still
+        // honor the same registration, including fitting write consent.
+        assert_eq!(request(3, "tools/list", json!({})), result);
         drop(input);
         assert!(child.wait().unwrap().success());
     }
@@ -786,6 +789,18 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                     capture["result"]["structuredContent"]["code"], "desktop_unavailable",
                     "{capture}"
                 );
+                writeln!(
+                    input,
+                    "{}",
+                    json!({"jsonrpc":"2.0","id":4,"method":"tools/list","params":{"_meta":meta}})
+                )
+                .unwrap();
+                input.flush().unwrap();
+                line.clear();
+                assert!(output.read_line(&mut line).unwrap() > 0);
+                let rediscovered: Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(rediscovered["id"], 4);
+                assert_eq!(rediscovered["result"], list["result"]);
             }
         }
         drop(input);
