@@ -12,7 +12,11 @@ use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Issue, catalog_browse::BrowseIndex, eft};
+use super::{
+    GameDataLanguage, Issue,
+    catalog_browse::{BrowseIndex, NameIndex},
+    eft,
+};
 use crate::{Pilot, TypeId, catalog::CatalogError};
 
 #[derive(Deserialize, JsonSchema)]
@@ -32,7 +36,7 @@ pub(super) struct SkillIndex {
     skills: HashSet<TypeId>,
     // Only other skills make a translation ambiguous when importing skill text.
     // For instance, 17940 and the non-skill 57207 are both named 采矿驳船操作.
-    localized_skills: HashMap<Arc<str>, Option<TypeId>>,
+    names: NameIndex,
     requirements: HashMap<TypeId, Vec<(TypeId, u8)>>,
     dependents: HashMap<TypeId, Dependents>,
     alpha_clones: HashMap<i64, HashMap<TypeId, u8>>,
@@ -229,18 +233,9 @@ impl SkillIndex {
                 caps.insert(id, cap);
             }
         }
-        let mut localized_skills = HashMap::new();
-        if catalog.game_data_language != super::GameDataLanguage::En {
-            for item in catalog.skills_by_name() {
-                localized_skills
-                    .entry(catalog.display_name(item))
-                    .and_modify(|id| *id = None)
-                    .or_insert(Some(item.type_id));
-            }
-        }
         Ok(Self {
             skills,
-            localized_skills,
+            names: catalog.name_index(true),
             requirements,
             dependents,
             alpha_clones,
@@ -260,6 +255,7 @@ impl SkillIndex {
         type_id: TypeId,
         request: InspectCatalogSkills,
         catalog: &BrowseIndex,
+        language: GameDataLanguage,
     ) -> Result<CatalogSkillInfo, Issue> {
         if !(1..=100).contains(&request.dependent_limit) {
             return Err(Issue::new(
@@ -276,6 +272,7 @@ impl SkillIndex {
             &mut requirements,
             &mut HashSet::new(),
             catalog,
+            language,
         );
         let dependents = self.contains(type_id).then(|| {
             let mut page = CatalogSkillDependentPage {
@@ -294,7 +291,7 @@ impl SkillIndex {
                         let item = catalog.item(type_id).expect("indexed catalog dependent");
                         CatalogSkillDependent {
                             type_id,
-                            name: catalog.display_name(item),
+                            name: catalog.display_name(item, language),
                             level,
                         }
                     })
@@ -316,6 +313,7 @@ impl SkillIndex {
         rows: &mut Vec<CatalogSkillRequirement>,
         expanded: &mut HashSet<TypeId>,
         catalog: &BrowseIndex,
+        language: GameDataLanguage,
     ) {
         if let Some(requirements) = self.requirements.get(&type_id) {
             for &(type_id, level) in requirements {
@@ -325,12 +323,19 @@ impl SkillIndex {
                 let index = rows.len();
                 rows.push(CatalogSkillRequirement {
                     type_id,
-                    name: catalog.display_name(item),
+                    name: catalog.display_name(item, language),
                     level,
                     parent_index,
                 });
                 if expanded.insert(type_id) {
-                    self.append_requirements(type_id, Some(index), rows, expanded, catalog);
+                    self.append_requirements(
+                        type_id,
+                        Some(index),
+                        rows,
+                        expanded,
+                        catalog,
+                        language,
+                    );
                 }
             }
         }
@@ -352,11 +357,25 @@ impl SkillIndex {
             .find_map(|&(skill, level)| (current(pilot, skill) < level).then_some(skill))
     }
 
+    fn skill_name(
+        &self,
+        catalog: &BrowseIndex,
+        skill: &super::CatalogItem,
+        language: GameDataLanguage,
+    ) -> Arc<str> {
+        catalog
+            .translated_type_name(skill.type_id, language)
+            .filter(|name| self.names.resolve(name) == Ok(Some(skill.type_id)))
+            .map(Arc::from)
+            .unwrap_or_else(|| skill.name.clone())
+    }
+
     pub(super) fn editor_text(
         &self,
         catalog: &BrowseIndex,
         pilot: &Pilot,
         condensed: bool,
+        language: GameDataLanguage,
     ) -> String {
         let mut implied = HashMap::<TypeId, u8>::new();
         if condensed {
@@ -375,12 +394,7 @@ impl SkillIndex {
         let mut text = String::new();
         for skill in catalog.skills_by_name() {
             let level = current(pilot, skill.type_id);
-            let name = catalog.display_name(skill);
-            let name = if self.localized_skills.get(&name) == Some(&None) {
-                &skill.name
-            } else {
-                &name
-            };
+            let name = self.skill_name(catalog, skill, language);
             if condensed {
                 if level <= implied.get(&skill.type_id).copied().unwrap_or_default() {
                     continue;
@@ -406,11 +420,7 @@ impl SkillIndex {
         ids.next().is_none().then_some(id)
     }
 
-    pub(super) fn import(
-        &self,
-        catalog: &eft::EftCatalog,
-        request: ImportSkillText,
-    ) -> Result<ImportedSkillText, Issue> {
+    pub(super) fn import(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {
         if request.text.len() > 65536
             || request.base.skill_levels.len() > 2048
             || request.base.default_skill_level > 5
@@ -459,18 +469,20 @@ impl SkillIndex {
                 }
             };
             let id = self
-                .localized_skills
-                .get(name)
-                .copied()
-                .unwrap_or_else(|| catalog.type_id(name).filter(|&id| self.contains(id)))
+                .names
+                .resolve(name)
+                .map_err(|ids| {
+                    invalid(
+                        format!("text.line.{count}"),
+                        format!(
+                            "Ambiguous skill name (type IDs {ids:?}). Use the exact English name."
+                        ),
+                    )
+                })?
                 .ok_or_else(|| {
                     invalid(
                         format!("text.line.{count}"),
-                        if self.localized_skills.get(name) == Some(&None) {
-                            "Ambiguous skill name. Use the exact English name."
-                        } else {
-                            "Unknown skill. Use the exact English or localized skill name."
-                        },
+                        "Unknown skill. Use the exact English or localized skill name.",
                     )
                 })?;
             self.change_level(&mut pilot, id, Some(level), true, &mut work)?;

@@ -44,10 +44,29 @@ and inspect the saved rows again.
 
 ## Importing, exporting and round-trips
 
-For EFT and skill text, use the session's game language or canonical English
-names. Mixed input is supported. Resolve an ambiguous translation by type ID
-and use the exact English name in the text. EFT and MultiBuy use the session
-language where a translated name identifies the same item. XML uses English.
+Pass the original fit to `derive_fit` and the original skill list and base pilot
+to `import_skill_text`. Both accept exact names in any mix of English (`en`),
+French (`fr`), Japanese (`ja`), Korean (`ko`), Russian (`ru`) and Simplified
+Chinese (`zh`). Omit language fields on imports. Use `inspect_catalog_item`
+to resolve an exact name or check candidate type IDs. If the intended item is
+unclear, ask the player. Retry with its canonical English name. Preserve levels,
+quantities and EFT syntax. Avoid translating game terms yourself.
+
+For a search, set `game_data_language` to the language of the search term.
+For output, choose the player's requested language or the target client's
+known game language. Each call defaults to English. For example, to give a
+French-speaking player Japanese EFT and an English shopping list, call
+`export_fit` twice with the actual workspace and revision IDs.
+
+```jsonl
+{"workspace":1,"revision":2,"format":"eft","game_data_language":"ja"}
+{"workspace":1,"revision":2,"format":"multi_buy"}
+```
+
+For a localized skill list, pass `{"preset":"all_5","include_skill_text":true,"game_data_language":"fr"}`
+to `inspect_pyfa_character`, substituting the requested preset or saved pilot.
+An absent or ambiguous translation can produce an English name. XML keeps
+canonical English names. DNA and ESI use type IDs.
 
 Use `derive_fit` for fitting text. Identify EFT Config explicitly.
 Use `import_fit_files` for files, including multi-fit XML and Config sections.

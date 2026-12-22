@@ -114,6 +114,9 @@ pub enum InspectPyfaCharacter {
         /// True returns full Pyfa text. Use "super_condensed" to omit implied skills.
         #[serde(default)]
         include_skill_text: SkillTextSelection,
+        /// Language for skill names and text on this request. Defaults to English.
+        #[serde(default)]
+        game_data_language: super::GameDataLanguage,
         /// At most 64 skill type IDs.
         #[serde(default)]
         skill_type_ids: Vec<TypeId>,
@@ -129,6 +132,9 @@ pub enum InspectPyfaCharacter {
         /// True returns full Pyfa text. Use "super_condensed" to omit implied skills.
         #[serde(default)]
         include_skill_text: SkillTextSelection,
+        /// Language for skill names and text on this request. Defaults to English.
+        #[serde(default)]
+        game_data_language: super::GameDataLanguage,
         /// At most 64 skill type IDs.
         #[serde(default)]
         skill_type_ids: Vec<TypeId>,
@@ -257,14 +263,15 @@ impl PyfaCharacter {
         selection: SkillTextSelection,
         catalog: &BrowseIndex,
         skills: &SkillIndex,
+        language: super::GameDataLanguage,
     ) {
         self.skill_text = match selection {
             SkillTextSelection::Include(false) => None,
             SkillTextSelection::Include(true) => {
-                Some(skills.editor_text(catalog, &self.pilot, false))
+                Some(skills.editor_text(catalog, &self.pilot, false, language))
             }
             SkillTextSelection::SuperCondensed => {
-                Some(skills.editor_text(catalog, &self.pilot, true))
+                Some(skills.editor_text(catalog, &self.pilot, true, language))
             }
         };
     }
@@ -317,6 +324,7 @@ fn character_row(row: &Row<'_>) -> rusqlite::Result<SavedCharacter> {
 pub(super) fn requested_skills(
     ids: Vec<TypeId>,
     catalog: &BrowseIndex,
+    language: super::GameDataLanguage,
 ) -> Result<Vec<(TypeId, Arc<str>)>, Issue> {
     if ids.len() > MAX_SKILL_DETAILS {
         return Err(Issue::new(
@@ -330,7 +338,7 @@ pub(super) fn requested_skills(
         .enumerate()
         .map(|(index, id)| {
             let item = catalog.item(id).filter(|item| item.category_id == 16);
-            item.map(|item| (id, catalog.display_name(item)))
+            item.map(|item| (id, catalog.display_name(item, language)))
                 .ok_or_else(|| {
                     Issue::new(
                         "invalid_skill_type",

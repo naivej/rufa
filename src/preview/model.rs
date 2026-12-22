@@ -239,6 +239,9 @@ pub struct ExportModuleSlot {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportFit {
+    /// Language of game names in this export. Defaults to English.
+    #[serde(default)]
+    pub game_data_language: super::GameDataLanguage,
     pub workspace: u64,
     pub revision: u64,
     pub format: ExportFormat,

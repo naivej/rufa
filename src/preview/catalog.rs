@@ -138,8 +138,8 @@ pub struct LocalizedNames {
     pub zh: Option<Arc<str>>,
 }
 
-/// Effective Eos game-data language. An omitted selector uses the session default (English unless set with --lang).
-#[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+/// Game-data language for this request only. Defaults to English.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum GameDataLanguage {
     #[default]
@@ -149,22 +149,6 @@ pub enum GameDataLanguage {
     Ko,
     Ru,
     Zh,
-}
-
-impl std::str::FromStr for GameDataLanguage {
-    type Err = ();
-
-    fn from_str(value: &str) -> Result<Self, Self::Err> {
-        match value.to_ascii_lowercase().replace('_', "-").as_str() {
-            "en" | "en-us" => Ok(Self::En),
-            "fr" | "fr-fr" => Ok(Self::Fr),
-            "ja" | "ja-jp" => Ok(Self::Ja),
-            "ko" | "ko-kr" => Ok(Self::Ko),
-            "ru" | "ru-ru" => Ok(Self::Ru),
-            "zh" => Ok(Self::Zh),
-            _ => Err(()),
-        }
-    }
 }
 
 impl GameDataLanguage {
@@ -193,7 +177,7 @@ pub struct BrowseCatalog {
     pub view: CatalogView,
     /// Market only. Use this attached profile's saved user_jargon.yaml overrides.
     pub profile: Option<u64>,
-    /// Language for matching and returned names in any view. Defaults to the session game-data language.
+    /// Language for matching and returned names in any view. Defaults to English.
     pub game_data_language: Option<GameDataLanguage>,
     pub category_id: Option<u32>,
     pub group_id: Option<u32>,
@@ -207,7 +191,7 @@ pub struct BrowseCatalog {
     pub limit: usize,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum CatalogView {
     #[default]
@@ -245,7 +229,7 @@ pub enum InspectCatalogItem {
         /// Include the bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
-        /// Game data language for Description and Traits. Defaults to the session game-data language.
+        /// Game data language for Description and Traits. Defaults to English.
         game_data_language: Option<GameDataLanguage>,
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
@@ -278,7 +262,7 @@ pub enum InspectCatalogItem {
         /// Include the bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
-        /// Game data language for Description and Traits. Defaults to the session game-data language.
+        /// Game data language for Description and Traits. Defaults to English.
         game_data_language: Option<GameDataLanguage>,
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
@@ -305,7 +289,6 @@ pub enum InspectCatalogItem {
 }
 
 pub(super) struct BrowseIndex {
-    pub(super) game_data_language: GameDataLanguage,
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     meta_levels: Box<[u8]>,
@@ -321,7 +304,7 @@ pub(super) struct BrowseIndex {
     market_search: MarketSearch,
     market_icon_ids: Box<[u16]>,
     localized_names: Vec<[(u32, u32); 5]>,
-    localized_text: String,
+    localized_text: Arc<str>,
     variation_edges: Vec<(u32, u32)>,
     variation_groups: HashMap<u32, Vec<u32>>,
     implant_slots: HashMap<u32, i64>,
@@ -407,11 +390,54 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
     fragments
 });
 
+struct Translation {
+    start: u32,
+    end: u32,
+    id: TypeId,
+}
+
+impl Translation {
+    fn name<'a>(&self, text: &'a str) -> &'a str {
+        &text[self.start as usize..self.end as usize]
+    }
+}
+
+#[derive(Default)]
+pub(super) struct NameIndex {
+    english: HashMap<Arc<str>, TypeId>,
+    translations: Vec<Translation>,
+    text: Arc<str>,
+}
+
+impl NameIndex {
+    #[cfg(test)]
+    pub(super) fn english_only(english: HashMap<Arc<str>, TypeId>) -> Self {
+        Self {
+            english,
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn resolve(&self, name: &str) -> Result<Option<TypeId>, Vec<TypeId>> {
+        if let Some(&id) = self.english.get(name) {
+            return Ok(Some(id));
+        }
+        let start = self
+            .translations
+            .partition_point(|row| row.name(&self.text) < name);
+        let mut ids = self.translations[start..]
+            .iter()
+            .take_while(|row| row.name(&self.text) == name)
+            .map(|row| row.id);
+        match (ids.next(), ids.next()) {
+            (Some(first), Some(second)) => Err([first, second].into_iter().chain(ids).collect()),
+            (id, _) => Ok(id),
+        }
+    }
+}
+
 impl BrowseIndex {
-    pub(super) fn load(
-        db: &Connection,
-        game_data_language: GameDataLanguage,
-    ) -> Result<Self, CatalogError> {
+    pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
         let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.iconID, t.typeDescription, t.typeDescription_fr, t.typeDescription_ja, t.typeDescription_ko, t.typeDescription_ru, t.typeDescription_zh FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
@@ -584,7 +610,6 @@ impl BrowseIndex {
         }
         let market_tree = MarketTree::load(
             db,
-            game_data_language,
             &items,
             &MARKET.market_roots,
             &MARKET.market_group_validity,
@@ -599,7 +624,6 @@ impl BrowseIndex {
                 .map(|item| (effective_group(item).0, item)),
         )?;
         Ok(Self {
-            game_data_language,
             market_search: MarketSearch::new(&items),
             items,
             folded_names,
@@ -618,7 +642,7 @@ impl BrowseIndex {
             market_icon_ids: icon_ids.into_boxed_slice(),
             replacements: ReplacementIndex::load(db, replacement_rows)?,
             localized_names,
-            localized_text,
+            localized_text: localized_text.into(),
             variation_edges,
             variation_groups,
             implant_slots,
@@ -636,14 +660,36 @@ impl BrowseIndex {
         self.skills_by_name.iter().map(|&i| &self.items[i])
     }
 
-    pub(super) fn item_names(&self) -> impl Iterator<Item = (&CatalogItem, Option<&str>)> {
-        let language = self.game_data_language.translation_index();
-        self.items.iter().enumerate().map(move |(i, item)| {
-            (
-                item,
-                language.and_then(|lang| self.translated_name(i, lang)),
-            )
-        })
+    // The reverse index shares the catalog's UTF-8 buffer. A name can occur
+    // in several languages for one ID, or identify different IDs across languages.
+    pub(super) fn name_index(&self, skills_only: bool) -> NameIndex {
+        let mut english = HashMap::new();
+        let mut translations = Vec::new();
+        for (item, ranges) in self.items.iter().zip(&self.localized_names) {
+            if skills_only && item.category_id != 16 {
+                continue;
+            }
+            // Canonical English names follow Pyfa's first-row rule.
+            english.entry(item.name.clone()).or_insert(item.type_id);
+            for &(start, end) in ranges {
+                if end != u32::MAX && start != end {
+                    translations.push(Translation {
+                        start,
+                        end,
+                        id: item.type_id,
+                    });
+                }
+            }
+        }
+        let text = self.localized_text.clone();
+        translations
+            .sort_unstable_by(|a, b| a.name(&text).cmp(b.name(&text)).then(a.id.cmp(&b.id)));
+        translations.dedup_by(|a, b| a.id == b.id && a.name(&text) == b.name(&text));
+        NameIndex {
+            english,
+            translations,
+            text,
+        }
     }
 
     pub(super) fn browse(
@@ -651,9 +697,7 @@ impl BrowseIndex {
         request: BrowseCatalog,
         jargon: Option<&Dictionary>,
     ) -> Result<CatalogPage, Issue> {
-        let language = request
-            .game_data_language
-            .unwrap_or(self.game_data_language);
+        let language = request.game_data_language.unwrap_or_default();
         if request.view == CatalogView::Market {
             let matches =
                 self.market_search
@@ -733,9 +777,7 @@ impl BrowseIndex {
         + Send
         + 'static,
     ) -> Result<CatalogPage, Issue> {
-        let language = request
-            .game_data_language
-            .unwrap_or(self.game_data_language);
+        let language = request.game_data_language.unwrap_or_default();
         let indices = self
             .market_search
             .read_async(&request.text, language, jargon, cancellation, scan)
@@ -818,7 +860,7 @@ impl BrowseIndex {
 }
 
 impl BrowseCatalog {
-    pub(super) fn validate(&self, game_data_language: GameDataLanguage) -> Result<(), Issue> {
+    pub(super) fn validate(&self) -> Result<(), Issue> {
         if self.profile.is_some() && self.view != CatalogView::Market {
             return Err(Issue::new(
                 "invalid_profile",
@@ -835,7 +877,7 @@ impl BrowseCatalog {
                 false,
             ));
         }
-        let minimum = match self.game_data_language.unwrap_or(game_data_language) {
+        let minimum = match self.game_data_language.unwrap_or_default() {
             GameDataLanguage::Ja | GameDataLanguage::Ko | GameDataLanguage::Zh => 2,
             _ => 3,
         };
@@ -1004,7 +1046,12 @@ impl BrowseIndex {
                 }
                 continue;
             }
-            let mut member = self.market_member(index, meta_group_id, request.include_item_columns);
+            let mut member = self.market_member(
+                index,
+                meta_group_id,
+                request.include_item_columns,
+                request.game_data_language,
+            );
             member.direct_member =
                 direct_members.map(|members| members.binary_search(&type_id).is_ok());
             items.push(member);
@@ -1023,17 +1070,23 @@ impl BrowseIndex {
         }
     }
 
-    pub(super) fn display_name(&self, item: &CatalogItem) -> Arc<str> {
-        self.translated_type_name(item.type_id, self.game_data_language)
+    pub(super) fn display_name(&self, item: &CatalogItem, language: GameDataLanguage) -> Arc<str> {
+        self.translated_type_name(item.type_id, language)
             .map(Arc::from)
             .unwrap_or_else(|| item.name.clone())
     }
 
-    fn market_member(&self, index: usize, meta_group_id: u32, columns: bool) -> MarketMember {
+    fn market_member(
+        &self,
+        index: usize,
+        meta_group_id: u32,
+        columns: bool,
+        language: GameDataLanguage,
+    ) -> MarketMember {
         let item = &self.items[index];
         MarketMember {
             type_id: item.type_id,
-            name: self.display_name(item),
+            name: self.display_name(item, language),
             meta_group_id,
             direct_member: None,
             item_columns: columns
@@ -1043,10 +1096,15 @@ impl BrowseIndex {
     }
 
     // The editor resolves stored items directly, without Market publication or variation filters.
-    pub(super) fn override_item(&self, id: TypeId, columns: bool) -> Option<MarketMember> {
+    pub(super) fn override_item(
+        &self,
+        id: TypeId,
+        columns: bool,
+        language: GameDataLanguage,
+    ) -> Option<MarketMember> {
         let index = self.index_of(id)?;
         let meta = effective_meta_group(&self.items[index]).unwrap_or(0);
-        Some(self.market_member(index, meta, columns))
+        Some(self.market_member(index, meta, columns, language))
     }
 
     pub(super) fn inspect(

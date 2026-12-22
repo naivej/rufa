@@ -24,14 +24,14 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 ## Game language
 
-Talk to your agent in any language. To match the names in your EVE client, set
-`--lang` before `mcp`, for example `rufa --lang fr mcp --eve-db PATH`. Supported
-values are `en` (default), `fr`, `ja`, `ko`, `ru` and `zh`. For Simplified Chinese,
-use `rufa --lang zh mcp --eve-db PATH`. This option requires Rufa 0.1.1 or later.
+Talk to your agent in any language. Paste EFT or skill text as it appears in
+your client. One import can mix English (`en`), French (`fr`), Japanese (`ja`),
+Korean (`ko`), Russian (`ru`) and Simplified Chinese (`zh`).
 
-The setting selects game terms, skill text and EFT and MultiBuy names. You can
-mix English and localized names when importing. For one catalog lookup, use
-`game_data_language`. MCP instructions, help and diagnostics stay in English.
+Ask for the output language you want, for example “Export this fit in French
+and give me an English MultiBuy list.” The agent sets `game_data_language` on
+each lookup or export. Omit it for English. The same server handles all six
+languages. MCP instructions, help and diagnostics stay in English.
 
 ## License
 

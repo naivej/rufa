@@ -7,30 +7,15 @@ mod mcp;
 mod unix_files;
 
 #[cfg(feature = "mcp-preview")]
-const ESI_OPTIONS: &str = "\n       Use --lang before mcp to select game data and fitting text. The default is en.\n       Append --esi-remember SLOT [--esi-check-on-start] after --esi-registration PATH for remembered read-only access.";
+const ESI_OPTIONS: &str = "\n       Append --esi-remember SLOT [--esi-check-on-start] after --esi-registration PATH for remembered read-only access.";
 #[cfg(not(feature = "mcp-preview"))]
 const ESI_OPTIONS: &str = "";
 
-const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local|refine-catalog] [--metric FIELD ...]\n       rufa [--lang en|fr|ja|ko|ru|zh] mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH] (mcp-preview feature, enabled by default)";
+const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local|refine-catalog] [--metric FIELD ...]\n       rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH] (mcp-preview feature, enabled by default)";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
 
-    #[cfg(feature = "mcp-preview")]
-    let (command, language) = {
-        use rufa::preview::GameDataLanguage;
-        let first = args.next();
-        if first.as_deref() == Some(std::ffi::OsStr::new("--lang")) {
-            let Some(language) = args.next().and_then(|arg| arg.to_str()?.parse().ok()) else {
-                eprintln!("Use --lang en, fr, ja, ko, ru or zh before mcp.");
-                return ExitCode::from(2);
-            };
-            (args.next(), language)
-        } else {
-            (first, GameDataLanguage::En)
-        }
-    };
-    #[cfg(not(feature = "mcp-preview"))]
     let command = args.next();
     #[cfg(feature = "mcp-preview")]
     if command.as_deref() == Some(std::ffi::OsStr::new("inspect-profile-generation")) {
@@ -70,7 +55,7 @@ fn main() -> ExitCode {
     }
     #[cfg(feature = "mcp-preview")]
     if command.as_deref().is_some_and(|command| command == "mcp") {
-        return match mcp::run(args, language) {
+        return match mcp::run(args) {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
                 eprintln!("{error}");

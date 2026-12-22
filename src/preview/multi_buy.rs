@@ -5,11 +5,11 @@ use std::{collections::HashMap, fmt::Write};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use super::EftCatalog;
+use super::{EftCatalog, eft::ExportNames};
 use crate::{CargoStack, Fit, Module, Slot, TypeId};
 
 pub(super) fn export(
-    catalog: &EftCatalog,
+    catalog: ExportNames<'_>,
     fit: &Fit,
     admitted: &[(Slot, &Module)],
     quantities: &HashMap<(TypeId, TypeId), u32>,
@@ -29,7 +29,11 @@ pub(super) fn export(
     for stack in cargo {
         *counts.entry(stack.type_id).or_default() += u64::from(stack.quantity);
     }
-    format_items(catalog, fit.ship_type_id, &ordered_items(catalog, counts))
+    format_items(
+        catalog,
+        fit.ship_type_id,
+        &ordered_items(catalog.catalog, counts),
+    )
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -50,7 +54,11 @@ pub(super) fn ordered_items(
     items
 }
 
-pub(super) fn format_items(catalog: &EftCatalog, hull: TypeId, items: &[MultiBuyItem]) -> String {
+pub(super) fn format_items(
+    catalog: ExportNames<'_>,
+    hull: TypeId,
+    items: &[MultiBuyItem],
+) -> String {
     let mut text = catalog.display_name(hull).to_owned();
     for &MultiBuyItem { type_id, quantity } in items {
         text.push('\n');

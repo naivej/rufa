@@ -27,6 +27,9 @@ pub enum HtmlReportMode {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ExportSavedHtml {
+    /// Language of game names in this export. Defaults to English.
+    #[serde(default)]
+    pub game_data_language: super::GameDataLanguage,
     /// Attached Pyfa profile handle.
     pub profile: u64,
     pub mode: HtmlReportMode,
@@ -77,8 +80,9 @@ impl Preview {
             .map(|path| collection_path(path, output))
             .transpose()?;
         let mut fits = self.read_saved_collection(request.profile, output, cancellation)?;
-        fits.sort_by_key(|entry| (self.catalog.display_name(entry.fit.ship_type_id), entry.id));
-        let text = self.render_collection(&fits, request.mode, cancellation)?;
+        let catalog = self.export_names(request.game_data_language);
+        fits.sort_by_key(|entry| (catalog.display_name(entry.fit.ship_type_id), entry.id));
+        let text = self.render_collection(&fits, request.mode, catalog, cancellation)?;
         check_cancelled(cancellation, output)?;
         let bytes = text.len();
         let sha256 = format!("{:x}", Sha256::digest(text.as_bytes()));
@@ -103,9 +107,9 @@ impl Preview {
         &self,
         fits: &[SavedCollectionFit],
         mode: HtmlReportMode,
+        catalog: super::eft::ExportNames<'_>,
         cancellation: &CancellationToken,
     ) -> Result<String, Issue> {
-        let catalog = &self.catalog;
         let mut text = String::from(
             "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Saved fittings</title></head>\n<body>\n<h1>Saved fittings</h1>\n",
         );

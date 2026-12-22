@@ -7,6 +7,9 @@ use super::{CatalogItem, Issue, Preview, profile_settings::read_recent_market_se
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseRecentMarketItems {
+    /// Language for returned game names. Defaults to English.
+    #[serde(default)]
+    pub game_data_language: super::GameDataLanguage,
     pub profile: u64,
 }
 
@@ -61,7 +64,9 @@ impl Preview {
                     .ok()
                     .and_then(|id| self.browse_index.item(id))
                     .map(|item| CatalogItem {
-                        name: self.browse_index.display_name(item),
+                        name: self
+                            .browse_index
+                            .display_name(item, request.game_data_language),
                         ..item.clone()
                     }),
             })

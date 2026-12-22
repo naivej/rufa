@@ -12,10 +12,16 @@ the player asks to save, change the desktop or act on an account.
 
 ## Language
 
-Reply in the player's language. Reuse the connected server regardless of the
-language of the conversation. For official EVE names, use the player's game
-language and confirm ambiguous names by type ID. Consult the [fitting glossary](references/glossary.md)
-for player shorthand. Preserve custom fit titles, notes and character names.
+Reply in the player's language. Keep the same connection for all languages.
+Preserve custom fit titles, notes and character names. Use the [fitting glossary](references/glossary.md)
+for player shorthand and the catalog for official EVE terms.
+
+- Pass EFT and skill text through as supplied. A single import can mix
+  `en`, `fr`, `ja`, `ko`, `ru` and `zh`. Confirm ambiguous names by type ID.
+- Set `game_data_language` separately on each supported lookup or export.
+  Follow the requested output language or the known target client's language.
+  Otherwise omit the field for English, even when chatting in another language.
+  See [import and export examples](references/comparing.md#importing-exporting-and-round-trips).
 
 ## Choose the source
 

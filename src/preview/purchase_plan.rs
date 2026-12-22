@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    EftCatalog, Issue, KESTREL_RACKS, Preview,
+    Issue, KESTREL_RACKS, Preview,
     catalog_browse::BrowseIndex,
     content_hash,
     multi_buy::{MultiBuyItem, format_items, ordered_items},
@@ -77,6 +77,9 @@ pub struct CachedPurchase {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct PurchaseSelection {
+    /// Language of game names in this export. Defaults to English.
+    #[serde(default)]
+    pub game_data_language: super::GameDataLanguage,
     pub profile: u64,
     pub fit_id: u64,
     /// Include ammunition in fitted magazines. Defaults to true.
@@ -120,8 +123,8 @@ struct PurchaseOrder {
 }
 
 impl PurchaseOrder {
-    fn new(catalog: &EftCatalog, counts: HashMap<TypeId, u64>) -> Self {
-        let items = ordered_items(catalog, counts);
+    fn new(catalog: super::eft::ExportNames<'_>, counts: HashMap<TypeId, u64>) -> Self {
+        let items = ordered_items(catalog.catalog, counts);
         let text = format_items(catalog, refine_data::KESTREL, &items);
         Self { items, text }
     }
@@ -197,7 +200,10 @@ impl Preview {
                 .unwrap_or(id);
             *proposed_counts.entry(proposed).or_default() += quantity;
         }
-        let original = PurchaseOrder::new(&self.catalog, inventory.counts);
+        let original = PurchaseOrder::new(
+            self.export_names(selection.game_data_language),
+            inventory.counts,
+        );
         // Preserve the unrigged snapshot. A rigged order can move a contributing
         // module into cargo without changing a single MultiBuy quantity.
         let set_input = fitted_synchronizer_module_count
@@ -261,7 +267,10 @@ impl Preview {
             fitted_synchronizer_type_id: inventory.synchronizer,
             fitted_synchronizer_module_count,
             original,
-            proposed: PurchaseOrder::new(&self.catalog, proposed_counts),
+            proposed: PurchaseOrder::new(
+                self.export_names(selection.game_data_language),
+                proposed_counts,
+            ),
             decisions,
             price_cache,
             materialization,

@@ -193,7 +193,11 @@ impl AttributeOverrides {
                 return Err(cancelled());
             }
             let type_id = stored.id;
-            let member = catalog.override_item(type_id, request.include_item_columns);
+            let member = catalog.override_item(
+                type_id,
+                request.include_item_columns,
+                request.game_data_language,
+            );
             let mut overrides = Vec::new();
             for (attribute_id, value) in stored.values {
                 if let Some((name, base_value)) = attributes.override_base(type_id, attribute_id)

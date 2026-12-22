@@ -338,20 +338,9 @@ pub struct Preview {
 
 impl Preview {
     pub fn open(eve_db: &Path) -> Result<Self, CatalogError> {
-        Self::open_with_game_data_language(eve_db, GameDataLanguage::En)
-    }
-
-    pub fn game_data_language(&self) -> GameDataLanguage {
-        self.browse_index.game_data_language
-    }
-
-    pub fn open_with_game_data_language(
-        eve_db: &Path,
-        game_data_language: GameDataLanguage,
-    ) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db)?;
         let engine = Arc::new(RefineEvaluator::from_verified(&db)?);
-        let browse_index = catalog_browse::BrowseIndex::load(&db, game_data_language)?;
+        let browse_index = catalog_browse::BrowseIndex::load(&db)?;
         let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
         Ok(Self {
             drone_rolls: refine_drones::mutation::Rolls::load(&db)?,
@@ -377,7 +366,7 @@ impl Preview {
     }
 
     pub fn browse_catalog(&self, request: BrowseCatalog) -> Result<CatalogPage, Issue> {
-        request.validate(self.game_data_language())?;
+        request.validate()?;
         let jargon = if let Some(profile) = request.profile {
             self.market_dictionary(profile, &CancellationToken::new())?
         } else {
@@ -400,7 +389,7 @@ impl Preview {
         request: BrowseCatalog,
         cancellation: CancellationToken,
     ) -> Result<CatalogPage, Issue> {
-        request.validate(self.game_data_language())?;
+        request.validate()?;
         let jargon = if let Some(profile) = request.profile {
             market_search::check_cancelled(&cancellation)?;
             let permit = self.jargon_reads.clone().try_acquire_owned().map_err(|_| {
@@ -519,7 +508,7 @@ impl Preview {
     }
 
     pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {
-        self.skill_index.import(&self.catalog, request)
+        self.skill_index.import(request)
     }
 
     pub async fn inspect_catalog_item(
@@ -590,14 +579,9 @@ impl Preview {
                             false,
                         ));
                     }
-                    let key = eft::port_type_name(&name);
-                    let id = self.catalog.type_id(key).ok_or_else(|| {
-                        if self.catalog.ambiguous_name(key) {
-                            Issue::new("ambiguous_type", "name", "Multiple types share this name. Use browse_catalog to find the right type_id.", false)
-                        } else {
-                            Issue::new("unknown_type", "name", "No exact English or localized name matched after Pyfa's single alias lookup.", false)
-                        }
-                    })?;
+                    let id = self.catalog.resolve_type(&name)
+                        .map_err(|ids| Issue::new("ambiguous_type", "name", format!("Multiple types share this name. Choose a type_id from {ids:?}."), false))?
+                        .ok_or_else(|| Issue::new("unknown_type", "name", "No exact English or localized name matched after Pyfa's single alias lookup.", false))?;
                     (
                         id,
                         replacement_rigs,
@@ -615,7 +599,7 @@ impl Preview {
             rigs.as_deref(),
             description,
             traits,
-            language.unwrap_or(self.game_data_language()),
+            language.unwrap_or_default(),
             item_columns,
         )?;
         if include_damage_weights {
@@ -643,6 +627,7 @@ impl Preview {
                 type_id,
                 request,
                 &self.browse_index,
+                language.unwrap_or_default(),
             )?);
         }
         if let Some(compare) = compare {
@@ -855,7 +840,7 @@ impl Preview {
     }
 
     pub fn search_saved_fits(&self, request: SearchSavedFits) -> Result<SavedFitSearch, Issue> {
-        self.search_saved_fits_in_language(request, self.game_data_language())
+        self.search_saved_fits_in_language(request, GameDataLanguage::En)
     }
 
     pub fn search_saved_fits_in_language(
@@ -946,15 +931,18 @@ impl Preview {
         options: characters::CharacterInspectionOptions<'_>,
     ) -> Result<(PyfaCharacter, Option<f64>), Issue> {
         characters::check_inspection_cancelled(options.cancellation)?;
-        let (fit_requirements, include_implants) = match &request {
+        let (fit_requirements, include_implants, language) = match &request {
             InspectPyfaCharacter::Preset {
-                fit_requirements, ..
-            } => (fit_requirements, false),
+                fit_requirements,
+                game_data_language,
+                ..
+            } => (fit_requirements, false, *game_data_language),
             InspectPyfaCharacter::Saved {
                 fit_requirements,
                 include_implants,
+                game_data_language,
                 ..
-            } => (fit_requirements, *include_implants),
+            } => (fit_requirements, *include_implants, *game_data_language),
         };
         let training_fit = fit_requirements
             .as_ref()
@@ -975,6 +963,7 @@ impl Preview {
                 skill_type_ids,
                 include_skill_text,
                 fit_requirements,
+                ..
             } => {
                 if options.include_esi_links {
                     return Err(Issue::new(
@@ -992,7 +981,8 @@ impl Preview {
                         false,
                     ));
                 }
-                let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
+                let skills =
+                    characters::requested_skills(skill_type_ids, &self.browse_index, language)?;
                 (
                     (characters::preset_character(preset, None, skills), None),
                     include_skill_text,
@@ -1008,7 +998,8 @@ impl Preview {
                 ..
             } => {
                 let attachment = self.profiles()?.get(profile)?;
-                let skills = characters::requested_skills(skill_type_ids, &self.browse_index)?;
+                let skills =
+                    characters::requested_skills(skill_type_ids, &self.browse_index, language)?;
                 let read_implants = include_implants
                     || matches!(training_fit, Ok(Some((_, crate::ImplantSource::Character))));
                 (
@@ -1024,7 +1015,12 @@ impl Preview {
                 )
             }
         };
-        character.add_skill_text(include_skill_text, &self.browse_index, &self.skill_index);
+        character.add_skill_text(
+            include_skill_text,
+            &self.browse_index,
+            &self.skill_index,
+            language,
+        );
         if let Some(((revision, implant_source), request)) = training_fit?.zip(fit_requirements) {
             character.fit_requirements = Some(self.skill_index.fit_training(
                 &self.browse_index,
@@ -1032,6 +1028,7 @@ impl Preview {
                 &revision,
                 implant_source,
                 request,
+                language,
             )?);
         }
         if !include_implants {
@@ -1260,6 +1257,7 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<String, Issue> {
         let request = ExportFit {
+            game_data_language: GameDataLanguage::En,
             workspace,
             revision,
             loaded_charges: Some(loaded_charges),
@@ -1390,7 +1388,12 @@ impl Preview {
                     cancellation,
                 )
                 .await?;
-            let text = report::render(&self.catalog, &revision, pilot, &metrics)?;
+            let text = report::render(
+                self.export_names(request.game_data_language),
+                &revision,
+                pilot,
+                &metrics,
+            )?;
             return Ok(ExportResult {
                 workspace: request.workspace,
                 revision: request.revision,
@@ -1450,13 +1453,15 @@ impl Preview {
             modules.sort_unstable_by_key(|(slot, module)| {
                 (ordinary_rack_order(*slot), module.slot_index)
             });
-            return Ok(self.catalog.export_fitted_modules(
-                revision.fit.ship_type_id,
-                &modules,
-                &revision.title,
-                request.loaded_charges.unwrap_or(true),
-                &racks.capacities(),
-            ));
+            return Ok(self
+                .export_names(request.game_data_language)
+                .export_fitted_modules(
+                    revision.fit.ship_type_id,
+                    &modules,
+                    &revision.title,
+                    request.loaded_charges.unwrap_or(true),
+                    &racks.capacities(),
+                ));
         }
         let quantities = self.engine.dna_charges();
         let origin = match &revision.source {
@@ -1590,7 +1595,7 @@ impl Preview {
                     text
                 }
             }
-            ExportFormat::Eft => self.catalog.export(
+            ExportFormat::Eft => self.export_names(request.game_data_language).export(
                 &revision.fit,
                 &admitted,
                 &revision.title,
@@ -1611,7 +1616,7 @@ impl Preview {
                 },
             )?,
             ExportFormat::MultiBuy => multi_buy::export(
-                &self.catalog,
+                self.export_names(request.game_data_language),
                 &revision.fit,
                 &admitted,
                 quantities,
@@ -1637,7 +1642,7 @@ impl Preview {
             }
             ExportFormat::HtmlSafe => report_html::render(
                 &revision.title,
-                &self.catalog.export(
+                &self.export_names(request.game_data_language).export(
                     &revision.fit,
                     &admitted,
                     &revision.title,
@@ -7717,6 +7722,7 @@ mod tests {
             panic!("expected created fit");
         };
         let request = || ExportFit {
+            game_data_language: GameDataLanguage::En,
             workspace,
             revision: revision.id,
             format: ExportFormat::Stats,

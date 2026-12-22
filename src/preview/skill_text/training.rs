@@ -106,7 +106,13 @@ impl SkillIndex {
         revision: &Revision,
         implant_source: ImplantSource,
         request: FitTrainingRequest,
+        language: super::GameDataLanguage,
     ) -> Result<FitTraining, Issue> {
+        let language = if matches!(request.export, Some(TrainingExport::PlanXml)) {
+            super::GameDataLanguage::En
+        } else {
+            language
+        };
         let fit = &revision.fit;
         let plan = matches!(
             request.export,
@@ -176,11 +182,18 @@ impl SkillIndex {
         for type_id in types {
             let item = catalog.item(type_id).ok_or_else(|| unknown_type(type_id))?;
             let mut missing = Vec::new();
-            self.missing_training(catalog, &character.pilot, type_id, None, &mut missing)?;
+            self.missing_training(
+                catalog,
+                &character.pilot,
+                type_id,
+                None,
+                &mut missing,
+                language,
+            )?;
             if !missing.is_empty() {
                 items.push(ItemTraining {
                     type_id,
-                    name: item.name.clone(),
+                    name: catalog.display_name(item, language),
                     missing,
                 });
             }
@@ -212,6 +225,7 @@ impl SkillIndex {
         type_id: TypeId,
         parent_index: Option<usize>,
         missing: &mut Vec<MissingSkill>,
+        language: super::GameDataLanguage,
     ) -> Result<(), Issue> {
         let Some(prerequisites) = self.requirements.get(&type_id) else {
             return Ok(());
@@ -261,7 +275,7 @@ impl SkillIndex {
             missing.push(MissingSkill {
                 requirement: CatalogSkillRequirement {
                     type_id: skill,
-                    name: item.name.clone(),
+                    name: self.skill_name(catalog, item, language),
                     level,
                     parent_index,
                 },
@@ -269,7 +283,7 @@ impl SkillIndex {
             });
             // Pyfa checks children only under an unmet parent. The same skill may
             // appear under several parents, with a different level at each one.
-            self.missing_training(catalog, pilot, skill, Some(index), missing)?;
+            self.missing_training(catalog, pilot, skill, Some(index), missing, language)?;
         }
         Ok(())
     }

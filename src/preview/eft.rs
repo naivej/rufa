@@ -10,6 +10,8 @@ use std::{
 use rusqlite::{Connection, OptionalExtension, params_from_iter};
 
 use super::{
+    GameDataLanguage,
+    catalog_browse::{BrowseIndex, NameIndex},
     fitting_restrictions::{FittingRestrictions, RejectedModule},
     model::{EftRackObservation, EftRackObservations},
 };
@@ -131,9 +133,7 @@ pub(super) fn first_content_line(raw: &str) -> Option<&str> {
 pub(super) struct EftCatalog {
     // Name lookup is loaded once from the already verified database. This also
     // distinguishes an unknown name from known, unsupported equipment.
-    names: HashMap<Arc<str>, TypeId>,
-    // None marks collisions. A translated name alone must never pick one of several IDs.
-    localized_names: HashMap<Arc<str>, Option<TypeId>>,
+    names: NameIndex,
     compatible_charges: HashMap<TypeId, Vec<TypeId>>,
     fitting_restrictions: FittingRestrictions,
     export_items: HashMap<TypeId, ExportItem>,
@@ -143,7 +143,6 @@ pub(super) struct EftCatalog {
 
 struct ExportItem {
     name: String,
-    localized_name: Option<Arc<str>>,
     multi_buy_order: usize,
 }
 
@@ -403,20 +402,6 @@ impl EftCatalog {
         db: &Connection,
         index: &super::catalog_browse::BrowseIndex,
     ) -> Result<Self, CatalogError> {
-        let names = index.item_names();
-        let mut by_name = HashMap::with_capacity(names.size_hint().0);
-        let mut localized_names = HashMap::new();
-        for (item, translation) in names {
-            // Keep Pyfa's first-row rule for canonical English names.
-            let id = item.type_id;
-            by_name.entry(item.name.clone()).or_insert(id);
-            if let Some(translation) = translation.filter(|name| !name.is_empty()) {
-                localized_names
-                    .entry(Arc::<str>::from(translation))
-                    .and_modify(|entry| *entry = None)
-                    .or_insert(Some(id));
-            }
-        }
         // Detect a wrong or incomplete database before accepting any input.
         let mut find = db.prepare(
             "SELECT c.name, g.name, t.typeName FROM invtypes t
@@ -466,24 +451,13 @@ impl EftCatalog {
                     id,
                     ExportItem {
                         name,
-                        // Keep exports round-trippable when a translation is absent or ambiguous.
-                        localized_name: index
-                            .translated_type_name(id, index.game_data_language)
-                            .filter(|&translation| {
-                                localized_names.get(translation) == Some(&Some(id))
-                                    && by_name
-                                        .get(port_type_name(translation))
-                                        .is_none_or(|&other| other == id)
-                            })
-                            .map(Arc::from),
                         multi_buy_order,
                     },
                 )
             })
             .collect();
         Ok(Self {
-            names: by_name,
-            localized_names,
+            names: index.name_index(false),
             compatible_charges: load_compatible_charges(db)?,
             fitting_restrictions: FittingRestrictions::load(db, &EFT_HULLS)?,
             export_items,
@@ -496,39 +470,28 @@ impl EftCatalog {
         &self.export_items[&id].name
     }
 
-    // EFT and MultiBuy are user-facing. ESI, XML and canonical formats keep export_name().
-    pub(super) fn display_name(&self, id: TypeId) -> &str {
-        let item = &self.export_items[&id];
-        item.localized_name.as_deref().unwrap_or(&item.name)
-    }
-
     pub(super) fn multi_buy_order(&self, id: TypeId) -> usize {
         self.export_items[&id].multi_buy_order
     }
 
     pub(super) fn type_id(&self, name: &str) -> Option<TypeId> {
-        self.names
-            .get(name)
-            .copied()
-            .or_else(|| self.localized_names.get(name).copied().flatten())
+        self.names.resolve(name).ok().flatten()
     }
 
-    pub(super) fn ambiguous_name(&self, name: &str) -> bool {
-        !self.names.contains_key(name) && self.localized_names.get(name) == Some(&None)
+    pub(super) fn resolve_type(&self, name: &str) -> Result<Option<TypeId>, Vec<TypeId>> {
+        self.names.resolve(port_type_name(name))
     }
 
     fn eft_type(&self, name: &str, line: usize) -> Result<Option<TypeId>, ImportIssue> {
-        let key = port_type_name(name);
-        if self.ambiguous_name(key) {
-            return Err(issue(
+        self.resolve_type(name).map_err(|ids| {
+            issue(
                 "ambiguous_type",
                 line,
                 format!(
-                    "Multiple items match {name:?}. Check the type_id and use the exact English name."
+                    "Multiple items match {name:?} (type IDs {ids:?}). Use the exact English name."
                 ),
-            ));
-        }
-        Ok(self.type_id(key))
+            )
+        })
     }
 
     pub(super) fn fitted_group_limit(&self, fit: &Fit, type_id: TypeId) -> Option<usize> {
@@ -542,6 +505,33 @@ impl EftCatalog {
             .count()
             >= limit)
             .then_some(limit)
+    }
+}
+
+// A borrowed view keeps the language local to one export, including nested EFT blocks.
+#[derive(Clone, Copy)]
+pub(super) struct ExportNames<'a> {
+    pub(super) catalog: &'a EftCatalog,
+    index: &'a BrowseIndex,
+    language: GameDataLanguage,
+}
+
+impl super::Preview {
+    pub(super) fn export_names(&self, language: GameDataLanguage) -> ExportNames<'_> {
+        ExportNames {
+            catalog: &self.catalog,
+            index: &self.browse_index,
+            language,
+        }
+    }
+}
+
+impl<'a> ExportNames<'a> {
+    pub(super) fn display_name(&self, id: TypeId) -> &'a str {
+        self.index
+            .translated_type_name(id, self.language)
+            .filter(|name| self.catalog.resolve_type(name) == Ok(Some(id)))
+            .unwrap_or_else(|| self.catalog.export_name(id))
     }
 
     pub(super) fn export(
@@ -615,7 +605,7 @@ impl EftCatalog {
             return;
         }
         let mut stacks: Vec<_> = cargo.iter().collect();
-        stacks.sort_by_key(|stack| self.multi_buy_order(stack.type_id));
+        stacks.sort_by_key(|stack| self.catalog.multi_buy_order(stack.type_id));
         if has_module_rows {
             text.push_str("\n\n\n");
         }
@@ -685,7 +675,9 @@ impl EftCatalog {
             sections.join("\n\n")
         )
     }
+}
 
+impl EftCatalog {
     pub(super) fn import_cached(&self, raw: Arc<str>) -> Result<Arc<ImportedFit>, ImportIssue> {
         if raw.len() > super::MAX_EFT_BYTES {
             return self.import(&raw).map(Arc::new);
@@ -1282,29 +1274,30 @@ mod tests {
     fn catalog() -> EftCatalog {
         EftCatalog {
             export_items: HashMap::new(),
-            localized_names: HashMap::new(),
             compatible_charges: HashMap::new(),
             fitting_restrictions: Default::default(),
             xml_files: Default::default(),
-            names: [
-                ("Kestrel", KESTREL),
-                ("Caracal", CARACAL),
-                ("Mjolnir Rocket", MJOLNIR_ROCKET),
-                ("Light Missile Launcher I", 499),
-                ("Rocket Launcher I", 10629),
-                ("Scourge Light Missile", 210),
-                ("Scourge Rocket", 266),
-                ("Hobgoblin I", 2454),
-                ("Ballistic Control System I", 12274),
-                ("Damage Control I", 2046),
-                ("1MN Afterburner I", 439),
-                ("Small Shield Booster I", 399),
-                ("Cap Recharger I", 1195),
-                ("Small Shield Extender I", 377),
-            ]
-            .into_iter()
-            .map(|(name, id)| (Arc::from(name), id))
-            .collect(),
+            names: NameIndex::english_only(
+                [
+                    ("Kestrel", KESTREL),
+                    ("Caracal", CARACAL),
+                    ("Mjolnir Rocket", MJOLNIR_ROCKET),
+                    ("Light Missile Launcher I", 499),
+                    ("Rocket Launcher I", 10629),
+                    ("Scourge Light Missile", 210),
+                    ("Scourge Rocket", 266),
+                    ("Hobgoblin I", 2454),
+                    ("Ballistic Control System I", 12274),
+                    ("Damage Control I", 2046),
+                    ("1MN Afterburner I", 439),
+                    ("Small Shield Booster I", 399),
+                    ("Cap Recharger I", 1195),
+                    ("Small Shield Extender I", 377),
+                ]
+                .into_iter()
+                .map(|(name, id)| (Arc::from(name), id))
+                .collect(),
+            ),
             cache: Mutex::new(VecDeque::new()),
         }
     }

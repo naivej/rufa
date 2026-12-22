@@ -2,7 +2,7 @@ use std::fmt::Write;
 
 use serde_json::{Value, json};
 
-use super::{EftCatalog, Issue, PilotPreset, Revision, RevisionSource};
+use super::{Issue, PilotPreset, Revision, RevisionSource, eft::ExportNames};
 use crate::{
     CapacitorOutcome, Fit, ModuleState, Slot, refine_data, refine_report::FitReport,
     refine_tank::Resonance,
@@ -70,7 +70,7 @@ pub(super) fn validate(
 }
 
 pub(super) fn render(
-    catalog: &EftCatalog,
+    catalog: ExportNames<'_>,
     revision: &Revision,
     pilot: PilotPreset,
     calculated: &FitReport,
@@ -334,7 +334,7 @@ fn efs(
     mut body: Value,
     revision: &Revision,
     pilot_name: &str,
-    catalog: &EftCatalog,
+    catalog: ExportNames<'_>,
 ) -> Result<String, Issue> {
     // EFS lists the physical high, medium, low and rig slots, including gaps.
     // An edit can install the last launcher before the first.

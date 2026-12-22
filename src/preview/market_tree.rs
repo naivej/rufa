@@ -16,6 +16,9 @@ use crate::{TypeId, catalog::CatalogError};
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseMarketGroups {
+    /// Language for returned game names. Defaults to English.
+    #[serde(default)]
+    pub game_data_language: super::GameDataLanguage,
     /// Omit to list Pyfa's stock roots. Pass a visible group ID to list its available children.
     pub market_group_id: Option<u32>,
 }
@@ -41,6 +44,9 @@ pub struct MarketGroupPage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseMarketItems {
+    /// Language for returned game names. Defaults to English.
+    #[serde(default)]
+    pub game_data_language: super::GameDataLanguage,
     /// Select a visible Pyfa Market group.
     pub market_group_id: Option<u32>,
     /// Select published charges compatible with the fitted modules on this revision.
@@ -231,6 +237,7 @@ pub(super) struct MarketTree {
 }
 
 pub(super) struct MarketTreeGroup {
+    translations: [Option<Arc<str>>; 5],
     summary: MarketGroup,
     children: Vec<u32>,
     pub(super) direct_members: Vec<TypeId>,
@@ -238,6 +245,7 @@ pub(super) struct MarketTreeGroup {
 }
 
 struct RawGroup {
+    translations: [Option<Arc<str>>; 5],
     name: Arc<str>,
     parent: Option<u32>,
     declared_has_types: bool,
@@ -250,37 +258,38 @@ struct RawGroup {
 impl MarketTree {
     pub(super) fn load(
         db: &Connection,
-        language: super::GameDataLanguage,
         items: &[CatalogItem],
         roots: &[u32],
         validity: &BTreeMap<u32, bool>,
         forced_members: &BTreeMap<TypeId, u32>,
     ) -> Result<Self, CatalogError> {
         let mut query = db.prepare(
-            "SELECT marketGroupID, COALESCE(NULLIF(CASE ?1
-                WHEN 0 THEN marketGroupName_fr WHEN 1 THEN marketGroupName_ja
-                WHEN 2 THEN marketGroupName_ko WHEN 3 THEN marketGroupName_ru
-                WHEN 4 THEN marketGroupName_zh END, ''), marketGroupName),
-                parentGroupID, hasTypes FROM invmarketgroups ORDER BY marketGroupID",
+            "SELECT marketGroupID, marketGroupName, parentGroupID, hasTypes,
+             marketGroupName_fr, marketGroupName_ja, marketGroupName_ko, marketGroupName_ru, marketGroupName_zh
+             FROM invmarketgroups ORDER BY marketGroupID",
         )?;
         let mut raw = query
-            .query_map(
-                [language.translation_index().map(|index| index as i32)],
-                |row| {
-                    Ok((
-                        row.get::<_, u32>(0)?,
-                        RawGroup {
-                            name: row.get::<_, String>(1)?.into(),
-                            parent: row.get(2)?,
-                            declared_has_types: row.get(3)?,
-                            children: Vec::new(),
-                            members: Vec::new(),
-                            has_types: false,
-                            valid: false,
-                        },
-                    ))
-                },
-            )?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, u32>(0)?,
+                    RawGroup {
+                        translations: [
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                        ],
+                        name: row.get::<_, String>(1)?.into(),
+                        parent: row.get(2)?,
+                        declared_has_types: row.get(3)?,
+                        children: Vec::new(),
+                        members: Vec::new(),
+                        has_types: false,
+                        valid: false,
+                    },
+                ))
+            })?
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let parent_edges: Vec<_> = raw
             .iter()
@@ -350,6 +359,7 @@ impl MarketTree {
                 .insert(
                     id,
                     MarketTreeGroup {
+                        translations: std::mem::take(&mut group.translations),
                         summary,
                         children,
                         direct_members,
@@ -385,7 +395,19 @@ impl MarketTree {
         Ok(MarketGroupPage {
             groups: ids
                 .iter()
-                .map(|id| self.groups[id].summary.clone())
+                .map(|id| {
+                    let group = &self.groups[id];
+                    let mut summary = group.summary.clone();
+                    if let Some(name) = request
+                        .game_data_language
+                        .translation_index()
+                        .and_then(|index| group.translations[index].as_ref())
+                        .filter(|name| !name.is_empty())
+                    {
+                        summary.name = name.clone();
+                    }
+                    summary
+                })
                 .collect(),
         })
     }

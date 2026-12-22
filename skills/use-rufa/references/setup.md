@@ -2,14 +2,10 @@
 
 ## Game data and fitting text
 
-Use the existing connection for conversation in any language. For a single
-lookup, pass `game_data_language` where supported. To import or export localized
-EFT, MultiBuy or skill text, match the game client using `--lang` before `mcp`.
-Use `en` (default), `fr`, `ja`, `ko`, `ru` or `zh`. For example,
-`rufa --lang ja mcp --eve-db PATH` selects Japanese item and skill names.
-Tool instructions and diagnostics remain in English. Pyfa's UI locale is separate.
-Check `rufa --help` for support before changing an existing entry. The v0.1.0
-release predates this option.
+Reuse the same MCP entry for every language. Rufa 0.1.1 accepts mixed-language
+EFT and skill text automatically. Check the connected tool schemas for
+`game_data_language` on lookups and exports. Pyfa's UI locale is separate.
+Tool instructions and diagnostics remain in English.
 
 ## Check the existing connection
 

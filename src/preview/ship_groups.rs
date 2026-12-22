@@ -25,7 +25,7 @@ pub struct BrowseShipGroups {
     /// With group_id, return Pyfa race order and labels. Use [] to see all races.
     #[schemars(length(max = MAX_RACES))]
     pub races: Option<Vec<ShipRace>>,
-    /// Effective Eos language for game-data group and hull names. Defaults to the session game-data language.
+    /// Effective Eos language for game-data group and hull names. Defaults to en.
     pub game_data_language: Option<GameDataLanguage>,
     /// Pyfa interface locale for the synthetic group -1 label only. Defaults to en_US.
     pub ui_locale: Option<ShipBrowserUiLocale>,
@@ -503,9 +503,7 @@ impl Preview {
             groups.localize(
                 &self.browse_index,
                 page,
-                request
-                    .game_data_language
-                    .unwrap_or(self.game_data_language()),
+                request.game_data_language.unwrap_or_default(),
                 request.ui_locale.unwrap_or_default(),
             )
         };
