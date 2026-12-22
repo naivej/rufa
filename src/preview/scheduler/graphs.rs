@@ -22,6 +22,7 @@ use crate::{
 /// and the portion of the scheduler key that describes this work.
 #[derive(Serialize)]
 pub(super) enum Setup {
+    Passive { offline_cap_recharger: bool },
     Simulated { start_pct: f64 },
     Navigation(NavigationKind),
     Missile(MissileSetup),
@@ -29,6 +30,7 @@ pub(super) enum Setup {
 }
 
 pub(super) enum Prepared {
+    Passive(Box<refine_graph::FittedCharge>),
     Simulated(SimulatedTimeline),
     Navigation(Navigation),
     Missile(MissileInputs),
@@ -37,6 +39,7 @@ pub(super) enum Prepared {
 
 impl Setup {
     pub(super) fn for_request(
+        fit: &Fit,
         metrics: &ComparisonRequest,
     ) -> Result<Option<Self>, EvaluationError> {
         use ComparisonRequest as Request;
@@ -46,6 +49,19 @@ impl Setup {
                 let pct = graph.starting_pct.unwrap_or(100.0);
                 Self::Simulated {
                     start_pct: if pct == 0.0 { 0.0 } else { pct },
+                }
+            }
+            Request::Graph { graph, .. } => {
+                graph.validate()?;
+                // Only one graph admits the offline Cap Recharger. Keep that
+                // permission in the key only when the ship actually needs it.
+                let offline_cap_recharger = graph.allows_offline_cap_recharger()
+                    && fit
+                        .modules
+                        .iter()
+                        .any(|m| m.type_id == 1195 && m.state == Some(crate::ModuleState::Offline));
+                Self::Passive {
+                    offline_cap_recharger,
                 }
             }
             Request::MissileGraph { missile_graph } => Self::Missile(missile_graph.setup(None)?),
@@ -84,6 +100,20 @@ impl Prepared {
         use ComparisonRequest as Request;
         let cancelled = || cancel.is_cancelled();
         match (self, metrics) {
+            (
+                Self::Passive(fitted),
+                Request::Graph {
+                    graph,
+                    incoming_damage_weights,
+                },
+            ) => fitted
+                .sample(
+                    graph,
+                    incoming_damage_weights
+                        .unwrap_or(super::super::combat_profiles::UNIFORM_DAMAGE),
+                    &cancelled,
+                )
+                .map(ComparisonMetrics::Graph),
             (Self::Simulated(timeline), Request::Graph { graph, .. }) => {
                 refine_graph::render_simulated_time(timeline, graph, &cancelled)
                     .map(ComparisonMetrics::Graph)
@@ -208,7 +238,9 @@ impl Engines {
                     .prepare_target(fit, &scenario, setup, &cancelled)
                     .map(Prepared::Target);
             }
-            Setup::Simulated { .. } => "Use All 0 or All 5 for charge graphs.",
+            Setup::Simulated { .. } | Setup::Passive { .. } => {
+                "Use All 0 or All 5 for charge graphs."
+            }
             Setup::Navigation(NavigationKind::Lock) => "Use All 0 or All 5 for Lock Time graphs.",
             Setup::Navigation(NavigationKind::Warp) => "Use All 0 or All 5 for Warp Time.",
             Setup::Navigation(NavigationKind::Mobility) => {
@@ -223,6 +255,11 @@ impl Engines {
         let engine = self.local()?;
         check()?;
         match setup {
+            Setup::Passive {
+                offline_cap_recharger,
+            } => engine
+                .prepare_passive_charge(fit, &scenario, offline_cap_recharger)
+                .map(Prepared::Passive),
             Setup::Simulated { start_pct } => engine
                 .evaluate_simulated_timeline_cancellable(fit, &scenario, start_pct, &cancelled)
                 .map(Prepared::Simulated),

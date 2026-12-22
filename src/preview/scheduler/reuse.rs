@@ -101,11 +101,31 @@ impl Key {
     }
 }
 
+impl Product {
+    fn charge(&self) -> Option<&crate::refine_graph::FittedCharge> {
+        if let Self::Prepared(setup) = self
+            && let super::graphs::Prepared::Passive(fit) = setup.as_ref()
+        {
+            Some(fit)
+        } else {
+            None
+        }
+    }
+}
+
 impl State {
-    pub(super) fn lookup(&self, key: Key, allow_superset: bool) -> (Key, Option<usize>) {
-        let exact = self.cache.iter().position(|(cached, _)| *cached == key);
-        if exact.is_some() || !allow_superset || self.entries.contains_key(&key) {
-            return (key, exact);
+    pub(super) fn lookup(&mut self, key: Key, allow_superset: bool) -> (Key, Option<usize>) {
+        if let Some(index) = self.cache.iter().position(|(cached, _)| *cached == key) {
+            if self.cache[index].1.charge().is_some_and(|fit| fit.failed()) {
+                // A panicking statistics reader invalidates this Refine state.
+                // Rebuild through the ordinary queue on the next request.
+                self.cache.remove(index);
+            } else {
+                return (key, Some(index));
+            }
+        }
+        if !allow_superset || self.entries.contains_key(&key) {
+            return (key, None);
         }
         if let Some(index) = self
             .cache
@@ -126,6 +146,20 @@ impl State {
                 return;
             }
             self.cache.retain(|(cached, _)| !key.covers(*cached));
+        }
+        // Passive graphs keep a complete fitted ship. Eight cover all four
+        // qualified module-state combinations at both pilot presets.
+        const MAX_CHARGE_FITS: usize = 8;
+        if value.charge().is_some()
+            && let Some((index, _)) = self
+                .cache
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, (_, item))| item.charge().is_some())
+                .nth(MAX_CHARGE_FITS - 1)
+        {
+            self.cache.remove(index);
         }
         self.cache.push_back((key, value));
         if self.cache.len() > MAX_CACHED_RESULTS {

@@ -95,6 +95,8 @@ enum CalculationRequest<'a> {
         is_cancelled: &'a dyn Fn() -> bool,
     },
     #[cfg(feature = "mcp-preview")]
+    PassiveCharge,
+    #[cfg(feature = "mcp-preview")]
     SimulatedTimeline {
         start_pct: f64,
         is_cancelled: &'a dyn Fn() -> bool,
@@ -138,6 +140,8 @@ enum CalculatedResults {
     Navigation(Navigation),
     #[cfg(feature = "mcp-preview")]
     EcmBurstGraph(crate::EcmBurstGraphEvaluation),
+    #[cfg(feature = "mcp-preview")]
+    PassiveCharge(Box<crate::refine_graph::FittedCharge>),
     #[cfg(feature = "mcp-preview")]
     SimulatedTimeline(crate::refine_graph::SimulatedTimeline),
     #[cfg(feature = "mcp-preview")]
@@ -991,11 +995,7 @@ impl RefineEvaluator {
         is_cancelled: &dyn Fn() -> bool,
     ) -> Result<crate::GraphEvaluation, EvaluationError> {
         request.validate()?;
-        let allow_offline_cap_recharger = request.series
-            == crate::GraphSeries::CapacitorRechargeGjPerS
-            && request.x_axis == crate::GraphAxis::Percentage
-            && scenario.pilot.default_skill_level == 5;
-        self.check_graph_scope(fit, scenario, allow_offline_cap_recharger)?;
+        self.check_graph_scope(fit, scenario, request.allows_offline_cap_recharger())?;
         let request = CalculationRequest::Graph {
             request,
             is_cancelled,
@@ -1018,9 +1018,23 @@ impl RefineEvaluator {
             fit,
             &local_scope,
             self.local,
-            allow_offline_cap_recharger,
+            allow_offline_cap_recharger && scenario.pilot.default_skill_level == 5,
         )
         .map_err(|issue| EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail))
+    }
+
+    #[cfg(feature = "mcp-preview")]
+    pub(crate) fn prepare_passive_charge(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+        allow_offline_cap_recharger: bool,
+    ) -> Result<Box<crate::refine_graph::FittedCharge>, EvaluationError> {
+        self.check_graph_scope(fit, scenario, allow_offline_cap_recharger)?;
+        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::PassiveCharge)? {
+            CalculatedResults::PassiveCharge(result) => Ok(result),
+            _ => unreachable!("requested passive charge inputs"),
+        }
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -1916,7 +1930,9 @@ impl RefineEvaluator {
         let need_capacitor_skills = need_capacitor_skills
             || matches!(
                 request,
-                CalculationRequest::SimulatedTimeline { .. } | CalculationRequest::C5Pulsar
+                CalculationRequest::SimulatedTimeline { .. }
+                    | CalculationRequest::PassiveCharge
+                    | CalculationRequest::C5Pulsar
             );
         if need_capacitor_skills || booster_effects {
             extra_skills.extend(refine_data::CAPACITOR_SKILLS);
@@ -1995,6 +2011,7 @@ impl RefineEvaluator {
             #[cfg(feature = "mcp-preview")]
             CalculationRequest::Profiles { .. }
             | CalculationRequest::SimulatedTimeline { .. }
+            | CalculationRequest::PassiveCharge
             | CalculationRequest::C5Pulsar
             | CalculationRequest::Bombing(_)
             | CalculationRequest::EcmBurstGraph { .. } => true,
@@ -2085,9 +2102,7 @@ impl RefineEvaluator {
         if vedmak_fitting {
             sol.set_default_spool(refine_scenario::native_spool(scenario.spool));
         }
-        if rupture_armor
-            || matches!(request, CalculationRequest::Graph { request, .. } if request.series.uses_incoming_damage())
-        {
+        if rupture_armor {
             sol.set_default_incoming_dps(crate::refine_tank::damage_profile(
                 scenario.damage_pattern,
             )?);
@@ -2485,6 +2500,13 @@ impl RefineEvaluator {
             .map(CalculatedResults::FighterRangeGraph);
         }
         #[cfg(feature = "mcp-preview")]
+        if let CalculationRequest::PassiveCharge = request {
+            let id = calculation.get_fit_id();
+            return Ok(CalculatedResults::PassiveCharge(Box::new(
+                crate::refine_graph::FittedCharge::new(&sol, id),
+            )));
+        }
+        #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::SimulatedTimeline {
             start_pct,
             is_cancelled,
@@ -2502,8 +2524,13 @@ impl RefineEvaluator {
             is_cancelled,
         } = request
         {
-            return crate::refine_graph::measure(&mut calculation, request, is_cancelled)
-                .map(CalculatedResults::Graph);
+            return crate::refine_graph::measure(
+                &mut calculation,
+                request,
+                scenario.damage_pattern,
+                is_cancelled,
+            )
+            .map(CalculatedResults::Graph);
         }
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::Navigation { kind, is_cancelled } = request {

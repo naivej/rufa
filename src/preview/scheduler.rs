@@ -961,38 +961,6 @@ impl Scheduler {
                         .prepare_profiles(fit, &scenario, captured, include_ship_geometry)
                         .map(|value| Product::Profiles(value.into()));
                 }
-                if let ComparisonRequest::Graph {
-                    graph,
-                    incoming_damage_weights,
-                } = &metrics
-                {
-                    let mut scenario = match &pilot {
-                        ScheduledPilot::Preset(pilot) => pilot.known_scenario(LOCAL_SETTINGS),
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 0 or All 5 for charge graphs.",
-                        )
-                    })?;
-                    scenario.damage_pattern =
-                        incoming_damage_weights.unwrap_or(super::combat_profiles::UNIFORM_DAMAGE);
-                    let evaluator = local_evaluator()?;
-                    if cancellation.is_cancelled() {
-                        return Err(EvaluationError::new(
-                            "cancelled",
-                            "evaluation",
-                            "The evaluation request was cancelled.",
-                        ));
-                    }
-                    return evaluator
-                        .evaluate_graph_cancellable(fit, &scenario, graph, &|| {
-                            cancellation.is_cancelled()
-                        })
-                        .map(|value| Product::metrics(ComparisonMetrics::Graph(value)));
-                }
                 if let ComparisonRequest::ApplicationProfile {
                     application_profile,
                 } = &metrics
@@ -1505,7 +1473,7 @@ impl Scheduler {
             _ => MetricKey::new(&metrics, owned_modules)?,
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
-        if let Some(setup) = graphs::Setup::for_request(&metrics).map_err(Issue::from)? {
+        if let Some(setup) = graphs::Setup::for_request(&fit, &metrics).map_err(Issue::from)? {
             if request.is_cancelled() {
                 return Err(cancelled());
             }
@@ -2178,6 +2146,103 @@ mod tests {
             },
         );
         work
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn passive_charge_sweeps_share_one_fit_per_pilot_across_axes_and_patterns() {
+        use super::super::EvaluateFits;
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let (mut preview, workspace, id) = capacitor_workspace().await;
+            let cancel = CancellationToken::new();
+            let work = count_evaluations(&mut preview);
+            for series in [
+                "shield_amount_hp",
+                "shield_recharge_hp_per_s",
+                "shield_amount_ehp",
+                "shield_recharge_ehp_per_s",
+                "capacitor_amount_gj",
+                "capacitor_recharge_gj_per_s",
+            ] {
+                for step in 1..=12 {
+                    for axis in ["percentage", "amount", "time"] {
+                        let mut graph = json!({"series":series, "x_axis":axis});
+                        if axis == "time" {
+                            graph["starting_pct"] = json!(step * 5);
+                            graph["samples_s"] = json!([0, step, 3600]);
+                        } else {
+                            graph["samples_pct"] = json!([0, step, 100]);
+                        }
+                        let input = EvaluateFits {
+                            workspace,
+                            revisions: vec![id],
+                            pilots: vec![PilotPreset::All5, PilotPreset::All0],
+                            metrics: serde_json::from_value(json!({"kind":"graph", "graph":graph,
+                                "incoming_damage_weights":[step,1,0,1]}))
+                            .unwrap(),
+                        };
+                        let result =
+                            serde_json::to_value(preview.evaluate(input, &cancel).await.unwrap())
+                                .unwrap();
+                        for row in result["variants"].as_array().unwrap() {
+                            assert_eq!(row["outcome"], "complete", "{row}");
+                            assert_eq!(row["metrics"]["points"].as_array().unwrap().len(), 3);
+                        }
+                    }
+                }
+            }
+            assert_eq!(work.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn passive_charge_sweeps_rebuild_after_an_interrupted_stat_read() {
+        use super::super::EvaluateFits;
+        use serde_json::json;
+        runtime().block_on(async {
+            let (mut preview, workspace, id) = capacitor_workspace().await;
+            let token = CancellationToken::new();
+            let input = move || EvaluateFits {
+                workspace,
+                revisions: vec![id],
+                pilots: vec![PilotPreset::All5],
+                metrics: serde_json::from_value(json!({"kind":"graph",
+                    "graph":{"series":"shield_amount_hp","samples_pct":[0,50,100]}}))
+                .unwrap(),
+            };
+            let prepare = preview.scheduler.shared.graph_work.clone();
+            let attempts = Arc::new(AtomicUsize::new(0));
+            let calls = attempts.clone();
+            preview.scheduler = Scheduler::with_work_and_graphs(
+                |_, _, _, _, _| panic!("unexpected full calculation"),
+                move |fit, pilot, setup, cancel| {
+                    let prepared = prepare(fit, pilot, setup, cancel)?;
+                    if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let graphs::Prepared::Passive(ship) = &prepared else {
+                            panic!()
+                        };
+                        let ComparisonRequest::Graph { graph, .. } = input().metrics else {
+                            panic!()
+                        };
+                        let interrupted =
+                            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                ship.sample(&graph, [25.; 4], &|| panic!("interrupted Refine read"))
+                            }));
+                        assert!(interrupted.is_err());
+                    }
+                    Ok(prepared)
+                },
+            );
+            for expected in ["failed", "complete", "complete"] {
+                let result =
+                    serde_json::to_value(preview.evaluate(input(), &token).await.unwrap()).unwrap();
+                assert_eq!(result["variants"][0]["outcome"], expected, "{result}");
+            }
+            assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        });
     }
 
     #[test]

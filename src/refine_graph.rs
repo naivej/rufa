@@ -1049,6 +1049,10 @@ pub struct GraphRequest {
 impl GraphRequest {
     pub const MAX_SAMPLES: usize = 201;
 
+    pub(crate) fn allows_offline_cap_recharger(&self) -> bool {
+        self.series == GraphSeries::CapacitorRechargeGjPerS && self.x_axis == GraphAxis::Percentage
+    }
+
     pub fn validate(&self) -> Result<(), EvaluationError> {
         if self.simulated {
             if self.x_axis != GraphAxis::Time
@@ -1150,16 +1154,62 @@ pub struct GraphEvaluation {
     pub plot: Option<Vec<(f64, f64)>>,
 }
 
+#[cfg(feature = "mcp-preview")]
+pub(crate) struct FittedCharge {
+    // Stats require exclusive access, even though these requests never edit
+    // the fit. The lock is per ship, outside the scheduler and catalog locks.
+    sol: std::sync::Mutex<refine_core::SolOwned>,
+    id: refine_core::FitId,
+}
+
+#[cfg(feature = "mcp-preview")]
+impl FittedCharge {
+    pub(crate) fn new(sol: &refine_core::SolOwned, id: refine_core::FitId) -> Self {
+        // A fresh Refine system reserves storage for 10,000 items at this pin.
+        // Its public clone keeps the populated ship without the unused slab.
+        Self {
+            sol: std::sync::Mutex::new(sol.clone()),
+            id,
+        }
+    }
+
+    pub(crate) fn failed(&self) -> bool {
+        self.sol.is_poisoned()
+    }
+
+    pub(crate) fn sample(
+        &self,
+        request: &GraphRequest,
+        weights: [f64; 4],
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<GraphEvaluation, EvaluationError> {
+        let mut sol = self
+            .sol
+            .lock()
+            .map_err(|_| graph_error("The fitted charge reader stopped. Retry the graph."))?;
+        let mut fit = sol.get_fit(&self.id).map_err(graph_error)?;
+        measure(&mut fit, request, weights, is_cancelled)
+    }
+}
+
 pub(crate) fn measure(
     fit: &mut Fit<'_>,
     request: &GraphRequest,
+    weights: [f64; 4],
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<GraphEvaluation, EvaluationError> {
     if request.simulated {
         return measure_simulated_time(fit, request, is_cancelled);
     }
+    // These qualified ships have no reactive equipment. Pass the pattern
+    // directly to Refine's EHP and ERPS readers so it stays request-local.
+    let incoming = request
+        .series
+        .uses_incoming_damage()
+        .then(|| crate::refine_tank::damage_profile(weights))
+        .transpose()?;
     if request.x_axis == GraphAxis::Time {
-        return measure_passive_time(fit, request, is_cancelled);
+        return measure_passive_time(fit, request, incoming, is_cancelled);
     }
     let mut stats = fit.stats();
     let amount = |capacity: refine_core::PValue| {
@@ -1171,7 +1221,7 @@ pub(crate) fn measure(
         || (request.x_axis == GraphAxis::Amount
             && request.series == GraphSeries::ShieldRechargeEhpPerS);
     let effective_shield = if needs_effective_capacity {
-        stats.get_stat_ehp(None).map_err(graph_error)?.shield
+        stats.get_stat_ehp(incoming).map_err(graph_error)?.shield
     } else {
         None
     };
@@ -1197,7 +1247,7 @@ pub(crate) fn measure(
             let points = recharge_samples(request, is_cancelled, |fraction| {
                 if effective
                     && let Some(shield) = stats
-                        .get_stat_erps(None, Default::default(), fraction)
+                        .get_stat_erps(incoming, Default::default(), fraction)
                         .map_err(graph_error)?
                         .shield
                 {
@@ -1272,6 +1322,7 @@ pub(crate) fn measure(
 fn measure_passive_time(
     fit: &mut Fit<'_>,
     request: &GraphRequest,
+    incoming: Option<refine_core::DpsProfile>,
     is_cancelled: &dyn Fn() -> bool,
 ) -> Result<GraphEvaluation, EvaluationError> {
     let shield = matches!(
@@ -1293,7 +1344,7 @@ fn measure_passive_time(
         / 1000.0;
     let mut stats = fit.stats();
     let capacity = if effective {
-        match stats.get_stat_ehp(None).map_err(graph_error)?.shield {
+        match stats.get_stat_ehp(incoming).map_err(graph_error)?.shield {
             Some(shield) => shield.buffer,
             None => stats.get_stat_hp().map_err(graph_error)?.shield.buffer,
         }
