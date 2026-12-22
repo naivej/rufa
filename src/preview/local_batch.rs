@@ -141,26 +141,25 @@ impl Preview {
                 .map(|candidate| Candidate::resolve(candidate, &workspaces))
                 .collect::<Vec<_>>()
         };
-        let mut variants = Vec::with_capacity(candidates.len());
-        let mut pending = candidates
+        let count = candidates.len();
+        let pending = candidates
             .into_iter()
             .enumerate()
             .map(|(index, candidate)| {
                 self.local_candidate(index, candidate, request.metrics, settings, cancellation)
             });
-        // An otherwise idle comparison can fill both scheduler workers. Under
-        // contention keep one candidate in flight per call to leave room for
-        // other comparisons and searches. Never spawn a detached batch.
-        while let Some(first) = pending.next() {
-            if self.comparisons.available_permits() == MAX_COMPARISONS - 1
-                && let Some(second) = pending.next()
-            {
-                let (left, right) = tokio::try_join!(first, second)?;
-                variants.extend([left, right]);
-            } else {
-                variants.push(first.await?);
+        // An idle batch can feed both workers without waiting for a slow sibling.
+        // Under contention reserve at most one queue slot per comparison. Joining
+        // keeps candidate order and drops all waiters together on cancellation.
+        let variants = if self.comparisons.available_permits() == MAX_COMPARISONS - 1 {
+            futures_util::future::try_join_all(pending).await?
+        } else {
+            let mut variants = Vec::with_capacity(count);
+            for future in pending {
+                variants.push(future.await?);
             }
-        }
+            variants
+        };
         Ok(LocalEvaluationResult {
             implementation: Implementation {
                 coverage: "guarded local fitting families",
