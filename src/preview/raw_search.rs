@@ -47,6 +47,10 @@ impl RawSearch {
         std::str::from_utf8(&self.english.text[start..end]).expect("catalog name")
     }
 
+    pub(super) fn find_english(&self, text: &str) -> Arc<[usize]> {
+        self.english.find(text.to_lowercase())
+    }
+
     pub(super) fn find<'a>(
         &self,
         language: GameDataLanguage,
@@ -54,7 +58,7 @@ impl RawSearch {
         names: impl Iterator<Item = Option<&'a str>>,
     ) -> Arc<[usize]> {
         let Some(index) = language.translation_index() else {
-            return self.english.find(text.to_lowercase());
+            return self.find_english(text);
         };
         let slot = {
             let mut translations = self.translations.lock().expect("raw catalog language");

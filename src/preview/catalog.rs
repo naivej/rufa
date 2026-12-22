@@ -768,6 +768,7 @@ impl BrowseIndex {
             language,
             text,
             jargon,
+            &self.raw_search,
             |index| match translated {
                 Some(language) => self.translated_name(index, language),
                 None => Some(self.items[index].name.as_ref()),

@@ -15,6 +15,7 @@ use super::{
     Issue,
     catalog_browse::{CatalogItem, GameDataLanguage},
     market_jargon::{self, Dictionary},
+    raw_search::RawSearch,
 };
 
 const CANDIDATE_LIMIT: usize = 100;
@@ -112,9 +113,9 @@ enum Admission {
     Read(Subscriber, Option<Job>),
 }
 
-// Plain AND terms cannot span a newline. Search the longest one across
-// the Market population in a single pass, then verify the other terms
-// (including user regex and jargon) on the individual matching rows.
+// Each name in the pinned Market occupies one line. A required expression
+// that cannot consume a newline can select matching rows in one pass.
+// Verify all remaining AND terms on the original individual names.
 struct MarketNames {
     language: GameDataLanguage,
     text: String,
@@ -274,11 +275,12 @@ impl MarketSearch {
         language: GameDataLanguage,
         text: &str,
         jargon: Option<&Dictionary>,
+        raw: &RawSearch,
         name: impl Fn(usize) -> Option<&'a str>,
         cancellation: &CancellationToken,
     ) -> SearchResult {
         let mut matching = Vec::new();
-        if let Some(query) = Query::parse(text, jargon, cancellation)? {
+        if let Some(query) = Query::parse(text, language, jargon, cancellation)? {
             // Stock SQLite scans the verified Market population in type ID order,
             // applies the 100-row limit and only then checks publication.
             let mut visit = |index: usize| {
@@ -287,7 +289,20 @@ impl MarketSearch {
                 }
                 matching.len() < CANDIDATE_LIMIT
             };
-            if let Some(first) = query.literal {
+            if let Some((first, rest)) = query.english.split_first() {
+                let indices = raw.find_english(first);
+                for &index in indices.iter() {
+                    check_cancelled(cancellation)?;
+                    if self.candidates.binary_search(&index).is_err()
+                        || rest.iter().any(|word| !raw.english(index).contains(word))
+                    {
+                        continue;
+                    }
+                    if !visit(index) {
+                        break;
+                    }
+                }
+            } else if let Some(first) = query.line_pattern {
                 // Admission permits one active search. Keep just its last language,
                 // separate from the shared scan state used by concurrent subscribers.
                 let mut cache = self.names.lock().expect("Market language");
@@ -352,13 +367,15 @@ pub(super) fn check_cancelled(cancellation: &CancellationToken) -> Result<(), Is
 }
 
 struct Query {
+    english: Vec<String>,
     terms: Vec<Pattern>,
-    literal: Option<Regex>,
+    line_pattern: Option<Regex>,
 }
 
 impl Query {
     fn parse(
         text: &str,
+        language: GameDataLanguage,
         dictionary: Option<&Dictionary>,
         cancellation: &CancellationToken,
     ) -> Result<Option<Self>, Issue> {
@@ -413,11 +430,20 @@ impl Query {
         }
         let mut seen = HashSet::new();
         let mut patterns = Vec::new();
-        let mut longest = None;
+        let mut first = None;
+        let mut english = Vec::new();
         for (token, jargon) in tokens.iter().zip(expanded) {
             check_cancelled(cancellation)?;
             if seen.insert(token.as_str()) {
-                patterns.push(match jargon {
+                if !custom_regex
+                    && jargon.is_none()
+                    && language == GameDataLanguage::En
+                    && let Some(literal) = english_substring(token)
+                {
+                    english.push(literal.to_ascii_lowercase());
+                    continue;
+                }
+                let pattern = match jargon {
                     Some((alternatives, false)) => Pattern::jargon(alternatives),
                     Some((alternatives, true)) => {
                         // Only pinned expressions may take the trusted jargon path.
@@ -426,23 +452,60 @@ impl Query {
                             "A selected user_jargon.yaml replacement exceeds the supported Market regex syntax or size.",
                         ))?
                     }
-                    None => {
-                        if !custom_regex && !token.contains('\\')
-                            && longest.is_none_or(|(length, _)| length < token.len())
-                        {
-                            longest = Some((token.len(), patterns.len()));
-                        }
-                        Pattern::request(token, custom_regex)?
+                    None => Pattern::request(token, custom_regex)?,
+                };
+                // Only normal search-box terms and the fixed, unguarded stock
+                // expressions are confined to one name. A user expression
+                // may inspect the boundaries, span lines, or match no bytes.
+                let rank = match jargon {
+                    None if !custom_regex => Some(if token.contains('\\') { 1 } else { 2 }),
+                    Some((_, false)) if pattern.guarded.is_empty() => Some(0),
+                    _ => None,
+                };
+                if english.is_empty()
+                    && let Some(rank) = rank
+                {
+                    let priority = (rank, token.len());
+                    if first.is_none_or(|(prior, _)| priority > prior)
+                        && pattern.regex.as_ref().is_some_and(|r| !r.is_match(""))
+                    {
+                        first = Some((priority, patterns.len()));
                     }
-                });
+                }
+                patterns.push(pattern);
             }
         }
-        let literal = longest.and_then(|(_, index)| patterns.swap_remove(index).regex);
+        if let Some((longest, _)) = english
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, term)| term.len())
+        {
+            english.swap(0, longest);
+            first = None;
+        }
+        let line_pattern = first.and_then(|(_, index)| patterns.swap_remove(index).regex);
         Ok(Some(Self {
+            english,
             terms: patterns,
-            literal,
+            line_pattern,
         }))
     }
+}
+
+// English raw and Market search agree on ASCII literals for the pinned
+// names. On an unanchored search one optional wildcard at either edge
+// can always consume zero characters. Keep escapes, interior wildcards
+// and longer repetitions on the size-limited regex path.
+fn english_substring(token: &str) -> Option<&str> {
+    let core = token
+        .strip_prefix(r"\w*")
+        .or_else(|| token.strip_prefix(r"\w?"))
+        .unwrap_or(token);
+    let core = core
+        .strip_suffix(r"\w*")
+        .or_else(|| core.strip_suffix(r"\w?"))
+        .unwrap_or(core);
+    (!core.is_empty() && core.is_ascii() && !core.contains('\\')).then_some(core)
 }
 
 fn whitespace(character: char) -> bool {
@@ -724,8 +787,9 @@ impl Pattern {
             }
         }
         Self {
-            regex: (!regular.is_empty())
-                .then(|| compile(&regular.join("|")).expect("valid pinned Market jargon")),
+            regex: (!regular.is_empty()).then(|| {
+                compile(&format!("(?m){}", regular.join("|"))).expect("valid pinned Market jargon")
+            }),
             guarded,
         }
     }
@@ -823,6 +887,53 @@ impl GuardedFragment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wildcard_and_stock_terms_skip_unrelated_names_on_the_next_scan() {
+        let mut search = MarketSearch::new(&[]);
+        search.candidates = (0..10_000).collect();
+        let visits = std::cell::Cell::new(0usize);
+        let name = |row| {
+            visits.set(visits.get() + 1);
+            Some(match row {
+                203 => "10MN Afterburner II",
+                400 => "Navy",
+                401 => "Missile",
+                493 => "MWD",
+                590 => "AB Amplifier",
+                601 => "Navy Missile",
+                605 => "Navy-Missile",
+                _ => "Unrelated",
+            })
+        };
+        let cancellation = CancellationToken::new();
+        let raw = RawSearch::new(search.candidates.iter().map(|&i| name(i).unwrap()));
+        let scan = |term| {
+            search
+                .scan(GameDataLanguage::En, term, None, &raw, name, &cancellation)
+                .unwrap()
+        };
+        assert_eq!(
+            &*scan("Unrel*ted"),
+            &(0..CANDIDATE_LIMIT).collect::<Vec<_>>()
+        );
+        for (term, expected) in [
+            ("N*vy", &[400, 601, 605][..]),
+            ("navy*missile", &[]),
+            ("Navy-M?ssile", &[605]),
+            ("mwd", &[493]),
+            ("ab", &[203, 590]),
+            ("t2", &[203]),
+        ] {
+            visits.set(0);
+            assert_eq!(&*scan(term), expected, "{term}");
+            assert!(
+                visits.get() <= expected.len(),
+                "{term} visited {} names",
+                visits.get()
+            );
+        }
+    }
 
     #[test]
     fn market_rejects_spaces_inside_repetition_counts() {
