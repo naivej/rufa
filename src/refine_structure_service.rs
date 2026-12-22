@@ -125,8 +125,9 @@ pub(crate) fn evaluate(
         } else {
             ServiceState::Online
         };
-        let pos = refine_core::RackPos::from_usize_checked(module.slot_index.unwrap_or(0) as usize)
-            .map_err(|error| engine_error("fit.modules[0].slot_index", error))?;
+        let pos =
+            refine_core::OrderedPos::from_usize_checked(module.slot_index.unwrap_or(0) as usize)
+                .map_err(|error| engine_error("fit.modules[0].slot_index", error))?;
         let mut item = native
             .add_service(
                 refine_core::AddMode::Replace(pos),
@@ -177,7 +178,7 @@ pub(crate) fn evaluate(
         .map_err(|error| engine_error("metrics", error))?;
     Ok(ServiceMetrics {
         service,
-        used_service_slots: slots.used.into_u32(),
+        used_service_slots: slots.used_items.into_u32(),
         total_service_slots: slots
             .total
             .ok_or_else(|| {

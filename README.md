@@ -30,6 +30,6 @@ or follow the [Chinese setup guide](skills/use-rufa/references/zh-CN/setup.md).
 
 ## License
 
-Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Refine license](https://github.com/naivej/refine/blob/789dd1ce5e889468453f4ab3631f1152ef70a7fe/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE)
+Rufa is licensed under the GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`), matching Refine core. Refine’s copyright notice is retained in the license file. The managed Pyfa runtime is separately licensed under `GPL-3.0-or-later`. [Rufa license](LICENSE) · [Refine license](https://github.com/naivej/refine/blob/489604fedc820e5739456716ce0def318a1eb8c9/LICENSE) · [Pinned Pyfa license](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE)
 
 Each platform archive includes `LICENSE` and `THIRD_PARTY_NOTICES.txt`. The matching Corresponding Source is available separately on the same [GitHub release](https://github.com/naivej/rufa/releases) as `rufa-*-source.tar.gz`, including dependencies and offline build instructions. [AGPLv3 sections 1 and 6](https://www.gnu.org/licenses/agpl-3.0.html)

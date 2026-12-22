@@ -104,4 +104,4 @@ args = ["--lang", "zh-CN", "mcp", "--eve-db", "C:/Tools/Rufa/eve.db"]
 
 ## 许可
 
-Rufa 使用 [AGPL-3.0-or-later](LICENSE)，保留 [Refine 的版权声明](https://github.com/naivej/refine/blob/789dd1ce5e889468453f4ab3631f1152ef70a7fe/LICENSE)。受管 [Pyfa](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE) 单独采用 GPL-3.0-or-later。发布包及其对应源码见 [Rufa Releases](https://github.com/naivej/rufa/releases)。
+Rufa 使用 [AGPL-3.0-or-later](LICENSE)，保留 [Refine 的版权声明](https://github.com/naivej/refine/blob/489604fedc820e5739456716ce0def318a1eb8c9/LICENSE)。受管 [Pyfa](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE) 单独采用 GPL-3.0-or-later。发布包及其对应源码见 [Rufa Releases](https://github.com/naivej/rufa/releases)。

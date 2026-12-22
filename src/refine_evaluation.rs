@@ -7,9 +7,10 @@ use refine_core::{
     AddMode, CountNz, Fit as RefineFit, FitSecStatus, ItemCommon, ItemTypeId, ModuleRack,
     ModuleState as RefineState,
     OptionExt::Enabled,
-    RackPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
+    OrderedPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
     stats::{
-        StatCritOptions, StatDmgEntry, StatResource, StatSlot, StatTimeOptions, StatTimeOptionsSim,
+        StatCritOptions, StatDmgEntry, StatResource, StatSlotOrdered, StatSlotUnordered,
+        StatTimeOptions, StatTimeOptionsSim,
     },
     val::{ValKind, ValOptions, ValResult},
 };
@@ -2219,14 +2220,12 @@ impl RefineEvaluator {
         let mut occupied = BTreeSet::new();
         let mut modules = Vec::with_capacity(fit.modules.len());
         let mut module_ids = Vec::with_capacity(fit.modules.len());
-        let mut fitted_per_rack = [0.0; Slot::Subsystem as usize + 1];
         for (index, module) in fit.modules.iter().enumerate() {
             if vedmak_fitting {
                 let fitted = CapacitorSchedule::Disintegrator
                     .add_module(&mut calculation, module.spool)?
                     .expect("the qualified disintegrator schedule has one module");
                 module_ids.push(fitted.get_item_id());
-                fitted_per_rack[Slot::High as usize] += 1.0;
                 modules.push(ResolvedModule {
                     type_id: module.type_id,
                     charge_type_id: module.charge_type_id,
@@ -2324,7 +2323,6 @@ impl RefineEvaluator {
                 error
             })?;
             module_ids.push(id);
-            fitted_per_rack[resolved.slot as usize] += 1.0;
             modules.push(resolved);
         }
         let mut drone_row_ids = Vec::new();
@@ -2674,35 +2672,26 @@ impl RefineEvaluator {
             stat.output
                 .map(|output| [stat.used.into_f64(), output.into_f64()])
         };
-        let slot = |stat: StatSlot| {
+        let slot = |stat: StatSlotUnordered| {
             stat.total
                 .map(|total| [f64::from(stat.used.into_u32()), f64::from(total.into_u32())])
         };
-        // Refine includes holes before the last module in rack usage. Pyfa counts
-        // fitted modules, while still preserving their positions.
-        let rack = |stat: StatSlot, kind: Slot| {
-            stat.total
-                .map(|total| [fitted_per_rack[kind as usize], f64::from(total.into_u32())])
+        // Pyfa counts fitted modules, excluding holes before the last occupied slot.
+        let rack = |stat: StatSlotOrdered| {
+            stat.total.map(|total| {
+                [
+                    f64::from(stat.used_items.into_u32()),
+                    f64::from(total.into_u32()),
+                ]
+            })
         };
         let mut resources: BTreeMap<Resource, [f64; 2]> = [
             (Resource::CpuTf, resource(stats.get_stat_cpu())),
             (Resource::PowergridMw, resource(stats.get_stat_powergrid())),
-            (
-                Resource::HighSlots,
-                rack(stats.get_stat_high_slots(), Slot::High),
-            ),
-            (
-                Resource::MedSlots,
-                rack(stats.get_stat_mid_slots(), Slot::Med),
-            ),
-            (
-                Resource::LowSlots,
-                rack(stats.get_stat_low_slots(), Slot::Low),
-            ),
-            (
-                Resource::RigSlots,
-                rack(stats.get_stat_rig_slots(), Slot::Rig),
-            ),
+            (Resource::HighSlots, rack(stats.get_stat_high_slots())),
+            (Resource::MedSlots, rack(stats.get_stat_mid_slots())),
+            (Resource::LowSlots, rack(stats.get_stat_low_slots())),
+            (Resource::RigSlots, rack(stats.get_stat_rig_slots())),
             (
                 Resource::TurretHardpoints,
                 slot(stats.get_stat_turret_slots()),
@@ -3364,7 +3353,7 @@ fn add_module_admitted(
                 .find(|&position| !occupied.contains(&(Slot::Rig, position)))
                 .expect("at most index rig positions are occupied")
         };
-        let pos = RackPos::from_usize_checked(slot_index as usize)
+        let pos = OrderedPos::from_usize_checked(slot_index as usize)
             .map_err(|error| engine_error(field("slot_index"), error))?;
         let mut rig = fit
             .add_rig(AddMode::Replace(pos), item_id(module.type_id))
@@ -3554,7 +3543,7 @@ fn add_module_admitted(
                     format!("{slot:?} slot {pos} already has a module"),
                 ));
             }
-            let pos = RackPos::from_usize_checked(pos as usize).map_err(|error| {
+            let pos = OrderedPos::from_usize_checked(pos as usize).map_err(|error| {
                 EvaluationError::new("invalid_slot_index", field("slot_index"), error.to_string())
             })?;
             AddMode::Replace(pos)

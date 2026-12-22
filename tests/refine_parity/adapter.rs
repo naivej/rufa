@@ -9,7 +9,7 @@ use refine_core::{
     AddMode, Coordinates, Count, Fit as RefineFit, FitId, ItemCommon, ItemId, ModuleRack,
     ModuleState as RefineState, Mutation, PValue, ProjRange, SecZone, SecZoneCorruption,
     SkillLevel, SolOwned, Spool, Src, UnitInterval, Value,
-    stats::{StatCritOptions, StatDmgEntry, StatResource, StatSlot},
+    stats::{StatCritOptions, StatDmgEntry, StatResource, StatSlotOrdered, StatSlotUnordered},
     val::{ValOptions, ValResult},
 };
 pub(crate) use rufa::refine_data::{GameData, MissileEffects, aid, item_id};
@@ -435,17 +435,25 @@ impl PreparedFit {
             stat.output
                 .map(|value| [stat.used.into_f64(), value.into_f64()])
         };
-        let slot = |stat: StatSlot| {
+        let rack = |stat: StatSlotOrdered| {
+            stat.total.map(|value| {
+                [
+                    f64::from(stat.used_items.into_u32()),
+                    f64::from(value.into_u32()),
+                ]
+            })
+        };
+        let slot = |stat: StatSlotUnordered| {
             stat.total
                 .map(|value| [f64::from(stat.used.into_u32()), f64::from(value.into_u32())])
         };
         let resources = [
             (Resource::CpuTf, resource(stats.get_stat_cpu())),
             (Resource::PowergridMw, resource(stats.get_stat_powergrid())),
-            (Resource::HighSlots, slot(stats.get_stat_high_slots())),
-            (Resource::MedSlots, slot(stats.get_stat_mid_slots())),
-            (Resource::LowSlots, slot(stats.get_stat_low_slots())),
-            (Resource::RigSlots, slot(stats.get_stat_rig_slots())),
+            (Resource::HighSlots, rack(stats.get_stat_high_slots())),
+            (Resource::MedSlots, rack(stats.get_stat_mid_slots())),
+            (Resource::LowSlots, rack(stats.get_stat_low_slots())),
+            (Resource::RigSlots, rack(stats.get_stat_rig_slots())),
             (
                 Resource::TurretHardpoints,
                 slot(stats.get_stat_turret_slots()),

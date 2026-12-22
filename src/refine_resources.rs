@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use refine_core::{
     AttrId, EveAttrId, Fit, ItemCommon,
-    stats::{StatCtlAffectors, StatResource, StatSlot},
+    stats::{StatCtlAffectors, StatResource, StatSlotUnordered},
 };
 
 use crate::{EvaluationError, Resource};
@@ -98,7 +98,7 @@ fn resource(stat: StatResource) -> [f64; 2] {
     ]
 }
 
-fn slots(stat: StatSlot) -> [f64; 2] {
+fn slots(stat: StatSlotUnordered) -> [f64; 2] {
     [
         f64::from(stat.used.into_u32()),
         stat.total.map_or(0.0, |value| f64::from(value.into_u32())),

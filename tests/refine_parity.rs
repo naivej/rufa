@@ -779,7 +779,7 @@ fn astrahus_service_state_matches_pinned_pyfa() {
         let mut fit = sol.get_fit(&fit_id).unwrap();
         let mut stats = fit.stats();
         let hp = stats.get_stat_hp().unwrap();
-        assert_eq!(stats.get_stat_service_slots().used.into_u32(), 0);
+        assert_eq!(stats.get_stat_service_slots().used_items.into_u32(), 0);
         assert_eq!(stats.get_stat_cpu().used.into_f64(), 0.0);
         assert_eq!(stats.get_stat_powergrid().used.into_f64(), 0.0);
         check(
@@ -819,7 +819,7 @@ fn astrahus_service_state_matches_pinned_pyfa() {
         let hp = stats.get_stat_hp().unwrap();
         let actual = json!({
             "module_state": module_state,
-            "used_service_slots": slots.used.into_u32(),
+            "used_service_slots": slots.used_items.into_u32(),
             "total_service_slots": slots.total.unwrap().into_u32(),
             "used_cpu_tf": stats.get_stat_cpu().used.into_f64(),
             "used_powergrid_mw": stats.get_stat_powergrid().used.into_f64(),

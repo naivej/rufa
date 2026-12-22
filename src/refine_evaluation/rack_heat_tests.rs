@@ -1,8 +1,8 @@
 use std::{env, fs, path::PathBuf};
 
 use refine_core::{
-    AddMode, ItemCommon, ModuleRack, ModuleState, RackPos, SecZone, SecZoneCorruption, SkillLevel,
-    SolOwned,
+    AddMode, ItemCommon, ModuleRack, ModuleState, OrderedPos, SecZone, SecZoneCorruption,
+    SkillLevel, SolOwned,
 };
 use serde_json::Value;
 
@@ -50,7 +50,7 @@ fn kestrel_rack_burnout_matches_pinned_pyfa() {
         let mut module = fit
             .add_module(
                 ModuleRack::High,
-                AddMode::Replace(RackPos::from_usize_checked(position).unwrap()),
+                AddMode::Replace(OrderedPos::from_usize_checked(position).unwrap()),
                 item_id(LIGHT_MISSILE_LAUNCHER_I),
                 ModuleState::Active,
             )

@@ -20,7 +20,7 @@ getrandom = { version = "0.4", optional = true }
 hyper = { version = "1.12", default-features = false, features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"], optional = true }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"], optional = true }
-refine-core = { git = "https://github.com/naivej/refine", rev = "789dd1ce5e889468453f4ab3631f1152ef70a7fe", optional = true }
+refine-core = { git = "https://github.com/naivej/refine", rev = "489604fedc820e5739456716ce0def318a1eb8c9", optional = true }
 regex = { version = "1.13.1", optional = true }
 regex-syntax = { version = "0.8.11", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }
