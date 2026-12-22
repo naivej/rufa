@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 from tempfile import TemporaryDirectory
 import tomllib
 import unittest
@@ -14,9 +15,42 @@ import unittest
 PRODUCT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PRODUCT))
 from pyfa_adapter.launcher import install_names
+from tools import prepare
 
 
 class PackageProperties(unittest.TestCase):
+    def test_matching_source_is_relocatable_and_independent_of_checkout_times(self):
+        files = {"rufa/.cargo/config.toml": b"[source.vendored-sources]\ndirectory='vendor'\n",
+                 "rufa/vendor/crate-1.0/src/lib.rs": b"pub fn build() {}\n",
+                 "rufa/vendor/crate-1.0/.cargo-checksum.json": b'{"files":{}}\n',
+                 "refine/LICENSE": b"preserve the original line endings\r\n",
+                 "notices/credits.txt": b"\x00NOTICE\n",
+                 "tools/" + "release/" * 14 + "目录.rs": bytes(range(256)) * 9,
+                 "BUILD.md": b""}
+        with TemporaryDirectory(prefix="rufa-src-") as temp:
+            expected = None
+            for i, timestamp in enumerate((0, 946684800, 1700000000)):
+                root = Path(temp) / str(i)
+                source = root / "new checkout"
+                for name in list(files)[::1 if i % 2 else -1]:
+                    path = source / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(files[name])
+                    os.utime(path, (timestamp, timestamp))
+                archive = prepare.archive_source(source, "12345678" + "a" * 32)
+                self.assertEqual(archive, root / "rufa-12345678-source.tar.xz")
+                payload = archive.read_bytes()
+                if expected is not None:
+                    self.assertEqual(payload, expected)
+                expected = payload
+                with tarfile.open(archive, "r:xz") as bundle:
+                    for member in bundle:
+                        self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+                    bundle.extractall(root / "offline", filter="data")
+                tree = root / "offline/source"
+                self.assertEqual({p.relative_to(tree).as_posix(): p.read_bytes()
+                                  for p in tree.rglob("*") if p.is_file()}, files)
+
     def test_install_tree_and_attribution_survive_relocation_and_shared_licenses(self):
         release = Path(os.environ.get("RUFA_NATIVE_BUILD", PRODUCT / "target/release")).resolve()
         library, binary = install_names(sys.platform)

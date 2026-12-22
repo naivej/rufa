@@ -5,7 +5,6 @@ Edit in rufa_dev/tools/release/source and refresh Rufa's copy with freeze.py.
 
 import argparse
 import csv
-import gzip
 import hashlib
 import io
 import json
@@ -262,6 +261,14 @@ def normalize(entry):
     return entry
 
 
+def archive_source(source, product_revision):
+    """Keep the full offline dependency tree in one deterministic XZ stream."""
+    archive = source.parent / f"rufa-{product_revision[:8]}-source.tar.xz"
+    with tarfile.open(archive, "w:xz", preset=6) as contents:
+        contents.add(source, arcname="source", filter=normalize)
+    return archive
+
+
 def source_manifest(source, vendor, revisions, recipe_files):
     product = source / "rufa"
     catalog = sorted((product / "src").glob("catalog*dogma.json"))
@@ -384,10 +391,7 @@ def main():
     sources.write_text(json.dumps(source_manifest(source, vendor, revisions, recipe_files), indent=2) + "\n",
                        encoding="utf-8", newline="\n")
 
-    archive = output / f"rufa-{product_revision[:8]}-source.tar.gz"
-    with archive.open("wb") as stream, gzip.GzipFile(fileobj=stream, mode="wb", filename="", mtime=0) as compressed:
-        with tarfile.open(fileobj=compressed, mode="w|") as contents:
-            contents.add(source, arcname="source", filter=normalize)
+    archive = archive_source(source, product_revision)
     receipt = {**revisions, "archive": archive.name, "sha256": file_digest(archive),
                "source_manifest_sha256": file_digest(sources),
                **{f"{platform}_packages": len(packages) + 1 for platform, packages in graphs.items()}}
