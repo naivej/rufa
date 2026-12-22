@@ -1539,7 +1539,7 @@ fn verify_live_replacement(journal: &str) {
     let restarted = ManagedLiveProfile::acquire(&profile, &backup, &generation).unwrap();
     assert_eq!(
         restarted.resolve_replacement(winner).unwrap(),
-        Some(receipt)
+        Some(receipt.clone())
     );
     assert_eq!(charge(), 210);
     // Losing the native result after COMMIT still resolves the original
@@ -1567,6 +1567,58 @@ fn verify_live_replacement(journal: &str) {
     assert_eq!(recovered.receipt, durable);
     assert!(!recovered.newly_committed);
     assert_eq!((backups(), receipt_count(&db)), (4, original_receipts + 3));
+
+    // Every prior operation can be retried at every history depth, including
+    // after filling the backup directory. A retry must never enroll a command.
+    let mut history = vec![
+        (winner.clone(), receipt),
+        (inverse, reversed.receipt),
+        (uncertain, durable),
+    ];
+    for depth in 0..=4 {
+        let current = if depth % 2 == 0 { 211 } else { 210 };
+        let target = if current == 211 { 210 } else { 211 };
+        let effective = format!("{depth:064x}");
+        let (change, observed) = replacement_from(
+            &attachment,
+            &generation,
+            &format!("history-step-{depth}"),
+            target,
+            &effective,
+        );
+        for (prior, saved) in history.iter().rev() {
+            let replay = restarted
+                .replace_captured(prior, &observed, &effective, &cancellation)
+                .unwrap();
+            assert!(!replay.newly_committed);
+            assert_eq!(&replay.receipt, saved);
+            assert_eq!(charge(), current);
+        }
+        assert_eq!(receipt_count(&db), original_receipts + history.len() as i64);
+        assert_eq!(backups(), history.len() + 1);
+        assert_eq!(
+            module_ids,
+            ordered_rows(
+                &db,
+                "SELECT ID FROM modules WHERE fitID=1 ORDER BY position"
+            )
+        );
+        assert_eq!(
+            original_other,
+            ordered_rows(&db, "SELECT * FROM fits WHERE ID=810001")
+        );
+        let write = restarted.replace_captured(&change, &observed, &effective, &cancellation);
+        if depth == 4 {
+            assert_eq!(write.unwrap_err().code, "resource_limit");
+            assert_eq!(charge(), current);
+            assert!(restarted.resolve_replacement(&change).unwrap().is_none());
+        } else {
+            let write = write.unwrap();
+            assert!(write.newly_committed);
+            assert_eq!(charge(), target);
+            history.push((change, write.receipt));
+        }
+    }
 }
 
 fn verify_managed_save(journal: &str) {
