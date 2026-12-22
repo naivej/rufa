@@ -354,6 +354,61 @@ fn deletion_preserves_the_reviewed_character_and_reports_the_exact_stop_point() 
     });
 }
 
+#[test]
+#[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+fn identical_names_and_overlapping_ids_never_delete_another_characters_fitting() {
+    test_runtime().block_on(async {
+        let remote = Arc::new(Remote::default());
+        let (mut session, service) = Session::start(remote.router()).await;
+        for (id, peer) in [(123, 124), (124, 123)] {
+            for rotation in 0..3 {
+                for key in [17, 23, 31] {
+                    let mut saved = Saved::default();
+                    for (owner, rows) in &mut saved.rows {
+                        *rows = [17, 23, 31]
+                            .map(|i| fitting(i, "Identical", *owner as u32))
+                            .to_vec();
+                        rows.rotate_left(rotation);
+                    }
+                    let mut expected = saved.rows.clone();
+                    expected
+                        .get_mut(&id)
+                        .unwrap()
+                        .retain(|row| row["fitting_id"] != key);
+                    *remote.saved.lock().unwrap() = saved;
+
+                    let handle = connect(&service, id, true);
+                    let selection = select(&handle, id, Some(key));
+                    let preview = session.fitting(selection.clone()).await;
+                    assert_eq!(preview["character"]["id"], id);
+                    let request = confirm(&selection, &preview);
+                    let mut wrong = request.clone();
+                    wrong["character_id"] = json!(peer);
+                    assert_eq!(
+                        session.fitting(wrong).await["code"],
+                        "esi_character_mismatch"
+                    );
+                    assert_eq!(session.fitting(request).await["deleted"], json!([key]));
+                    {
+                        let provider = remote.saved.lock().unwrap();
+                        assert_eq!(provider.rows, expected);
+                        let deletes: Vec<_> = provider
+                            .calls
+                            .iter()
+                            .filter(|c| c["method"] == "DELETE")
+                            .collect();
+                        assert_eq!(deletes.len(), 1);
+                        assert_eq!(deletes[0]["character_id"], id);
+                        assert_eq!(deletes[0]["fitting_id"], key);
+                    }
+                    release(&mut session, &handle).await;
+                }
+            }
+        }
+        session.stop().await;
+    });
+}
+
 // Keep bad lists out of destructive previews, without changing ordinary reads of valid lists.
 #[test]
 #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
