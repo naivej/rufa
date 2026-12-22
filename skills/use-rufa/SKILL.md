@@ -5,7 +5,7 @@ description: Set up or troubleshoot Rufa MCP and use it to build, compare, price
 
 # Use Rufa · EVE 配船助手
 
-中文请求请先读[简体中文指南](references/zh-CN/guide.md)，按任务查阅其中的中文参考。安装中文服务时使用 [jimzxn/rufa](https://github.com/jimzxn/rufa) 和 [中文安装步骤](references/zh-CN/setup.md)。上游 v0.1.0 可执行文件不支持 `--lang zh-CN`。若只用中文交流，已有可用的英文服务也可以复用。
+中文请求请先读[简体中文指南](references/zh-CN/guide.md)，按任务查阅其中的中文参考。安装中文服务时按照[中文安装步骤](references/zh-CN/setup.md)检查所用版本。Rufa v0.1.0 发布包不支持 `--lang zh-CN`。若只用中文交流，已有可用的英文服务也可以复用。
 
 For setup, troubleshooting or a new integration, follow [Local setup](references/setup.md)
 and report the resulting configuration, even when reusing an existing server.

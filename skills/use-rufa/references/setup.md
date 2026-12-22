@@ -1,6 +1,6 @@
 # Set up Rufa locally
 
-For a Simplified Chinese server, follow [中文安装指南](zh-CN/setup.md). The upstream binaries described below use English.
+For a Simplified Chinese server, follow [中文安装指南](zh-CN/setup.md). The v0.1.0 release supports English only. Check later builds with `rufa --lang zh-CN --help`.
 
 ## Check the existing connection
 

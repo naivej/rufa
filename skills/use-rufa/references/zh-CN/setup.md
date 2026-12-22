@@ -10,12 +10,12 @@
 
 ## 获取中文程序
 
-1. 检查已有可执行文件的 `--version` 和 `--lang zh-CN --help`。只有版本号相同不足以证明支持中文。上游 v0.1.0 没有此选项。
-2. 从 [jimzxn/rufa](https://github.com/jimzxn/rufa) 的源码构建。需要 Git、rustup 和当前平台的原生编译工具。Windows 使用 MSVC 与 Windows SDK。记录所用的提交号，保留仓库中的 `rust-toolchain.toml` 和 `Cargo.lock`。
+1. 检查已有可执行文件的 `--version` 和 `--lang zh-CN --help`。只有版本号相同不足以证明支持中文。Rufa v0.1.0 发布包没有此选项。
+2. 从 [naivej/rufa](https://github.com/naivej/rufa) 的源码构建。需要 Git、rustup 和当前平台的原生编译工具。Windows 使用 MSVC 与 Windows SDK。记录所用的提交号，保留仓库中的 `rust-toolchain.toml` 和 `Cargo.lock`。
 3. 在全新目录执行下面的命令。已有源码时先确认来源和本地修改，不覆盖工作区。
 
 ```sh
-git clone https://github.com/jimzxn/rufa.git
+git clone https://github.com/naivej/rufa.git
 cd rufa
 git rev-parse HEAD
 cargo build --release --locked --bin rufa
@@ -28,7 +28,7 @@ cargo build --release --locked --bin rufa
 cargo rustc --release --locked --features mcp-preview --lib --crate-type cdylib
 ```
 
-若玩家指定使用发布包，从该版本的发布页取得与服务端主机匹配的程序包和 `SHA256SUMS`。先核对文件名与 SHA-256 再解压到新目录，确认版本和中文选项。摘要缺失、校验失败或该包不支持中文时说明情况，保留现有安装。上游英文版的步骤见[英文安装指南](../setup.md)。
+若玩家指定使用发布包，从该版本的发布页取得与服务端主机匹配的程序包和 `SHA256SUMS`。先核对文件名与 SHA-256 再解压到新目录，确认版本和中文选项。摘要缺失、校验失败或该包不支持中文时说明情况，保留现有安装。英文安装步骤见[英文安装指南](../setup.md)。
 
 ## 准备游戏数据库
 

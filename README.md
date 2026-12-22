@@ -20,11 +20,11 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 ## Quick start
 
-For the Simplified Chinese server, [build this fork](README.zh-CN.md#手动构建) and put
-`--lang zh-CN` before `mcp`. The upstream v0.1.0 binary only supports English.
-This fork keeps English as the default. The steps below use the upstream server for English.
+English is the default. For Simplified Chinese, put `--lang zh-CN` before `mcp`.
+The v0.1.0 release predates this option. Check `rufa --lang zh-CN --help`
+or follow the [Chinese setup guide](skills/use-rufa/references/zh-CN/setup.md).
 
-- Install this fork's bilingual skill by running `npx skills add jimzxn/rufa`.
+- Install the bilingual skill by running `npx skills add naivej/rufa`.
 - Ask your agent to `/use-rufa to set up Rufa for this MCP client and verify the connection`. Your agent downloads Rufa and the matching Pyfa game database, configures your MCP client and checks that Rufa responds.
 - You can also ask your agent to set up saving to Pyfa, a live Pyfa desktop or an EVE account connection.
 

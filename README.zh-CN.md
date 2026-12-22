@@ -14,7 +14,7 @@ Rufa 是一个本地 MCP 服务。把它接入支持 MCP 的 AI 助手，就能�
 - **用游戏内中文名查询和配船**。支持检索舰船、装备和技能，查看中文介绍与特性。EFT 和技能文本可混用中英文全名，EFT 支持全角逗号。可导出中文 EFT、技能文本、批量购买（MultiBuy）清单、装配统计和 HTML 报告。译名缺失或重名时，导出优先保证能按原类型重新导入。
 - **保留英文兼容性**。省略 `--lang` 或指定 `--lang en` 使用英文。工具名、参数键、枚举、错误码和 ID 保持原样。XML、ESI、EFS 等交换格式沿用原约定。中文模式不会更改 Pyfa 界面或游戏客户端的语言。
 
-本仓库是 [naivej/rufa](https://github.com/naivej/rufa) 的中文分支。上游 v0.1.0 的可执行文件不支持 `--lang`。若已有英文版，可以复用校验通过的数据库，另行构建本仓库的程序。
+Rufa v0.1.0 的发布包不支持 `--lang`。可以用 `rufa --lang zh-CN --help` 检查当前程序是否支持中文。如果需要从源码构建，可以复用校验通过的数据库。
 
 ## 快速开始
 
@@ -23,12 +23,12 @@ Rufa 是一个本地 MCP 服务。把它接入支持 MCP 的 AI 助手，就能�
 支持 Skills 的客户端可以先安装本仓库的操作指南。
 
 ```sh
-npx skills add jimzxn/rufa
+npx skills add naivej/rufa
 ```
 
-再告诉助手「/use-rufa 请按中文安装指南，从 jimzxn/rufa 构建简体中文版，接入当前 MCP 客户端，调用 describe_environment 验证。先只开本地试配。」
+再告诉助手「/use-rufa 请按中文安装指南，从 naivej/rufa 构建简体中文版，接入当前 MCP 客户端，调用 describe_environment 验证。先只开本地试配。」
 
-安装 Skill 只会添加操作指南。要看到中文工具说明，MCP 客户端还需要启动本分支编译的程序。
+安装 Skill 只会添加操作指南。要看到中文工具说明，MCP 客户端还需要用 `--lang zh-CN` 启动支持中文的 Rufa。
 
 ### 已有编译好的中文版
 
@@ -39,7 +39,7 @@ npx skills add jimzxn/rufa
 准备 Git、[rustup](https://rustup.rs/) 和本机的 C/C++ 构建工具。仓库用 `rust-toolchain.toml` 指定 Rust 版本。在 Windows 上使用 MSVC 工具链和 Windows SDK。自动提取游戏数据库另需 Python 3.11 或更高版本和 `curl`。
 
 ```sh
-git clone https://github.com/jimzxn/rufa.git
+git clone https://github.com/naivej/rufa.git
 cd rufa
 cargo build --release --locked --bin rufa
 ```
@@ -104,4 +104,4 @@ args = ["--lang", "zh-CN", "mcp", "--eve-db", "C:/Tools/Rufa/eve.db"]
 
 ## 许可
 
-Rufa 使用 [AGPL-3.0-or-later](LICENSE)，保留 [Refine 的版权声明](https://github.com/naivej/refine/blob/789dd1ce5e889468453f4ab3631f1152ef70a7fe/LICENSE)。受管 [Pyfa](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE) 单独采用 GPL-3.0-or-later。上游发布包及其对应源码见[上游 Releases](https://github.com/naivej/rufa/releases)。本分支的中文改动见[本仓库源码](https://github.com/jimzxn/rufa)。
+Rufa 使用 [AGPL-3.0-or-later](LICENSE)，保留 [Refine 的版权声明](https://github.com/naivej/refine/blob/789dd1ce5e889468453f4ab3631f1152ef70a7fe/LICENSE)。受管 [Pyfa](https://github.com/pyfa-org/Pyfa/blob/3cc02d7950dae3059b32614212d889277d332d65/LICENSE) 单独采用 GPL-3.0-or-later。发布包及其对应源码见 [Rufa Releases](https://github.com/naivej/rufa/releases)。
