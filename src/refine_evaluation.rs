@@ -72,7 +72,6 @@ enum CalculationRequest<'a> {
     IncomingRepair(crate::refine_incoming_targeting::ModuleProjections, f64),
     #[cfg(feature = "mcp-preview")]
     Profiles {
-        target: refine_core::stats::StatResistsLayer,
         include_ship_geometry: bool,
     },
     Capacitor(Option<crate::CapacitorTrace>),
@@ -130,7 +129,7 @@ enum CalculatedResults {
     #[cfg(feature = "mcp-preview")]
     IncomingRepair(crate::refine_incoming_targeting::IncomingRepair),
     #[cfg(feature = "mcp-preview")]
-    Profiles(Box<crate::ProfileEvaluation>),
+    Profiles(Box<crate::refine_profiles::Fitted>),
     Capacitor(crate::CapacitorEvaluation),
     Graph(crate::GraphEvaluation),
     #[cfg(feature = "mcp-preview")]
@@ -660,15 +659,13 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
-    pub(crate) fn evaluate_profiles(
+    pub(crate) fn prepare_profiles(
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        target: crate::TargetProfile,
         captured: bool,
         include_ship_geometry: bool,
-    ) -> Result<crate::ProfileEvaluation, EvaluationError> {
-        let target = target.refine_resists()?;
+    ) -> Result<Box<crate::refine_profiles::Fitted>, EvaluationError> {
         if captured {
             self.check_captured_scope(fit, scenario, &[4])?;
         } else {
@@ -679,11 +676,10 @@ impl RefineEvaluator {
             scenario,
             captured,
             CalculationRequest::Profiles {
-                target,
                 include_ship_geometry,
             },
         )? {
-            CalculatedResults::Profiles(result) => Ok(*result),
+            CalculatedResults::Profiles(result) => Ok(result),
             _ => unreachable!("requested combat profiles"),
         }
     }
@@ -1956,7 +1952,6 @@ impl RefineEvaluator {
                     ..
                 } | CalculationRequest::Profiles {
                     include_ship_geometry: true,
-                    ..
                 }
             )
         {
@@ -2740,24 +2735,13 @@ impl RefineEvaluator {
         }
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::Profiles {
-            target,
             include_ship_geometry,
         } = request
         {
-            let resisted = damage.after_target_resists(target);
             return Ok(CalculatedResults::Profiles(Box::new(
-                crate::ProfileEvaluation {
+                crate::refine_profiles::Fitted {
+                    damage,
                     tank: crate::refine_tank::measure(&mut calculation, scenario.damage_pattern)?,
-                    paper_dps: paper_damage(damage.dps, "paper_dps")?,
-                    paper_volley_hp: paper_damage(damage.volley, "paper_volley_hp")?,
-                    dps_after_target_resists: paper_damage(
-                        resisted.dps,
-                        "dps_after_target_resists",
-                    )?,
-                    volley_hp_after_target_resists: paper_damage(
-                        resisted.volley,
-                        "volley_hp_after_target_resists",
-                    )?,
                     ship_geometry: if include_ship_geometry {
                         Some(crate::refine_profiles::ShipGeometry::measure(
                             &mut calculation,
@@ -2784,10 +2768,7 @@ impl RefineEvaluator {
                 .map_err(|error| engine_error("target_hp", error))?;
             (applied_damage(applied.dps), applied_damage(applied.volley))
         } else {
-            (
-                paper_damage(damage.dps, "paper_dps")?,
-                paper_damage(damage.volley, "paper_volley_hp")?,
-            )
+            (paper_damage(&damage.dps), paper_damage(&damage.volley))
         };
         let tank = if matches!(
             request,
@@ -3563,17 +3544,17 @@ pub(crate) fn engine_error(field: impl Into<String>, detail: impl ToString) -> E
     EvaluationError::new("refine_engine_error", field, detail.to_string())
 }
 
-pub(crate) fn paper_damage(damage: StatDmgEntry, _field: &str) -> Result<Damage, EvaluationError> {
+pub(crate) fn paper_damage(damage: &StatDmgEntry) -> Damage {
     let [em, thermal, kinetic, explosive] =
         [damage.em, damage.thermal, damage.kinetic, damage.explosive].map(|value| value.into_f64());
-    Ok(Damage {
+    Damage {
         em,
         thermal,
         kinetic,
         explosive,
         pure: damage.breacher.absolute_max.into_f64(),
         total: em + thermal + kinetic + explosive + damage.breacher.absolute_max.into_f64(),
-    })
+    }
 }
 
 fn applied_damage(damage: refine_core::stats::StatDmgEntryApplied) -> Damage {

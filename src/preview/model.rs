@@ -2018,11 +2018,6 @@ pub enum ComparisonMetrics {
     FittedAmmunition(crate::refine_fitted_ammunition::FittedAmmunitionEvaluation),
     C5Pulsar(Box<crate::C5PulsarEvaluation>),
     Bombing(Box<crate::refine_bombing::Evaluation>),
-    // Cache the fitted inputs separately from the Red Giant table projection.
-    #[doc(hidden)]
-    #[serde(skip)]
-    #[schemars(skip)]
-    BombingInputs(Box<crate::refine_bombing::Fitted>),
     IncomingEcm(crate::IncomingEcmEvaluation),
     IncomingTargeting(crate::IncomingTargetingEvaluation),
     OwnedIncomingRepair {

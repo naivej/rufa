@@ -407,10 +407,8 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
                 Default::default(),
                 StatCritOptions::Exclude,
             );
-            let dps = paper_damage(damage.dps, "paper_dps").unwrap().total;
-            let volley = paper_damage(damage.volley, "paper_volley_hp")
-                .unwrap()
-                .total;
+            let dps = paper_damage(&damage.dps).total;
+            let volley = paper_damage(&damage.volley).total;
             let sustained = stats.get_stat_dmg(
                 Default::default(),
                 StatTimeOptions::Sim(StatTimeOptionsSim {
@@ -419,10 +417,8 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
                 }),
                 StatCritOptions::Exclude,
             );
-            let sustained_dps = paper_damage(sustained.dps, "paper_dps").unwrap().total;
-            let sustained_volley = paper_damage(sustained.volley, "paper_volley_hp")
-                .unwrap()
-                .total;
+            let sustained_dps = paper_damage(&sustained.dps).total;
+            let sustained_volley = paper_damage(&sustained.volley).total;
             if let Some(key) = snapshot {
                 let state = &expected[key];
                 assert_eq!(json!(running), state["active_effect_ids"], "{id} {key}");

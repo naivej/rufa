@@ -66,6 +66,35 @@ impl TargetProfile {
     }
 }
 
+// Refine computes the ship's tank for the chosen incoming pattern. The
+// target layer affects only outgoing damage and can vary for every reader.
+#[cfg(feature = "mcp-preview")]
+pub(crate) struct Fitted {
+    pub damage: refine_core::stats::StatDmg,
+    pub tank: TankEvaluation,
+    pub ship_geometry: Option<ShipGeometry>,
+}
+
+#[cfg(feature = "mcp-preview")]
+impl Fitted {
+    pub(crate) fn against(
+        &self,
+        target: refine_core::stats::StatResistsLayer,
+    ) -> ProfileEvaluation {
+        use crate::refine_evaluation::paper_damage;
+
+        let resisted = self.damage.after_target_resists(target);
+        ProfileEvaluation {
+            tank: self.tank.clone(),
+            paper_dps: paper_damage(&self.damage.dps),
+            paper_volley_hp: paper_damage(&self.damage.volley),
+            dps_after_target_resists: paper_damage(&resisted.dps),
+            volley_hp_after_target_resists: paper_damage(&resisted.volley),
+            ship_geometry: self.ship_geometry.clone(),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
 pub struct ProfileEvaluation {

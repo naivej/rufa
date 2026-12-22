@@ -152,8 +152,10 @@ enum MetricKey {
         setup: [u8; 32],
         window: Option<reuse::Window>,
     },
-    Profiles(CombatProfileKey),
-    ProfilesWithShipGeometry(CombatProfileKey),
+    Profiles {
+        incoming: [u64; 4],
+        include_ship_geometry: bool,
+    },
     Graph([u8; 32]),
     LockGraph([u8; 32]),
     EcmBurstGraph([u8; 32]),
@@ -235,19 +237,16 @@ impl MetricKey {
             ComparisonRequest::Profiles {
                 profiles,
                 include_ship_geometry,
-            } => {
-                let key = CombatProfileKey::new(
+            } => Self::Profiles {
+                incoming: crate::refine_tank::normalized_damage_weights(
                     profiles
                         .incoming_damage_weights
                         .unwrap_or(super::combat_profiles::UNIFORM_DAMAGE),
-                    profiles.target.unwrap_or_default(),
-                );
-                if *include_ship_geometry {
-                    Self::ProfilesWithShipGeometry(key)
-                } else {
-                    Self::Profiles(key)
-                }
-            }
+                )
+                .map_err(Issue::from)?
+                .map(f64::to_bits),
+                include_ship_geometry: *include_ship_geometry,
+            },
             ComparisonRequest::Graph {
                 graph,
                 incoming_damage_weights,
@@ -339,6 +338,8 @@ enum Key {
 #[derive(Clone)]
 enum Product {
     Fit(Arc<ComparisonMetrics>),
+    Bombing(Arc<crate::refine_bombing::Fitted>),
+    Profiles(Arc<crate::refine_profiles::Fitted>),
     Report(Arc<crate::refine_report::FitReport>),
     Fleet(Arc<Vec<FleetMetrics>>),
     RemoteGraph(Arc<RemoteRepairGraphValues>),
@@ -346,6 +347,50 @@ enum Product {
     Prepared(Arc<graphs::Prepared>),
 }
 
+impl Product {
+    fn metrics(value: ComparisonMetrics) -> Self {
+        Self::Fit(Arc::new(value))
+    }
+}
+
+// Request-specific presentation is deliberately excluded from the fitted
+// result. Validate it even when the scheduler already holds a cache hit.
+enum FitView {
+    Direct,
+    Bombing(Vec<crate::refine_bombing::EnvironmentEffect>),
+    Target(refine_core::stats::StatResistsLayer),
+}
+
+impl FitView {
+    fn for_request(metrics: &ComparisonRequest) -> Result<Self, Issue> {
+        Ok(match metrics {
+            ComparisonRequest::Bombing(options) => Self::Bombing(options.environment.clone()),
+            ComparisonRequest::Profiles { profiles, .. } => Self::Target(
+                profiles
+                    .target
+                    .unwrap_or_default()
+                    .refine_resists()
+                    .map_err(Issue::from)?,
+            ),
+            _ => Self::Direct,
+        })
+    }
+
+    fn render(self, result: Product) -> Arc<ComparisonMetrics> {
+        match (self, result) {
+            (_, Product::Fit(value)) => value,
+            (Self::Bombing(environment), Product::Bombing(fitted)) => Arc::new(
+                ComparisonMetrics::Bombing(Box::new(fitted.table(&environment))),
+            ),
+            (Self::Target(target), Product::Profiles(fitted)) => Arc::new(
+                ComparisonMetrics::Profiles(Box::new(fitted.against(target))),
+            ),
+            _ => unreachable!("fit key and request must agree"),
+        }
+    }
+}
+
+#[cfg(test)]
 type Outcome = Result<Arc<ComparisonMetrics>, EvaluationError>;
 type Work = dyn Fn(
         &Fit,
@@ -353,7 +398,7 @@ type Work = dyn Fn(
         ComparisonRequest,
         Option<ModuleProjections>,
         &CancellationToken,
-    ) -> Outcome
+    ) -> Result<Product, EvaluationError>
     + Send
     + Sync;
 type GraphWork = dyn Fn(
@@ -548,7 +593,7 @@ impl Scheduler {
                     }
                     return evaluator
                         .evaluate_rack_heat(fit, scenario)
-                        .map(|result| Arc::new(ComparisonMetrics::RackHeat(result)));
+                        .map(|result| Product::metrics(ComparisonMetrics::RackHeat(result)));
                 }
                 if let ComparisonRequest::FittedAmmunition { include_modifiers } = metrics {
                     let preset;
@@ -599,7 +644,9 @@ impl Scheduler {
                     check_cancelled()?;
                     return evaluator
                         .evaluate_fitted_ammunition(fit, scenario, include_modifiers)
-                        .map(|result| Arc::new(ComparisonMetrics::FittedAmmunition(result)));
+                        .map(|result| {
+                            Product::metrics(ComparisonMetrics::FittedAmmunition(result))
+                        });
                 }
                 if matches!(
                     metrics,
@@ -643,7 +690,7 @@ impl Scheduler {
                         CheckedBoosterFit::Kestrel(fit) => evaluator
                             .evaluate_booster_effects(fit, &scenario, include_fitted_boosters)
                             .map(|result| {
-                                Arc::new(if include_fitted_boosters {
+                                Product::metrics(if include_fitted_boosters {
                                     ComparisonMetrics::FittedBoosterEffects(Box::new(result))
                                 } else {
                                     ComparisonMetrics::BoosterEffects(Box::new(result.metrics))
@@ -656,7 +703,7 @@ impl Scheduler {
                                 include_fitted_boosters,
                             )
                             .map(|result| {
-                                Arc::new(if include_fitted_boosters {
+                                Product::metrics(if include_fitted_boosters {
                                     ComparisonMetrics::FittedBoosterTurret(result)
                                 } else {
                                     ComparisonMetrics::BoosterTurret(result.metrics)
@@ -700,7 +747,7 @@ impl Scheduler {
                     }
                     return evaluator
                         .evaluate_bombing(fit, &scenario, context)
-                        .map(|value| Arc::new(ComparisonMetrics::BombingInputs(value)));
+                        .map(|value| Product::Bombing(value.into()));
                 }
                 if matches!(metrics, ComparisonRequest::C5Pulsar) {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
@@ -729,7 +776,7 @@ impl Scheduler {
                         .expect("All 5 preset");
                     return evaluator
                         .compare_c5_pulsar(fit, &scenario)
-                        .map(|result| Arc::new(ComparisonMetrics::C5Pulsar(result)));
+                        .map(|result| Product::metrics(ComparisonMetrics::C5Pulsar(result)));
                 }
                 let temporary;
                 let ecm = match &metrics {
@@ -766,7 +813,7 @@ impl Scheduler {
                         .expect("All 5 preset");
                     return evaluator
                         .evaluate_incoming_ecm(fit, &scenario, sources)
-                        .map(|result| Arc::new(ComparisonMetrics::IncomingEcm(result)));
+                        .map(|result| Product::metrics(ComparisonMetrics::IncomingEcm(result)));
                 }
                 if let ComparisonRequest::RevisionIncomingRepair { spool_scale } = metrics {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
@@ -795,7 +842,7 @@ impl Scheduler {
                         projections,
                         spool_scale.unwrap_or(1.0),
                     )?;
-                    return Ok(Arc::new(ComparisonMetrics::OwnedIncomingRepair {
+                    return Ok(Product::metrics(ComparisonMetrics::OwnedIncomingRepair {
                         projected_modules: projected_targeting::view(
                             projections.into_iter().flatten(),
                         ),
@@ -856,7 +903,7 @@ impl Scheduler {
                     } else {
                         ComparisonMetrics::IncomingTargeting(result)
                     };
-                    return Ok(Arc::new(metrics));
+                    return Ok(Product::metrics(metrics));
                 }
                 if let ComparisonRequest::Capacitor {
                     trace,
@@ -891,7 +938,7 @@ impl Scheduler {
                     }
                     return evaluator
                         .evaluate_capacitor(fit, &scenario, trace)
-                        .map(|value| Arc::new(ComparisonMetrics::Capacitor(value)));
+                        .map(|value| Product::metrics(ComparisonMetrics::Capacitor(value)));
                 }
                 if let ComparisonRequest::Profiles {
                     profiles,
@@ -911,14 +958,8 @@ impl Scheduler {
                         .incoming_damage_weights
                         .unwrap_or(super::combat_profiles::UNIFORM_DAMAGE);
                     return engine
-                        .evaluate_profiles(
-                            fit,
-                            &scenario,
-                            profiles.target.unwrap_or_default(),
-                            captured,
-                            include_ship_geometry,
-                        )
-                        .map(|value| Arc::new(ComparisonMetrics::Profiles(Box::new(value))));
+                        .prepare_profiles(fit, &scenario, captured, include_ship_geometry)
+                        .map(|value| Product::Profiles(value.into()));
                 }
                 if let ComparisonRequest::Graph {
                     graph,
@@ -950,7 +991,7 @@ impl Scheduler {
                         .evaluate_graph_cancellable(fit, &scenario, graph, &|| {
                             cancellation.is_cancelled()
                         })
-                        .map(|value| Arc::new(ComparisonMetrics::Graph(value)));
+                        .map(|value| Product::metrics(ComparisonMetrics::Graph(value)));
                 }
                 if let ComparisonRequest::ApplicationProfile {
                     application_profile,
@@ -992,7 +1033,7 @@ impl Scheduler {
                             application_profile,
                             &|| cancellation.is_cancelled(),
                         )
-                        .map(|v| Arc::new(ComparisonMetrics::ApplicationProfile(v)));
+                        .map(|v| Product::metrics(ComparisonMetrics::ApplicationProfile(v)));
                     }
                     let candidates = application_candidates
                         .get_or_try_init(|| {
@@ -1011,7 +1052,9 @@ impl Scheduler {
                             candidates,
                             &|| cancellation.is_cancelled(),
                         )
-                        .map(|value| Arc::new(ComparisonMetrics::ApplicationProfile(value)));
+                        .map(|value| {
+                            Product::metrics(ComparisonMetrics::ApplicationProfile(value))
+                        });
                 }
                 if let ComparisonRequest::TargetDamageGraph {
                     target_damage_graph,
@@ -1087,8 +1130,9 @@ impl Scheduler {
                                 .sample(target_damage_graph, &cancelled)
                         }
                     };
-                    return values
-                        .map(|value| Arc::new(ComparisonMetrics::TargetDamageGraph(value)));
+                    return values.map(|value| {
+                        Product::metrics(ComparisonMetrics::TargetDamageGraph(value))
+                    });
                 }
                 if let ComparisonRequest::SpoolTimeGraph { spool_time_graph } = &metrics {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
@@ -1126,7 +1170,7 @@ impl Scheduler {
                         spool_time_graph,
                         &|| cancellation.is_cancelled(),
                     )
-                    .map(|v| Arc::new(ComparisonMetrics::SpoolTimeGraph(v)));
+                    .map(|v| Product::metrics(ComparisonMetrics::SpoolTimeGraph(v)));
                 }
                 if let ComparisonRequest::FighterRangeGraph {
                     fighter_range_graph,
@@ -1147,7 +1191,9 @@ impl Scheduler {
                         .evaluate_fighter_range_graph(fit, &scenario, fighter_range_graph, &|| {
                             cancellation.is_cancelled()
                         })
-                        .map(|value| Arc::new(ComparisonMetrics::FighterRangeGraph(value)));
+                        .map(|value| {
+                            Product::metrics(ComparisonMetrics::FighterRangeGraph(value))
+                        });
                 }
                 if let ComparisonRequest::EcmBurstGraph { ecm_burst_graph } = &metrics {
                     let scenario = match &pilot {
@@ -1176,7 +1222,7 @@ impl Scheduler {
                             ecm_burst_graph,
                             &|| cancellation.is_cancelled(),
                         )
-                        .map(|value| Arc::new(ComparisonMetrics::EcmBurstGraph(value)));
+                        .map(|value| Product::metrics(ComparisonMetrics::EcmBurstGraph(value)));
                 }
                 if let ComparisonRequest::EwarGraph { ewar_graph } = &metrics {
                     let scenario = match &pilot {
@@ -1202,7 +1248,7 @@ impl Scheduler {
                         .evaluate_ewar_graph_cancellable(fit, &scenario, ewar_graph, &|| {
                             cancellation.is_cancelled()
                         })
-                        .map(|value| Arc::new(ComparisonMetrics::EwarGraph(value)));
+                        .map(|value| Product::metrics(ComparisonMetrics::EwarGraph(value)));
                 }
                 let result = match pilot {
                     ScheduledPilot::Preset(pilot) => {
@@ -1261,24 +1307,26 @@ impl Scheduler {
                             crate::refine_procurer::check_pilot(&scenario.pilot)?;
                             return local_evaluator()?
                                 .evaluate_mining(fit)
-                                .map(|value| Arc::new(ComparisonMetrics::Mining(value)));
+                                .map(|value| Product::metrics(ComparisonMetrics::Mining(value)));
                         }
                         LocalFitMetrics::Activation => {
-                            return local_evaluator()?
-                                .evaluate_activation(fit, &scenario)
-                                .map(|value| Arc::new(ComparisonMetrics::Activation(value)));
+                            return local_evaluator()?.evaluate_activation(fit, &scenario).map(
+                                |value| Product::metrics(ComparisonMetrics::Activation(value)),
+                            );
                         }
                         LocalFitMetrics::Targeting => {
                             return local_evaluator()?
                                 .evaluate_structure_targeting(fit, &scenario)
                                 .map(|value| {
-                                    Arc::new(ComparisonMetrics::StructureTargeting(value))
+                                    Product::metrics(ComparisonMetrics::StructureTargeting(value))
                                 });
                         }
                         LocalFitMetrics::StructureService => {
                             return local_evaluator()?
                                 .evaluate_structure_service(fit, &scenario)
-                                .map(|value| Arc::new(ComparisonMetrics::StructureService(value)));
+                                .map(|value| {
+                                    Product::metrics(ComparisonMetrics::StructureService(value))
+                                });
                         }
                         LocalFitMetrics::OutgoingRepairs => {
                             return super::fleet::outgoing::evaluate(
@@ -1287,18 +1335,22 @@ impl Scheduler {
                                 &scenario,
                                 cancellation,
                             )
-                            .map(|value| Arc::new(ComparisonMetrics::OutgoingRepairs(value)));
+                            .map(|value| {
+                                Product::metrics(ComparisonMetrics::OutgoingRepairs(value))
+                            });
                         }
                         LocalFitMetrics::BaySurvival => {
                             return local_evaluator()?
                                 .evaluate_bay_survival(fit, &scenario, &|| {
                                     cancellation.is_cancelled()
                                 })
-                                .map(|value| Arc::new(ComparisonMetrics::BaySurvival(value)));
+                                .map(|value| {
+                                    Product::metrics(ComparisonMetrics::BaySurvival(value))
+                                });
                         }
                     },
                 };
-                result.map(|value| Arc::new(ComparisonMetrics::Fitting(value)))
+                result.map(|value| Product::metrics(ComparisonMetrics::Fitting(value)))
             },
             move |fit, pilot, setup, cancellation| {
                 graph_engines.prepare(fit, pilot, setup, cancellation)
@@ -1338,7 +1390,9 @@ impl Scheduler {
         + 'static,
     ) -> Self {
         Self::with_work_and_graphs(
-            move |fit, pilot, metrics, _, cancel| work(fit, pilot, metrics, cancel),
+            move |fit, pilot, metrics, _, cancel| {
+                work(fit, pilot, metrics, cancel).map(Product::Fit)
+            },
             |_, _, _, _| {
                 Err(EvaluationError::new(
                     "evaluation_failed",
@@ -1356,7 +1410,7 @@ impl Scheduler {
             ComparisonRequest,
             Option<ModuleProjections>,
             &CancellationToken,
-        ) -> Outcome
+        ) -> Result<Product, EvaluationError>
         + Send
         + Sync
         + 'static,
@@ -1496,10 +1550,7 @@ impl Scheduler {
                 _ => unreachable!("fit key returns fit result"),
             };
         }
-        let environment = match &metrics {
-            ComparisonRequest::Bombing(options) => Some(options.environment.clone()),
-            _ => None,
-        };
+        let view = FitView::for_request(&metrics)?;
         let fallback = metric_key
             .accepts_superset()
             .then(|| (fit.clone(), pilot.clone(), metrics.clone()));
@@ -1511,7 +1562,7 @@ impl Scheduler {
         let work = self.shared.work.clone();
         let (selected, result) = self
             .schedule_with_policy(key, request, policy, move |cancellation| {
-                work(&fit, pilot, metrics, owned_modules, cancellation).map(Product::Fit)
+                work(&fit, pilot, metrics, owned_modules, cancellation)
             })
             .await;
         let result = match result {
@@ -1521,22 +1572,13 @@ impl Scheduler {
                 let (fit, pilot, metrics) = fallback.expect("superset lookup");
                 let work = self.shared.work.clone();
                 self.schedule(key, request, move |cancellation| {
-                    work(&fit, pilot, metrics, owned_modules, cancellation).map(Product::Fit)
+                    work(&fit, pilot, metrics, owned_modules, cancellation)
                 })
                 .await?
             }
             result => result?,
         };
-        match result {
-            Product::Fit(ref result)
-                if let ComparisonMetrics::BombingInputs(fitted) = result.as_ref() =>
-            {
-                let table = fitted.table(environment.as_deref().expect("requested Bombing inputs"));
-                Ok(Arc::new(ComparisonMetrics::Bombing(Box::new(table))))
-            }
-            Product::Fit(result) => Ok(result),
-            _ => unreachable!("fit cache key returns fit metrics"),
-        }
+        Ok(view.render(result))
     }
 
     pub(super) async fn evaluate_fleet(
@@ -1749,7 +1791,7 @@ impl Scheduler {
         let work = self.shared.work.clone();
         match self
             .schedule_with_policy(key, request, Policy::FinishRunning, move |cancellation| {
-                work(&fit, pilot, ComparisonRequest::Fitting, None, cancellation).map(Product::Fit)
+                work(&fit, pilot, ComparisonRequest::Fitting, None, cancellation)
             })
             .await
             .1?
@@ -2119,6 +2161,71 @@ mod tests {
         });
     }
 
+    fn count_evaluations(preview: &mut super::super::Preview) -> Arc<AtomicUsize> {
+        let normal = preview.scheduler.shared.work.clone();
+        let prepare = preview.scheduler.shared.graph_work.clone();
+        let work = Arc::new(AtomicUsize::new(0));
+        let calls = work.clone();
+        let setups = work.clone();
+        preview.scheduler = Scheduler::with_work_and_graphs(
+            move |fit, pilot, metrics, projections, cancel| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                normal(fit, pilot, metrics, projections, cancel)
+            },
+            move |fit, pilot, setup, cancel| {
+                setups.fetch_add(1, Ordering::SeqCst);
+                prepare(fit, pilot, setup, cancel)
+            },
+        );
+        work
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn profile_resistance_sweeps_reuse_one_fit_per_damage_pattern_pilot_and_geometry() {
+        use super::super::EvaluateFits;
+        use serde_json::json;
+        runtime().block_on(async {
+            let (mut preview, workspace, id) = capacitor_workspace().await;
+            let cancel = CancellationToken::new();
+            let work = count_evaluations(&mut preview);
+            for geometry in [false, true] {
+                for pattern in [[0.; 4], [25.; 4], [1., 0., 2., 1.]] {
+                    for step in 0..=80 {
+                        let resistance = f64::from(step) / 80.;
+                        let weights = pattern.map(|value| value * f64::from(1 + step));
+                        let request = EvaluateFits {
+                            workspace,
+                            revisions: vec![id],
+                            pilots: vec![PilotPreset::All5, PilotPreset::All0],
+                            metrics: serde_json::from_value(json!({
+                                "kind":"profiles", "include_ship_geometry":geometry,
+                                "profiles": {"incoming_damage_weights":weights,
+                                    "target":{"resistances":[0,0,resistance,0]}}
+                            }))
+                            .unwrap(),
+                        };
+                        let result =
+                            serde_json::to_value(preview.evaluate(request, &cancel).await.unwrap())
+                                .unwrap();
+                        for row in result["variants"].as_array().unwrap() {
+                            assert_eq!(row["outcome"], "complete", "{row}");
+                            let metrics = &row["metrics"];
+                            assert_eq!(metrics.get("ship_geometry").is_some(), geometry);
+                            let paper = metrics["paper_dps"]["total"].as_f64().unwrap();
+                            let resisted = metrics["dps_after_target_resists"]["total"]
+                                .as_f64()
+                                .unwrap();
+                            assert!(paper > 0.);
+                            assert!((resisted - paper * (1. - resistance)).abs() < 1e-10);
+                        }
+                    }
+                }
+            }
+            assert_eq!(work.load(Ordering::SeqCst), 12);
+        });
+    }
+
     #[test]
     #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
     fn missile_resistance_sweeps_share_only_compatible_fitted_damage() {
@@ -2127,21 +2234,7 @@ mod tests {
         runtime().block_on(async {
             let (mut preview, workspace, id) = capacitor_workspace().await;
             let cancel = CancellationToken::new();
-            let normal = preview.scheduler.shared.work.clone();
-            let prepare = preview.scheduler.shared.graph_work.clone();
-            let work = Arc::new(AtomicUsize::new(0));
-            let calls = work.clone();
-            let setups = work.clone();
-            preview.scheduler = Scheduler::with_work_and_graphs(
-                move |fit, pilot, metrics, projections, cancel| {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    normal(fit, pilot, metrics, projections, cancel)
-                },
-                move |fit, pilot, setup, cancel| {
-                    setups.fetch_add(1, Ordering::SeqCst);
-                    prepare(fit, pilot, setup, cancel)
-                },
-            );
+            let work = count_evaluations(&mut preview);
             for kind in [
                 "missile_graph",
                 "missile_time_graph",
@@ -2653,7 +2746,7 @@ mod tests {
             let work_gate = gate_state.clone();
             let gate = TestGate(gate_state);
             let scheduler = Arc::new(Scheduler::with_work_and_graphs(
-                |_, _, _, _, _| Ok(result()),
+                |_, _, _, _, _| Ok(Product::Fit(result())),
                 move |_, _, _, _| {
                     work_count.fetch_add(1, Ordering::SeqCst);
                     let (lock, condition) = &*work_gate;
@@ -2776,7 +2869,7 @@ mod tests {
             let worker_gate = gate_state.clone();
             let gate = TestGate(gate_state);
             let scheduler = Arc::new(Scheduler::with_work_and_graphs(
-                |_, _, _, _, _| Ok(result()),
+                |_, _, _, _, _| Ok(Product::Fit(result())),
                 move |_, _, _, cancel| {
                     worker_count.fetch_add(1, Ordering::SeqCst);
                     let (lock, condition) = &*worker_gate;

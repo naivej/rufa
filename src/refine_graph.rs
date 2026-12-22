@@ -687,7 +687,7 @@ pub(crate) fn measure_ecm_burst(
         Default::default(),
         StatCritOptions::Exclude,
     );
-    let weapon_dps = crate::refine_evaluation::paper_damage(damage.dps, "paper_dps")?.total;
+    let weapon_dps = crate::refine_evaluation::paper_damage(&damage.dps).total;
     let damage_profile = crate::refine_tank::damage_profile([25.0; 4])?;
     let layers = stats
         .get_stat_ehp(Some(damage_profile))

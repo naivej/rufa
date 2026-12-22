@@ -416,15 +416,14 @@ pub(crate) fn calculate(
         .map_err(|e| engine_error(&e))?
         .into_f64();
     let paper_dps = paper_damage(
-        stats
+        &stats
             .get_stat_dmg(
                 Default::default(),
                 Default::default(),
                 StatCritOptions::Exclude,
             )
             .dps,
-        FIELD,
-    )?;
+    );
     let applied = stats
         .get_stat_dmg_applied(
             Default::default(),
@@ -555,8 +554,8 @@ fn fit_vedmak(
             }),
             StatCritOptions::Exclude,
         );
-        *paper_dps = paper_damage(damage.dps, FIELD)?;
-        volleys.push(paper_damage(damage.volley, FIELD)?.total);
+        *paper_dps = paper_damage(&damage.dps);
+        volleys.push(paper_damage(&damage.volley).total);
     }
     check_cancelled(cancelled)?;
     Ok(PreparedVedmak {

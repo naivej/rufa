@@ -2138,15 +2138,14 @@ fn calculate(
                 .as_ref()
                 .is_some_and(|(source, damage)| *source == index && damage.factor_reload);
             let paper_dps = paper_damage(
-                stats
+                &stats
                     .get_stat_dmg(
                         Default::default(),
                         refine_fighter_damage::time_options(factor_reload),
                         StatCritOptions::Exclude,
                     )
                     .dps,
-                "paper_dps",
-            )?;
+            );
             let threshold = UnitInterval::from_f64_clamped(0.25);
             let incoming = if pyfa_repairs {
                 stats.get_stat_rps_pyfa(Default::default(), threshold)
