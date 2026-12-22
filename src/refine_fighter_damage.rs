@@ -1,5 +1,3 @@
-use std::{collections::VecDeque, sync::Mutex};
-
 use refine_core::{
     Direction, FitId, ItemId, Movement, PValue, RearmMinion, SolOwned, Value,
     stats::{StatCritOptions, StatDmgEntryApplied, StatTimeOptions, StatTimeOptionsSim},
@@ -348,77 +346,6 @@ impl Following {
     }
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct ApplicationKey {
-    speed: u64,
-    apply_resists: bool,
-    factor_reload: bool,
-}
-
-struct Projection {
-    sol: SolOwned,
-    recent: VecDeque<(ApplicationKey, FighterApplication)>,
-}
-
-pub(crate) struct FittedPair {
-    following: Following,
-    projection: Mutex<Projection>,
-}
-
-impl FittedPair {
-    pub(crate) fn new(sol: SolOwned, following: Following) -> Self {
-        Self {
-            following,
-            projection: Mutex::new(Projection {
-                sol,
-                recent: VecDeque::new(),
-            }),
-        }
-    }
-
-    pub(crate) fn failed(&self) -> bool {
-        self.projection.is_poisoned()
-    }
-
-    pub(crate) fn render(
-        &self,
-        request: &FighterRangeGraphRequest,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<FighterRangeGraphEvaluation, EvaluationError> {
-        let key = ApplicationKey {
-            speed: request.target_speed_percent.to_bits(),
-            apply_resists: request.apply_target_resists,
-            factor_reload: request.factor_reload,
-        };
-        let application = {
-            let mut state = self
-                .projection
-                .lock()
-                .map_err(|_| engine_error(GRAPH_FIELD, &"The fighter projection stopped."))?;
-            check_graph_cancelled(cancelled)?;
-            if let Some((_, application)) = state.recent.iter().find(|(cached, _)| *cached == key) {
-                *application
-            } else {
-                let application = self
-                    .following
-                    .application(
-                        &mut state.sol,
-                        request.target_speed_percent,
-                        request.apply_target_resists,
-                        request.factor_reload,
-                    )
-                    .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
-                check_graph_cancelled(cancelled)?;
-                // Keep both reload choices and shield settings at two recent speeds.
-                state.recent.push_front((key, application));
-                state.recent.truncate(8);
-                application
-            }
-        };
-        application.range_graph(request, cancelled)
-    }
-}
-
 pub(crate) fn time_options(factor_reload: bool) -> StatTimeOptions {
     if factor_reload {
         StatTimeOptions::Sim(StatTimeOptionsSim {
@@ -428,10 +355,6 @@ pub(crate) fn time_options(factor_reload: bool) -> StatTimeOptions {
     } else {
         Default::default()
     }
-}
-
-fn engine_error(field: &str, error: &dyn std::fmt::Display) -> EvaluationError {
-    EvaluationError::new("refine_engine_error", field, error.to_string())
 }
 
 fn total(damage: StatDmgEntryApplied) -> f64 {

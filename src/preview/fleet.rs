@@ -31,11 +31,11 @@ use crate::{
         item_id,
     },
     refine_evaluation::paper_damage,
-    refine_fighter_damage::{self, FighterTarget},
-    refine_fighters,
+    refine_fighter_damage, refine_fighters,
     refine_tank::{RepairLayer, effective_repair, hp_and_resonance},
 };
 
+pub(super) mod fighters;
 pub(super) mod outgoing;
 pub(super) mod remote;
 
@@ -778,18 +778,14 @@ pub(super) fn normalize_ancillary_repair(mut fit: Fit) -> Result<Fit, Issue> {
     Ok(fit)
 }
 
+enum Links {
+    Projections(Vec<Link>),
+    // A fighter attack is only valid between two ships with no other links.
+    Fighters(fighters::Attack),
+}
+
 #[derive(Clone, Copy, Serialize)]
 enum Link {
-    Fighter {
-        source: usize,
-        recipient: usize,
-        range_m: f64,
-        target_speed_percent: f64,
-        apply_target_resists: bool,
-        #[serde(skip_serializing_if = "std::ops::Not::not")]
-        factor_reload: bool,
-        active: bool,
-    },
     Web {
         source: usize,
         recipient: usize,
@@ -897,7 +893,7 @@ fn resolve_links(
     endpoints: &[(Option<usize>, usize)],
     fits: &[Arc<Fit>],
     levels: &[u8],
-) -> Result<Vec<Link>, Issue> {
+) -> Result<Links, Issue> {
     let hull_repair_sources = fits.iter().filter(|fit| is_hull_repair_source(fit)).count();
     if hull_repair_sources > 0
         && (hull_repair_sources != 1
@@ -1003,7 +999,7 @@ fn resolve_links(
                         "Use a target speed percentage from 0 through 100.",
                     ));
                 }
-                resolved.push(Link::Fighter {
+                return Ok(Links::Fighters(fighters::Attack {
                     source,
                     recipient,
                     range_m,
@@ -1011,7 +1007,7 @@ fn resolve_links(
                     apply_target_resists,
                     factor_reload,
                     active,
-                });
+                }));
             }
             FleetLink::StasisWeb {
                 range_m, active, ..
@@ -1183,12 +1179,21 @@ fn resolve_links(
             .into_iter()
             .map(|(recipient, score)| Link::GenericBoost { recipient, score }),
     );
-    Ok(resolved)
+    Ok(Links::Projections(resolved))
 }
 
-struct FleetFit {
-    fit: Arc<Fit>,
-    key: [u8; 32],
+pub(super) struct FleetFit {
+    pub(super) fit: Arc<Fit>,
+    pub(super) key: [u8; 32],
+}
+
+impl From<&Revision> for FleetFit {
+    fn from(revision: &Revision) -> Self {
+        Self {
+            key: revision.content_hash,
+            fit: Arc::clone(&revision.fit),
+        }
+    }
 }
 
 fn is_web_source(fit: &Fit) -> bool {
@@ -1274,10 +1279,7 @@ impl FleetFit {
     fn resolve_fighter_damage(revision: &super::Revision) -> Result<Self, Issue> {
         let fit = &revision.fit;
         if supports_fighter_recipient(revision) {
-            return Ok(Self {
-                key: revision.content_hash,
-                fit: Arc::clone(fit),
-            });
+            return Ok(Self::from(revision));
         }
         if !matches!(&revision.source, super::RevisionSource::Typed) {
             return Err(Issue::new(
@@ -1290,10 +1292,7 @@ impl FleetFit {
         if let Some((field, detail)) = refine_fighters::fit_shape_issue(fit) {
             return Err(Issue::new("unsupported_fleet_fit", field, detail, false));
         }
-        Ok(Self {
-            key: revision.content_hash,
-            fit: Arc::clone(fit),
-        })
+        Ok(Self::from(revision))
     }
 
     fn resolve(fit: &Fit, allow_projection_source: bool) -> Result<Self, Issue> {
@@ -1317,39 +1316,6 @@ impl FleetFit {
             fit: Arc::new(fit),
         })
     }
-}
-
-pub(super) fn fit_fighter_pair(
-    engine: &crate::RefineEvaluator,
-    source: Arc<Fit>,
-    target: Option<Arc<Fit>>,
-    target_pilot: FleetPilot,
-    cancel: &CancellationToken,
-) -> Result<Box<refine_fighter_damage::FittedPair>, EvaluationError> {
-    let recipient = target.unwrap_or_else(|| Arc::new(Fit::from_modules(KESTREL, Vec::new())));
-    let fits = [source, recipient];
-    let (mut sol, installed) = install_fleet(engine, &fits, &[5, target_pilot.level()], cancel)?;
-    let following = refine_fighter_damage::follow(
-        &mut sol,
-        &installed[0].fit,
-        &fits[0].fighters,
-        &installed[0].fighters,
-        FighterTarget {
-            ship: installed[1].ship,
-            fit: installed[1].fit,
-        },
-        true,
-    )
-    .map_err(|failure| {
-        EvaluationError::new(
-            "refine_engine_error",
-            "metrics.fighter_range_graph",
-            failure,
-        )
-    })?;
-    Ok(Box::new(refine_fighter_damage::FittedPair::new(
-        sol, following,
-    )))
 }
 
 impl Preview {
@@ -1453,10 +1419,8 @@ impl Preview {
             || revisions
                 .values()
                 .any(|(fit, _)| fit.as_ref().is_ok_and(|f| is_web_source(&f.fit)));
-        let mut reports_web_speed = false;
         let swaps = std::mem::take(&mut fleet.swaps);
-        let mut variants = Vec::with_capacity(swaps.len() + 1);
-        for swap in std::iter::once(None).chain(swaps.into_iter().map(Some)) {
+        let evaluate_variant = async |swap: Option<FleetSwap>| {
             if cancellation.is_cancelled() {
                 return Err(Issue::new(
                     "cancelled",
@@ -1509,7 +1473,22 @@ impl Preview {
                     keys.push(fit.key);
                     fits.push(Arc::clone(&fit.fit));
                 }
-                let links = resolve_links(&fleet.links, &endpoints, &fits, &levels)?;
+                let links = match resolve_links(&fleet.links, &endpoints, &fits, &levels)? {
+                    Links::Fighters(attack) => {
+                        let participant = |i: usize| FleetFit {
+                            key: keys[i],
+                            fit: Arc::clone(&fits[i]),
+                        };
+                        return self.scheduler.evaluate_fighter_attack(
+                            participant(attack.source),
+                            participant(attack.recipient),
+                            ships[attack.recipient].pilot,
+                            attack,
+                            cancellation,
+                        ).await;
+                    }
+                    Links::Projections(links) => links,
+                };
                 let key = content_hash(&(&keys, &levels, &links, measure_web_speed, measure_capacitor_drain), "fleet")?.into();
                 let engine = Arc::clone(&self.engine);
                 self.scheduler
@@ -1529,21 +1508,26 @@ impl Preview {
                     true,
                 ));
             }
-            variants.push(match variant {
-                Ok(metrics) => {
-                    reports_web_speed |= metrics.iter().any(|m| m.max_speed_m_per_s.is_some());
-                    FleetVariant::Complete {
-                        swap,
-                        ships: ships
-                            .into_iter()
-                            .zip(metrics.iter().cloned())
-                            .map(|(ship, metrics)| FleetShipResult { ship, metrics })
-                            .collect(),
-                    }
-                }
+            Ok(match variant {
+                Ok(metrics) => FleetVariant::Complete {
+                    swap,
+                    ships: ships
+                        .into_iter()
+                        .zip(metrics.iter().cloned())
+                        .map(|(ship, metrics)| FleetShipResult { ship, metrics })
+                        .collect(),
+                },
                 Err(issue) => FleetVariant::Failed { swap, issue },
-            });
-        }
+            })
+        };
+        let pending = std::iter::once(None)
+            .chain(swaps.into_iter().map(Some))
+            .map(evaluate_variant);
+        let variants = self.ordered_variants(pending).await?;
+        let reports_web_speed = variants.iter().any(|variant| {
+            matches!(variant, FleetVariant::Complete { ships, .. }
+                if ships.iter().any(|ship| ship.metrics.max_speed_m_per_s.is_some()))
+        });
         Ok(FleetEvaluation {
             workspace: request.workspace,
             implementation: if fighter_damage_requested {
@@ -1949,60 +1933,11 @@ fn calculate(
     let fits = &fits[..participants];
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
     let mut generic_boosts = vec![None; fits.len()];
-    let mut fighter_damage = None;
     let pyfa_repairs = fits
         .iter()
         .any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS) || is_hull_repair_source(fit));
     for link in links {
         let (projector, recipient, range_m) = match link {
-            Link::Fighter {
-                source,
-                recipient,
-                range_m,
-                target_speed_percent,
-                apply_target_resists,
-                factor_reload,
-                active,
-            } => {
-                check_cancel()?;
-                let from = &ships[source];
-                let to = &ships[recipient];
-                let target = FighterTarget {
-                    ship: to.ship,
-                    fit: to.fit,
-                };
-                let application = refine_fighter_damage::follow(
-                    &mut sol,
-                    &from.fit,
-                    &fits[source].fighters,
-                    &from.fighters,
-                    target,
-                    active,
-                )
-                .and_then(|following| {
-                    following.application(
-                        &mut sol,
-                        target_speed_percent,
-                        apply_target_resists,
-                        factor_reload,
-                    )
-                })
-                .map_err(|failure| error("fleet.links".into(), failure))?;
-                let (applied_dps, applied_volley_hp) = application.at(range_m, false);
-                fighter_damage = Some((
-                    source,
-                    FleetFighterDamage {
-                        recipient_index: recipient,
-                        source_lock_range_m: application.lock_range_m,
-                        target_signature_m: application.target_signature_m,
-                        target_speed_m_per_s: application.target_speed_m_per_s,
-                        applied_dps,
-                        applied_volley_hp,
-                        factor_reload,
-                    },
-                ));
-                continue;
-            }
             Link::Repair {
                 source,
                 recipient,
@@ -2110,110 +2045,14 @@ fn calculate(
         };
         for index in recipients {
             check_cancel()?;
-            let fit_id = ships[index].fit;
-            let mut fit = sol.get_fit(&fit_id).expect("installed fleet fit");
-            let moros = fits[index].ship_type_id == MOROS;
-            let impedance = if moros {
-                let mut ship = fit.get_ship().expect("installed fleet ship");
-                let [repair, assistance, capacitor] = [2116, 2135, 6463].map(|attribute| {
-                    ship.get_attr(&aid(attribute))
-                        .map(|entry| entry.modified.into_f64())
-                        .map_err(|failure| {
-                            error(format!("fleet.ships[{index}].siege"), failure.to_string())
-                        })
-                });
-                Some((repair?, assistance?, capacitor?))
-            } else {
-                None
+            let options = ShipMeasurements {
+                moros: fits[index].ship_type_id == MOROS,
+                pyfa_repairs,
+                measure_web_speed,
+                measure_capacitor_drain,
+                factor_reload: false,
             };
-            let mut stats = fit.stats();
-            let (hp, resonance) = hp_and_resonance(&mut stats)?;
-            let factor_reload = fighter_damage
-                .as_ref()
-                .is_some_and(|(source, damage)| *source == index && damage.factor_reload);
-            let paper_dps = paper_damage(
-                &stats
-                    .get_stat_dmg(
-                        Default::default(),
-                        refine_fighter_damage::time_options(factor_reload),
-                        StatCritOptions::Exclude,
-                    )
-                    .dps,
-            );
-            let threshold = UnitInterval::from_f64_clamped(0.25);
-            let incoming = if pyfa_repairs {
-                stats.get_stat_rps_pyfa(Default::default(), threshold)
-            } else {
-                stats.get_stat_rps(Default::default(), threshold)
-            }
-            .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
-            let result = FleetMetrics {
-                outgoing_fighter_damage: fighter_damage
-                    .as_ref()
-                    .filter(|(source, _)| *source == index)
-                    .map(|(_, damage)| damage.clone()),
-                max_speed_m_per_s: if measure_web_speed {
-                    Some(
-                        stats
-                            .get_stat_speed()
-                            .map_err(|failure| {
-                                error(format!("fleet.ships[{index}]"), failure.to_string())
-                            })?
-                            .into_f64(),
-                    )
-                } else {
-                    None
-                },
-                hp,
-                resonance,
-                paper_dps,
-                remote_incoming_capacitor_gj_per_s: stats
-                    .get_stat_cap_delta(
-                        StatCapDeltaSrcKinds::new(false)
-                            .with_incoming_transfers(true)
-                            .with_uncapped_incoming_transfers(true)
-                            .with_exact_incoming_transfer_resistance(moros),
-                        Default::default(),
-                        &[],
-                    )
-                    .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
-                    .into_f64(),
-                remote_capacitor_drain_gj_per_s: if measure_capacitor_drain {
-                    let debit = stats
-                        .get_stat_cap_delta(
-                            StatCapDeltaSrcKinds::new(false).with_incoming_neuts(true),
-                            Default::default(),
-                            &[],
-                        )
-                        .map_err(|failure| {
-                            error(format!("fleet.ships[{index}]"), failure.to_string())
-                        })?;
-                    Some((-debit.into_f64()).max(0.0))
-                } else {
-                    None
-                },
-                remote_incoming_per_s: LayerValues {
-                    shield: incoming.shield.remote_penalized.into_f64(),
-                    armor: incoming.armor.remote_penalized.into_f64(),
-                    hull: incoming.hull.remote_penalized.into_f64(),
-                },
-                siege: if let Some((repair, assistance, capacitor)) = impedance {
-                    Some(SiegeAssistance {
-                        remote_repair_impedance: repair,
-                        remote_assistance_impedance: assistance,
-                        remote_capacitor_impedance: capacitor,
-                        effective_local_armor_repair_hp_per_s: effective_repair(
-                            &mut stats,
-                            [25.0; 4],
-                            RepairLayer::Armor,
-                        )?,
-                    })
-                } else {
-                    None
-                },
-                remote_outgoing_per_s: outgoing::rates(&mut stats, Default::default()),
-            };
-            results[index] = Some(result);
+            results[index] = Some(measure_ship(&mut sol, ships[index].fit, index, options)?);
         }
         if let Some(group_id) = group_id {
             sol.get_fleet(&group_id).expect("installed fleet").remove();
@@ -2223,6 +2062,123 @@ fn calculate(
         .into_iter()
         .map(|result| result.expect("measured fleet ship"))
         .collect())
+}
+
+#[derive(Default)]
+struct ShipMeasurements {
+    moros: bool,
+    pyfa_repairs: bool,
+    measure_web_speed: bool,
+    measure_capacitor_drain: bool,
+    factor_reload: bool,
+}
+
+fn measure_ship(
+    sol: &mut SolOwned,
+    fit_id: FitId,
+    index: usize,
+    options: ShipMeasurements,
+) -> Result<FleetMetrics, EvaluationError> {
+    let ShipMeasurements {
+        moros,
+        pyfa_repairs,
+        measure_web_speed,
+        measure_capacitor_drain,
+        factor_reload,
+    } = options;
+    let error =
+        |field: String, detail: String| EvaluationError::new("refine_engine_error", field, detail);
+    let mut fit = sol.get_fit(&fit_id).expect("installed fleet fit");
+    let impedance = if moros {
+        let mut ship = fit.get_ship().expect("installed fleet ship");
+        let [repair, assistance, capacitor] = [2116, 2135, 6463].map(|attribute| {
+            ship.get_attr(&aid(attribute))
+                .map(|entry| entry.modified.into_f64())
+                .map_err(|failure| {
+                    error(format!("fleet.ships[{index}].siege"), failure.to_string())
+                })
+        });
+        Some((repair?, assistance?, capacitor?))
+    } else {
+        None
+    };
+    let mut stats = fit.stats();
+    let (hp, resonance) = hp_and_resonance(&mut stats)?;
+    let paper_dps = paper_damage(
+        &stats
+            .get_stat_dmg(
+                Default::default(),
+                refine_fighter_damage::time_options(factor_reload),
+                StatCritOptions::Exclude,
+            )
+            .dps,
+    );
+    let threshold = UnitInterval::from_f64_clamped(0.25);
+    let incoming = if pyfa_repairs {
+        stats.get_stat_rps_pyfa(Default::default(), threshold)
+    } else {
+        stats.get_stat_rps(Default::default(), threshold)
+    }
+    .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
+    Ok(FleetMetrics {
+        outgoing_fighter_damage: None,
+        max_speed_m_per_s: if measure_web_speed {
+            Some(
+                stats
+                    .get_stat_speed()
+                    .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
+                    .into_f64(),
+            )
+        } else {
+            None
+        },
+        hp,
+        resonance,
+        paper_dps,
+        remote_incoming_capacitor_gj_per_s: stats
+            .get_stat_cap_delta(
+                StatCapDeltaSrcKinds::new(false)
+                    .with_incoming_transfers(true)
+                    .with_uncapped_incoming_transfers(true)
+                    .with_exact_incoming_transfer_resistance(moros),
+                Default::default(),
+                &[],
+            )
+            .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
+            .into_f64(),
+        remote_capacitor_drain_gj_per_s: if measure_capacitor_drain {
+            let debit = stats
+                .get_stat_cap_delta(
+                    StatCapDeltaSrcKinds::new(false).with_incoming_neuts(true),
+                    Default::default(),
+                    &[],
+                )
+                .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
+            Some((-debit.into_f64()).max(0.0))
+        } else {
+            None
+        },
+        remote_incoming_per_s: LayerValues {
+            shield: incoming.shield.remote_penalized.into_f64(),
+            armor: incoming.armor.remote_penalized.into_f64(),
+            hull: incoming.hull.remote_penalized.into_f64(),
+        },
+        siege: if let Some((repair, assistance, capacitor)) = impedance {
+            Some(SiegeAssistance {
+                remote_repair_impedance: repair,
+                remote_assistance_impedance: assistance,
+                remote_capacitor_impedance: capacitor,
+                effective_local_armor_repair_hp_per_s: effective_repair(
+                    &mut stats,
+                    [25.0; 4],
+                    RepairLayer::Armor,
+                )?,
+            })
+        } else {
+            None
+        },
+        remote_outgoing_per_s: outgoing::rates(&mut stats, Default::default()),
+    })
 }
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {

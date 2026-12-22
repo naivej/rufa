@@ -10,8 +10,8 @@ use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
 use super::fleet::{
-    FleetMetrics, RemoteRepairGraphRequest, RemoteRepairGraphValues, RemoteRepairTimeRequest,
-    RemoteRepairTimeValues,
+    FleetFit, FleetMetrics, FleetPilot, RemoteRepairGraphRequest, RemoteRepairGraphValues,
+    RemoteRepairTimeRequest, RemoteRepairTimeValues, fighters::Attack,
 };
 use super::model::{
     ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, LocalFitMetrics, PilotPreset,
@@ -1458,6 +1458,37 @@ impl Scheduler {
         }
     }
 
+    pub(super) async fn evaluate_fighter_attack(
+        &self,
+        attacker: FleetFit,
+        recipient: FleetFit,
+        pilot: FleetPilot,
+        attack: Attack,
+        request: &CancellationToken,
+    ) -> Result<Arc<Vec<FleetMetrics>>, Issue> {
+        let source = graphs::Source::fighters(attacker, Some(recipient), pilot, attack.active)?;
+        let key = Key::Fleet(content_hash(&(source.key, pilot, attack), "fleet")?.into());
+        let result = self
+            .schedule_graph(key, source, request, move |prepared, cancel| {
+                let graphs::Prepared::Fighters(pair) = prepared else {
+                    unreachable!("fighter setup returns the fitted pair")
+                };
+                pair.fleet(attack, cancel)
+                    .map(|m| Product::Fleet(Arc::new(m)))
+            })
+            .await
+            .map_err(|mut issue| {
+                if issue.field == "metrics.fighter_range_graph" {
+                    issue.field = "fleet.links".into();
+                }
+                issue
+            })?;
+        let Product::Fleet(metrics) = result else {
+            unreachable!("fleet cache key returns fleet metrics")
+        };
+        Ok(metrics)
+    }
+
     pub(super) async fn evaluate_fighter_graph(
         &self,
         attacker: &super::Revision,
@@ -1465,16 +1496,12 @@ impl Scheduler {
         graph: Box<crate::FighterRangeGraphRequest>,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        let pair = (attacker.content_hash, recipient.map(|r| r.content_hash));
-        let source = graphs::Source {
-            key: content_hash(&pair, "metrics.fighter_range_graph")?.into(),
-            fit: attacker.fit.clone(),
-            pilot: ScheduledPilot::Preset(PilotPreset::All5),
-            setup: graphs::Setup::Fighters {
-                target: recipient.map(|r| r.fit.clone()),
-                pilot: graph.target_pilot.unwrap_or(super::fleet::FleetPilot::All5),
-            },
-        };
+        let source = graphs::Source::fighters(
+            attacker.into(),
+            recipient.map(FleetFit::from),
+            graph.target_pilot.unwrap_or(FleetPilot::All5),
+            true,
+        )?;
         let metrics = ComparisonRequest::FighterRangeGraph {
             fighter_range_graph: graph,
         };
@@ -2120,41 +2147,50 @@ mod tests {
         work
     }
 
+    async fn fighter_workspace() -> (super::super::Preview, u64, u64, u64) {
+        use super::super::{DeriveResult, model::Imported};
+        use serde_json::json;
+
+        let (preview, workspace, _) = capacitor_workspace().await;
+        let cancel = CancellationToken::new();
+        let registration = serde_json::from_value(json!({
+            "operation": "register", "workspace": workspace, "title": "Thanatos",
+            "fit": {"ship_type_id": 23911, "fighters": [{
+                "active": true, "quantity": 6, "type_id": 23059, "active_effect_ids": [6431, 6465]
+            }]}
+        }))
+        .unwrap();
+        let DeriveResult::Register { revision, .. } =
+            preview.derive(registration, &cancel).await.unwrap()
+        else {
+            panic!("expected registered source")
+        };
+        let input = serde_json::from_value(json!({
+            "operation": "import", "workspace": workspace,
+            "inputs": ["[Kestrel, Target]\n\n[Empty Med slot]\nSmall Shield Extender I\n"]
+        }))
+        .unwrap();
+        let DeriveResult::Import { inputs, .. } = preview.derive(input, &cancel).await.unwrap()
+        else {
+            panic!("expected a target")
+        };
+        let Imported::Accepted {
+            revision: target, ..
+        } = &inputs[0]
+        else {
+            panic!("target was rejected")
+        };
+        (preview, workspace, revision.id, target.id)
+    }
+
     #[test]
     #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
     fn fighter_range_sweeps_reuse_the_carrier_and_recipient_but_not_a_different_pilot() {
-        use super::super::{DeriveResult, EvaluateFits, model::Imported};
+        use super::super::EvaluateFits;
         use serde_json::json;
         runtime().block_on(async {
-            let (mut preview, workspace, _) = capacitor_workspace().await;
+            let (mut preview, workspace, source, target) = fighter_workspace().await;
             let cancel = CancellationToken::new();
-            let registration = serde_json::from_value(json!({
-                "operation": "register", "workspace": workspace, "title": "Thanatos",
-                "fit": {"ship_type_id": 23911, "fighters": [{
-                    "active": true, "quantity": 6, "type_id": 23059, "active_effect_ids": [6431, 6465]
-                }]}
-            }))
-            .unwrap();
-            let DeriveResult::Register { revision, .. } =
-                preview.derive(registration, &cancel).await.unwrap()
-            else {
-                panic!("expected registered source")
-            };
-            let input = serde_json::from_value(json!({
-                "operation": "import", "workspace": workspace,
-                "inputs": ["[Kestrel, Target]\n\n[Empty Med slot]\nSmall Shield Extender I\n"]
-            }))
-            .unwrap();
-            let DeriveResult::Import { inputs, .. } = preview.derive(input, &cancel).await.unwrap()
-            else {
-                panic!("expected a target")
-            };
-            let Imported::Accepted {
-                revision: target, ..
-            } = &inputs[0]
-            else {
-                panic!("target was rejected")
-            };
             let work = count_evaluations(&mut preview);
             for step in 1..=18 {
                 for pilot in [None, Some("all_0"), Some("all_5")] {
@@ -2164,12 +2200,12 @@ mod tests {
                         "plot_range_m": [step, 420000], "ignore_lock_range": step % 4 == 0,
                     });
                     if let Some(pilot) = pilot {
-                        graph["target_revision"] = json!(target.id);
+                        graph["target_revision"] = json!(target);
                         graph["target_pilot"] = json!(pilot);
                     }
                     let request = EvaluateFits {
                         workspace,
-                        revisions: vec![revision.id],
+                        revisions: vec![source],
                         pilots: vec![PilotPreset::All5],
                         metrics: serde_json::from_value(json!({
                             "kind": "fighter_range_graph", "fighter_range_graph": graph
@@ -2189,6 +2225,131 @@ mod tests {
                 }
             }
             assert_eq!(work.load(Ordering::SeqCst), 3);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn fighter_range_sweeps_cancel_a_fleet_and_its_independent_swaps_together() {
+        use super::super::{DeriveResult, model::Imported};
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let (mut preview, workspace, source, target) = fighter_workspace().await;
+            let cancel = CancellationToken::new();
+            let input = serde_json::from_value(json!({
+                "operation": "import", "workspace": workspace, "inputs": ["[Kestrel, Bare]\n"]
+            }))
+            .unwrap();
+            let DeriveResult::Import { inputs, .. } = preview.derive(input, &cancel).await.unwrap()
+            else {
+                panic!("expected imported target")
+            };
+            let Imported::Accepted { revision: bare, .. } = &inputs[0] else {
+                panic!("bare target rejected")
+            };
+            let request = serde_json::from_value(json!({
+                "workspace": workspace,
+                "fleet": {
+                    "ships": [
+                        {"id": "carrier", "pilot": "all_5", "revision": source},
+                        {"id": "target", "pilot": "all_5", "revision": target}
+                    ],
+                    "swaps": [
+                        {"ship_id": "target", "revision": bare.id},
+                        {"ship_id": "target", "revision": target}
+                    ],
+                    "links": [{
+                        "kind": "fighter_attack", "source": "carrier", "recipient": "target",
+                        "active": true, "range_m": 0, "target_speed_percent": 0
+                    }]
+                }
+            }))
+            .unwrap();
+            let count = Arc::new(AtomicUsize::new(0));
+            let gate = TestGate(Arc::new((Mutex::new(false), Condvar::new())));
+            let calls = count.clone();
+            let waiting = gate.0.clone();
+            preview.scheduler = Scheduler::with_work_and_graphs(
+                |_, _, _, _, _| panic!("unexpected full calculation"),
+                move |_, _, _, _| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    let (lock, condition) = &*waiting;
+                    let mut open = lock.lock().unwrap();
+                    while !*open {
+                        open = condition.wait(open).unwrap();
+                    }
+                    Err(EvaluationError::new("cancelled", "fleet", "stopped"))
+                },
+            );
+            let token = cancel.clone();
+            let work = tokio::spawn(async move { preview.evaluate_fleet(request, &token).await });
+            until(|| count.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            cancel.cancel();
+            assert_eq!(work.await.unwrap().unwrap_err().code, "cancelled");
+            gate.open();
+            assert_eq!(count.load(Ordering::SeqCst), MAX_WORKERS);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn fighter_range_sweeps_share_fleet_preparation_with_graphs_in_both_ship_orders() {
+        use super::super::fleet::FleetVariant;
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let (mut preview, workspace, source, target) = fighter_workspace().await;
+            let cancel = CancellationToken::new();
+            let work = count_evaluations(&mut preview);
+            for step in 0..12 {
+                for pilot in ["all_5", "all_0"] {
+                    for active in [true, false] {
+                        let mut ships = [
+                            json!({"id": "carrier", "pilot": "all_5", "revision": source}),
+                            json!({"id": "target", "pilot": pilot, "revision": target}),
+                        ];
+                        let position = step % 2;
+                        ships.swap(0, position);
+                        let range = 374995 + step;
+                        let fleet = serde_json::from_value(json!({
+                            "workspace": workspace,
+                            "fleet": {
+                                "ships": ships,
+                                "links": [{
+                                    "kind": "fighter_attack", "source": "carrier",
+                                    "recipient": "target", "active": active, "range_m": range,
+                                    "target_speed_percent": step * 8, "apply_target_resists": step % 4 < 2,
+                                    "factor_reload": step % 3 == 0
+                                }]
+                            }
+                        })).unwrap();
+                        let result = preview.evaluate_fleet(fleet, &cancel).await.unwrap();
+                        let FleetVariant::Complete { ships, .. } = &result.variants[0] else {
+                            panic!("unexpected fleet failure: {:?}", result.variants)
+                        };
+                        let attack = ships[position].metrics.outgoing_fighter_damage.as_ref().unwrap();
+                        assert_eq!(attack.recipient_index, 1 - position);
+                        assert_eq!(attack.factor_reload, step % 3 == 0);
+                        assert_eq!(attack.applied_dps > 0., active && range <= 375000);
+                        assert!(ships[1-position].metrics.outgoing_fighter_damage.is_none());
+                    }
+                }
+            }
+            // One system per target pilot and active/inactive projection.
+            assert_eq!(work.load(Ordering::SeqCst), 4);
+            for pilot in ["all_0", "all_5"] {
+                let graph = serde_json::from_value(json!({
+                    "workspace": workspace, "revisions": [source], "pilots": ["all_5"],
+                    "metrics": {"kind": "fighter_range_graph", "fighter_range_graph": {
+                        "target_revision": target, "target_pilot": pilot,
+                        "target_speed_percent": 25, "ranges_m": [1, 375000]
+                    }}
+                })).unwrap();
+                let result = preview.evaluate(graph, &cancel).await.unwrap();
+                assert!(matches!(&result.variants[0], super::super::Variant::Complete { .. }));
+            }
+            assert_eq!(work.load(Ordering::SeqCst), 4);
         });
     }
 

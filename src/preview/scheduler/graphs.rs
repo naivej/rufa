@@ -10,7 +10,7 @@ use super::{
     ComparisonMetrics, ComparisonRequest, EvaluationError, Fit, LOCAL_SETTINGS, PilotPreset,
     RefineEvaluator, RetryInit, Scenario, ScheduledPilot,
 };
-use crate::preview::fleet::{FleetPilot, remote};
+use crate::preview::fleet::{FleetFit, FleetPilot, fighters, remote};
 use crate::{
     refine_data::Snapshot,
     refine_graph::{self, Navigation, NavigationKind, SimulatedTimeline},
@@ -30,6 +30,7 @@ pub(super) enum Setup {
         #[serde(skip)]
         target: Option<Arc<Fit>>,
         pilot: FleetPilot,
+        active: bool,
     },
     Burst,
     Ewar(refine_graph::EwarGraphSeries),
@@ -46,7 +47,7 @@ pub(super) enum Setup {
 
 pub(super) enum Prepared {
     Remote(Box<remote::Pair>),
-    Fighters(Box<crate::refine_fighter_damage::FittedPair>),
+    Fighters(Box<fighters::Pair>),
     Burst(refine_graph::FittedBurst),
     Ewar(refine_graph::FittedEwar),
     Passive(Box<refine_graph::FittedCharge>),
@@ -64,6 +65,26 @@ pub(super) struct Source {
 }
 
 impl Source {
+    pub(super) fn fighters(
+        attacker: FleetFit,
+        recipient: Option<FleetFit>,
+        pilot: FleetPilot,
+        active: bool,
+    ) -> Result<Self, super::Issue> {
+        // Use role order even if the caller listed the recipient first.
+        let pair = (attacker.key, recipient.as_ref().map(|r| r.key));
+        Ok(Self {
+            key: super::content_hash(&pair, "metrics.fighter_range_graph")?.into(),
+            fit: attacker.fit,
+            pilot: ScheduledPilot::Preset(PilotPreset::All5),
+            setup: Setup::Fighters {
+                target: recipient.map(|r| r.fit),
+                pilot,
+                active,
+            },
+        })
+    }
+
     pub(super) fn remote(fit: Arc<Fit>, key: [u8; 32], pilot: FleetPilot) -> Self {
         let preset = match pilot {
             FleetPilot::All0 => PilotPreset::All0,
@@ -156,7 +177,7 @@ impl Prepared {
                     fighter_range_graph,
                 },
             ) => fitted
-                .render(fighter_range_graph, &cancelled)
+                .render(fighter_range_graph, cancel)
                 .map(ComparisonMetrics::FighterRangeGraph),
             (Self::Burst(fitted), Request::EcmBurstGraph { ecm_burst_graph }) => fitted
                 .sample(ecm_burst_graph, &cancelled)
@@ -289,15 +310,13 @@ impl Engines {
         let cancelled = || cancel.is_cancelled();
         let fit = &*source;
         let guidance = match setup {
-            Setup::Fighters { target, pilot } => {
-                return crate::preview::fleet::fit_fighter_pair(
-                    &self.fleet,
-                    source,
-                    target,
-                    pilot,
-                    cancel,
-                )
-                .map(Prepared::Fighters);
+            Setup::Fighters {
+                target,
+                pilot,
+                active,
+            } => {
+                return fighters::Pair::fit(&self.fleet, source, target, pilot, active, cancel)
+                    .map(Prepared::Fighters);
             }
             Setup::Remote => {
                 let level = match pilot {
