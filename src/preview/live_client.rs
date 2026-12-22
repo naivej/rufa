@@ -1300,26 +1300,34 @@ mod tests {
         }
         assert!(StartupLanguage::read(&json!({}), None).unwrap().is_none());
         assert!(StartupLanguage::read(&json!({}), Some("ja_JP")).is_err());
-        let mut hello = json!({"startup_language": {
-            "ui_override":"ja_JP", "wx_locale":"ja_JP", "catalog_loaded":false,
-            "ui_locale":"en_US", "game_data_language":"fr"
-        }});
-        assert!(StartupLanguage::read(&hello, None).is_err());
-        assert!(
-            StartupLanguage::read(&hello, Some("ja_JP"))
-                .unwrap()
-                .is_some()
-        );
-        hello["startup_language"]["ui_locale"] = json!("ja_JP");
-        assert!(StartupLanguage::read(&hello, Some("ja_JP")).is_err());
-        hello["startup_language"]["catalog_loaded"] = json!(true);
-        assert!(
-            StartupLanguage::read(&hello, Some("ja_JP"))
-                .unwrap()
-                .is_some()
-        );
-        hello["startup_language"]["game_data_language"] = json!("es");
-        assert!(StartupLanguage::read(&hello, Some("ja_JP")).is_err());
+        for ui in [
+            "en_US", "es_ES", "fr_FR", "it_IT", "ja_JP", "ko_KR", "ru_RU", "tr_TR", "zh_CN",
+        ] {
+            assert!(valid_locale(ui));
+            for data in ["en", "fr", "ja", "ko", "ru", "zh", "es"] {
+                for loaded in [false, true] {
+                    for override_ in [None, Some(ui)] {
+                        for effective in [ui, "en_US"] {
+                            let hello = json!({"startup_language": {
+                                "ui_override":override_, "wx_locale":ui, "catalog_loaded":loaded,
+                                "ui_locale":effective, "game_data_language":data
+                            }});
+                            let accepted = data != "es" && (loaded || effective == "en_US");
+                            let observed = StartupLanguage::read(&hello, override_);
+                            assert_eq!(observed.is_ok(), accepted, "{hello}");
+                            if accepted {
+                                assert_eq!(
+                                    json!(observed.unwrap().unwrap()),
+                                    hello["startup_language"]
+                                );
+                            }
+                            let other = if override_.is_some() { None } else { Some(ui) };
+                            assert!(StartupLanguage::read(&hello, other).is_err(), "{hello}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -1333,106 +1341,72 @@ mod tests {
         }
         let mut options: LoggingOptions = serde_json::from_str("{}").unwrap();
         assert!(!options.debug && !options.allow_dump);
-        for invalid in [
-            "--debug",
-            "",
-            "info extra",
-            "warning=on",
-            "a".repeat(33).as_str(),
-        ] {
-            options.level = invalid.into();
-            assert!(options.normalize().is_err());
+        for name in ["critical", "error", "warning", "info", "debug", "verbose"] {
+            for mask in 0..1 << name.len() {
+                options.level = name
+                    .chars()
+                    .enumerate()
+                    .map(|(i, c)| {
+                        if mask & (1 << i) == 0 {
+                            c
+                        } else {
+                            c.to_ascii_uppercase()
+                        }
+                    })
+                    .collect();
+                options.normalize().unwrap();
+                assert_eq!(
+                    options.level,
+                    if name == "verbose" { "error" } else { name }
+                );
+                assert!(!options.debug && !options.allow_dump);
+            }
+            for offset in 0..=name.len() {
+                for suffix in ["--debug", " ", "\n", "=", "0", "\0", "\u{00e9}"] {
+                    options.level = name.into();
+                    options.level.insert_str(offset, suffix);
+                    assert!(options.normalize().is_err());
+                }
+            }
+        }
+        for n in 0..=40 {
+            options.level = "a".repeat(n);
+            assert_eq!(options.normalize().is_ok(), (1..=32).contains(&n));
         }
     }
 
     #[test]
     #[ignore = "requires RUFA_FIXTURE_PYTHON for the delayed writer regression"]
     fn timed_out_queued_request_is_not_written_later() {
-        use std::sync::{Arc, Mutex};
-
-        struct RecordingWriter(Arc<Mutex<Vec<u8>>>);
-        impl Write for RecordingWriter {
-            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(bytes);
-                Ok(bytes.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
+        let mut client = test_desktop("import time; time.sleep(30)", Path::new("."));
+        for (method, issue) in [
+            ("save", "outcome_unknown"),
+            ("replace_active_fit", "outcome_unknown"),
+            ("select_live_fit", "outcome_unknown"),
+            ("step_replacement_history", "outcome_unknown"),
+            ("inspect_logging", "desktop_busy"),
+            ("inspect_tab_notes_label", "desktop_busy"),
+            ("capture_active_fit", "desktop_busy"),
+        ] {
+            // Hold the one-slot queue until the caller receives its timeout.
+            // Then let the production writer drain the expired request.
+            let (requests, queued) = mpsc::sync_channel(1);
+            let (failures, _replies) = mpsc::sync_channel(2);
+            let original = std::mem::replace(&mut client.requests, requests);
+            let error = client
+                .exchange(
+                    json!({"method":method, "command":{"operation_id":"queued"}}),
+                    Duration::from_millis(20),
+                    &CancellationToken::new(),
+                )
+                .unwrap_err();
+            assert_eq!(error.code, issue, "{method}");
+            let blocked = std::mem::replace(&mut client.requests, original);
+            drop(blocked);
+            let mut written = Vec::new();
+            pump_requests(&mut written, queued, failures);
+            assert!(written.is_empty(), "a timed-out {method} was written");
         }
-
-        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
-        let child = Command::new(python)
-            .args(["-I", "-c", "import time; time.sleep(30)"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        let (requests, queued) = mpsc::sync_channel(1);
-        let (failure_sender, replies) = mpsc::sync_channel(2);
-        let (release, gate) = mpsc::sync_channel::<()>(1);
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let recorded = written.clone();
-        let worker = thread::spawn(move || {
-            gate.recv().unwrap();
-            pump_requests(&mut RecordingWriter(recorded), queued, failure_sender);
-        });
-        let mut client = LiveClient {
-            _child: child,
-            requests,
-            replies,
-            _held: Vec::new(),
-            generation: String::new(),
-            profile: PathBuf::new(),
-            game_db: PathBuf::new(),
-            next_id: 0,
-            established: false,
-            capture_enabled: false,
-            caracal_ammunition_capture: false,
-            kestrel_heat_capture: false,
-            crystal_implant_capture: false,
-            crystal_fit_order: false,
-            projected_targeting_capture: false,
-            vexor_drone_capture: false,
-            vexor_copy_presentation: false,
-            caracal_copy: false,
-            caracal_defaults: false,
-            temporary_skill_capture: false,
-            replace_enabled: false,
-            live_tab_inventory: false,
-            fit_selection_enabled: false,
-            kestrel_copy_selection: false,
-            kestrel_missile_cargo: false,
-            kestrel_cargo_presentation: false,
-            restored_kestrel_presentation: false,
-            restored_caracal_presentation: false,
-            restored_vexor_presentation: false,
-            live_tab_notes: false,
-            live_tab_notes_label: false,
-            live_damage_patterns: false,
-            live_fit_history: false,
-            history_commands: false,
-            logging: None,
-            language: None,
-            history_step_enabled: false,
-        };
-        let issue = client
-            .exchange(
-                json!({"method":"save", "command":{"operation_id":"queued"}}),
-                Duration::from_millis(20),
-                &CancellationToken::new(),
-            )
-            .unwrap_err();
-        assert_eq!(issue.code, "outcome_unknown");
-        // The writer is still gated, so the timed-out request is definitely in
-        // the queue. Let the real pump consume it only after the deadline.
-        release.send(()).unwrap();
-        drop(client);
-        worker.join().unwrap();
-        assert!(
-            written.lock().unwrap().is_empty(),
-            "a timed-out queued request was written"
-        );
     }
 
     fn test_desktop(script: &str, profile: &Path) -> LiveClient {
@@ -1457,6 +1431,38 @@ mod tests {
     #[test]
     #[ignore = "requires RUFA_FIXTURE_PYTHON for the pending desktop regression"]
     fn rejected_generation_cannot_force_close_a_desktop_with_pending_edits() {
+        for (hello, language, code) in [
+            (
+                json!({"protocol":1,"capabilities":["save"]}),
+                None,
+                "profile_changed",
+            ),
+            (
+                json!({"protocol":1,"capabilities":["save"]}),
+                Some("ja_JP"),
+                "desktop_unavailable",
+            ),
+            (
+                json!({"protocol":2,"capabilities":["save"]}),
+                None,
+                "desktop_unavailable",
+            ),
+            (
+                json!({"protocol":1,"capabilities":["inspect_live_tabs"]}),
+                None,
+                "desktop_unavailable",
+            ),
+            (
+                json!({"protocol":1,"capabilities":["save","inspect_logging","dump_logs"]}),
+                None,
+                "desktop_unavailable",
+            ),
+        ] {
+            check_preserved(hello, language, code);
+        }
+    }
+
+    fn check_preserved(hello: Value, language: Option<&str>, code: &str) {
         let root = std::env::temp_dir().join(format!("rufa-pending-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir(&root).unwrap();
         rusqlite::Connection::open(root.join("saveddata.db"))
@@ -1464,7 +1470,7 @@ mod tests {
             .pragma_update(None, "user_version", 51)
             .unwrap();
         let script = r#"import json,sys,pathlib
-replies = {"hello": {"protocol": 1, "capabilities": ["save"]},
+replies = {"hello": json.loads((pathlib.Path(sys.argv[1]) / "hello").read_bytes()),
            "status": {"ready": True, "save_enabled": True},
            "shutdown": {"error": {"code": "desktop_busy", "message": "The desktop has pending edits."}}}
 seen = []
@@ -1473,14 +1479,15 @@ for line in sys.stdin.buffer:
     method = request["method"]
     seen.append(method)
     print(json.dumps({"version": 1, "id": request["id"], **replies[method]}), flush=True)
-if seen == ["hello", "status", "shutdown"]:
+if seen in (["hello", "status", "shutdown"], ["hello", "shutdown"]):
     (pathlib.Path(sys.argv[1]) / "pending").mkdir()
 "#;
+        std::fs::write(root.join("hello"), hello.to_string()).unwrap();
         let mut client = test_desktop(script, &root);
         let issue = client
-            .handshake(None, LoggingOptions::default())
+            .handshake(language, LoggingOptions::default())
             .unwrap_err();
-        assert_eq!(issue.code, "profile_changed");
+        assert_eq!(issue.code, code, "{hello}");
         drop(client);
         let deadline = Instant::now() + Duration::from_secs(3);
         let pending = root.join("pending");
@@ -1498,123 +1505,98 @@ if seen == ["hello", "status", "shutdown"]:
     #[test]
     #[ignore = "requires RUFA_FIXTURE_PYTHON for the bounded pipe delay regression"]
     fn late_reply_does_not_satisfy_the_next_request() {
-        let script = r#"import json,sys,time
+        // Release delayed replies only after the next inspection arrives. No
+        // wall-clock assumption about how long the desktop takes to run a command.
+        let script = r#"import json,sys
+late = []
 for line in sys.stdin.buffer:
-    request=json.loads(line)
-    if request['id'] in ('1', '3'): time.sleep(.2)
-    print(json.dumps({'version':1,'id':request['id'],'echo':request['id']}),flush=True)
+    request = json.loads(line)
+    reply = {'version':1, 'id':request['id'], 'echo':request['id']}
+    if request['method'] != 'inspect_live_tabs':
+        late.append(reply)
+        continue
+    for item in reversed(late):
+        print(json.dumps(item), flush=True)
+    late.clear()
+    print(json.dumps(reply),flush=True)
 "#;
         let mut client = test_desktop(script, Path::new("."));
         client.live_tab_inventory = true;
         client.live_fit_history = true;
-        let error = client
+        for start in [0, 8, 98, 998, u64::MAX - 4] {
+            client.next_id = start;
+            let error = client
+                .exchange(
+                    json!({"method":"status"}),
+                    Duration::from_millis(20),
+                    &CancellationToken::new(),
+                )
+                .unwrap_err();
+            assert_eq!(error.code, "outcome_unknown");
+            let inspect = |client: &mut LiveClient| {
+                client
+                    .inspect(
+                        DesktopObservation::Tabs,
+                        false,
+                        Duration::from_secs(3),
+                        &CancellationToken::new(),
+                    )
+                    .unwrap()
+            };
+            assert_eq!(inspect(&mut client)["echo"], (start + 2).to_string());
+            let cancellation = CancellationToken::new();
+            let cancel = cancellation.clone();
+            let canceller = thread::spawn(move || {
+                thread::sleep(Duration::from_millis(20));
+                cancel.cancel();
+            });
+            let error = client
+                .inspect(
+                    DesktopObservation::History,
+                    false,
+                    Duration::from_secs(3),
+                    &cancellation,
+                )
+                .unwrap_err();
+            canceller.join().unwrap();
+            assert_eq!(error.code, "cancelled");
+            assert_eq!(inspect(&mut client)["echo"], (start + 4).to_string());
+        }
+        let issue = client
             .exchange(
                 json!({"method":"status"}),
-                Duration::from_millis(20),
+                Duration::from_secs(1),
                 &CancellationToken::new(),
             )
             .unwrap_err();
-        assert_eq!(error.code, "outcome_unknown");
-        let reply = client
-            .exchange(
-                json!({"method":"status"}),
-                Duration::from_secs(3),
-                &CancellationToken::new(),
-            )
-            .unwrap();
-        assert_eq!(reply["echo"], "2");
-        let cancellation = CancellationToken::new();
-        let cancel = cancellation.clone();
-        thread::spawn(move || {
-            thread::sleep(Duration::from_millis(20));
-            cancel.cancel();
-        });
-        let error = client
-            .inspect(
-                DesktopObservation::History,
-                false,
-                Duration::from_secs(3),
-                &cancellation,
-            )
-            .unwrap_err();
-        assert_eq!(error.code, "cancelled");
-        let reply = client
-            .inspect(
-                DesktopObservation::Tabs,
-                false,
-                Duration::from_secs(3),
-                &CancellationToken::new(),
-            )
-            .unwrap();
-        assert_eq!(reply["echo"], "4");
+        assert_eq!(issue.code, "resource_limit");
     }
 
     #[test]
     #[ignore = "requires RUFA_FIXTURE_PYTHON for the wedged pipe regression"]
     fn wedged_writer_is_bounded_and_cancellation_after_enqueue_is_unknown() {
-        let python = std::env::var_os("RUFA_FIXTURE_PYTHON").expect("fixture Python");
-        let mut child = Command::new(python)
-            .args(["-I", "-u", "-c", "import time; time.sleep(30)"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let _stdout = child.stdout.take().unwrap();
-        let (failures, replies) = mpsc::sync_channel(2);
-        let requests = writer(stdin, failures);
-        let mut client = LiveClient {
-            _child: child,
-            requests,
-            replies,
-            _held: Vec::new(),
-            generation: String::new(),
-            profile: PathBuf::new(),
-            game_db: PathBuf::new(),
-            next_id: 0,
-            established: false,
-            capture_enabled: false,
-            caracal_ammunition_capture: false,
-            kestrel_heat_capture: false,
-            crystal_implant_capture: false,
-            crystal_fit_order: false,
-            projected_targeting_capture: false,
-            vexor_drone_capture: false,
-            vexor_copy_presentation: false,
-            caracal_copy: false,
-            caracal_defaults: false,
-            temporary_skill_capture: false,
-            replace_enabled: false,
-            live_tab_inventory: false,
-            fit_selection_enabled: false,
-            kestrel_copy_selection: false,
-            kestrel_missile_cargo: false,
-            kestrel_cargo_presentation: false,
-            restored_kestrel_presentation: false,
-            restored_caracal_presentation: false,
-            restored_vexor_presentation: false,
-            live_tab_notes: false,
-            live_tab_notes_label: false,
-            live_damage_patterns: false,
-            live_fit_history: false,
-            history_commands: false,
-            logging: None,
-            language: None,
-            history_step_enabled: false,
-        };
+        let mut client = test_desktop("import time; time.sleep(30)", Path::new("."));
         let cancelled = CancellationToken::new();
         cancelled.cancel();
-        assert_eq!(
-            client
-                .exchange(
-                    json!({"method":"status"}),
-                    Duration::from_secs(1),
-                    &cancelled
-                )
-                .unwrap_err()
-                .code,
-            "cancelled"
-        );
+        for method in ["status", "save", "inspect_live_history", "inspect_logging"] {
+            for size in [0, 1, 99, 1024, 3900, 4096, 8096] {
+                let issue = client
+                    .exchange(
+                        json!({"method":method, "padding":"x".repeat(size)}),
+                        Duration::from_secs(1),
+                        &cancelled,
+                    )
+                    .unwrap_err();
+                assert_eq!(
+                    issue.code,
+                    if size >= 4096 {
+                        "resource_limit"
+                    } else {
+                        "cancelled"
+                    }
+                );
+            }
+        }
         let token = CancellationToken::new();
         let cancel = token.clone();
         thread::spawn(move || {
@@ -1632,11 +1614,11 @@ for line in sys.stdin.buffer:
         assert_eq!(issue.code, "outcome_unknown");
         assert!(started.elapsed() < Duration::from_secs(1));
         let mut saw_full = false;
-        for _ in 0..128 {
+        for i in 0..128 {
             let started = Instant::now();
             let issue = client
                 .exchange(
-                    json!({"method":"status", "padding":"x".repeat(3900)}),
+                    json!({"method":"status", "padding":"x".repeat(3900 - 97 * (i % 8))}),
                     Duration::from_millis(50),
                     &CancellationToken::new(),
                 )
