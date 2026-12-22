@@ -123,48 +123,81 @@ fn firbolg_following_a_target_uses_pyfa_application_rounding() {
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and Firbolg graph fixtures"]
 fn registered_firbolg_damage_graph_matches_pyfa() {
+    use crate::preview::{DeriveFit, DeriveResult, Preview};
+    use serde_json::json;
+
     let database = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to pinned Pyfa eve.db");
-    let evaluator = RefineEvaluator::open_local(database).unwrap();
+    let preview = Preview::open(std::path::Path::new(&database)).unwrap();
+    let cancel = tokio_util::sync::CancellationToken::new();
     let mut compared = 0;
-    for witness in cases() {
-        let request = crate::FighterRangeGraphRequest {
-            target_revision: None,
-            target_pilot: None,
-            plot_range_m: None,
-            ranges_m: witness.points.iter().map(|point| point.0).collect(),
-            ignore_lock_range: witness.ignore_lock_range,
-            apply_target_resists: !witness.ignore_resists,
-            factor_reload: false,
-            target_speed_percent: witness.target_speed_percent,
-        };
-        let graph = evaluator
-            .evaluate_fighter_range_graph(&witness.fit, &witness.scenario, &request, &|| false)
-            .unwrap();
-        let compare = |field, actual, expected| {
-            compare(&format!("{}/{field}", witness.case), actual, expected)
-        };
-        compare(
-            "lock range",
-            graph.source_lock_range_m,
-            witness.source_lock_range_m,
-        );
-        compare(
-            "target signature",
-            graph.target_signature_m,
-            witness.target_signature_m,
-        );
-        compare(
-            "target speed",
-            graph.target_speed_m_per_s,
-            witness.target_speed_m_per_s,
-        );
-        assert_eq!(graph.points.len(), witness.points.len());
-        for (actual, expected) in graph.points.into_iter().zip(witness.points) {
-            compare("range", actual.0, expected.0);
-            compare("DPS", actual.1, expected.1);
-            compare("volley", actual.2, expected.2);
-            compared += 1;
-        }
-    }
+    let mut workspace = None;
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for witness in cases() {
+                assert_eq!(witness.scenario.pilot.default_skill_level, 5);
+                let registration = DeriveFit::Register {
+                    workspace,
+                    title: witness.case.clone(),
+                    fit: Box::new(witness.fit),
+                };
+                let DeriveResult::Register {
+                    workspace: id,
+                    revision,
+                    ..
+                } = preview.derive(registration, &cancel).await.unwrap()
+                else {
+                    panic!("expected registered source")
+                };
+                workspace = Some(id);
+                let request = serde_json::from_value(json!({
+                    "workspace": id,
+                    "revisions": [revision.id],
+                    "pilots": ["all_5"],
+                    "metrics": {
+                        "kind": "fighter_range_graph",
+                        "fighter_range_graph": {
+                            "ranges_m": witness.points.iter().map(|p| p.0).collect::<Vec<_>>(),
+                            "ignore_lock_range": witness.ignore_lock_range,
+                            "apply_target_resists": !witness.ignore_resists,
+                            "target_speed_percent": witness.target_speed_percent,
+                        }
+                    }
+                }))
+                .unwrap();
+                let result = preview.evaluate(request, &cancel).await.unwrap();
+                let row = serde_json::to_value(&result.variants[0]).unwrap();
+                assert_eq!(row["outcome"], "complete", "{row}");
+                let graph = &row["metrics"];
+                let check = |field, actual, expected| {
+                    compare(&format!("{}/{field}", witness.case), actual, expected)
+                };
+                check(
+                    "lock range",
+                    graph["source_lock_range_m"].as_f64().unwrap(),
+                    witness.source_lock_range_m,
+                );
+                check(
+                    "target signature",
+                    graph["target_signature_m"].as_f64().unwrap(),
+                    witness.target_signature_m,
+                );
+                check(
+                    "target speed",
+                    graph["target_speed_m_per_s"].as_f64().unwrap(),
+                    witness.target_speed_m_per_s,
+                );
+                let points = graph["points"].as_array().unwrap();
+                assert_eq!(points.len(), witness.points.len());
+                for (actual, expected) in points.iter().zip(witness.points) {
+                    check("range", actual[0].as_f64().unwrap(), expected.0);
+                    check("DPS", actual[1].as_f64().unwrap(), expected.1);
+                    check("volley", actual[2].as_f64().unwrap(), expected.2);
+                    compared += 1;
+                }
+            }
+        });
     assert_eq!(compared, 210);
 }

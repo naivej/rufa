@@ -1319,67 +1319,70 @@ impl FleetFit {
     }
 }
 
+pub(super) fn fit_fighter_pair(
+    engine: &crate::RefineEvaluator,
+    source: Arc<Fit>,
+    target: Option<Arc<Fit>>,
+    target_pilot: FleetPilot,
+    cancel: &CancellationToken,
+) -> Result<Box<refine_fighter_damage::FittedPair>, EvaluationError> {
+    let recipient = target.unwrap_or_else(|| Arc::new(Fit::from_modules(KESTREL, Vec::new())));
+    let fits = [source, recipient];
+    let (mut sol, installed) = install_fleet(engine, &fits, &[5, target_pilot.level()], cancel)?;
+    let following = refine_fighter_damage::follow(
+        &mut sol,
+        &installed[0].fit,
+        &fits[0].fighters,
+        &installed[0].fighters,
+        FighterTarget {
+            ship: installed[1].ship,
+            fit: installed[1].fit,
+        },
+        true,
+    )
+    .map_err(|failure| {
+        EvaluationError::new(
+            "refine_engine_error",
+            "metrics.fighter_range_graph",
+            failure,
+        )
+    })?;
+    Ok(Box::new(refine_fighter_damage::FittedPair::new(
+        sol, following,
+    )))
+}
+
 impl Preview {
-    pub(super) async fn evaluate_registered_fighter_graph(
+    pub(super) async fn evaluate_fighter_graph(
         &self,
         source: &Revision,
-        target: &Revision,
+        target: Option<&Revision>,
         pilot: ScheduledPilot,
-        request: &FighterRangeGraphRequest,
+        mut request: Box<FighterRangeGraphRequest>,
         cancellation: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
         if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
             return Err(Issue::new(
                 "unsupported_graph_pilot",
                 "pilots",
-                "Use All 5 for the attacking Thanatos.",
+                if target.is_some() {
+                    "Use All 5 for the attacking Thanatos."
+                } else {
+                    "Use All 5 for Firbolg Damage Stats."
+                },
                 false,
             ));
         }
         if let Some((field, detail)) = refine_fighters::fit_shape_issue(&source.fit) {
             return Err(Issue::new("unsupported_graph_fit", field, detail, false));
         }
-        let mut request = request.clone();
-        let target_pilot = request.target_pilot.unwrap_or(FleetPilot::All5);
-        request.target_pilot = Some(target_pilot);
-        let key = content_hash(
-            &(source.content_hash, target.content_hash, &request),
-            "metrics.fighter_range_graph",
-        )?;
-        let fits = [Arc::clone(&source.fit), Arc::clone(&target.fit)];
-        let engine = Arc::clone(&self.engine);
+        // The implicit bare Kestrel has no revision or pilot in the response.
+        // Explicit targets must report the effective pilot, even if omitted.
+        if target.is_some() {
+            request.target_pilot.get_or_insert(FleetPilot::All5);
+        }
         self.scheduler
-            .evaluate_registered_fighter_graph(
-                key.into(),
-                move |cancel| {
-                    let (mut sol, installed) =
-                        install_fleet(&engine, &fits, &[5, target_pilot.level()], cancel)?;
-                    let target = FighterTarget {
-                        ship: installed[1].ship,
-                        fit: installed[1].fit,
-                        speed_percent: request.target_speed_percent,
-                        apply_resists: request.apply_target_resists,
-                    };
-                    let application = refine_fighter_damage::measure_following(
-                        &mut sol,
-                        &installed[0].fit,
-                        &fits[0].fighters,
-                        &installed[0].fighters,
-                        target,
-                        true,
-                        request.factor_reload,
-                    )
-                    .map_err(|failure| {
-                        EvaluationError::new(
-                            "refine_engine_error",
-                            "metrics.fighter_range_graph",
-                            failure,
-                        )
-                    })?;
-                    application.range_graph(&request, &|| cancel.is_cancelled())
-                },
-                cancellation,
-            )
+            .evaluate_fighter_graph(source, target, request, cancellation)
             .await
     }
 
@@ -1967,18 +1970,23 @@ fn calculate(
                 let target = FighterTarget {
                     ship: to.ship,
                     fit: to.fit,
-                    speed_percent: target_speed_percent,
-                    apply_resists: apply_target_resists,
                 };
-                let application = refine_fighter_damage::measure_following(
+                let application = refine_fighter_damage::follow(
                     &mut sol,
                     &from.fit,
                     &fits[source].fighters,
                     &from.fighters,
                     target,
                     active,
-                    factor_reload,
                 )
+                .and_then(|following| {
+                    following.application(
+                        &mut sol,
+                        target_speed_percent,
+                        apply_target_resists,
+                        factor_reload,
+                    )
+                })
                 .map_err(|failure| error("fleet.links".into(), failure))?;
                 let (applied_dps, applied_volley_hp) = application.at(range_m, false);
                 fighter_damage = Some((

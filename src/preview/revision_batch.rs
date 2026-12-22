@@ -139,34 +139,31 @@ impl Comparison<'_> {
 
         let (scheduled, saved_pilot_revision) = input.pilot(pilot, Some(self.metrics))?;
         let (requested, profiles) = input.resolve_profiles(self.metrics.clone())?;
-        let metrics = match (self.fighter_target, &requested) {
-            (_, Request::ShieldRepair) => {
+        let metrics = match requested {
+            Request::ShieldRepair => {
                 self.preview
                     .evaluate_saved_shield_repair(input, scheduled, self.cancel)
                     .await
             }
-            (_, Request::Propulsion) => {
+            Request::Propulsion => {
                 self.preview
                     .evaluate_saved_propulsion(input, scheduled, self.cancel)
                     .await
             }
-            (
-                Some(target),
-                Request::FighterRangeGraph {
-                    fighter_range_graph,
-                },
-            ) => {
+            Request::FighterRangeGraph {
+                fighter_range_graph,
+            } => {
                 self.preview
-                    .evaluate_registered_fighter_graph(
+                    .evaluate_fighter_graph(
                         input,
-                        target,
+                        self.fighter_target,
                         scheduled,
                         fighter_range_graph,
                         self.cancel,
                     )
                     .await
             }
-            _ => {
+            requested => {
                 let owned_modules = matches!(
                     requested,
                     Request::RevisionIncomingTargeting {}

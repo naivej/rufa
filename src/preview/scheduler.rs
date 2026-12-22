@@ -332,7 +332,6 @@ enum Key {
         hisec_fit_implants: bool,
     },
     Fleet([u8; 32]),
-    RegisteredFighterGraph([u8; 32]),
     RemoteGraph([u8; 32]),
     RemoteTimeGraph([u8; 32]),
     GraphSetup([u8; 32], ScenarioKey, [u8; 32]),
@@ -1143,29 +1142,6 @@ impl Scheduler {
                     )
                     .map(|v| Product::metrics(ComparisonMetrics::SpoolTimeGraph(v)));
                 }
-                if let ComparisonRequest::FighterRangeGraph {
-                    fighter_range_graph,
-                } = &metrics
-                {
-                    if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
-                        return Err(EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 5 for Firbolg Damage Stats.",
-                        ));
-                    }
-                    let scenario = PilotPreset::All5
-                        .known_scenario(LOCAL_SETTINGS)
-                        .expect("All 5 is a preset");
-                    let evaluator = local_evaluator()?;
-                    return evaluator
-                        .evaluate_fighter_range_graph(fit, &scenario, fighter_range_graph, &|| {
-                            cancellation.is_cancelled()
-                        })
-                        .map(|value| {
-                            Product::metrics(ComparisonMetrics::FighterRangeGraph(value))
-                        });
-                }
                 let result = match pilot {
                     ScheduledPilot::Preset(pilot) => {
                         let scenario = pilot.known_scenario(SETTINGS).ok_or_else(|| {
@@ -1428,15 +1404,9 @@ impl Scheduler {
                 pilot,
                 setup,
             };
-            return match self
-                .schedule_graph(key, source, request, move |prepared, cancel| {
-                    prepared.render(&metrics, cancel).map(Product::metrics)
-                })
-                .await?
-            {
-                Product::Fit(result) => Ok(result),
-                _ => unreachable!("fit key returns fit result"),
-            };
+            return self
+                .render_graph_with_key(key, source, metrics, request)
+                .await;
         }
         let view = FitView::for_request(&metrics)?;
         let fallback = metric_key
@@ -1488,31 +1458,33 @@ impl Scheduler {
         }
     }
 
-    pub(super) async fn evaluate_registered_fighter_graph(
+    pub(super) async fn evaluate_fighter_graph(
         &self,
-        content_key: [u8; 32],
-        work: impl FnOnce(
-            &CancellationToken,
-        ) -> Result<crate::FighterRangeGraphEvaluation, EvaluationError>
-        + Send
-        + 'static,
+        attacker: &super::Revision,
+        recipient: Option<&super::Revision>,
+        graph: Box<crate::FighterRangeGraphRequest>,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        match self
-            .schedule(
-                Key::RegisteredFighterGraph(content_key),
-                request,
-                move |cancel| {
-                    work(cancel).map(|graph| {
-                        Product::Fit(Arc::new(ComparisonMetrics::FighterRangeGraph(graph)))
-                    })
-                },
-            )
-            .await?
-        {
-            Product::Fit(graph) => Ok(graph),
-            _ => unreachable!("registered fighter graph cache key returns graph metrics"),
-        }
+        let pair = (attacker.content_hash, recipient.map(|r| r.content_hash));
+        let source = graphs::Source {
+            key: content_hash(&pair, "metrics.fighter_range_graph")?.into(),
+            fit: attacker.fit.clone(),
+            pilot: ScheduledPilot::Preset(PilotPreset::All5),
+            setup: graphs::Setup::Fighters {
+                target: recipient.map(|r| r.fit.clone()),
+                pilot: graph.target_pilot.unwrap_or(super::fleet::FleetPilot::All5),
+            },
+        };
+        let metrics = ComparisonRequest::FighterRangeGraph {
+            fighter_range_graph: graph,
+        };
+        let key = Key::Fit(
+            source.key,
+            source.pilot.key(),
+            MetricKey::new(&metrics, None)?,
+        );
+        self.render_graph_with_key(key, source, metrics, request)
+            .await
     }
 
     pub(super) async fn evaluate_report(
@@ -1585,6 +1557,24 @@ impl Scheduler {
         {
             Product::Report(report) => Ok(report),
             _ => unreachable!("report cache key returns report metrics"),
+        }
+    }
+
+    async fn render_graph_with_key(
+        &self,
+        key: Key,
+        source: graphs::Source,
+        metrics: ComparisonRequest,
+        request: &CancellationToken,
+    ) -> Result<Arc<ComparisonMetrics>, Issue> {
+        match self
+            .schedule_graph(key, source, request, move |prepared, cancel| {
+                prepared.render(&metrics, cancel).map(Product::metrics)
+            })
+            .await?
+        {
+            Product::Fit(result) => Ok(result),
+            _ => unreachable!("fit key returns fit result"),
         }
     }
 
@@ -2128,6 +2118,78 @@ mod tests {
             },
         );
         work
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn fighter_range_sweeps_reuse_the_carrier_and_recipient_but_not_a_different_pilot() {
+        use super::super::{DeriveResult, EvaluateFits, model::Imported};
+        use serde_json::json;
+        runtime().block_on(async {
+            let (mut preview, workspace, _) = capacitor_workspace().await;
+            let cancel = CancellationToken::new();
+            let registration = serde_json::from_value(json!({
+                "operation": "register", "workspace": workspace, "title": "Thanatos",
+                "fit": {"ship_type_id": 23911, "fighters": [{
+                    "active": true, "quantity": 6, "type_id": 23059, "active_effect_ids": [6431, 6465]
+                }]}
+            }))
+            .unwrap();
+            let DeriveResult::Register { revision, .. } =
+                preview.derive(registration, &cancel).await.unwrap()
+            else {
+                panic!("expected registered source")
+            };
+            let input = serde_json::from_value(json!({
+                "operation": "import", "workspace": workspace,
+                "inputs": ["[Kestrel, Target]\n\n[Empty Med slot]\nSmall Shield Extender I\n"]
+            }))
+            .unwrap();
+            let DeriveResult::Import { inputs, .. } = preview.derive(input, &cancel).await.unwrap()
+            else {
+                panic!("expected a target")
+            };
+            let Imported::Accepted {
+                revision: target, ..
+            } = &inputs[0]
+            else {
+                panic!("target was rejected")
+            };
+            let work = count_evaluations(&mut preview);
+            for step in 1..=18 {
+                for pilot in [None, Some("all_0"), Some("all_5")] {
+                    let mut graph = json!({
+                        "target_speed_percent": step * 5, "apply_target_resists": step % 2 == 0,
+                        "factor_reload": step % 3 == 0, "ranges_m": [step, 375000, 375001],
+                        "plot_range_m": [step, 420000], "ignore_lock_range": step % 4 == 0,
+                    });
+                    if let Some(pilot) = pilot {
+                        graph["target_revision"] = json!(target.id);
+                        graph["target_pilot"] = json!(pilot);
+                    }
+                    let request = EvaluateFits {
+                        workspace,
+                        revisions: vec![revision.id],
+                        pilots: vec![PilotPreset::All5],
+                        metrics: serde_json::from_value(json!({
+                            "kind": "fighter_range_graph", "fighter_range_graph": graph
+                        }))
+                        .unwrap(),
+                    };
+                    let result =
+                        serde_json::to_value(preview.evaluate(request, &cancel).await.unwrap())
+                            .unwrap();
+                    let row = &result["variants"][0];
+                    assert_eq!(row["outcome"], "complete", "{row}");
+                    let points = &row["metrics"]["points"];
+                    assert_eq!(points[0][1], points[1][1]);
+                    assert!(points[0][1].as_f64().unwrap() > 0.);
+                    assert_eq!(points[2][1].as_f64() == Some(0.0), step % 4 != 0);
+                    assert_eq!(row["metrics"]["target_pilot"], json!(pilot));
+                }
+            }
+            assert_eq!(work.load(Ordering::SeqCst), 3);
+        });
     }
 
     #[test]

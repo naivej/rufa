@@ -112,6 +112,7 @@ impl Product {
         match setup.as_ref() {
             Prepared::Passive(fit) => Some(fit.failed()),
             Prepared::Remote(pair) => Some(pair.failed()),
+            Prepared::Fighters(pair) => Some(pair.failed()),
             _ => None,
         }
     }

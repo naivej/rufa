@@ -24,10 +24,21 @@ use crate::{
 #[derive(Serialize)]
 pub(super) enum Setup {
     Remote,
+    Fighters {
+        // The pair's content hash already includes the recipient, while
+        // its skill level is part of this setup.
+        #[serde(skip)]
+        target: Option<Arc<Fit>>,
+        pilot: FleetPilot,
+    },
     Burst,
     Ewar(refine_graph::EwarGraphSeries),
-    Passive { offline_cap_recharger: bool },
-    Simulated { start_pct: f64 },
+    Passive {
+        offline_cap_recharger: bool,
+    },
+    Simulated {
+        start_pct: f64,
+    },
     Navigation(NavigationKind),
     Missile(MissileSetup),
     Target(TargetSetup),
@@ -35,6 +46,7 @@ pub(super) enum Setup {
 
 pub(super) enum Prepared {
     Remote(Box<remote::Pair>),
+    Fighters(Box<crate::refine_fighter_damage::FittedPair>),
     Burst(refine_graph::FittedBurst),
     Ewar(refine_graph::FittedEwar),
     Passive(Box<refine_graph::FittedCharge>),
@@ -138,6 +150,14 @@ impl Prepared {
         use ComparisonRequest as Request;
         let cancelled = || cancel.is_cancelled();
         match (self, metrics) {
+            (
+                Self::Fighters(fitted),
+                Request::FighterRangeGraph {
+                    fighter_range_graph,
+                },
+            ) => fitted
+                .render(fighter_range_graph, &cancelled)
+                .map(ComparisonMetrics::FighterRangeGraph),
             (Self::Burst(fitted), Request::EcmBurstGraph { ecm_burst_graph }) => fitted
                 .sample(ecm_burst_graph, &cancelled)
                 .map(ComparisonMetrics::EcmBurstGraph),
@@ -269,6 +289,16 @@ impl Engines {
         let cancelled = || cancel.is_cancelled();
         let fit = &*source;
         let guidance = match setup {
+            Setup::Fighters { target, pilot } => {
+                return crate::preview::fleet::fit_fighter_pair(
+                    &self.fleet,
+                    source,
+                    target,
+                    pilot,
+                    cancel,
+                )
+                .map(Prepared::Fighters);
+            }
             Setup::Remote => {
                 let level = match pilot {
                     ScheduledPilot::Preset(PilotPreset::All0) => 0,
@@ -327,7 +357,7 @@ impl Engines {
             Setup::Navigation(kind) => engine
                 .navigation(fit, &scenario, kind, &cancelled)
                 .map(Prepared::Navigation),
-            Setup::Remote | Setup::Missile(_) | Setup::Target(_) => {
+            Setup::Remote | Setup::Fighters { .. } | Setup::Missile(_) | Setup::Target(_) => {
                 unreachable!("this plot uses a different evaluator")
             }
         }

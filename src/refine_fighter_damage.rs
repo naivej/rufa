@@ -1,14 +1,13 @@
+use std::{collections::VecDeque, sync::Mutex};
+
 use refine_core::{
-    Coordinates, Direction, FitId, ItemCommon, ItemId, Movement, PValue, RearmMinion, SkillLevel,
-    SolOwned, Value,
+    Direction, FitId, ItemId, Movement, PValue, RearmMinion, SolOwned, Value,
     stats::{StatCritOptions, StatDmgEntryApplied, StatTimeOptions, StatTimeOptionsSim},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    EvaluationError, FighterStack, Fit, preview::FleetPilot, refine_data, refine_fighters,
-};
+use crate::{EvaluationError, FighterStack, preview::FleetPilot, refine_fighters};
 
 pub(crate) const MAX_RANGE_M: f64 = 500_000.0;
 const PLOT_INTERVALS: usize = 50;
@@ -106,54 +105,12 @@ pub struct FighterRangeGraphEvaluation {
     pub plot_points: Option<Vec<(f64, f64, f64)>>,
 }
 
-pub(crate) fn measure_range(
-    sol: &mut SolOwned,
-    source: &Fit,
-    source_id: &FitId,
-    fighters: &[ItemId],
-    request: &FighterRangeGraphRequest,
-    cancelled: &dyn Fn() -> bool,
-) -> Result<FighterRangeGraphEvaluation, EvaluationError> {
-    let origin = Coordinates::new(Value::default(), Value::default(), Value::default());
-    let mut target = sol.add_fit();
-    let target_id = target
-        .set_ship(
-            refine_data::item_id(refine_data::KESTREL),
-            Some(origin),
-            None,
-        )
-        .get_item_id();
-    target.set_character(refine_data::item_id(refine_data::LOCAL_CHARACTER));
-    let all_five = SkillLevel::from_i32_checked(5).expect("All 5 skill level");
-    target
-        .add_skill(refine_data::item_id(3449), all_five)
-        .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
-    let target = FighterTarget {
-        ship: target_id,
-        fit: target.get_fit_id(),
-        speed_percent: request.target_speed_percent,
-        apply_resists: request.apply_target_resists,
-    };
-    let application = measure_following(
-        sol,
-        source_id,
-        &source.fighters,
-        fighters,
-        target,
-        true,
-        request.factor_reload,
-    )
-    .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
-    application.range_graph(request, cancelled)
-}
-
 pub(crate) struct FighterTarget {
     pub ship: ItemId,
     pub fit: FitId,
-    pub speed_percent: f64,
-    pub apply_resists: bool,
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct FighterApplication {
     pub lock_range_m: f64,
     pub target_signature_m: f64,
@@ -255,15 +212,25 @@ fn check_graph_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationE
     Ok(())
 }
 
-pub(crate) fn measure_following(
+// A mobile Firbolg follows a single fitted recipient. Marker range and lock
+// policy never change the projection. Only the recipient's movement changes.
+pub(crate) struct Following {
+    source: FitId,
+    target: FighterTarget,
+    lock_range_m: f64,
+    target_signature_m: f64,
+    max_speed: f64,
+    active: bool,
+}
+
+pub(crate) fn follow(
     sol: &mut SolOwned,
     source_id: &FitId,
     stacks: &[FighterStack],
     fighters: &[ItemId],
     target: FighterTarget,
     active: bool,
-    factor_reload: bool,
-) -> Result<FighterApplication, String> {
+) -> Result<Following, String> {
     let issue = |error: &dyn std::fmt::Display| error.to_string();
     let mut from = sol.get_fit(source_id).map_err(|error| issue(&error))?;
     let lock_range_m = from
@@ -277,77 +244,179 @@ pub(crate) fn measure_following(
         .get_stat_sig_radius()
         .map_err(|error| issue(&error))?
         .into_f64();
-    let speed_fraction = target.speed_percent / 100.0;
-    let target_speed_m_per_s = speed_fraction
-        * target_stats
-            .get_stat_speed()
+    let max_speed = target_stats
+        .get_stat_speed()
+        .map_err(|error| issue(&error))?
+        .into_f64();
+    if active {
+        let target_position = sol
+            .get_ship(&target.ship)
             .map_err(|error| issue(&error))?
-            .into_f64();
-    let resistances = if target.apply_resists {
-        Some(
-            target_stats
-                .get_stat_resists()
-                .map_err(|error| issue(&error))?
-                .shield,
-        )
-    } else {
-        None
-    };
-    if !active {
-        return Ok(FighterApplication {
+            .get_coordinates();
+        for (id, stack) in fighters.iter().zip(stacks) {
+            if stack.active
+                && refine_fighters::active_effect_ids(stack).iter().any(|id| {
+                    matches!(
+                        *id as i32,
+                        refine_fighters::MISSILES | refine_fighters::PRIMARY_ATTACK
+                    )
+                })
+            {
+                // Mobile Firbolgs catch the qualified Kestrel at every requested
+                // speed. Their own range is zero while the requested range controls the carrier's lock.
+                let mut fighter = sol.get_fighter(id).map_err(|error| issue(&error))?;
+                fighter.set_coordinates(target_position);
+                fighter
+                    .add_proj(&target.ship)
+                    .map_err(|error| issue(&error))?;
+            }
+        }
+    }
+    Ok(Following {
+        source: *source_id,
+        target,
+        lock_range_m,
+        target_signature_m,
+        max_speed,
+        active,
+    })
+}
+
+impl Following {
+    pub(crate) fn application(
+        &self,
+        sol: &mut SolOwned,
+        speed_percent: f64,
+        apply_resists: bool,
+        factor_reload: bool,
+    ) -> Result<FighterApplication, String> {
+        let issue = |error: &dyn std::fmt::Display| error.to_string();
+        let speed_fraction = speed_percent / 100.0;
+        let lock_range_m = self.lock_range_m;
+        let target_signature_m = self.target_signature_m;
+        let target_speed_m_per_s = speed_fraction * self.max_speed;
+        if !self.active {
+            return Ok(FighterApplication {
+                lock_range_m,
+                target_signature_m,
+                target_speed_m_per_s,
+                damage: (0., 0.),
+            });
+        }
+        let resistances = if apply_resists {
+            Some(
+                sol.get_fit(&self.target.fit)
+                    .map_err(|e| issue(&e))?
+                    .stats()
+                    .get_stat_resists()
+                    .map_err(|error| issue(&error))?
+                    .shield,
+            )
+        } else {
+            None
+        };
+        let mut ship = sol
+            .get_ship(&self.target.ship)
+            .map_err(|error| issue(&error))?;
+        ship.set_movement(Movement {
+            direction: Direction {
+                azimuth: Value::default(),
+                elevation: Value::default(),
+            },
+            speed: PValue::from_f64_checked(speed_fraction).map_err(|error| issue(&error))?,
+        });
+        let mut from = sol.get_fit(&self.source).map_err(|error| issue(&error))?;
+        let damage = from
+            .stats()
+            .get_stat_dmg_applied(
+                Default::default(),
+                time_options(factor_reload),
+                StatCritOptions::Exclude,
+                &self.target.ship,
+            )
+            .map_err(|error| issue(&error))?;
+        let damage = match resistances {
+            Some(resistances) => damage.after_target_resists(resistances),
+            None => damage,
+        };
+        Ok(FighterApplication {
             lock_range_m,
             target_signature_m,
             target_speed_m_per_s,
-            damage: (0.0, 0.0),
-        });
+            damage: (total(damage.dps), total(damage.volley)),
+        })
     }
-    let mut ship = sol.get_ship(&target.ship).map_err(|error| issue(&error))?;
-    let target_position = ship.get_coordinates();
-    ship.set_movement(Movement {
-        direction: Direction {
-            azimuth: Value::default(),
-            elevation: Value::default(),
-        },
-        speed: PValue::from_f64_checked(speed_fraction).map_err(|error| issue(&error))?,
-    });
-    for (id, stack) in fighters.iter().zip(stacks) {
-        if stack.active
-            && refine_fighters::active_effect_ids(stack).iter().any(|id| {
-                matches!(
-                    *id as i32,
-                    refine_fighters::MISSILES | refine_fighters::PRIMARY_ATTACK
-                )
-            })
-        {
-            // Mobile Firbolgs catch the qualified Kestrel at every requested
-            // speed. Their own range is zero while the requested range controls the carrier's lock.
-            let mut fighter = sol.get_fighter(id).map_err(|error| issue(&error))?;
-            fighter.set_coordinates(target_position);
-            fighter
-                .add_proj(&target.ship)
-                .map_err(|error| issue(&error))?;
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+struct ApplicationKey {
+    speed: u64,
+    apply_resists: bool,
+    factor_reload: bool,
+}
+
+struct Projection {
+    sol: SolOwned,
+    recent: VecDeque<(ApplicationKey, FighterApplication)>,
+}
+
+pub(crate) struct FittedPair {
+    following: Following,
+    projection: Mutex<Projection>,
+}
+
+impl FittedPair {
+    pub(crate) fn new(sol: SolOwned, following: Following) -> Self {
+        Self {
+            following,
+            projection: Mutex::new(Projection {
+                sol,
+                recent: VecDeque::new(),
+            }),
         }
     }
-    let mut from = sol.get_fit(source_id).map_err(|error| issue(&error))?;
-    let damage = from
-        .stats()
-        .get_stat_dmg_applied(
-            Default::default(),
-            time_options(factor_reload),
-            StatCritOptions::Exclude,
-            &target.ship,
-        )
-        .map_err(|error| issue(&error))?;
-    let damage = match resistances {
-        Some(resistances) => damage.after_target_resists(resistances),
-        None => damage,
-    };
-    Ok(FighterApplication {
-        lock_range_m,
-        target_signature_m,
-        target_speed_m_per_s,
-        damage: (total(damage.dps), total(damage.volley)),
-    })
+
+    pub(crate) fn failed(&self) -> bool {
+        self.projection.is_poisoned()
+    }
+
+    pub(crate) fn render(
+        &self,
+        request: &FighterRangeGraphRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<FighterRangeGraphEvaluation, EvaluationError> {
+        let key = ApplicationKey {
+            speed: request.target_speed_percent.to_bits(),
+            apply_resists: request.apply_target_resists,
+            factor_reload: request.factor_reload,
+        };
+        let application = {
+            let mut state = self
+                .projection
+                .lock()
+                .map_err(|_| engine_error(GRAPH_FIELD, &"The fighter projection stopped."))?;
+            check_graph_cancelled(cancelled)?;
+            if let Some((_, application)) = state.recent.iter().find(|(cached, _)| *cached == key) {
+                *application
+            } else {
+                let application = self
+                    .following
+                    .application(
+                        &mut state.sol,
+                        request.target_speed_percent,
+                        request.apply_target_resists,
+                        request.factor_reload,
+                    )
+                    .map_err(|error| engine_error(GRAPH_FIELD, &error))?;
+                check_graph_cancelled(cancelled)?;
+                // Keep both reload choices and shield settings at two recent speeds.
+                state.recent.push_front((key, application));
+                state.recent.truncate(8);
+                application
+            }
+        };
+        application.range_graph(request, cancelled)
+    }
 }
 
 pub(crate) fn time_options(factor_reload: bool) -> StatTimeOptions {
