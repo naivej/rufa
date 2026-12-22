@@ -191,3 +191,57 @@ pub(crate) fn with_verified<T>(
         result
     })
 }
+
+#[cfg(all(test, feature = "refine-engine"))]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn verified_readers_reject_mutations_after_open_and_leave_profile_sqlite_alone() {
+    use std::{env, fs, io::Write, path::PathBuf};
+
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = fs::remove_file(&self.0);
+        }
+    }
+
+    let path = env::temp_dir().join(format!("rufa-reload-{}.db", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&path)
+        .unwrap();
+    let scratch = Scratch(path);
+    let mut pinned = File::open(env::var_os("RUFA_EVE_DB").unwrap()).unwrap();
+    io::copy(&mut pinned, &mut file).unwrap();
+    let db = super::open_verified(&scratch.0).unwrap();
+
+    // New readers must verify their own bytes even after the entire file passed.
+    // Different positions within the header block all invalidate the first page.
+    let mut header = vec![0; BLOCK];
+    pinned.rewind().unwrap();
+    pinned.read_exact(&mut header).unwrap();
+    for offset in [0, 1, 4095, 4096, BLOCK / 2, BLOCK - 1] {
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(&[header[offset] ^ 1]).unwrap();
+        assert!(db.reader().is_err(), "accepted mutation at {offset}");
+        file.seek(SeekFrom::Start(offset as u64)).unwrap();
+        file.write_all(&header[offset..=offset]).unwrap();
+        let fresh = db.reader().unwrap();
+        assert!(fresh.is_readonly("main").unwrap());
+        let ok: bool = fresh
+            .query_row(
+                "SELECT julianday('now') > 0 AND EXISTS(SELECT 1 FROM invtypes WHERE typeID = 602)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert!(ok);
+        assert!(fresh.execute_batch("ATTACH 'rufa.db' AS another").is_err());
+    }
+    let profile = Connection::open_in_memory().unwrap();
+    profile
+        .execute_batch("CREATE TABLE fits (id INTEGER PRIMARY KEY); INSERT INTO fits VALUES(1);")
+        .unwrap();
+    drop(file);
+}

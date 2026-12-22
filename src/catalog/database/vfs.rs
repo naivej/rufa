@@ -33,7 +33,8 @@ pub(super) fn connect(reader: Reader) -> rusqlite::Result<Connection> {
         "file:rufa.db?immutable=1",
         OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_URI
-            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_PRIVATE_CACHE,
         "rufa-verified",
     );
     OPENING.take();
@@ -43,11 +44,12 @@ pub(super) fn connect(reader: Reader) -> rusqlite::Result<Connection> {
 }
 
 fn register() -> i32 {
-    // SAFETY: SQLite owns the default VFS. Only copy the platform callbacks
-    // for time, sleep and randomness, never the mutable registry links.
-    // Unused v1 extension hooks and later-version hooks are null.
+    // SAFETY: bundled SQLite owns the platform VFS for the lifetime of the
+    // library. An embedding application can replace the default, so request
+    // the platform implementation explicitly. All optional hooks start null.
     unsafe {
-        let native = ffi::sqlite3_vfs_find(ptr::null());
+        let name = if cfg!(windows) { c"win32" } else { c"unix" };
+        let native = ffi::sqlite3_vfs_find(name.as_ptr());
         if native.is_null() {
             return ffi::SQLITE_ERROR;
         }
@@ -60,9 +62,10 @@ fn register() -> i32 {
             xFullPathname: Some(full_path),
             xAccess: Some(access),
             xDelete: Some(delete),
-            xRandomness: (*native).xRandomness,
-            xSleep: (*native).xSleep,
-            xCurrentTime: (*native).xCurrentTime,
+            pAppData: native.cast(),
+            xRandomness: Some(randomness),
+            xSleep: Some(sleep),
+            xCurrentTime: Some(current_time),
             ..std::mem::zeroed()
         });
         // The registry stores the address rather than copying the struct.
@@ -73,6 +76,31 @@ fn register() -> i32 {
             drop(Box::from_raw(registered));
         }
         result
+    }
+}
+
+// SAFETY: these callbacks receive the registered VFS. Pass the original
+// platform VFS, including its private data, to each platform function.
+unsafe extern "C" fn randomness(vfs: *mut ffi::sqlite3_vfs, n: i32, out: *mut c_char) -> i32 {
+    unsafe {
+        let native = (*vfs).pAppData.cast::<ffi::sqlite3_vfs>();
+        (*native).xRandomness.map_or(0, |call| call(native, n, out))
+    }
+}
+
+unsafe extern "C" fn sleep(vfs: *mut ffi::sqlite3_vfs, micros: i32) -> i32 {
+    unsafe {
+        let native = (*vfs).pAppData.cast::<ffi::sqlite3_vfs>();
+        (*native).xSleep.map_or(0, |call| call(native, micros))
+    }
+}
+
+unsafe extern "C" fn current_time(vfs: *mut ffi::sqlite3_vfs, out: *mut f64) -> i32 {
+    unsafe {
+        let native = (*vfs).pAppData.cast::<ffi::sqlite3_vfs>();
+        (*native)
+            .xCurrentTime
+            .map_or(ffi::SQLITE_ERROR, |call| call(native, out))
     }
 }
 
