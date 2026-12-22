@@ -1621,6 +1621,122 @@ fn verify_live_replacement(journal: &str) {
     }
 }
 
+fn kestrel_copy(
+    attachment: &Attachment,
+    coordinated: &CoordinatedOfflineProfile,
+    source: u64,
+) -> OfflineSaveCommand {
+    let snapshot = attachment.capture(1, source).unwrap();
+    let mut candidate = snapshot.fit;
+    candidate
+        .modules
+        .iter_mut()
+        .find(|module| module.type_id == 499 && module.slot_index == Some(0))
+        .unwrap()
+        .charge_type_id = Some(211);
+    OfflineSaveCommand {
+        operation_id: "save-1".to_owned(),
+        profile_generation: coordinated.generation().to_owned(),
+        source_fit_id: source,
+        expected_source_revision: snapshot.origin.provenance.saved_fit_revision.clone(),
+        expected_pilot_revision: snapshot.origin.provenance.pilot_revision.clone(),
+        name: "M6 managed copy".to_owned(),
+        candidate,
+        open_after_save: false,
+        caracal_high_order: None,
+    }
+}
+
+// PRAGMA max_page_count belongs to one SQLite connection. Arm it on the
+// writer only after it has staged the fit and immediately before its receipt.
+thread_local! {
+    static LIMIT_NEXT_RECEIPT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(super) fn limit_next_receipt(db: &Connection, bytes: usize) {
+    if !LIMIT_NEXT_RECEIPT.take() {
+        return;
+    }
+    let value = |sql| db.query_row(sql, [], |row| row.get::<_, i64>(0)).unwrap();
+    assert!(!db.is_autocommit());
+    assert_eq!((count_fits(db), receipt_count(db)), (2, 0));
+    assert_eq!(value("PRAGMA main.page_size"), 512);
+    assert!(bytes > 512);
+    assert_eq!(value("PRAGMA main.freelist_count"), 0);
+    let pages = value("PRAGMA main.page_count");
+    assert_eq!(value(&format!("PRAGMA main.max_page_count={pages}")), pages);
+}
+
+#[test]
+fn receipt_page_exhaustion_rolls_back_before_same_id_retry() {
+    for journal in ["delete", "wal"] {
+        for length in [1, 32, 96] {
+            let root = DisposableRoot::new(&format!("full-{journal}-{length}"));
+            let profile = root.0.join("profile");
+            let backups = root.0.join("backups");
+            provision_test_root(&profile).unwrap();
+            provision_test_root(&backups).unwrap();
+            provision_lease(&profile.join("rufa-profile.lease"));
+            let db = Connection::open(profile.join("saveddata.db")).unwrap();
+            db.pragma_update(None, "page_size", 512).unwrap();
+            db.pragma_update(None, "journal_mode", journal).unwrap();
+            db.execute_batch(concat!(
+                include_str!("../../../tests/fixtures/pyfa-schema-51.sql"),
+                include_str!("../../../tests/fixtures/kestrel-save.sql"),
+            ))
+            .unwrap();
+            let graph = |db: &Connection| {
+                [
+                    "SELECT * FROM fits ORDER BY ID",
+                    "SELECT * FROM modules ORDER BY ID",
+                    "SELECT * FROM miscdata ORDER BY fieldName",
+                ]
+                .map(|sql| ordered_rows(db, sql))
+            };
+            let before = graph(&db);
+            drop(db);
+            let open = || CoordinatedOfflineProfile::open(&profile, &backups).unwrap();
+            let writer = open();
+            let mut command = kestrel_copy(&Attachment::open(&profile).unwrap(), &writer, 1);
+            command.operation_id = "k".repeat(length);
+            let token = CancellationToken::new();
+            LIMIT_NEXT_RECEIPT.set(true);
+            let issue = writer.create(&command, &token).unwrap_err();
+            assert!(!LIMIT_NEXT_RECEIPT.take());
+            assert_eq!(issue.code, "save_failed");
+            assert!(
+                issue.detail.contains("database or disk is full"),
+                "{issue:?}"
+            );
+            let fresh = connect(&profile).unwrap();
+            let pragma = |sql| fresh.query_row(sql, [], |r| r.get::<_, String>(0)).unwrap();
+            assert_eq!(pragma("PRAGMA journal_mode"), journal);
+            assert_eq!(pragma("PRAGMA integrity_check"), "ok");
+            assert_eq!(graph(&fresh), before);
+            assert_eq!(
+                read_offline_receipt(&profile, &command.operation_id)
+                    .unwrap_err()
+                    .code,
+                "unknown_operation"
+            );
+            let mut published = fs::read_dir(&backups)
+                .unwrap()
+                .map(|entry| entry.unwrap())
+                .filter(|entry| entry.file_name() != "rufa-backup.lock");
+            let backup = published.next().unwrap().path();
+            assert!(published.next().is_none());
+            let preimage = managed_save::open_immutable_backup(&backup).unwrap();
+            assert_eq!(graph(&preimage), before);
+            drop(preimage);
+
+            let saved = open().create(&command, &token).unwrap();
+            let replay = open().create(&command, &token).unwrap();
+            assert_eq!(saved, replay);
+            assert_eq!((count_fits(&fresh), receipt_count(&fresh)), (2, 1));
+        }
+    }
+}
+
 fn verify_managed_save(journal: &str) {
     let seed = PathBuf::from(std::env::var_os("RUFA_PYFA_DISPOSABLE_PROFILE").unwrap());
     assert!(seed.join("rufa-fixture-owner").is_file());
@@ -1681,25 +1797,7 @@ fn verify_managed_save(journal: &str) {
 
     let attachment = Attachment::open(&profile_dir).unwrap();
     let coordinated = CoordinatedOfflineProfile::open(&profile_dir, &backup_dir).unwrap();
-    let snapshot = attachment.capture(1, 42).unwrap();
-    let mut candidate = snapshot.fit;
-    candidate
-        .modules
-        .iter_mut()
-        .find(|module| module.type_id == 499 && module.slot_index == Some(0))
-        .unwrap()
-        .charge_type_id = Some(211);
-    let command = OfflineSaveCommand {
-        operation_id: "save-1".to_owned(),
-        profile_generation: coordinated.generation().to_owned(),
-        source_fit_id: 42,
-        expected_source_revision: snapshot.origin.provenance.saved_fit_revision.clone(),
-        expected_pilot_revision: snapshot.origin.provenance.pilot_revision.clone(),
-        name: "M6 managed copy".to_owned(),
-        candidate,
-        open_after_save: false,
-        caracal_high_order: None,
-    };
+    let command = kestrel_copy(&attachment, &coordinated, 42);
     let serialized = serde_json::to_value(&command).unwrap();
     assert!(
         serialized.get("open_after_save").is_none(),

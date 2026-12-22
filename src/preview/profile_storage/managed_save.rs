@@ -1464,6 +1464,8 @@ impl CoordinatedOfflineProfile {
     ) -> Result<(), Issue> {
         let record = serde_json::to_string(&scoped).map_err(storage_error)?;
         check_receipt_size(&record)?;
+        #[cfg(test)]
+        super::managed_save_tests::limit_next_receipt(tx, record.len());
         let receipt = scoped.receipt;
         // A custom REPLACE policy could otherwise displace unrelated data;
         // SQLite excludes such implicit deletions from total_changes().
