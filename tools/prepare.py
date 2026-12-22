@@ -276,7 +276,8 @@ def source_manifest(source, vendor, revisions, recipe_files):
         tables += ("src/preview/pyfa_item_effects.json",)
     build = ("Cargo.lock", "Cargo.toml", "LICENSE", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
              "pyfa_adapter/launcher.py", "tools/package.py", *tables)
-    for tool in ("tools/check_native.py", "tools/test_vault.py", "tools/test_launcher.py", "tools/pyfa_db.py"):
+    for tool in ("tools/check_native.py", "tools/test_vault.py", "tools/test_launcher.py",
+                 "tools/test_package.py", "tools/pyfa_db.py"):
         if (product / tool).is_file():
             build += (tool,)
     if (product / "examples/kestrel-zh.eft").is_file():

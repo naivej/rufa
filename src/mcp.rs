@@ -178,6 +178,7 @@ mod dynamic_items;
 mod esi;
 mod market;
 mod public_http;
+mod tool_catalog;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -261,6 +262,7 @@ impl Server {
 }
 
 // Schemars omits the root type for union schemas. Every variant here is an object.
+#[cfg_attr(rufa_bundled_tools, allow(dead_code))]
 fn object_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
     let mut schema = (*rmcp::handler::server::common::schema_for_type::<T>()).clone();
     schema.insert("type".into(), "object".into());
@@ -287,6 +289,7 @@ struct CharacterInspectionResponse {
     security_status: Option<CharacterSecurityStatus>,
 }
 
+#[cfg_attr(rufa_bundled_tools, allow(dead_code))]
 fn character_inspection_schema() -> Arc<rmcp::model::JsonObject> {
     let mut schema = object_schema::<InspectPyfaCharacter>();
     let selectors = Arc::make_mut(&mut schema)
@@ -461,14 +464,16 @@ impl Server {
 
 impl Server {
     fn tool_router(esi: Option<&Result<Arc<esi::Esi>, Issue>>, remember: bool) -> ToolRouter<Self> {
-        let mut router = Self::shared_tool_router() + Self::market_router();
-        router.merge(Self::profile_write_router());
-        router.merge(Self::desktop_router());
+        use tool_catalog::Routes;
+
+        let mut router = Routes::shared_tool_router() + Routes::market_router();
+        router.merge(Routes::profile_write_router());
+        router.merge(Routes::desktop_router());
         if let Some(provider) = esi {
-            router.merge(Self::esi_router());
-            router.merge(Self::esi_refresh_router());
+            router.merge(Routes::esi_router());
+            router.merge(Routes::esi_refresh_router());
             if remember {
-                router.merge(Self::remembered_esi_router());
+                router.merge(Routes::remembered_esi_router());
             }
             if !matches!(provider, Ok(client) if client.allow_fitting_writes) {
                 router.remove_route("manage_esi_fittings");

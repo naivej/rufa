@@ -1,5 +1,6 @@
 """Build and exercise the native release offline with the pinned eve.db and disposable profiles."""
 
+import argparse
 from contextlib import closing
 import os
 from pathlib import Path
@@ -70,20 +71,41 @@ def check_profiles():
               env=env | {"RUFA_RECOVERY_TEST_SEED": str(recovery)})
 
 
+def build():
+    # Optimize across Rufa modules only for distribution. Leave regular Cargo
+    # builds parallel, and keep Refine's own release settings independent.
+    release = ("--release", "--config", "profile.release.package.rufa.codegen-units=1")
+    # Generate from this checkout and target in a fresh private directory.
+    # Only this bin build sees the cfg. Tests and normal Cargo builds continue
+    # to derive their own schemas, and the package needs no extra files.
+    with tempfile.TemporaryDirectory(prefix="rufa-tools-") as work:
+        env = os.environ | {"RUFA_TOOL_OUTPUT": work}
+        cargo("test", "--bin", "rufa", "mcp::tool_catalog::round_trip_tool_definitions",
+              "--", "--exact", env=env)
+        cargo("rustc", *release, "--bin", "rufa", "--", "--cfg", "rufa_bundled_tools", env=env)
+    cargo("rustc", *release, "--features", "mcp-preview", "--lib", "--crate-type", "cdylib")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--build-only", action="store_true", help="Build the two package binaries without running the native suite")
+    args = parser.parse_args()
     target = TARGETS[sys.platform]
     machine, *_ = PLATFORMS[sys.platform]
     library, binary = install_names(sys.platform)
     version = subprocess.check_output(["rustc", "-vV"], text=True)
     if f"host: {target}" not in version.splitlines() or platform.machine().lower() != machine:
         raise RuntimeError(f"Run natively on {target} with matching Python")
+    if args.build_only:
+        build()
+        return
     db = Path(os.environ["RUFA_EVE_DB"]).resolve(strict=True)
     release = Path(os.environ.get("CARGO_TARGET_DIR", "target")).resolve() / "release"
     os.environ.update(RUFA_EVE_DB=str(db), RUFA_FIXTURE_PYTHON=sys.executable, RUFA_NATIVE_BUILD=str(release))
-    cargo("build", "--release", "--bin", "rufa")
-    cargo("rustc", "--release", "--features", "mcp-preview", "--lib", "--crate-type", "cdylib")
+    build()
     for name in (binary, library):
         check_linkage(release / name)
+    subprocess.run([sys.executable, "-B", "tools/test_package.py"], check=True)
     cargo("test")
     cargo("test", "--lib", "preview::live_client::tests::", "--", "--ignored", "--test-threads=1")
     check_profiles()
