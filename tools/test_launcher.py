@@ -57,6 +57,140 @@ class LauncherTests(unittest.TestCase):
             selection.inspect(notebook_app(list(range(33)), 32))
         self.assertEqual(limit.exception.issue["code"], "resource_limit")
 
+    def test_notes_label_observes_pending_unicode_text_without_overwriting_the_display_or_saved_row(self):
+        """A delayed Notes save may leave three different versions visible at once."""
+        # The package has no wx display. Supply the desktop boundary, including
+        # a distinct formatter result, and use the actual SQLite file reader.
+        service = SimpleNamespace(serviceFittingOptions={})
+        formatter = Mock(side_effect=lambda amount, *args: f"n={amount}")
+        boundary = {"service.fit": SimpleNamespace(Fit=SimpleNamespace(getInstance=lambda: service)),
+                    "gui.utils.numberFormatter": SimpleNamespace(formatAmount=formatter)}
+        editor, timer = Mock(), Mock()
+        view = SimpleNamespace(lastFitId=1, editNotes=editor, changeTimer=timer)
+        tab = SimpleNamespace(extraText=" (old)")
+        notebook = SimpleNamespace(GetPageIndex=lambda page: 0, GetPage=lambda index: view,
+                                   tabs_container=SimpleNamespace(tabs=[tab]))
+        frame = SimpleNamespace(additionsPane=SimpleNamespace(notes=view, notebook=notebook))
+        app = SimpleNamespace(GetTopWindow=lambda: frame)
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with tempfile.TemporaryDirectory() as root, patch.dict(sys.modules, boundary):
+                profile = Path(root).resolve()
+                with closing(sqlite3.connect(profile / "saveddata.db")) as db:
+                    db.execute(f"PRAGMA encoding='{encoding}'")
+                    db.execute("CREATE TABLE fits (ID INTEGER PRIMARY KEY, notes TEXT)")
+                    for saved in (None, "", "committed\nline", "e\u0301\U0001f680"):
+                        db.execute("INSERT OR REPLACE INTO fits VALUES (1,?)", (saved,))
+                        db.commit()
+                        for active, pending, mode, text in product(
+                                (False, True), (False, True), range(3),
+                                ("", saved or "", "\U0001f680\u4e2d\ne\u0301", "a" * 1001)):
+                            service.serviceFittingOptions["additionsLabels"] = mode
+                            editor.GetValue.return_value = text
+                            editor.GetLastPosition.return_value = len(text.encode("utf-16le")) // 2
+                            editor.IsShownOnScreen.return_value = active
+                            timer.IsRunning.return_value = pending
+                            state = launcher.inspect_tab_notes(app, profile, {"active_fit_id": 1})
+                            self.assertEqual(state, dict(state="active", fit_id=1, visible=active,
+                                                         text=text, committed_text=saved, save_scheduled=pending,
+                                                         differs_from_committed=text != (saved or "")))
+                            formatter.reset_mock()
+                            self.assertEqual(launcher.inspect_notes_label(app, state), {
+                                "mode": ("none", "active", "all")[mode], "character_count": len(text),
+                                "extra_text": f" (n={len(text)})" if mode and text else "",
+                                "displayed_extra_text": " (old)"})
+                            if mode and text:
+                                formatter.assert_called_once_with(len(text), 2, 0, 3)
+                            else:
+                                formatter.assert_not_called()
+                        self.assertEqual(db.execute("SELECT notes FROM fits").fetchone(), (saved,))
+                    self.assertEqual(launcher.inspect_tab_notes(app, profile, {"active_fit_id": None}),
+                                     {"state": "no_active_fit"})
+                    with self.assertRaises(launcher.CaptureIssue) as busy:
+                        launcher.inspect_tab_notes(app, profile, {"active_fit_id": 2})
+                    self.assertEqual(busy.exception.issue["code"], "desktop_busy")
+
+    def test_tab_selection_rejects_notes_that_wx_would_rewrite_in_each_database_encoding(self):
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.execute(f"PRAGMA encoding='{encoding}'")
+                db.execute("CREATE TABLE fits (ID INTEGER PRIMARY KEY, notes TEXT)")
+                for content in ("", "x\ny", "x\ry", "x\r\ny", "a\0b", None, b"raw"):
+                    db.execute("INSERT OR REPLACE INTO fits VALUES (1,?)", (content,))
+                    self.assertEqual(launcher.selection_note_round_trips(db, 1), content in ("", "x\ny"))
+                for char in ("a", "\u00e9", "\u4e2d", "\U0001f680"):
+                    count, rest = divmod(launcher.SELECTION_NOTE_BYTES, len(char.encode()))
+                    exact = char * count + "a" * rest
+                    for text in (exact[:-1], exact, exact + "a"):
+                        db.execute("INSERT OR REPLACE INTO fits VALUES (1,?)", (text,))
+                        self.assertEqual(launcher.selection_note_round_trips(db, 1),
+                                         len(text.encode()) <= launcher.SELECTION_NOTE_BYTES)
+
+    def test_presentation_rechecks_decoded_fit_names_and_selected_notes_after_verification(self):
+        """The row can change while the Pyfa browser is refreshing."""
+        for encoding in ("UTF-8", "UTF-16le", "UTF-16be"):
+            with closing(sqlite3.connect(":memory:")) as db:
+                db.execute(f"PRAGMA encoding='{encoding}'")
+                db.execute("""CREATE TABLE fits(ID INTEGER PRIMARY KEY, shipID INTEGER, name TEXT, characterID INTEGER,
+                                                systemSecurity REAL, implantLocation INTEGER, ignoreRestrictions INTEGER,
+                                                notes TEXT)""")
+                db.execute("INSERT INTO fits VALUES (1,602,'Kestrel',7,0.5,1,0,NULL)")
+                for char in ("a", "\u00e9", "\u4e2d", "\U0001f680"):
+                    def at_limit(size):
+                        count, rest = divmod(size, len(char.encode()))
+                        return char * count + "x" * rest
+
+                    name = at_limit(launcher.SELECTION_NAME_BYTES)
+                    notes = at_limit(launcher.SELECTION_NOTE_BYTES)
+                    for title, text, select in product((name, name + "a"), (None, notes, notes + "x"), (False, True)):
+                        with self.subTest(encoding=encoding, char=ascii(char), title_ok=title == name,
+                                          note_ok=text in (None, notes), select=select):
+                            db.execute("UPDATE fits SET name=?, notes=? WHERE ID=1", (title, text))
+                            actual = launcher.presented_fit(db, 1, 602, select)
+                            if title != name or select and text not in (None, notes):
+                                self.assertIsNone(actual, "An oversized display row escaped verification")
+                            elif select:
+                                self.assertEqual(actual, (title, 7, .5, 1, 0, text))
+                            else:
+                                self.assertEqual(actual, (title,))
+
+    def test_unchanged_large_notes_do_not_block_shutdown_when_they_cannot_be_selected(self):
+        class NotesView:
+            def GetChildren(self):
+                return ()
+
+        view = NotesView()
+        view.lastFitId = 1
+        view.changeTimer = Mock()
+        view.editNotes = Mock()
+        frame = SimpleNamespace(GetChildren=lambda: [view])
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root).resolve()
+            with closing(sqlite3.connect(profile / "saveddata.db")) as db:
+                db.execute("CREATE TABLE fits(ID INTEGER PRIMARY KEY, notes TEXT)")
+                for note in (None, "", "editing", "x" * (launcher.SELECTION_NOTE_BYTES + 1)):
+                    db.execute("INSERT OR REPLACE INTO fits VALUES (1,?)", (note,))
+                    db.commit()
+                    for timer, changed in product((False, True), repeat=2):
+                        view.changeTimer.IsRunning.return_value = timer
+                        view.editNotes.GetValue.return_value = (note or "") + ("x" if changed else "")
+                        self.assertEqual(launcher.notes_have_pending_edit(frame, profile), timer or changed)
+                        self.assertEqual(launcher.selection_would_rewrite_null_notes(frame, profile), note is None)
+                    self.assertEqual(launcher.selection_note_round_trips(db, 1), note in ("", "editing"))
+                # Read-only presentation must not fetch a malformed or enormous text field.
+                for sql, code in (("x'aa'", "invalid_fit_notes"), ("CAST(x'ff' AS TEXT)", "invalid_fit_notes"),
+                                  ("CAST(zeroblob(2000000) AS TEXT)", "resource_limit")):
+                    db.execute(f"UPDATE fits SET notes={sql}")
+                    db.commit()
+                    self.assertFalse(launcher.selection_note_round_trips(db, 1))
+                    view.editNotes.GetLastPosition.return_value = 0
+                    view.editNotes.GetValue.return_value = ""
+                    view.changeTimer.IsRunning.return_value = False
+                    app = SimpleNamespace(GetTopWindow=lambda: SimpleNamespace(additionsPane=SimpleNamespace(notes=view)))
+                    with self.assertRaises(launcher.CaptureIssue) as failure:
+                        launcher.inspect_tab_notes(app, profile, {"active_fit_id": 1})
+                    self.assertEqual(failure.exception.issue["code"], code)
+                    self.assertTrue(launcher.notes_have_pending_edit(frame, profile))
+
     def test_command_targets_follow_the_live_cursor_and_change_only_after_a_successful_step(self):
         class Command:
             def __init__(self, can_undo, name):

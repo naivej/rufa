@@ -197,10 +197,15 @@ def notes_have_pending_edit(frame, profile, *, database=None):
             connection = (nullcontext(database) if database is not None
                           else closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True)))
             with connection as db:
-                row = db.execute(
-                    "SELECT notes FROM fits WHERE ID=? AND (notes IS NULL OR "
-                    "(typeof(notes)='text' AND octet_length(notes)<=?))", (fit_id, 2 * SELECTION_NOTE_BYTES)).fetchone()
-            if row is None or view.editNotes.GetValue() != (row[0] or ""):
+                if database is None:
+                    db.execute("BEGIN")
+                try:
+                    # A pending-edit check sends no text. A saved note may
+                    # match the editor even if it is too large for selection.
+                    saved = stored_notes(db, fit_id)
+                except (LookupError, OverflowError, ValueError):
+                    return True
+            if view.editNotes.GetValue() != (saved or ""):
                 return True
     return False
 
@@ -735,6 +740,34 @@ def inspect_damage_patterns(tabs):
                     service=None if service.pattern is None else pattern(service.pattern), active=active)
 
 
+def bounded_fit_text(db, rowid, column, encoding, storage_limit, utf8_limit):
+    """Read a verified TEXT column in the caller's snapshot, including embedded NULs."""
+    # The storage length can be twice the wire length for UTF-16 ASCII.
+    # Inspect it before allocating a Python string, even on SQLite builds
+    # without octet_length. The public bound is always in UTF-8 bytes.
+    with db.blobopen("fits", column, rowid, readonly=True) as data:
+        if len(data) > storage_limit:
+            raise OverflowError
+        text = data.read().decode(encoding)
+    if utf8_limit is not None and len(text.encode("utf-8")) > utf8_limit:
+        raise OverflowError
+    return text
+
+
+def stored_notes(db, fit_id, utf8_limit=None):
+    row = db.execute("SELECT fits.rowid, typeof(notes), encoding FROM fits CROSS JOIN pragma_encoding "
+                     "WHERE ID=?", (fit_id,)).fetchone()
+    if row is None:
+        raise LookupError
+    rowid, kind, encoding = row
+    if kind == "null":
+        return None
+    if kind != "text":
+        raise ValueError
+    storage_limit = 2 * (SELECTION_NOTE_BYTES if utf8_limit is None else utf8_limit)
+    return bounded_fit_text(db, rowid, "notes", encoding, storage_limit, utf8_limit)
+
+
 def notes_reply_limit():
     return CaptureIssue("resource_limit", "notes", "The Notes observation exceeds the 16 KiB managed reply limit.")
 
@@ -778,30 +811,20 @@ def inspect_tab_notes(app, profile, tabs):
         raise notes_reply_limit()
     try:
         with closing(sqlite3.connect((profile / "saveddata.db").as_uri() + "?mode=ro", uri=True, timeout=.1)) as database:
-            row = database.execute(
-                "SELECT typeof(notes), encoding, "
-                "CASE WHEN typeof(notes)='text' AND octet_length(notes)<=? THEN CAST(notes AS BLOB) END "
-                "FROM fits CROSS JOIN pragma_encoding WHERE ID=?",
-                (2 * MAX_REPLY_LINE, fit_id)).fetchone()
+            database.execute("BEGIN")
+            committed = stored_notes(database, fit_id, MAX_REPLY_LINE)
+    except LookupError as error:
+        raise CaptureIssue("desktop_busy", "notes", "The active fit's committed Notes row is unavailable.", True) from error
+    except OverflowError as error:
+        raise notes_reply_limit() from error
+    except UnicodeError as error:
+        raise CaptureIssue("invalid_fit_notes", "notes", "The active fit's committed Notes cannot be decoded.") from error
+    except ValueError as error:
+        raise CaptureIssue("invalid_fit_notes", "notes", "The active fit's committed Notes are not stored as text.") from error
     except sqlite3.OperationalError as error:
         if (getattr(error, "sqlite_errorcode", 0) & 0xff) in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED):
             raise CaptureIssue("desktop_busy", "notes", "The committed Notes row is busy. Retry inspection.", True) from error
         raise
-    if row is None:
-        raise CaptureIssue("desktop_busy", "notes", "The active fit's committed Notes row is unavailable.", True)
-    kind, encoding, raw = row
-    committed = None
-    if kind != "null":
-        if kind != "text":
-            raise CaptureIssue("invalid_fit_notes", "notes", "The active fit's committed Notes are not stored as text.")
-        if raw is None:
-            raise notes_reply_limit()
-        try:
-            committed = raw.decode(encoding)
-        except UnicodeError as error:
-            raise CaptureIssue("invalid_fit_notes", "notes", "The active fit's committed Notes cannot be decoded.") from error
-        if len(committed.encode("utf-8")) > MAX_REPLY_LINE:
-            raise notes_reply_limit()
     return dict(state="active", fit_id=fit_id, visible=editor.IsShownOnScreen(),
                 text=displayed, committed_text=committed, save_scheduled=view.changeTimer.IsRunning(),
                 differs_from_committed=displayed != (committed or ""))
@@ -825,18 +848,12 @@ SELECTION_NAME_BYTES = 4096
 
 
 def selection_note_round_trips(database, fit_id):
-    row = database.execute(
-        "SELECT CASE WHEN typeof(notes)='text' AND octet_length(notes)<=? THEN CAST(notes AS BLOB) END "
-        "FROM fits WHERE ID=?", (2 * SELECTION_NOTE_BYTES, fit_id)).fetchone()
-    if row is None or row[0] is None:
-        return False
-    encoding = database.execute("PRAGMA encoding").fetchone()[0]
     try:
-        note = row[0].decode(encoding)
-    except UnicodeError:
+        note = stored_notes(database, fit_id, SELECTION_NOTE_BYTES)
+    except (LookupError, OverflowError, ValueError):
         return False
     # Pinned wx replaces CR and CRLF with LF and truncates at an embedded NUL.
-    return "\r" not in note and "\0" not in note and len(note.encode("utf-8")) <= SELECTION_NOTE_BYTES
+    return note is not None and "\r" not in note and "\0" not in note
 
 
 def selection_local_layout(database, fit_id, hull, *, local_kestrel=False, allow_kestrel_cargo=False):
@@ -2052,16 +2069,21 @@ def save_live(request, profile, verifier, library, wx, app, result, done, cancel
 
 
 def presented_fit(db, fit_id, ship_id, select):
-    """Bound text before materializing a row which may have changed since verification."""
-    if not select:
-        return db.execute(
-            "SELECT name FROM fits WHERE ID=? AND shipID=? AND typeof(name)='text' AND octet_length(name)<=?",
-            (fit_id, ship_id, 2 * SELECTION_NAME_BYTES)).fetchone()
-    return db.execute(
-        "SELECT name,characterID,systemSecurity,implantLocation,ignoreRestrictions,notes FROM fits "
-        "WHERE ID=? AND shipID=? AND typeof(name)='text' AND octet_length(name)<=? "
-        "AND (notes IS NULL OR (typeof(notes)='text' AND octet_length(notes)<=?))",
-        (fit_id, ship_id, 2 * SELECTION_NAME_BYTES, 2 * SELECTION_NOTE_BYTES)).fetchone()
+    """Bound the displayed fields again in the post-refresh snapshot."""
+    row = db.execute("SELECT fits.rowid, encoding FROM fits CROSS JOIN pragma_encoding "
+                     "WHERE ID=? AND shipID=? AND typeof(name)='text'", (fit_id, ship_id)).fetchone()
+    if row is None:
+        return None
+    try:
+        name = bounded_fit_text(db, row[0], "name", row[1], 2 * SELECTION_NAME_BYTES, SELECTION_NAME_BYTES)
+        if not select:
+            return (name,)
+        notes = stored_notes(db, fit_id, SELECTION_NOTE_BYTES)
+    except (LookupError, OverflowError, ValueError):
+        return None
+    settings = db.execute("SELECT characterID,systemSecurity,implantLocation,ignoreRestrictions "
+                          "FROM fits WHERE ID=?", (fit_id,)).fetchone()
+    return (name, *settings, notes)
 
 
 def open_saved(operation, profile, verifier, library, wx, app, result, done, select=None, *,
