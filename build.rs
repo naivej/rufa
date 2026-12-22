@@ -47,6 +47,32 @@ pub const PYFA_ORACLE_SOURCE_SHA256: &str = {oracle_sha256:?};
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     fs::write(out.join("pyfa_pin.rs"), output).expect("write compiled Pyfa pin");
 
+    // Keep the database outside the release. Only its verified block digests
+    // are needed to prepare catalog rows during the whole-file check.
+    const BLOCKS: &str = "src/pyfa_db_blocks.json";
+    println!("cargo:rerun-if-changed={BLOCKS}");
+    let blocks: serde_json::Value =
+        serde_json::from_slice(&fs::read(BLOCKS).expect("read database hashes"))
+            .expect("parse database hashes");
+    assert_eq!(
+        blocks["db_sha256"], pin["db_sha256"],
+        "stale game database hashes"
+    );
+    let size = blocks["block_bytes"].as_u64().expect("database block size");
+    assert_eq!(size, 65536);
+    let hashes = blocks["blocks"].as_array().expect("game database hashes");
+    assert_eq!(hashes.len() as u64, number("db_bytes").div_ceil(size));
+    let mut digest_bytes = Vec::with_capacity(hashes.len() * 32);
+    for digest in hashes {
+        let digest = digest.as_str().expect("hexadecimal block digest");
+        assert!(digest.len() == 64 && digest.is_ascii());
+        for i in (0..64).step_by(2) {
+            digest_bytes
+                .push(u8::from_str_radix(&digest[i..i + 2], 16).expect("hexadecimal block digest"));
+        }
+    }
+    fs::write(out.join("db_blocks.bin"), digest_bytes).expect("write game database hashes");
+
     // Leave the pinned, independently regenerated JSON intact in source releases.
     // Only the native application needs the full set of optional catalog views.
     #[cfg(feature = "mcp-preview")]

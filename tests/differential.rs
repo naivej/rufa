@@ -1049,6 +1049,46 @@ fn differential_verifies_both_artifact_pins_and_the_oracle_source() {
 
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
+fn concurrent_catalog_opens_keep_valid_and_invalid_files_independent() {
+    let fixtures = Fixtures::load();
+    let broken = TemporaryFile::new("damaged-parallel-eve.db");
+    fs::copy(&fixtures.eve_db, &broken.0).unwrap();
+    let mut file = fs::OpenOptions::new().write(true).open(&broken.0).unwrap();
+    file.write_all(b"broken").unwrap();
+    drop(file);
+    let mut hash = Sha256::new();
+    std::io::copy(&mut fs::File::open(&broken.0).unwrap(), &mut hash).unwrap();
+    let digest = format!("{:x}", hash.finalize());
+    let barrier = std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for rotation in 0..4 {
+            let valid = &fixtures.eve_db;
+            let invalid = &broken.0;
+            let expected = &digest;
+            let start = &barrier;
+            scope.spawn(move || {
+                start.wait();
+                for step in 0..4 {
+                    if (rotation + step) % 2 == 0 {
+                        let catalog = Catalog::open(valid).unwrap();
+                        assert_eq!(
+                            catalog.build().eve_db_sha256,
+                            rufa::PYFA_BUILD.eve_db_sha256
+                        );
+                    } else {
+                        assert!(matches!(
+                            Catalog::open(invalid),
+                            Err(CatalogError::Digest { actual, .. }) if actual == *expected
+                        ));
+                    }
+                }
+            });
+        }
+    });
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
 fn catalog_rejects_same_size_database_with_changed_bytes() {
     let fixtures = Fixtures::load();
     let mutated = TemporaryFile::new("wrong-eve.db");
@@ -1066,6 +1106,9 @@ fn catalog_rejects_same_size_database_with_changed_bytes() {
         99,
         4095,
         4096,
+        65535,
+        65536,
+        65537,
         (1 << 20) - 1,
         1 << 20,
         (1 << 20) + 1,

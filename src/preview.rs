@@ -343,9 +343,10 @@ pub struct Preview {
 
 impl Preview {
     pub fn open(eve_db: &Path) -> Result<Self, CatalogError> {
-        let db = catalog::open_verified(eve_db)?;
-        // Each thread owns its SQLite connection. All read the same verified
-        // bytes, which are released before we serve any requests.
+        catalog::with_verified(eve_db, Self::from_database)
+    }
+
+    fn from_database(db: catalog::VerifiedDb) -> Result<Self, CatalogError> {
         let text_db = db.reader()?;
         std::thread::scope(|scope| {
             let text = std::thread::Builder::new()

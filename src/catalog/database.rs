@@ -1,0 +1,193 @@
+//! Read one pinned game database through private, read-only SQLite connections.
+//!
+//! Keep the open file descriptor through preparation. SQLite receives only bytes
+//! copied from a block with the expected SHA-256. Every refill checks the bytes
+//! again, even on systems where an open descriptor cannot prevent writes.
+//! Preparation can overlap the whole-file check, but nothing is published
+//! until that check succeeds too, including every page SQLite never requested.
+
+mod vfs;
+
+use std::{
+    fs::File,
+    io::{self, Read, Seek, SeekFrom},
+    mem::MaybeUninit,
+    path::Path,
+    sync::{Arc, Mutex},
+};
+
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
+
+use super::{CatalogError, PINNED_DB_BYTES, PYFA_BUILD, check_metadata, check_size};
+
+const BLOCK: usize = 64 * 1024;
+const HASHES: &[u8; 32 * (PINNED_DB_BYTES as usize).div_ceil(BLOCK)] =
+    include_bytes!(concat!(env!("OUT_DIR"), "/db_blocks.bin"));
+
+// Two MiB per active reader covers the hot index pages during inventory
+// scans. Release all buffers and the descriptor at the end of preparation.
+const SLOTS: usize = 32;
+
+struct Image {
+    file: Mutex<File>,
+    failure: Mutex<Option<io::Error>>,
+}
+
+impl Image {
+    fn read(&self, offset: usize, data: &mut [u8]) -> io::Result<()> {
+        let mut file = self.file.lock().unwrap();
+        file.seek(SeekFrom::Start(offset as u64))?;
+        file.read_exact(data)
+    }
+
+    fn verify(&self) -> Result<(), CatalogError> {
+        let mut buffer = vec![0; 4 * BLOCK];
+        let mut hash = Sha256::new();
+        let len = PINNED_DB_BYTES as usize;
+        for offset in (0..len).step_by(buffer.len()) {
+            let count = (len - offset).min(buffer.len());
+            self.read(offset, &mut buffer[..count])?;
+            hash.update(&buffer[..count]);
+        }
+        check_size(self.file.lock().unwrap().metadata()?.len())?;
+        let digest = format!("{:x}", hash.finalize());
+        if digest != PYFA_BUILD.eve_db_sha256 {
+            return Err(CatalogError::Digest {
+                expected_build: PYFA_BUILD.eve_client_build,
+                expected: PYFA_BUILD.eve_db_sha256,
+                actual: digest,
+            });
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Slot {
+    index: Option<usize>,
+    bytes: Vec<u8>,
+}
+
+impl Slot {
+    fn load(&mut self, image: &Image, index: usize) -> io::Result<&[u8]> {
+        if self.index != Some(index) {
+            // Never leave a failed refill visible under its previous identity.
+            self.index = None;
+            let offset = index * BLOCK;
+            let size = BLOCK.min(PINNED_DB_BYTES as usize - offset);
+            self.bytes.resize(size, 0);
+            image.read(offset, &mut self.bytes)?;
+            let expected = &HASHES[32 * index..32 * (index + 1)];
+            if &Sha256::digest(&self.bytes)[..] != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "eve.db changed while preparing the catalog. Retry with the pinned database.",
+                ));
+            }
+            self.index = Some(index);
+        }
+        Ok(&self.bytes)
+    }
+}
+
+struct Reader {
+    image: Arc<Image>,
+    slots: [Slot; SLOTS],
+}
+
+impl Reader {
+    fn new(image: Arc<Image>) -> Self {
+        Self {
+            image,
+            slots: std::array::from_fn(|_| Slot::default()),
+        }
+    }
+
+    // SQLite requests may straddle blocks, including the partial final block.
+    fn copy(&mut self, mut offset: usize, mut out: &mut [MaybeUninit<u8>]) -> io::Result<()> {
+        while !out.is_empty() {
+            let index = offset / BLOCK;
+            let block = self.slots[index % SLOTS].load(&self.image, index)?;
+            let bytes = &block[offset % BLOCK..];
+            let n = bytes.len().min(out.len());
+            out[..n].write_copy_of_slice(&bytes[..n]);
+            offset += n;
+            out = &mut out[n..];
+        }
+        Ok(())
+    }
+}
+
+pub(crate) struct VerifiedDb {
+    db: Connection,
+    #[cfg(feature = "refine-engine")]
+    image: Arc<Image>,
+}
+
+impl std::ops::Deref for VerifiedDb {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self.db
+    }
+}
+
+impl VerifiedDb {
+    fn connect(image: Arc<Image>) -> Result<Self, CatalogError> {
+        let db = vfs::connect(Reader::new(image.clone()))?;
+        Ok(Self {
+            db,
+            #[cfg(feature = "refine-engine")]
+            image,
+        })
+    }
+
+    #[cfg(feature = "refine-engine")]
+    pub(crate) fn reader(&self) -> Result<Self, CatalogError> {
+        Self::connect(self.image.clone())
+    }
+}
+
+pub(crate) fn with_verified<T>(
+    path: &Path,
+    load: impl FnOnce(VerifiedDb) -> Result<T, CatalogError>,
+) -> Result<T, CatalogError> {
+    let file = File::open(path)?;
+    check_size(file.metadata()?.len())?;
+    let image = Arc::new(Image {
+        file: Mutex::new(file),
+        failure: Mutex::new(None),
+    });
+    let prepare = || {
+        let db = VerifiedDb::connect(image.clone())?;
+        check_metadata(&db, "client_build", PYFA_BUILD.eve_client_build)?;
+        check_metadata(&db, "dump_time", PYFA_BUILD.eve_dump_unix_s)?;
+        check_metadata(&db, "schema_version", PYFA_BUILD.eve_db_schema)?;
+        load(db)
+    };
+    std::thread::scope(|scope| {
+        let result = match std::thread::Builder::new()
+            .name("rufa-verify".into())
+            .spawn_scoped(scope, || image.verify())
+        {
+            Ok(verification) => {
+                let result = prepare();
+                // Report an invalid image consistently, regardless of the
+                // query that first encountered the bad block.
+                verification
+                    .join()
+                    .map_err(|_| io::Error::other("database verification stopped"))??;
+                result
+            }
+            Err(_) => {
+                image.verify()?;
+                prepare()
+            }
+        };
+        if let Some(error) = image.failure.lock().unwrap().take() {
+            return Err(error.into());
+        }
+        result
+    })
+}

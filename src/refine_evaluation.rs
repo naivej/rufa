@@ -307,8 +307,9 @@ impl RefineEvaluator {
     pub const WARP_SCRAMBLERS_METRIC: &str = "warp_scramblers";
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
-        let db = catalog::open_verified(eve_db.as_ref())?;
-        Ok(Self::from_prepared(refine_data::prepare_preview(&db)?))
+        catalog::with_verified(eve_db.as_ref(), |db| {
+            Ok(Self::from_prepared(refine_data::prepare_preview(&db)?))
+        })
     }
 
     pub(crate) fn from_prepared(prepared: refine_data::PreparedLocal) -> Self {
@@ -368,8 +369,9 @@ impl RefineEvaluator {
         eve_db: impl AsRef<Path>,
         catalog_profile: bool,
     ) -> Result<Self, CatalogError> {
-        let db = catalog::open_verified(eve_db.as_ref())?;
-        Self::from_local_snapshot(&refine_data::Snapshot::load(&db)?, catalog_profile)
+        catalog::with_verified(eve_db.as_ref(), |db| {
+            Self::from_local_snapshot(&refine_data::Snapshot::load(&db)?, catalog_profile)
+        })
     }
 
     pub(crate) fn from_local_snapshot(

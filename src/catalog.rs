@@ -1,17 +1,19 @@
 use std::{
     collections::{BTreeMap, HashMap},
-    fs::File,
-    io::{self, Read},
+    io,
     path::Path,
-    sync::Arc,
 };
 
-use rusqlite::{Connection, OptionalExtension, ffi};
+use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
-use sha2::{Digest, Sha256};
 use thiserror::Error;
 
 use crate::TypeId;
+
+mod database;
+#[cfg(feature = "refine-engine")]
+pub(crate) use database::VerifiedDb;
+pub(crate) use database::with_verified;
 
 #[cfg(feature = "refine-engine")]
 mod attributes;
@@ -109,8 +111,7 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, CatalogError> {
-        let db = open_verified(path.as_ref())?;
-        Self::from_verified(&db)
+        with_verified(path.as_ref(), |db| Self::from_verified(&db))
     }
 
     pub(crate) fn from_verified(db: &Connection) -> Result<Self, CatalogError> {
@@ -170,105 +171,9 @@ impl Catalog {
     }
 }
 
-/// Each reader has its own SQLite connection. Connections borrow one immutable
-/// image and cannot reopen the source path, its journal or a replacement file.
-pub(crate) struct VerifiedDb {
-    // Drop order is significant: SQLite must close before releasing the image.
-    db: Connection,
-    image: Arc<Vec<u8>>,
-}
-
-impl std::ops::Deref for VerifiedDb {
-    type Target = Connection;
-
-    fn deref(&self) -> &Self::Target {
-        &self.db
-    }
-}
-
-// Each byte is read once. The digest worker borrows only completed ranges
-// of this same image, in order. No SQLite reader exists until verification.
-fn read_image(mut file: File) -> Result<(Vec<u8>, String), CatalogError> {
-    const CHUNK_SIZE: usize = 1024 * 1024;
-    check_size(file.metadata()?.len())?;
-    let mut bytes = vec![0; PINNED_DB_BYTES as usize];
-    let digest = std::thread::scope(|scope| -> io::Result<_> {
-        let (sender, receiver) = std::sync::mpsc::sync_channel::<&[u8]>(2);
-        let worker = std::thread::Builder::new()
-            .name("rufa-verify".into())
-            .spawn_scoped(scope, move || {
-                let mut hash = Sha256::new();
-                for part in receiver {
-                    hash.update(part);
-                }
-                hash.finalize()
-            });
-        let Ok(worker) = worker else {
-            file.read_exact(&mut bytes)?;
-            return Ok(Sha256::digest(&bytes));
-        };
-        for part in bytes.chunks_mut(CHUNK_SIZE) {
-            file.read_exact(part)?;
-            sender
-                .send(part)
-                .map_err(|_| io::Error::other("database verification stopped"))?;
-        }
-        drop(sender);
-        worker
-            .join()
-            .map_err(|_| io::Error::other("database verification failed"))
-    })?;
-    check_size(PINNED_DB_BYTES + file.read(&mut [0])? as u64)?;
-    Ok((bytes, format!("{digest:x}")))
-}
-
+#[cfg(all(test, feature = "refine-engine"))]
 pub(crate) fn open_verified(path: &Path) -> Result<VerifiedDb, CatalogError> {
-    let (bytes, digest) = read_image(File::open(path)?)?;
-    if digest != PYFA_BUILD.eve_db_sha256 {
-        return Err(CatalogError::Digest {
-            expected_build: PYFA_BUILD.eve_client_build,
-            expected: PYFA_BUILD.eve_db_sha256,
-            actual: digest,
-        });
-    }
-    let db = VerifiedDb::connect(Arc::new(bytes))?;
-    check_metadata(&db, "client_build", PYFA_BUILD.eve_client_build)?;
-    check_metadata(&db, "dump_time", PYFA_BUILD.eve_dump_unix_s)?;
-    check_metadata(&db, "schema_version", PYFA_BUILD.eve_db_schema)?;
-    Ok(db)
-}
-
-impl VerifiedDb {
-    #[cfg(feature = "refine-engine")]
-    pub(crate) fn reader(&self) -> Result<Self, CatalogError> {
-        Self::connect(Arc::clone(&self.image))
-    }
-
-    fn connect(image: Arc<Vec<u8>>) -> Result<Self, CatalogError> {
-        let reader = Self {
-            db: Connection::open_in_memory()?,
-            image,
-        };
-        let len = reader.image.len() as i64;
-        // SAFETY: equivalent to rusqlite's deserialize_bytes, which requires a
-        // static slice. Here the private Arc outlives the connection instead.
-        // No mutable or owned connection escapes. READONLY without FREEONCLOSE
-        // or RESIZEABLE leaves the allocation and its contents with the Arc.
-        let rc = unsafe {
-            ffi::sqlite3_deserialize(
-                reader.db.handle(),
-                c"main".as_ptr(),
-                reader.image.as_ptr().cast_mut(),
-                len,
-                len,
-                ffi::SQLITE_DESERIALIZE_READONLY,
-            )
-        };
-        if rc != ffi::SQLITE_OK {
-            return Err(rusqlite::Error::SqliteFailure(ffi::Error::new(rc), None).into());
-        }
-        Ok(reader)
-    }
+    with_verified(path, Ok)
 }
 
 fn check_size(actual: u64) -> Result<(), CatalogError> {

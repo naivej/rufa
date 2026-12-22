@@ -279,6 +279,8 @@ def source_manifest(source, vendor, revisions, recipe_files):
     # The current recipe can package a development pin from before this projection.
     if 'include_str!("pyfa_market_damage_weights.json")' in (product / "src/preview/catalog.rs").read_text(encoding="utf-8"):
         tables += ("src/preview/pyfa_market_damage_weights.json",)
+    if (product / "src/pyfa_db_blocks.json").is_file():
+        tables += ("src/pyfa_db_blocks.json",)
     if has_item_effects(product):
         tables += ("src/preview/pyfa_item_effects.json",)
     build = ("Cargo.lock", "Cargo.toml", "LICENSE", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
