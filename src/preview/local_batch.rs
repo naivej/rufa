@@ -4,10 +4,10 @@
 use super::{
     ComparisonMetrics, EvaluateLocalFits, Fit, Implementation, Issue, LOCAL_SETTINGS,
     LocalCandidate, LocalEvaluationResult, LocalFitMetrics, LocalMetrics, LocalRevisionReference,
-    LocalVariant, MAX_COMPARISONS, MAX_VARIANTS, ModuleState, Preview, ReactiveArmorPattern,
-    Settings, StructureSecurity, SystemSecuritySelection, Workspaces, check_bay_survival,
-    check_length, content_hash, drone_stacks, fighter_light_slots_issue, fitting_metrics,
-    implementation, mutated_drone, mutation_clamp_issue, pilot_security, powergrid_limits,
+    LocalVariant, MAX_VARIANTS, ModuleState, Preview, ReactiveArmorPattern, Settings,
+    StructureSecurity, SystemSecuritySelection, Workspaces, check_bay_survival, check_length,
+    content_hash, drone_stacks, fighter_light_slots_issue, fitting_metrics, implementation,
+    mutated_drone, mutation_clamp_issue, pilot_security, powergrid_limits,
     reactive_armor_pattern_scope, refine_data, refine_fighters, scheduler,
 };
 use std::sync::Arc;
@@ -141,25 +141,13 @@ impl Preview {
                 .map(|candidate| Candidate::resolve(candidate, &workspaces))
                 .collect::<Vec<_>>()
         };
-        let count = candidates.len();
         let pending = candidates
             .into_iter()
             .enumerate()
             .map(|(index, candidate)| {
                 self.local_candidate(index, candidate, request.metrics, settings, cancellation)
             });
-        // An idle batch can feed both workers without waiting for a slow sibling.
-        // Under contention reserve at most one queue slot per comparison. Joining
-        // keeps candidate order and drops all waiters together on cancellation.
-        let variants = if self.comparisons.available_permits() == MAX_COMPARISONS - 1 {
-            futures_util::future::try_join_all(pending).await?
-        } else {
-            let mut variants = Vec::with_capacity(count);
-            for future in pending {
-                variants.push(future.await?);
-            }
-            variants
-        };
+        let variants = self.ordered_variants(pending).await?;
         Ok(LocalEvaluationResult {
             implementation: Implementation {
                 coverage: "guarded local fitting families",

@@ -1,0 +1,202 @@
+//! Schedule comparisons against the immutable revisions captured by Preview.
+//! A bad revision or pilot fails its own row. Cancellation stops the whole batch.
+
+use std::sync::Arc;
+
+use futures_util::{StreamExt, TryStreamExt, stream};
+use tokio_util::sync::CancellationToken;
+
+use super::{
+    ComparisonRequest, EvaluateFits, Issue, MAX_COMPARISONS, MAX_VARIANTS, PilotPreset, Preview,
+    Revision, RevisionSource, Variant, projected_targeting, unknown_revision,
+};
+
+struct Comparison<'a> {
+    preview: &'a Preview,
+    metrics: &'a ComparisonRequest,
+    fighter_target: Option<&'a Revision>,
+    cancel: &'a CancellationToken,
+}
+
+impl Preview {
+    /// Feed both workers from a single comparison. With competing calls,
+    /// take only one slot per new comparison in the shared queue. Buffered
+    /// futures return in input order and all detach together on cancellation.
+    pub(super) async fn ordered_variants<T, F: Future<Output = Result<T, Issue>>>(
+        &self,
+        pending: impl Iterator<Item = F>,
+    ) -> Result<Vec<T>, Issue> {
+        let window = if self.comparisons.available_permits() == MAX_COMPARISONS - 1 {
+            MAX_VARIANTS
+        } else {
+            1
+        };
+        stream::iter(pending).buffered(window).try_collect().await
+    }
+
+    pub(super) async fn compare_revisions(
+        &self,
+        request: &EvaluateFits,
+        revisions: &[Option<Arc<Revision>>],
+        fighter_target: Option<&Revision>,
+        cancel: &CancellationToken,
+    ) -> Result<Vec<Variant>, Issue> {
+        let batch = Comparison {
+            preview: self,
+            metrics: &request.metrics,
+            fighter_target,
+            cancel,
+        };
+        let pilots = &request.pilots;
+        let pending = (0..revisions.len() * pilots.len()).map(|position| {
+            let index = position / pilots.len();
+            let input = revisions[index].as_deref();
+            batch.row(
+                index,
+                request.revisions[index],
+                input,
+                pilots[position % pilots.len()],
+            )
+        });
+        self.ordered_variants(pending).await
+    }
+}
+
+impl Comparison<'_> {
+    fn check_cancelled(&self) -> Result<(), Issue> {
+        if self.cancel.is_cancelled() {
+            return Err(Issue::new(
+                "cancelled",
+                "revisions",
+                "Comparison cancelled.",
+                true,
+            ));
+        }
+        Ok(())
+    }
+
+    async fn row(
+        &self,
+        index: usize,
+        revision: u64,
+        input: Option<&Revision>,
+        pilot: PilotPreset,
+    ) -> Result<Variant, Issue> {
+        self.check_cancelled()?;
+        let outcome = match input {
+            Some(input) => self.evaluate(input, revision, pilot).await,
+            None => Err(unknown_revision(format!("revisions[{index}]"), revision)),
+        };
+        self.check_cancelled()?;
+        Ok(outcome.unwrap_or_else(|issue| Variant::Failed {
+            revision,
+            pilot,
+            issue,
+        }))
+    }
+
+    async fn evaluate(
+        &self,
+        input: &Revision,
+        revision: u64,
+        pilot: PilotPreset,
+    ) -> Result<Variant, Issue> {
+        use ComparisonRequest as Request;
+
+        if (input.is_typed_thanatos() || !input.fit.fighters.is_empty())
+            && !(input.is_typed_thanatos()
+                && matches!(self.metrics, Request::FighterRangeGraph { .. }))
+        {
+            return Err(Issue::new(
+                "unsupported_fighter_comparison",
+                "revision",
+                "Use evaluate_local_fits with an explicit All 5 pilot for fitting comparisons of this revision.",
+                false,
+            ));
+        }
+        if matches!(
+            self.metrics,
+            Request::BoosterEffects | Request::FittedBoosterEffects
+        ) && input.has_captured_context()
+        {
+            return Err(Issue::new(
+                "unsupported_booster_revision",
+                "revision",
+                "Use the example Kestrel or Merlin from describe_environment.capacitor in this workspace for booster effects.",
+                false,
+            ));
+        }
+        if matches!(self.metrics, Request::TargetDamageGraph { .. })
+            && !matches!(input.source, RevisionSource::Typed)
+        {
+            return Err(Issue::new(
+                "unsupported_graph_revision",
+                "revision",
+                "Use a typed Ishtar, Stormbringer or Vedmak revision.",
+                false,
+            ));
+        }
+
+        let (scheduled, saved_pilot_revision) = input.pilot(pilot, Some(self.metrics))?;
+        let (requested, profiles) = input.resolve_profiles(self.metrics.clone())?;
+        let metrics = match (self.fighter_target, &requested) {
+            (_, Request::ShieldRepair) => {
+                self.preview
+                    .evaluate_saved_shield_repair(input, scheduled, self.cancel)
+                    .await
+            }
+            (_, Request::Propulsion) => {
+                self.preview
+                    .evaluate_saved_propulsion(input, scheduled, self.cancel)
+                    .await
+            }
+            (
+                Some(target),
+                Request::FighterRangeGraph {
+                    fighter_range_graph,
+                },
+            ) => {
+                self.preview
+                    .evaluate_registered_fighter_graph(
+                        input,
+                        target,
+                        scheduled,
+                        fighter_range_graph,
+                        self.cancel,
+                    )
+                    .await
+            }
+            _ => {
+                let owned_modules = matches!(
+                    requested,
+                    Request::RevisionIncomingTargeting {}
+                        | Request::RevisionIncomingRepair { .. }
+                        | Request::Bombing(_)
+                )
+                .then(|| projected_targeting::calculation(&input.projected_modules));
+                self.preview
+                    .scheduler
+                    .evaluate_with_projections(
+                        input.fit.clone(),
+                        input.content_hash,
+                        scheduled,
+                        requested,
+                        owned_modules,
+                        self.cancel,
+                    )
+                    .await
+            }
+        }?;
+        let settings = matches!(self.metrics, Request::Fitting | Request::Propulsion)
+            .then(|| input.fitting_settings(pilot));
+        Ok(Variant::Complete {
+            revision,
+            pilot,
+            metrics,
+            pilot_security: input.pacifier_status(),
+            settings,
+            saved_pilot_revision,
+            profiles: profiles.map(Box::new),
+        })
+    }
+}

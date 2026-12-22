@@ -68,6 +68,7 @@ mod raw_search;
 mod replacements;
 mod report;
 mod report_html;
+mod revision_batch;
 mod saved_browser;
 mod saved_fit_search;
 mod scheduler;
@@ -3312,213 +3313,60 @@ impl Preview {
                 .validate(has_ishtar)
                 .map_err(Issue::from)?;
         }
-        let mut variants = Vec::with_capacity(revisions.len() * request.pilots.len());
+        let mut variants = self
+            .compare_revisions(
+                &request,
+                &revisions,
+                fighter_target.as_deref(),
+                cancellation,
+            )
+            .await?;
         let mut fitting_settings: Option<ComparisonSettings> = None;
         let mut mixed_fitting_settings = false;
         // Qualified saved Heat settings match the imported preset settings in mixed batches.
         let mut rack_heat_settings = LOCAL_SETTINGS;
         let mut stock_ammunition_settings = None;
         let mut local_ammunition = false;
-        for (index, (revision, input)) in request.revisions.into_iter().zip(revisions).enumerate() {
-            for &pilot in &request.pilots {
-                if cancellation.is_cancelled() {
-                    return Err(Issue::new(
-                        "cancelled",
-                        "revisions",
-                        "Comparison cancelled.",
-                        true,
-                    ));
-                }
-                let (outcome, saved_pilot_revision, profiles) = match &input {
-                    Some(input)
-                        if (input.is_typed_thanatos() || !input.fit.fighters.is_empty())
-                            && !(input.is_typed_thanatos()
-                                && matches!(
-                                    &request.metrics,
-                                    ComparisonRequest::FighterRangeGraph { .. }
-                                )) =>
-                    {
-                        (
-                            Err(Issue::new(
-                                "unsupported_fighter_comparison",
-                                "revision",
-                                "Use evaluate_local_fits with an explicit All 5 pilot for fitting comparisons of this revision.",
-                                false,
-                            )),
-                            None,
-                            None,
-                        )
-                    }
-                    Some(input)
-                        if matches!(
-                            request.metrics,
-                            ComparisonRequest::BoosterEffects
-                                | ComparisonRequest::FittedBoosterEffects
-                        ) && input.has_captured_context() =>
-                    {
-                        (
-                            Err(Issue::new(
-                                "unsupported_booster_revision",
-                                "revision",
-                                "Use the example Kestrel or Merlin from describe_environment.capacitor in this workspace for booster effects.",
-                                false,
-                            )),
-                            None,
-                            None,
-                        )
-                    }
-                    Some(input)
-                        if matches!(
-                            request.metrics,
-                            ComparisonRequest::TargetDamageGraph { .. }
-                        ) && !matches!(input.source, RevisionSource::Typed) =>
-                    {
-                        (
-                            Err(Issue::new(
-                                "unsupported_graph_revision",
-                                "revision",
-                                "Use a typed Ishtar, Stormbringer or Vedmak revision.",
-                                false,
-                            )),
-                            None,
-                            None,
-                        )
-                    }
-                    Some(input) => match input.pilot(pilot, Some(&request.metrics)) {
-                        Ok((scheduled, saved_revision)) => {
-                            match input.resolve_profiles(request.metrics.clone()) {
-                                Ok((requested, profiles)) => {
-                                    let outcome = match (&fighter_target, &requested) {
-                                        (_, ComparisonRequest::ShieldRepair) => {
-                                            self.evaluate_saved_shield_repair(
-                                                input,
-                                                scheduled,
-                                                cancellation,
-                                            )
-                                            .await
-                                        }
-                                        (_, ComparisonRequest::Propulsion) => {
-                                            self.evaluate_saved_propulsion(
-                                                input,
-                                                scheduled,
-                                                cancellation,
-                                            )
-                                            .await
-                                        }
-                                        (
-                                            Some(target),
-                                            ComparisonRequest::FighterRangeGraph {
-                                                fighter_range_graph,
-                                            },
-                                        ) => {
-                                            self.evaluate_registered_fighter_graph(
-                                                input,
-                                                target,
-                                                scheduled,
-                                                fighter_range_graph,
-                                                cancellation,
-                                            )
-                                            .await
-                                        }
-                                        _ => {
-                                            let owned_modules = matches!(
-                                                requested,
-                                                ComparisonRequest::RevisionIncomingTargeting {} | ComparisonRequest::RevisionIncomingRepair {..} | ComparisonRequest::Bombing(_)
-                                            )
-                                            .then(|| {
-                                                projected_targeting::calculation(
-                                                    &input.projected_modules,
-                                                )
-                                            });
-                                            self.scheduler
-                                                .evaluate_with_projections(
-                                                    input.fit.clone(),
-                                                    input.content_hash,
-                                                    scheduled,
-                                                    requested,
-                                                    owned_modules,
-                                                    cancellation,
-                                                )
-                                                .await
-                                        }
-                                    };
-                                    (outcome, saved_revision, profiles)
-                                }
-                                Err(issue) => (Err(issue), None, None),
-                            }
-                        }
-                        Err(issue) => (Err(issue), None, None),
-                    },
-                    None => (
-                        Err(unknown_revision(format!("revisions[{index}]"), revision)),
-                        None,
-                        None,
-                    ),
+        // Merge only successful settings, in the caller's revision and pilot order.
+        for (input, group) in revisions
+            .iter()
+            .zip(variants.chunks_exact(request.pilots.len()))
+        {
+            let Some(input) = input else { continue };
+            for variant in group {
+                let Variant::Complete {
+                    pilot, settings, ..
+                } = variant
+                else {
+                    continue;
                 };
-                if cancellation.is_cancelled() {
-                    return Err(Issue::new(
-                        "cancelled",
-                        "revisions",
-                        "Comparison cancelled.",
-                        true,
-                    ));
-                }
-                variants.push(match outcome {
-                    Ok(metrics) => {
-                        let settings = input
-                            .as_ref()
-                            .filter(|_| {
-                                matches!(
-                                    request.metrics,
-                                    ComparisonRequest::Fitting | ComparisonRequest::Propulsion
-                                )
-                            })
-                            .map(|input| input.fitting_settings(pilot));
-                        if let Some(settings) = settings
-                            && matches!(request.metrics, ComparisonRequest::Fitting)
-                        {
+                match &request.metrics {
+                    ComparisonRequest::Fitting => {
+                        if let Some(settings) = *settings {
                             if let Some(shared) = &mut fitting_settings {
                                 mixed_fitting_settings |= shared.retain_shared(settings);
                             } else {
                                 fitting_settings = Some(settings.into());
                             }
                         }
-                        if matches!(request.metrics, ComparisonRequest::RackHeat {})
-                            && let Some(input) = &input
-                            && let RevisionSource::Saved(source) = &input.source
-                        {
+                    }
+                    ComparisonRequest::RackHeat {} => {
+                        if let RevisionSource::Saved(source) = &input.source {
                             rack_heat_settings = source.provenance.settings;
                         }
-                        if matches!(request.metrics, ComparisonRequest::FittedAmmunition { .. }) {
-                            if let Some(settings) = input
-                                .as_ref()
-                                .filter(|revision| revision.has_captured_context())
-                                .map(|revision| revision.fitting_settings(pilot))
-                                .filter(|settings| settings.security == "nullsec")
-                            {
-                                stock_ammunition_settings = Some(settings);
-                            } else {
-                                local_ammunition = true;
-                            }
-                        }
-                        Variant::Complete {
-                            revision,
-                            pilot,
-                            metrics,
-                            pilot_security: input
-                                .as_ref()
-                                .and_then(|revision| revision.pacifier_status()),
-                            settings,
-                            saved_pilot_revision,
-                            profiles: profiles.map(Box::new),
+                    }
+                    ComparisonRequest::FittedAmmunition { .. } => {
+                        if input.has_captured_context()
+                            && let settings = input.fitting_settings(*pilot)
+                            && settings.security == "nullsec"
+                        {
+                            stock_ammunition_settings = Some(settings);
+                        } else {
+                            local_ammunition = true;
                         }
                     }
-                    Err(issue) => Variant::Failed {
-                        revision,
-                        pilot,
-                        issue,
-                    },
-                });
+                    _ => {}
+                }
             }
         }
         if fitting_settings.is_some() && !mixed_fitting_settings {

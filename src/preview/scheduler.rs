@@ -2099,6 +2099,68 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn revision_comparisons_share_duplicate_work_and_keep_pilot_and_error_order() {
+        use super::super::model::Imported;
+        use super::super::{
+            CAPACITOR_EXAMPLE_EFT, DeriveFit, DeriveResult, EvaluateFits, ImportFormat, Preview,
+        };
+
+        runtime().block_on(async {
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let mut preview = Preview::open(std::path::Path::new(&db)).unwrap();
+            let token = CancellationToken::new();
+            let DeriveResult::Import { workspace, inputs } = preview
+                .derive(
+                    DeriveFit::Import {
+                        workspace: None,
+                        format: ImportFormat::Eft,
+                        ship_type_id: None,
+                        inputs: vec![CAPACITOR_EXAMPLE_EFT.to_owned()],
+                    },
+                    &token,
+                )
+                .await
+                .unwrap()
+            else {
+                unreachable!()
+            };
+            let Imported::Accepted { revision, .. } = &inputs[0] else {
+                panic!("invalid example")
+            };
+            let id = revision.id;
+            let (scheduler, calls, gate) = blocked_scheduler();
+            preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
+            let request = EvaluateFits {
+                workspace,
+                revisions: vec![id, 999, id, id],
+                pilots: vec![PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured],
+                metrics: ComparisonRequest::Fitting,
+            };
+            let work = tokio::spawn(async move { preview.evaluate(request, &token).await });
+            until(|| calls.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            gate.open();
+            let result = serde_json::to_value(work.await.unwrap().unwrap()).unwrap();
+            let rows = result["variants"].as_array().unwrap();
+            assert_eq!(rows.len(), 12);
+            for (index, row) in rows.iter().enumerate() {
+                let revision = [id, 999, id, id][index / 3];
+                assert_eq!(row["revision"], revision);
+                assert_eq!(row["pilot"], ["all_0", "all_5", "captured"][index % 3]);
+                if revision == 999 {
+                    assert_eq!(row["issue"]["code"], "unknown_revision");
+                    assert_eq!(row["issue"]["field"], "revisions[1]");
+                } else if index % 3 == 2 {
+                    assert_eq!(row["outcome"], "failed");
+                } else {
+                    assert_eq!(row["outcome"], "complete");
+                }
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
     fn resampling_preserves_one_fitted_graph_per_pilot_and_fit() {
         runtime().block_on(async {
             let count = Arc::new(AtomicUsize::new(0));
