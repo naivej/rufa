@@ -18,7 +18,8 @@ use super::{
     fit_files::local_path,
     model::ExportedFitFile,
     profile_storage::{
-        SavedModuleAdmission, check_schema, connect, db_error, read_cargo_rows, read_module_rows,
+        MAX_NAME_BYTES, SavedModuleAdmission, bounded_name, check_schema, connect, db_error,
+        read_cargo_rows, read_module_rows,
     },
     xml,
 };
@@ -213,13 +214,15 @@ fn snapshot_fits(
     let mut query = db
         .prepare(
             "SELECT ID, shipID,
-        CASE WHEN length(CAST(name AS BLOB)) <= 4096 THEN name END,
+        CASE WHEN octet_length(name) <= ?2 * 2 THEN name END,
         CASE WHEN instr(notes, char(0)) > 0 THEN NULL ELSE substr(coalesce(notes, ''), 1, 401) END,
         EXISTS(SELECT 1 FROM fighters WHERE fitID = fits.ID AND coalesce(projected, 0) = 0)
         FROM fits ORDER BY ID LIMIT ?1",
         )
         .map_err(db_error)?;
-    let mut rows = query.query([MAX_REVISIONS as i64 + 1]).map_err(db_error)?;
+    let mut rows = query
+        .query([MAX_REVISIONS as i64 + 1, MAX_NAME_BYTES])
+        .map_err(db_error)?;
     let mut fits = Vec::new();
     while let Some(row) = rows.next().map_err(db_error)? {
         check_cancelled(cancellation, output)?;
@@ -245,8 +248,8 @@ fn snapshot_fits(
         };
         let hull: TypeId = row.get(1).map_err(db_error)?;
         let title: Option<String> = row.get(2).map_err(db_error)?;
-        let title = title
-            .ok_or_else(|| annotate("The fit title is missing or exceeds 4096 UTF-8 bytes."))?;
+        let title = bounded_name(title, None, "fit.name")
+            .map_err(|_| annotate("The fit title is missing or exceeds 4096 UTF-8 bytes."))?;
         let notes: Option<String> = row.get(3).map_err(db_error)?;
         let notes = match output {
             CollectionOutput::Backup => {

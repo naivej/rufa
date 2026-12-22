@@ -519,10 +519,10 @@ fn read_fit(db: &Connection, id: i64, scope: FitRead<'_>) -> Result<PersistedFit
     // before fetching it, then check the size of the UTF-8 text returned by SQLite.
     let root = db
         .query_row(
-            "SELECT shipID, CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END,
+            "SELECT shipID, CASE WHEN octet_length(name) <= ?2 * 2 THEN name END,
                 characterID, damagePatternID, builtinDamagePatternID, booster, targetResistsID,
                 builtinTargetResistsID, modeID, implantLocation, ignoreRestrictions, systemSecurity,
-                pilotSecurity, length(CAST(name AS BLOB)) > ?2,
+                pilotSecurity, octet_length(name) > ?2 * 2,
                 CASE WHEN octet_length(notes) <= ?3 * CASE encoding WHEN 'UTF-8' THEN 1 ELSE 2 END
                      THEN notes END,
                 octet_length(notes), encoding = 'UTF-8'
@@ -1061,8 +1061,8 @@ fn read_character_header(db: &Connection, id: i64) -> Result<CharacterHeader, Is
 fn find_character_header(db: &Connection, id: i64) -> Result<Option<CharacterHeader>, Issue> {
     let Some((name, default, alpha, name_too_long)) = db
         .query_row(
-            "SELECT CASE WHEN length(CAST(name AS BLOB)) > ?2 THEN NULL ELSE name END,
-                    defaultLevel, alphaCloneID, length(CAST(name AS BLOB)) > ?2
+            "SELECT CASE WHEN octet_length(name) <= ?2 * 2 THEN name END,
+                    defaultLevel, alphaCloneID, octet_length(name) > ?2 * 2
              FROM characters WHERE ID=?1",
             params![id, MAX_NAME_BYTES],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
@@ -1323,12 +1323,16 @@ fn persisted_target_values(
     .map_err(db_error)
 }
 
-fn bounded_name(
+pub(super) fn bounded_name(
     name: Option<String>,
     too_long: Option<bool>,
     field: &str,
 ) -> Result<String, Issue> {
-    if too_long == Some(true) {
+    if too_long == Some(true)
+        || name
+            .as_ref()
+            .is_some_and(|name| name.len() > MAX_NAME_BYTES as usize)
+    {
         return Err(problem(
             "resource_limit",
             field,
@@ -1483,11 +1487,7 @@ pub(super) fn inspect_fit_restrictions(
             "Restriction inspection supports ordinary saved Kestrel fitting rows.",
         ));
     }
-    let too_long = oversize.unwrap_or(false)
-        || title
-            .as_ref()
-            .is_some_and(|title| title.len() > MAX_NAME_BYTES as usize);
-    let title = bounded_name(title, Some(too_long), "fit.name")?;
+    let title = bounded_name(title, oversize, "fit.name")?;
     let stored_ignore_restrictions = match flag {
         None => None,
         Some(0) => Some(false),
