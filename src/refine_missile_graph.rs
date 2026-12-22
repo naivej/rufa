@@ -22,7 +22,7 @@ use crate::{
 };
 use refine_core::{
     Coordinates, Direction, FitId, ItemCommon, ItemId, Movement, PValue, SecZone,
-    SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval, Value,
+    SecZoneCorruption, SkillLevel, SolOwned, UnitInterval, Value,
     pyfa_graph::MissileMagazine,
     stats::{StatCritOptions, StatDmgApplied, StatResistsLayer},
 };
@@ -364,7 +364,7 @@ impl MissileInputs {
 }
 
 pub(crate) struct MissileGraphEvaluator {
-    source: Src,
+    source: crate::refine_data::FittingSource,
     skills: Vec<u32>,
 }
 
@@ -608,7 +608,7 @@ impl MissileGraphEvaluator {
                 detail,
             ));
         }
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&self.source);
+        let mut sol = self.source.compatible();
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut src = sol.add_fit();
         let source_id = src

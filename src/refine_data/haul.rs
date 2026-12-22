@@ -291,7 +291,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
             {
-                let mut sol = SolOwned::new(&source);
+                let mut sol = SolOwned::new(source.raw());
                 let mut fit = sol.add_fit();
                 fit.set_ship(item_id(16231), None, None);
                 fit.set_character(item_id(1373));

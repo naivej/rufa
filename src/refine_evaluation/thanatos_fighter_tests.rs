@@ -280,7 +280,7 @@ fn catalog_and_native_thanatos_fighter_resources_match_pinned_pyfa() {
         ("thanatos-fighter-abilities-full-amplifier", true),
     ] {
         let expected = &abilities[id]["expected"];
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&catalog.source);
+        let mut sol = SolOwned::new_with_pyfa_compatibility(catalog.source.raw());
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut fit = sol.add_fit();
         fit.set_ship(item_id(input.ship_type_id), None, None);

@@ -9,7 +9,7 @@ use crate::{
     refine_evaluation::add_module,
 };
 use refine_core::pyfa_application_profile::LoadedModifiers;
-use refine_core::{ItemCommon, SecZone, SecZoneCorruption, SkillLevel, SolOwned};
+use refine_core::{ItemCommon, SecZone, SecZoneCorruption, SkillLevel};
 use serde::Serialize;
 use std::collections::BTreeSet;
 
@@ -220,7 +220,7 @@ impl MissileGraphEvaluator {
                 "T2 crossover was cancelled.",
             ));
         }
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&self.source);
+        let mut sol = self.source.compatible();
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut src = sol.add_fit();
         let ship = src

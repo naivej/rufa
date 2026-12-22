@@ -36,7 +36,7 @@ fn kestrel_rack_burnout_matches_pinned_pyfa() {
     );
     let database = env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB to pinned Pyfa eve.db");
     let evaluator = RefineEvaluator::open_catalog(database).unwrap();
-    let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
+    let mut sol = SolOwned::new_with_pyfa_compatibility(evaluator.source.raw());
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let mut fit = sol.add_fit();
     let fit_id = fit.get_fit_id();

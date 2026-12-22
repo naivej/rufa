@@ -60,7 +60,7 @@ fn firbolg_following_a_target_uses_pyfa_application_rounding() {
             && row.ignore_resists
             && matches!(row.case.as_str(), "both" | "missile" | "gun" | "stowed")
     }) {
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
+        let mut sol = SolOwned::new_with_pyfa_compatibility(evaluator.source.raw());
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut carrier = sol.add_fit();
         carrier.set_ship(item_id(refine_fighters::THANATOS), None, None);

@@ -315,7 +315,7 @@ pub(crate) fn calculate(
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PreparedDamage, EvaluationError> {
     check_cancelled(cancelled)?;
-    let mut sol = SolOwned::new_with_pyfa_compatibility(&source.source);
+    let mut sol = source.source.compatible();
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let target = sol
         .add_fit()
@@ -504,7 +504,7 @@ fn fit_vedmak(
     check_cancelled(cancelled)?;
     let source =
         refine_data::prepare_vedmak_damage_graph(db).map_err(|error| engine_error(&error))?;
-    let mut sol = SolOwned::new_with_pyfa_compatibility(&source.source);
+    let mut sol = source.source.compatible();
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     sol.set_default_spool(Spool::SpoolScale(UnitInterval::from_f64_clamped(1.0)));
     let mut fit = add_source(&mut sol, VEDMAK, &source.skills, cancelled)?;

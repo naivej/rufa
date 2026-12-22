@@ -1,6 +1,6 @@
 use refine_core::{
     DogmaEffectId, EffectId, Fit as RefineFit, ItemCommon, Lender, ModuleRack, SecZone,
-    SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
+    SecZoneCorruption, SkillLevel, UnitInterval,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -192,12 +192,12 @@ pub(crate) fn install(fit: &mut RefineFit<'_>, state: &FitBooster) -> Result<(),
 }
 
 pub(crate) fn evaluate_merlin(
-    source: &Src,
+    source: &crate::refine_data::FittingSource,
     fit: &Fit,
     pilot_level: u8,
     include_fitted_boosters: bool,
 ) -> Result<FittedBoosterEvaluation<BoosterTurretEvaluation>, EvaluationError> {
-    let mut sol = SolOwned::new_with_pyfa_compatibility(source);
+    let mut sol = source.compatible();
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let mut calculation = sol.add_fit();
     calculation.set_ship(refine_data::item_id(MERLIN), None, None);

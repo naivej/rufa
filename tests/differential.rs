@@ -753,6 +753,25 @@ fn repeated_local_evaluations_are_independent_of_order_and_returned_edits() {
             assert_eq!(serde_json::to_vec(&again).unwrap(), originals[i], "{id}");
         }
     }
+    // Race independent cold requests against repeats. A thread may edit or
+    // drop its ship while the same engine begins fitting the next one.
+    let concurrent = &rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let cases = &cases;
+    let originals = &originals;
+    let start = &std::sync::Barrier::new(4);
+    std::thread::scope(|scope| {
+        for lane in 0..4 {
+            scope.spawn(move || {
+                start.wait();
+                for index in 0..cases.len() {
+                    let i = (index + lane * cases.len() / 4) % cases.len();
+                    let (id, fit, scenario) = &cases[i];
+                    let result = concurrent.evaluate(fit, scenario);
+                    assert_eq!(serde_json::to_vec(&result).unwrap(), originals[i], "{id}");
+                }
+            });
+        }
+    });
 }
 
 #[test]

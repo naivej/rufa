@@ -81,7 +81,7 @@ fn helios_travel_activation_matches_pinned_pyfa() {
     let mut mismatches = Vec::new();
     for (control, expected) in case["expected"].as_object().unwrap() {
         let (group, state) = control.rsplit_once('_').unwrap();
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&backend.source);
+        let mut sol = SolOwned::new_with_pyfa_compatibility(backend.source.raw());
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut fit = new_fit(&mut sol, &backend, id(&input["ship_type_id"]));
         for module in input["module_controls"][group].as_array().unwrap() {
@@ -140,7 +140,7 @@ fn bifrost_orca_activation_limits_match_pinned_pyfa() {
             let control = control.as_str().unwrap();
             let label = format!("{family}/{control}");
             let expected = &case["expected"][family][control];
-            let mut sol = SolOwned::new_with_pyfa_compatibility(&backend.source);
+            let mut sol = SolOwned::new_with_pyfa_compatibility(backend.source.raw());
             sol.set_sec_zone(if control == "hisec" {
                 SecZone::HiSec(SecZoneCorruption::None)
             } else {

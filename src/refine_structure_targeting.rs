@@ -1,4 +1,4 @@
-use refine_core::{SecZone, SecZoneCorruption, SolOwned, Src};
+use refine_core::{SecZone, SecZoneCorruption};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -65,7 +65,7 @@ pub struct TargetingStats {
 }
 
 pub(crate) fn evaluate(
-    source: &Src,
+    source: &crate::refine_data::FittingSource,
     fit: &Fit,
     scenario: &Scenario,
 ) -> Result<TargetingStats, EvaluationError> {
@@ -83,7 +83,7 @@ pub(crate) fn evaluate(
         SystemSecurity::Nullsec => SecZone::NullSec,
         SystemSecurity::Wspace => SecZone::WSpace,
     };
-    let mut sol = SolOwned::new_with_pyfa_compatibility(source);
+    let mut sol = source.compatible();
     sol.set_sec_zone(zone);
     let mut native = sol.add_fit();
     native.set_ship(item_id(fit.ship_type_id), None, None);

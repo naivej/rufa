@@ -3,11 +3,13 @@ use std::{
     path::Path,
 };
 
+#[cfg(any(feature = "mcp-preview", test))]
+use refine_core::SolOwned;
 use refine_core::{
     AddMode, CountNz, Fit as RefineFit, FitSecStatus, ItemCommon, ItemTypeId, ModuleRack,
     ModuleState as RefineState,
     OptionExt::Enabled,
-    OrderedPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
+    OrderedPos, RearmMinion, SecZone, SecZoneCorruption, SkillLevel,
     stats::{
         StatCritOptions, StatDmgEntry, StatResource, StatSlotOrdered, StatSlotUnordered,
         StatTimeOptions, StatTimeOptionsSim,
@@ -162,7 +164,7 @@ impl CalculatedResults {
 /// Open once for a verified game database. Each evaluation uses independent fit and pilot state.
 pub struct RefineEvaluator {
     recent: recent::Recent,
-    source: Src,
+    source: refine_data::FittingSource,
     #[cfg(feature = "mcp-preview")]
     override_sources: Option<refine_data::OverrideSources>,
     skills: Vec<TypeId>,
@@ -351,7 +353,7 @@ impl RefineEvaluator {
     #[cfg(feature = "mcp-preview")]
     pub(crate) fn fleet_engine(&self) -> (SolOwned, &[TypeId], &[TypeId]) {
         (
-            SolOwned::new_with_pyfa_compatibility(&self.source),
+            self.source.compatible(),
             &self.fleet_skills,
             &self.fighter_skills,
         )
@@ -1293,7 +1295,7 @@ impl RefineEvaluator {
         scenario: &Scenario,
         captured: bool,
         request: CalculationRequest<'_>,
-        source: &Src,
+        source: &refine_data::FittingSource,
     ) -> Result<CalculatedResults, EvaluationError> {
         #[cfg(feature = "mcp-preview")]
         let ewar_series = match request {
@@ -2083,9 +2085,9 @@ impl RefineEvaluator {
         };
         let mut sol = if self.catalog_profile || fighter_reload || fighter_range_graph || rack_heat
         {
-            SolOwned::new_with_pyfa_compatibility(source)
+            source.compatible()
         } else {
-            SolOwned::new_with_pyfa_fitting(source)
+            source.fitting()
         };
         sol.set_sec_zone(match (request, scenario.system_security) {
             #[cfg(feature = "mcp-preview")]
@@ -3200,6 +3202,7 @@ fn check_scenario(
     })
 }
 
+#[cfg(any(feature = "mcp-preview", test))]
 pub(crate) fn add_module(
     fit: &mut RefineFit<'_>,
     index: usize,
@@ -3664,7 +3667,7 @@ mod passive_hull_mobility_tests {
             let expected = &rows.iter().find(|row| row["id"] == case_id).unwrap()["expected"];
             let expected_speed = expected["speed_m_per_s"].as_f64().unwrap();
             let expected_agility = expected["agility"].as_f64().unwrap();
-            let mut sol = SolOwned::new(&evaluator.source);
+            let mut sol = SolOwned::new(evaluator.source.raw());
             sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
             let mut fit = sol.add_fit();
             fit.set_ship(item_id(refine_data::KESTREL), None, None);
@@ -3732,7 +3735,7 @@ mod vedmak_spool_proof {
         let db = crate::catalog::open_verified(std::path::Path::new(&path)).unwrap();
         let snapshot = refine_data::Snapshot::load(&db).unwrap();
         let prepared_source = refine_data::prepare_vedmak_damage_graph(&snapshot).unwrap();
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&prepared_source.source);
+        let mut sol = SolOwned::new_with_pyfa_compatibility(prepared_source.source.raw());
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut fit = sol.add_fit();
         fit.set_ship(refine_data::item_id(47270), None, None);

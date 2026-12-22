@@ -9,7 +9,7 @@ use crate::{
 use refine_core::pyfa_application_profile::{
     ChargeAttributes, ChargePreparation, LoadedModifiers, PreparedCharge,
 };
-use refine_core::{ItemCommon, SecZone, SecZoneCorruption, SkillLevel, SolOwned};
+use refine_core::{ItemCommon, SecZone, SecZoneCorruption, SkillLevel};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -434,7 +434,7 @@ impl MissileGraphEvaluator {
                 "Application Profile was cancelled.",
             ));
         }
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&self.source);
+        let mut sol = self.source.compatible();
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut src = sol.add_fit();
         let ship = src

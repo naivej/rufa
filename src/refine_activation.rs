@@ -1,7 +1,7 @@
 use refine_core::{
     AddMode, ItemCommon, ModuleRack, ModuleState as NativeState,
     OptionExt::Enabled,
-    SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
+    SecZone, SecZoneCorruption, SkillLevel,
     val::{ValKind, ValOptions},
 };
 use schemars::JsonSchema;
@@ -143,7 +143,7 @@ pub struct ActivationMetrics {
 }
 
 pub(crate) fn evaluate(
-    source: &Src,
+    source: &crate::refine_data::FittingSource,
     fit: &Fit,
     scenario: &Scenario,
 ) -> Result<ActivationMetrics, EvaluationError> {
@@ -166,7 +166,7 @@ pub(crate) fn evaluate(
             ));
         }
     };
-    let mut sol = SolOwned::new_with_pyfa_compatibility(source);
+    let mut sol = source.compatible();
     sol.set_sec_zone(zone);
     let mut native = sol.add_fit();
     native.set_ship(item_id(fit.ship_type_id), None, None);

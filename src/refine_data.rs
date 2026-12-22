@@ -23,7 +23,9 @@ mod mixed;
 pub(crate) mod rupture;
 mod scout;
 mod snapshot;
+mod source;
 pub(crate) use snapshot::Snapshot;
+pub(crate) use source::FittingSource;
 pub(crate) mod tempest;
 mod weapon;
 
@@ -101,7 +103,7 @@ pub(crate) type AttributeValue = (TypeId, u32, f64);
 #[cfg(feature = "mcp-preview")]
 struct AppliedSource {
     values: Vec<AttributeValue>,
-    source: Arc<Src>,
+    source: Arc<FittingSource>,
 }
 
 /// Retain the compact verified input only. Fits with the same effective values
@@ -114,7 +116,10 @@ pub(crate) struct OverrideSources {
 
 #[cfg(feature = "mcp-preview")]
 impl OverrideSources {
-    pub(crate) fn resolve(&self, values: &[AttributeValue]) -> Result<Arc<Src>, CatalogError> {
+    pub(crate) fn resolve(
+        &self,
+        values: &[AttributeValue],
+    ) -> Result<Arc<FittingSource>, CatalogError> {
         let mut last = self.last.lock().map_err(|_| {
             CatalogError::Refine("The Attribute Editor comparison is unavailable.".to_string())
         })?;
@@ -127,9 +132,9 @@ impl OverrideSources {
             Handler(self.export.clone()),
             values.to_vec(),
         ));
-        let source = Arc::new(
+        let source = Arc::new(FittingSource::new(
             Src::new(&handler, None).map_err(|error| CatalogError::Refine(format!("{error:?}")))?,
-        );
+        ));
         *last = Some(AppliedSource {
             values: values.to_vec(),
             source: source.clone(),
@@ -2315,7 +2320,7 @@ fn add_missile_sweep_targets(db: &Snapshot, export: &mut GameData) -> Result<(),
 }
 
 pub(crate) struct PreparedLocal {
-    pub source: Src,
+    pub source: FittingSource,
     #[cfg(feature = "mcp-preview")]
     pub override_sources: Option<OverrideSources>,
     pub skills: Vec<TypeId>,
@@ -3080,7 +3085,7 @@ fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, C
             last: std::sync::Mutex::new(None),
         }),
         ordinary_drone_hulls,
-        source,
+        source: FittingSource::new(source),
         skills: skills.into_iter().collect(),
         #[cfg(feature = "mcp-preview")]
         fleet_skills: fleet_skills.into_iter().collect(),

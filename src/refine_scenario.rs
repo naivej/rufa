@@ -1,6 +1,6 @@
 use refine_core::{
     AddMode, Count, Fit as RefineFit, ItemCommon, ModuleRack, ModuleState as RefineState, PValue,
-    SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval,
+    SecZone, SecZoneCorruption, SkillLevel, UnitInterval,
     stats::{
         StatCapDeltaSrcKinds, StatCapSim, StatCapSimPyfaError, StatCapSimTraceRequest,
         err::StatFitShipError,
@@ -300,7 +300,7 @@ impl CapacitorSchedule {
 
     pub(crate) fn evaluate(
         self,
-        source: &Src,
+        source: &crate::refine_data::FittingSource,
         fit: &Fit,
         scenario: &Scenario,
         trace: Option<CapacitorTrace>,
@@ -450,7 +450,7 @@ impl CapacitorSchedule {
                 ));
             }
         }
-        let mut sol = SolOwned::new_with_pyfa_compatibility(source);
+        let mut sol = source.compatible();
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         sol.set_default_spool(native_spool(scenario.spool));
         let mut calculation = sol.add_fit();
@@ -655,6 +655,7 @@ pub(crate) fn check_scope_with_cap_recharger(
     Ok(())
 }
 
+#[cfg(feature = "mcp-preview")]
 pub(crate) fn check_kestrel_module_layout(
     fit: &Fit,
     allow_online_propulsion_and_repair: bool,

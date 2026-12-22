@@ -70,7 +70,7 @@ fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
     for row in case["expected"]["charges"].as_array().unwrap() {
         let module: u32 = serde_json::from_value(row["module_type_id"].clone()).unwrap();
         let charge: u32 = serde_json::from_value(row["charge_type_id"].clone()).unwrap();
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
+        let mut sol = SolOwned::new_with_pyfa_compatibility(evaluator.source.raw());
         let mut native = sol.add_fit();
         native.set_ship(item_id(hull), None, None);
         native
@@ -107,7 +107,7 @@ fn catalog_module_charge_size_and_activation_match_pinned_pyfa() {
     let module_state = ValOptions::new(false).with_override(ValKind::ModuleState, Enabled);
     for row in case["expected"]["states"].as_array().unwrap() {
         let module: u32 = serde_json::from_value(row["module_type_id"].clone()).unwrap();
-        let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
+        let mut sol = SolOwned::new_with_pyfa_compatibility(evaluator.source.raw());
         let mut native = sol.add_fit();
         native.set_ship(item_id(hull), None, None);
         native

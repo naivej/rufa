@@ -31,7 +31,7 @@ mod mining {
     use std::collections::BTreeSet;
 
     use refine_core::{
-        ItemCommon, Lender, ModuleRack, SecZone, SecZoneCorruption, SkillLevel, SolOwned, Src,
+        ItemCommon, Lender, ModuleRack, SecZone, SecZoneCorruption, SkillLevel,
         stats::{StatMiningEntry, StatMiningItemKinds, StatMiningResourceKind},
     };
     use schemars::JsonSchema;
@@ -209,8 +209,11 @@ mod mining {
     }
 
     /// The caller checks the fitting scope and pilot before scheduling the native evaluation.
-    pub(crate) fn evaluate(source: &Src, input: &Fit) -> Result<MiningMetrics, EvaluationError> {
-        let mut sol = SolOwned::new_with_pyfa_compatibility(source);
+    pub(crate) fn evaluate(
+        source: &crate::refine_data::FittingSource,
+        input: &Fit,
+    ) -> Result<MiningMetrics, EvaluationError> {
+        let mut sol = source.compatible();
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut fit = sol.add_fit();
         fit.set_ship(item_id(PROCURER), None, None);

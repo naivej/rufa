@@ -12,7 +12,7 @@ pub(super) fn prepare_ship(
     scenario: &Scenario,
 ) -> (SolOwned, FitId, Vec<ItemId>) {
     assert_eq!(scenario.system_security, SystemSecurity::Hisec);
-    let mut sol = SolOwned::new_with_pyfa_compatibility(&evaluator.source);
+    let mut sol = SolOwned::new_with_pyfa_compatibility(evaluator.source.raw());
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let mut native = sol.add_fit();
     native.set_ship(item_id(fit.ship_type_id), None, None);
