@@ -20,9 +20,9 @@ use super::{
     item_attributes::{AttributeComparison, CatalogAttribute},
     item_effects::CatalogEffect,
     replacements::{MarketReplacements, ReplacementIndex},
-    skill_text::{CatalogSkillInfo, InspectCatalogSkills},
+    skill_text::{CatalogSkillInfo, InspectCatalogSkills, SkillEdges, SkillIndex},
 };
-use crate::{TypeId, catalog::CatalogError};
+use crate::{TypeId, catalog::CatalogError, refine_cargo::InventoryType};
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -520,15 +520,20 @@ impl NameIndex {
     }
 }
 
-impl BrowseIndex {
-    pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
+pub(super) struct CatalogIndexes {
+    pub browse: BrowseIndex,
+    pub skills: SkillIndex,
+}
+
+impl CatalogIndexes {
+    pub(super) fn load(db: &Connection) -> Result<(Vec<InventoryType>, Self), CatalogError> {
         let mut query = db.prepare(
-            "SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0),
+            "SELECT t.typeID, g.categoryID, t.groupID, COALESCE(t.published, 0), t.typeName,
                 t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr,
                 t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements,
-                t.metaLevel, t.iconID
+                t.metaLevel, t.iconID, t.reqskills, CASE WHEN g.categoryID=16 THEN t.requiredfor END
              FROM invtypes t JOIN invgroups g USING(groupID)
-             WHERE t.typeName IS NOT NULL ORDER BY t.typeID",
+             ORDER BY t.typeID",
         )?;
         let mut rows = query.query([])?;
         let mut items = Vec::new();
@@ -536,18 +541,34 @@ impl BrowseIndex {
         let mut icon_ids = Vec::new();
         let mut ship_indices = Vec::new();
         let mut skills_by_name = Vec::new();
+        let mut skills = SkillEdges::default();
+        let mut inventory = Vec::new();
         let mut localized_names = Vec::new();
         let mut localized_text = String::new();
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut replacement_rows = Vec::new();
         let mut command_burst_ids = Vec::new();
         while let Some(row) = rows.next()? {
+            let kind = InventoryType::read(row)?;
+            inventory.push(kind);
+            let text = |column: usize| {
+                row.get_ref(column)?
+                    .as_str_or_null()
+                    .map_err(rusqlite::Error::from)
+            };
+            let name = text(4)?;
+            // Fitting sees all types. Browsing requires an English name, but
+            // pilot validation still needs the edges of any unnamed skill.
+            if name.is_some() || kind.category == 16 {
+                skills.insert(kind.id, kind.category == 16, text(16)?, text(17)?)?;
+            }
+            let Some(name) = name else { continue };
             let item = CatalogItem {
-                type_id: row.get(0)?,
-                name: Arc::from(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?),
-                group_id: row.get(2)?,
-                category_id: row.get(3)?,
-                published: row.get(4)?,
+                type_id: kind.id,
+                name: Arc::from(name),
+                group_id: kind.group.into(),
+                category_id: kind.category.into(),
+                published: kind.published,
                 market_group_id: row.get(5)?,
                 meta_group_id: row.get(6)?,
                 variation_parent_type_id: row.get(7)?,
@@ -564,11 +585,7 @@ impl BrowseIndex {
             }
             let mut labels = [Translation::Missing; LANGUAGES];
             for (language, label) in labels.iter_mut().enumerate() {
-                let Some(name) = row
-                    .get_ref(8 + language)?
-                    .as_str_or_null()
-                    .map_err(rusqlite::Error::from)?
-                else {
+                let Some(name) = text(8 + language)? else {
                     continue;
                 };
                 *label = if name == item.name.as_ref() {
@@ -654,7 +671,7 @@ impl BrowseIndex {
                 .filter(|item| market_publication(item, false))
                 .map(|item| (effective_group(item).0, item)),
         )?;
-        Ok(Self {
+        let browse = BrowseIndex {
             market_search: MarketSearch::new(&items),
             raw_search: RawSearch::new(items.iter().map(|item| item.name.as_ref())),
             names: Arc::new(CatalogNames::new(items, localized_text, localized_names)),
@@ -676,9 +693,13 @@ impl BrowseIndex {
             booster_slots,
             cargo_container_capacities,
             command_burst_ids,
-        })
+        };
+        let skills = skills.finish(db, &browse)?;
+        Ok((inventory, Self { browse, skills }))
     }
+}
 
+impl BrowseIndex {
     pub(super) fn command_burst_ids(&self) -> &[i64] {
         &self.command_burst_ids
     }
@@ -1532,7 +1553,7 @@ mod tests {
     fn all_catalog_names_follow_pyfa_english_precedence_and_skill_scope() {
         let path = PathBuf::from(env::var_os("RUFA_EVE_DB").unwrap());
         let db = crate::catalog::open_verified(&path).unwrap();
-        let catalog = BrowseIndex::load(&db).unwrap();
+        let catalog = CatalogIndexes::load(&db).unwrap().1.browse;
         for skills in [false, true] {
             let mut english = HashMap::new();
             let mut all = HashMap::<String, Vec<TypeId>>::new();

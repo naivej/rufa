@@ -239,7 +239,7 @@ pub(crate) fn open_verified(path: &Path) -> Result<VerifiedDb, CatalogError> {
 }
 
 impl VerifiedDb {
-    #[cfg(feature = "mcp-preview")]
+    #[cfg(feature = "refine-engine")]
     pub(crate) fn reader(&self) -> Result<Self, CatalogError> {
         Self::connect(Arc::clone(&self.image))
     }

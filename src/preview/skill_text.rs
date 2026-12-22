@@ -145,51 +145,57 @@ fn invalid(field: impl Into<String>, detail: impl Into<String>) -> Issue {
     Issue::new("invalid_skill_text", field, detail, false)
 }
 
-impl SkillIndex {
-    pub(super) fn load(db: &Connection, catalog: &BrowseIndex) -> Result<Self, CatalogError> {
-        let mut query = db.prepare(
-            "SELECT t.typeID, g.categoryID = 16, t.reqskills,
-                    CASE WHEN g.categoryID = 16 THEN t.requiredfor END
-             FROM invtypes t JOIN invgroups g USING(groupID)
-             WHERE g.categoryID = 16 OR (t.typeName IS NOT NULL AND NULLIF(t.reqskills, '') IS NOT NULL)",
-        )?;
-        let rows = query.query_map([], |row| {
-            Ok((
-                row.get::<_, TypeId>(0)?,
-                row.get::<_, bool>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, Option<String>>(3)?,
-            ))
-        })?;
-        let mut skills = HashSet::new();
-        let mut requirements = HashMap::new();
-        let mut reverse_edges = HashMap::new();
-        for row in rows {
-            let (id, skill, raw, reverse) = row?;
-            let parse = |raw: Option<String>| -> Result<Vec<(TypeId, u8)>, CatalogError> {
-                raw.filter(|raw| !raw.is_empty()).map_or_else(
-                    || Ok(Vec::new()),
-                    |raw| {
-                        serde_json::from_str::<OrderedSkills>(&raw)
-                            .map(|entries| entries.0)
-                            .map_err(|e| {
-                                CatalogError::Refine(format!("invalid skill edges for {id}: {e}"))
-                            })
-                    },
-                )
-            };
-            let prerequisites = parse(raw)?;
-            if !prerequisites.is_empty() {
-                requirements.insert(id, prerequisites);
-            }
-            if skill {
-                skills.insert(id);
-                let entries = parse(reverse)?;
-                if !entries.is_empty() {
-                    reverse_edges.insert(id, entries);
-                }
+#[derive(Default)]
+pub(super) struct SkillEdges {
+    skills: HashSet<TypeId>,
+    requirements: HashMap<TypeId, Vec<(TypeId, u8)>>,
+    reverse_edges: HashMap<TypeId, Vec<(TypeId, u8)>>,
+}
+
+impl SkillEdges {
+    pub(super) fn insert(
+        &mut self,
+        id: TypeId,
+        skill: bool,
+        raw: Option<&str>,
+        reverse: Option<&str>,
+    ) -> Result<(), CatalogError> {
+        let parse = |raw: Option<&str>| -> Result<Vec<(TypeId, u8)>, CatalogError> {
+            raw.filter(|raw| !raw.is_empty()).map_or_else(
+                || Ok(Vec::new()),
+                |raw| {
+                    serde_json::from_str::<OrderedSkills>(raw)
+                        .map(|entries| entries.0)
+                        .map_err(|e| {
+                            CatalogError::Refine(format!("invalid skill edges for {id}: {e}"))
+                        })
+                },
+            )
+        };
+        let prerequisites = parse(raw)?;
+        if !prerequisites.is_empty() {
+            self.requirements.insert(id, prerequisites);
+        }
+        if skill {
+            self.skills.insert(id);
+            let entries = parse(reverse)?;
+            if !entries.is_empty() {
+                self.reverse_edges.insert(id, entries);
             }
         }
+        Ok(())
+    }
+
+    pub(super) fn finish(
+        self,
+        db: &Connection,
+        catalog: &BrowseIndex,
+    ) -> Result<SkillIndex, CatalogError> {
+        let Self {
+            skills,
+            requirements,
+            reverse_edges,
+        } = self;
         let dependents = reverse_edges
             .into_iter()
             .map(|(id, entries)| {
@@ -233,7 +239,7 @@ impl SkillIndex {
                 caps.insert(id, cap);
             }
         }
-        Ok(Self {
+        Ok(SkillIndex {
             skills,
             names: catalog.name_index(true),
             requirements,
@@ -241,7 +247,9 @@ impl SkillIndex {
             alpha_clones,
         })
     }
+}
 
+impl SkillIndex {
     pub(super) fn contains(&self, id: TypeId) -> bool {
         self.skills.contains(&id)
     }

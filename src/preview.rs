@@ -346,31 +346,22 @@ impl Preview {
         let db = catalog::open_verified(eve_db)?;
         // Each thread owns its SQLite connection. All read the same verified
         // bytes, which are released before we serve any requests.
-        let fitting_db = db.reader()?;
         let text_db = db.reader()?;
         std::thread::scope(|scope| {
             let text = std::thread::Builder::new()
                 .name("rufa-item-text".into())
                 .spawn_scoped(scope, move || item_text::ItemText::load(&text_db))?;
-            let fitting = std::thread::Builder::new()
-                .name("rufa-fitting-data".into())
-                .spawn_scoped(scope, move || -> Result<_, CatalogError> {
-                    let snapshot = Arc::new(refine_data::Snapshot::load(&fitting_db)?);
-                    let prepared = refine_data::prepare(&snapshot)?;
-                    let engine = Arc::new(RefineEvaluator::from_prepared(prepared));
-                    let attributes = item_attributes::AttributeIndex::load(
-                        &fitting_db,
-                        Arc::clone(&snapshot.attributes),
-                    )?;
-                    Ok((snapshot, engine, attributes))
-                })?;
-            let browse_index = catalog_browse::BrowseIndex::load(&db)?;
-            let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
+            let (snapshot, indexes) =
+                refine_data::Snapshot::with_inventory(&db, catalog_browse::CatalogIndexes::load)?;
+            let snapshot = Arc::new(snapshot);
+            let browse_index = indexes.browse;
+            let skill_index = indexes.skills;
+            let prepared = refine_data::prepare(&snapshot)?;
+            let engine = Arc::new(RefineEvaluator::from_prepared(prepared));
+            let attributes =
+                item_attributes::AttributeIndex::load(&db, Arc::clone(&snapshot.attributes))?;
             let scrambler_clipboard = mutated_module::ScramblerClipboard::load(&db, &browse_index)?;
             let builtin_implant_sets = builtin_implant_sets::load(&db, &browse_index)?;
-            let (snapshot, engine, attributes) = fitting
-                .join()
-                .map_err(|_| CatalogError::Refine("fitting data preparation stopped".into()))??;
             let catalog = EftCatalog::from_verified(&db, &browse_index, &snapshot)?;
             let item_text = text
                 .join()

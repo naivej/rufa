@@ -278,9 +278,7 @@ mod tests {
     #[ignore = "requires the pinned Pyfa eve.db"]
     fn shield_operation_scales_shared_recharge_effect_only_for_the_skill() {
         let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
-        let connection =
-            rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-                .unwrap();
+        let connection = crate::catalog::open_verified(std::path::Path::new(&db)).unwrap();
         let source = prepare_local(&Snapshot::load(&connection).unwrap())
             .unwrap()
             .source;

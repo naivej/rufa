@@ -9,9 +9,11 @@ use std::{
 use rusqlite::Connection;
 
 use super::{AttributeRow, EffectRow, EffectTiming};
-use crate::refine_cargo::LocalTypeCatalog;
+use crate::refine_cargo::{InventoryType, LocalTypeCatalog};
 use crate::{
-    CatalogError, TypeId, catalog::Attributes, refine_drones::mutation::Rolls,
+    CatalogError, TypeId,
+    catalog::{Attributes, VerifiedDb},
+    refine_drones::mutation::Rolls,
     refine_scrambler::ScramblerData,
 };
 
@@ -46,8 +48,29 @@ pub(crate) struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        Self::read(db, None)
+    pub(crate) fn load(db: &VerifiedDb) -> Result<Self, CatalogError> {
+        let (snapshot, ()) =
+            Self::with_inventory(db, |db| Ok((InventoryType::load(db, None)?, ())))?;
+        Ok(snapshot)
+    }
+
+    /// The MCP reader also indexes names, translations and skills. Reuse its
+    /// ordered type rows while a second reader prepares the shared attributes.
+    pub(crate) fn with_inventory<T>(
+        db: &VerifiedDb,
+        read: impl FnOnce(&Connection) -> Result<(Vec<InventoryType>, T), CatalogError>,
+    ) -> Result<(Self, T), CatalogError> {
+        let reader = db.reader()?;
+        std::thread::scope(|scope| {
+            let attributes = std::thread::Builder::new()
+                .name("rufa-attributes".into())
+                .spawn_scoped(scope, move || Attributes::load(&reader, None))?;
+            let (inventory, index) = read(db)?;
+            let attributes = attributes
+                .join()
+                .map_err(|_| CatalogError::Refine("attribute preparation stopped".into()))??;
+            Ok((Self::assemble(db, attributes, inventory)?, index))
+        })
     }
 
     // Only the initial evaluator is reachable in a one-shot preview. Load
@@ -62,12 +85,21 @@ impl Snapshot {
         for id in skills.query_map([], |row| row.get::<_, TypeId>(0))? {
             ids.insert(id?);
         }
-        Self::read(db, Some(&ids))
+        let attributes = Attributes::load(db, Some(&ids))?;
+        Self::assemble(db, attributes, InventoryType::load(db, Some(&ids))?)
     }
 
-    fn read(db: &Connection, selection: Option<&BTreeSet<TypeId>>) -> Result<Self, CatalogError> {
-        let attributes = Arc::new(Attributes::load(db, selection)?);
-        let types = Arc::new(LocalTypeCatalog::load(db, &attributes, selection)?);
+    fn assemble(
+        db: &Connection,
+        attributes: Attributes,
+        inventory: Vec<InventoryType>,
+    ) -> Result<Self, CatalogError> {
+        let attributes = Arc::new(attributes);
+        let types = Arc::new(LocalTypeCatalog::from_inventory(
+            db,
+            &attributes,
+            inventory,
+        )?);
         let groups = db
             .prepare("SELECT groupID,categoryID FROM invgroups WHERE categoryID IS NOT NULL ORDER BY groupID")?
             .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
