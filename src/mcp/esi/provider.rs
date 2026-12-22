@@ -232,7 +232,11 @@ impl EveProvider {
             .https_only(true)
             .connect_timeout(Duration::from_secs(5))
             .timeout(Duration::from_secs(15))
-            .user_agent("Rufa/0.1.0 EVE fitting tool")
+            .user_agent(concat!(
+                "Rufa/",
+                env!("CARGO_PKG_VERSION"),
+                " EVE fitting tool"
+            ))
             .build()
             .map_err(|_| upstream())?;
         Ok(Self {

@@ -1,7 +1,5 @@
 # Ship fitting
 
-[English and Simplified Chinese terms](terms-zh.md)
-
 EVE Online fitting terms and the shorthand pilots use in fits, fleet chat and combat reports. “More alpha” asks for a bigger volley. “Alpha-friendly” describes a fit an Alpha clone can fly.
 
 [Weapons and damage](#weapons-and-damage) · [Movement, range control and warp](#movement-range-control-and-warp) · [Targeting, tackle and electronic warfare](#targeting-tackle-and-electronic-warfare) · [Hulls, fitting and pilots](#hulls-fitting-and-pilots) · [Tank, repairs and capacitor](#tank-repairs-and-capacitor) · [Drones, fleet support and capitals](#drones-fleet-support-and-capitals) · [Mining, scanning and operating space](#mining-scanning-and-operating-space)

@@ -161,7 +161,7 @@ impl std::str::FromStr for GameDataLanguage {
             "ja" | "ja-jp" => Ok(Self::Ja),
             "ko" | "ko-kr" => Ok(Self::Ko),
             "ru" | "ru-ru" => Ok(Self::Ru),
-            "zh" | "zh-cn" | "zh-hans" => Ok(Self::Zh),
+            "zh" => Ok(Self::Zh),
             _ => Err(()),
         }
     }

@@ -279,8 +279,8 @@ def source_manifest(source, vendor, revisions, recipe_files):
     for tool in ("tools/check_native.py", "tools/test_vault.py", "tools/test_launcher.py", "tools/pyfa_db.py"):
         if (product / tool).is_file():
             build += (tool,)
-    if (product / "examples/kestrel-zh-cn.eft").is_file():
-        build += ("examples/kestrel-zh-cn.eft",)
+    if (product / "examples/kestrel-zh.eft").is_file():
+        build += ("examples/kestrel-zh.eft",)
     # The offline native checks depend on the saved-data schema, synthetic
     # characters, fitting examples and recorded provider replies.
     fixtures = sorted(path for path in (product / "tests/fixtures").glob("*") if path.is_file())

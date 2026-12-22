@@ -26,9 +26,8 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 Talk to your agent in any language. To match the names in your EVE client, set
 `--lang` before `mcp`, for example `rufa --lang fr mcp --eve-db PATH`. Supported
-values are `en` (default), `fr`, `ja`, `ko`, `ru` and `zh`. Existing `zh-CN`
-configurations still work. Check `rufa --help` for support on your build.
-The v0.1.0 release predates this option.
+values are `en` (default), `fr`, `ja`, `ko`, `ru` and `zh`. For Simplified Chinese,
+use `rufa --lang zh mcp --eve-db PATH`. This option requires Rufa 0.1.1 or later.
 
 The setting selects game terms, skill text and EFT and MultiBuy names. You can
 mix English and localized names when importing. For one catalog lookup, use

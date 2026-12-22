@@ -885,9 +885,7 @@ fn game_data_language_keeps_help_in_english() {
     let help = server_command().arg("--help").output().unwrap();
     assert!(help.status.success());
     assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: rufa"));
-    for language in [
-        "en", "fr", "ja", "ko", "ru", "zh", "zh-CN", "zh_CN", "zh-Hans", "zh-cn",
-    ] {
+    for language in ["en", "fr", "ja", "ko", "ru", "zh"] {
         let output = server_command()
             .args(["--lang", language, "--help"])
             .output()
@@ -896,7 +894,13 @@ fn game_data_language_keeps_help_in_english() {
         assert_eq!(output.stdout, help.stdout);
         assert!(output.stderr.is_empty());
     }
-    for args in [vec!["--lang"], vec!["--lang", "xx", "mcp"]] {
+    for args in [
+        vec!["--lang"],
+        vec!["--lang", "xx", "mcp"],
+        vec!["--lang", "zh-CN", "mcp"],
+        vec!["--lang", "zh_CN", "mcp"],
+        vec!["--lang", "zh-Hans", "mcp"],
+    ] {
         let output = server_command().args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
@@ -948,13 +952,7 @@ fn stdio_localized_game_data_and_english_tools() {
             "Scourge Light Missile",
             "Ведение орудийного огня",
         ),
-        (
-            "zh-CN",
-            "茶隼级",
-            "轻型导弹发射器 I",
-            "鞭挞轻型导弹",
-            "射击学",
-        ),
+        ("zh", "茶隼级", "轻型导弹发射器 I", "鞭挞轻型导弹", "射击学"),
     ] {
         check_game_data_language(language, hull, launcher, ammo, skill, &mut discovery);
     }
@@ -1133,7 +1131,7 @@ fn check_game_data_language(
         json!({"workspace":fit["workspace"]}),
         false,
     );
-    if language == "zh-CN" {
+    if language == "zh" {
         check_mixed_eft(&mut call, skill_text);
     }
     drop(input);
@@ -1193,7 +1191,7 @@ fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text
         "ambiguous_type"
     );
     assert!(skill_text.contains("采矿驳船操作 5"));
-    let zh = include_str!("../examples/kestrel-zh-cn.eft");
+    let zh = include_str!("../examples/kestrel-zh.eft");
     let en = include_str!("fixtures/kestrel-insufficient-skills.eft");
     let mixed = format!(
         "{0}\n鞭挞轻型导弹 x100",
