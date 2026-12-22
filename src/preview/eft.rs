@@ -133,8 +133,7 @@ pub(super) struct EftCatalog {
     // distinguishes an unknown name from known, unsupported equipment.
     names: HashMap<Arc<str>, TypeId>,
     // None marks collisions. A translated name alone must never pick one of several IDs.
-    chinese_names: HashMap<Arc<str>, Option<TypeId>>,
-    pub(super) locale: crate::Locale,
+    localized_names: HashMap<Arc<str>, Option<TypeId>>,
     compatible_charges: HashMap<TypeId, Vec<TypeId>>,
     fitting_restrictions: FittingRestrictions,
     export_items: HashMap<TypeId, ExportItem>,
@@ -144,7 +143,7 @@ pub(super) struct EftCatalog {
 
 struct ExportItem {
     name: String,
-    chinese_name: Option<Arc<str>>,
+    localized_name: Option<Arc<str>>,
     multi_buy_order: usize,
 }
 
@@ -406,13 +405,13 @@ impl EftCatalog {
     ) -> Result<Self, CatalogError> {
         let names = index.item_names();
         let mut by_name = HashMap::with_capacity(names.size_hint().0);
-        let mut chinese_names = HashMap::new();
+        let mut localized_names = HashMap::new();
         for (item, translation) in names {
             // Keep Pyfa's first-row rule for canonical English names.
             let id = item.type_id;
             by_name.entry(item.name.clone()).or_insert(id);
             if let Some(translation) = translation.filter(|name| !name.is_empty()) {
-                chinese_names
+                localized_names
                     .entry(Arc::<str>::from(translation))
                     .and_modify(|entry| *entry = None)
                     .or_insert(Some(id));
@@ -468,12 +467,12 @@ impl EftCatalog {
                     ExportItem {
                         name,
                         // Keep exports round-trippable when a translation is absent or ambiguous.
-                        chinese_name: index
-                            .translated_type_name(id, index.locale.into())
-                            .filter(|&zh| {
-                                chinese_names.get(zh) == Some(&Some(id))
+                        localized_name: index
+                            .translated_type_name(id, index.game_data_language)
+                            .filter(|&translation| {
+                                localized_names.get(translation) == Some(&Some(id))
                                     && by_name
-                                        .get(port_type_name(zh))
+                                        .get(port_type_name(translation))
                                         .is_none_or(|&other| other == id)
                             })
                             .map(Arc::from),
@@ -484,8 +483,7 @@ impl EftCatalog {
             .collect();
         Ok(Self {
             names: by_name,
-            chinese_names,
-            locale: index.locale,
+            localized_names,
             compatible_charges: load_compatible_charges(db)?,
             fitting_restrictions: FittingRestrictions::load(db, &EFT_HULLS)?,
             export_items,
@@ -501,7 +499,7 @@ impl EftCatalog {
     // EFT and MultiBuy are user-facing. ESI, XML and canonical formats keep export_name().
     pub(super) fn display_name(&self, id: TypeId) -> &str {
         let item = &self.export_items[&id];
-        item.chinese_name.as_deref().unwrap_or(&item.name)
+        item.localized_name.as_deref().unwrap_or(&item.name)
     }
 
     pub(super) fn multi_buy_order(&self, id: TypeId) -> usize {
@@ -512,11 +510,11 @@ impl EftCatalog {
         self.names
             .get(name)
             .copied()
-            .or_else(|| self.chinese_names.get(name).copied().flatten())
+            .or_else(|| self.localized_names.get(name).copied().flatten())
     }
 
     pub(super) fn ambiguous_name(&self, name: &str) -> bool {
-        !self.names.contains_key(name) && self.chinese_names.get(name) == Some(&None)
+        !self.names.contains_key(name) && self.localized_names.get(name) == Some(&None)
     }
 
     fn eft_type(&self, name: &str, line: usize) -> Result<Option<TypeId>, ImportIssue> {
@@ -525,14 +523,12 @@ impl EftCatalog {
             return Err(issue(
                 "ambiguous_type",
                 line,
-                format!("“{name}”对应多个物品，请核对 type_id 后改用英文全名。"),
+                format!(
+                    "Multiple items match {name:?}. Check the type_id and use the exact English name."
+                ),
             ));
         }
         Ok(self.type_id(key))
-    }
-
-    fn separator(&self, ch: char) -> bool {
-        ch == ',' || (self.locale == crate::Locale::ZhCn && ch == '，')
     }
 
     pub(super) fn fitted_group_limit(&self, fit: &Fit, type_id: TypeId) -> Option<usize> {
@@ -726,7 +722,7 @@ impl EftCatalog {
             .map(|(s, _)| s)
             .ok_or_else(|| issue("invalid_header", header_line, "Expected [ship, fit name]."))?;
         let (ship, title) = header
-            .split_once(|ch| self.separator(ch))
+            .split_once([',', '，'])
             .ok_or_else(|| issue("invalid_header", header_line, "Expected [ship, fit name]."))?;
         let (ship, title) = (
             ship.trim_matches(is_pyfa_whitespace),
@@ -829,10 +825,8 @@ impl EftCatalog {
                     format!("The item syntax '{line}' is outside the preview."),
                 ));
             }
-            let (name, charge) = match item.split_once(|ch| self.separator(ch)) {
-                Some((name, charge)) if !charge.contains(|ch| self.separator(ch)) => {
-                    (name, Some(charge))
-                }
+            let (name, charge) = match item.split_once([',', '，']) {
+                Some((name, charge)) if !charge.contains([',', '，']) => (name, Some(charge)),
                 Some(_) => {
                     return Err(issue(
                         "unsupported_syntax",
@@ -1288,8 +1282,7 @@ mod tests {
     fn catalog() -> EftCatalog {
         EftCatalog {
             export_items: HashMap::new(),
-            chinese_names: HashMap::new(),
-            locale: crate::Locale::En,
+            localized_names: HashMap::new(),
             compatible_charges: HashMap::new(),
             fitting_restrictions: Default::default(),
             xml_files: Default::default(),

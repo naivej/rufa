@@ -44,6 +44,11 @@ and inspect the saved rows again.
 
 ## Importing, exporting and round-trips
 
+For EFT and skill text, use the session's game language or canonical English
+names. Mixed input is supported. Resolve an ambiguous translation by type ID
+and use the exact English name in the text. EFT and MultiBuy use the session
+language where a translated name identifies the same item. XML uses English.
+
 Use `derive_fit` for fitting text. Identify EFT Config explicitly.
 Use `import_fit_files` for files, including multi-fit XML and Config sections.
 Use ordinary single-link files. Rufa reserves `saveddata.db` and its journal

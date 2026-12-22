@@ -881,34 +881,99 @@ fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
 }
 
 #[test]
-fn language_is_explicit_and_help_is_localized() {
-    for (args, expected) in [
-        (vec!["--help"], "Usage: rufa"),
-        (vec!["--lang", "en", "--help"], "Usage: rufa"),
-        (vec!["--lang", "zh-CN", "--help"], "用法：rufa"),
-        (vec!["--lang", "zh_CN", "--help"], "用法：rufa"),
-        (vec!["--lang", "zh-Hans", "--help"], "用法：rufa"),
-        (vec!["--lang", "zh-cn", "--help"], "用法：rufa"),
-        (vec!["--lang", "zh", "--help"], "用法：rufa"),
+fn game_data_language_keeps_help_in_english() {
+    let help = server_command().arg("--help").output().unwrap();
+    assert!(help.status.success());
+    assert!(String::from_utf8_lossy(&help.stdout).contains("Usage: rufa"));
+    for language in [
+        "en", "fr", "ja", "ko", "ru", "zh", "zh-CN", "zh_CN", "zh-Hans", "zh-cn",
     ] {
-        let output = server_command().args(args).output().unwrap();
+        let output = server_command()
+            .args(["--lang", language, "--help"])
+            .output()
+            .unwrap();
         assert!(output.status.success());
-        assert!(String::from_utf8(output.stdout).unwrap().contains(expected));
+        assert_eq!(output.stdout, help.stdout);
         assert!(output.stderr.is_empty());
     }
     for args in [vec!["--lang"], vec!["--lang", "xx", "mcp"]] {
         let output = server_command().args(args).output().unwrap();
         assert_eq!(output.status.code(), Some(2));
         assert!(output.stdout.is_empty());
-        assert!(String::from_utf8(output.stderr).unwrap().contains("zh-CN"));
+        assert!(
+            String::from_utf8(output.stderr)
+                .unwrap()
+                .contains("Use --lang")
+        );
     }
 }
 
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
-fn stdio_chinese_search_import_evaluation_and_round_trip() {
-    let mut child = server_command()
-        .args(["--lang", "zh-CN", "mcp", "--eve-db"])
+fn stdio_localized_game_data_and_english_tools() {
+    let mut discovery = None;
+    for (language, hull, launcher, ammo, skill) in [
+        (
+            "en",
+            "Kestrel",
+            "Light Missile Launcher I",
+            "Scourge Light Missile",
+            "Gunnery",
+        ),
+        (
+            "fr",
+            "Kestrel",
+            "Lance-missiles léger I",
+            "Missile léger Scourge",
+            "Armement",
+        ),
+        (
+            "ja",
+            "ケストレル",
+            "ライトミサイルランチャーI",
+            "スコージライトミサイル",
+            "ガンナリー",
+        ),
+        (
+            "ko",
+            "케스트렐",
+            "라이트 미사일 런처 I",
+            "스커지 라이트 미사일",
+            "터렛 운용",
+        ),
+        (
+            "ru",
+            "Kestrel",
+            "Light Missile Launcher I",
+            "Scourge Light Missile",
+            "Ведение орудийного огня",
+        ),
+        (
+            "zh-CN",
+            "茶隼级",
+            "轻型导弹发射器 I",
+            "鞭挞轻型导弹",
+            "射击学",
+        ),
+    ] {
+        check_game_data_language(language, hull, launcher, ammo, skill, &mut discovery);
+    }
+}
+
+fn check_game_data_language(
+    language: &str,
+    hull: &str,
+    launcher: &str,
+    ammo: &str,
+    skill: &str,
+    discovery: &mut Option<Value>,
+) {
+    let mut command = server_command();
+    if language != "en" {
+        command.args(["--lang", language]);
+    }
+    let mut child = command
+        .args(["mcp", "--eve-db"])
         .arg(pinned_database())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -939,12 +1004,27 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
     };
     let init = request(
         "initialize",
-        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rufa-zh-test","version":"1"}}),
+        json!({"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"rufa-language-test","version":"1"}}),
     );
-    assert!(init["instructions"].as_str().unwrap().contains("简体中文"));
+    assert!(
+        init["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("Call describe_environment")
+    );
     let list = request("tools/list", json!({}));
     let tools = list["tools"].as_array().unwrap();
-    assert!(tools.iter().any(|tool| tool["name"] == "browse_catalog" && tool["title"] == "搜索舰船、装备和技能"));
+    let mut ordered = tools.clone();
+    ordered.sort_by_key(|tool| tool["name"].as_str().unwrap().to_owned());
+    let interface = json!([init["instructions"], ordered]);
+    if let Some(english) = discovery {
+        assert!(
+            interface == *english,
+            "MCP instructions or schemas changed for {language}"
+        );
+    } else {
+        *discovery = Some(interface);
+    }
     assert!(
         !tools
             .iter()
@@ -958,6 +1038,109 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
         assert_eq!(value, result["structuredContent"]);
         value
     };
+    let env = call("describe_environment", json!({}), false);
+    assert_eq!(env["local_fitting"]["tool"], "evaluate_local_fits");
+    assert_eq!(env["implementation"]["validation_status"], "validated");
+    assert!(
+        env["capacitor"]["example_eft"]
+            .as_str()
+            .unwrap()
+            .contains("Kestrel")
+    );
+    let page = call(
+        "browse_catalog",
+        json!({"view":"skills","text":skill}),
+        false,
+    );
+    assert!(
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type_id"] == 3300 && item["name"] == skill),
+        "{language}: {page}"
+    );
+    if language == "en" {
+        // A player can ask for a translated term on an existing English connection.
+        for (view, lang, term, id) in [
+            ("raw", "zh", "茶隼", 602),
+            ("skills", "ru", "Ведение орудийного огня", 3300),
+        ] {
+            let page = call(
+                "browse_catalog",
+                json!({"view":view,"game_data_language":lang,"text":term}),
+                false,
+            );
+            assert_eq!(page["items"][0]["type_id"], id);
+        }
+    }
+    let text = format!("{skill} IV");
+    let imported = call(
+        "import_skill_text",
+        json!({"text":text,"base":{"default_skill_level":0,"skill_levels":{}}}),
+        false,
+    );
+    assert_eq!(imported["pilot"]["skill_levels"]["3300"], 4, "{language}");
+    let pilot = call(
+        "inspect_pyfa_character",
+        json!({"preset":"all_5","include_skill_text":true,"skill_type_ids":[3300]}),
+        false,
+    );
+    assert_eq!(pilot["skills"][0]["name"], skill);
+    let skill_text = pilot["skill_text"].as_str().unwrap();
+    assert!(skill_text.contains(&format!("{skill} 5")), "{language}");
+    let copy = call(
+        "import_skill_text",
+        json!({"text":skill_text,"base":{"default_skill_level":0,"skill_levels":{}}}),
+        false,
+    );
+    assert_eq!(copy["lines_applied"], skill_text.lines().count());
+    assert_eq!(copy["pilot"]["skill_levels"]["17940"], 5);
+    let eft = format!("[{hull}, Test]\n{launcher}, {ammo}");
+    let fit = call(
+        "derive_fit",
+        json!({"operation":"import","inputs":[eft]}),
+        false,
+    );
+    let row = &fit["inputs"][0];
+    assert_eq!(row["outcome"], "accepted", "{language}: {row}");
+    assert_eq!(row["revision"]["ship_type_id"], 602);
+    let exported = call(
+        "export_fit",
+        json!({"workspace":fit["workspace"],"revision":row["revision"]["id"],"format":"eft"}),
+        false,
+    );
+    let output = exported["text"].as_str().unwrap();
+    assert!(
+        output.contains(&format!("[{hull}, Test]")),
+        "{language}: {output}"
+    );
+    assert!(
+        output.contains(&format!("{launcher}, {ammo}")),
+        "{language}: {output}"
+    );
+    let again = call(
+        "derive_fit",
+        json!({"operation":"import","workspace":fit["workspace"],"inputs":[output]}),
+        false,
+    );
+    assert_eq!(
+        again["inputs"][0]["revision"]["racks"],
+        row["revision"]["racks"]
+    );
+    call(
+        "release_workspace",
+        json!({"workspace":fit["workspace"]}),
+        false,
+    );
+    if language == "zh-CN" {
+        check_mixed_eft(&mut call, skill_text);
+    }
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}
+
+fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text: &str) {
     for (view, text, type_id) in [
         ("raw", "茶隼", 602),
         ("ships", "茶隼", 602),
@@ -1009,59 +1192,8 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
         call("inspect_catalog_item", json!({"name":"采矿驳船操作"}), true)["code"],
         "ambiguous_type"
     );
-    let pilot = call(
-        "inspect_pyfa_character",
-        json!({"preset":"all_5","include_skill_text":true,"skill_type_ids":[3300]}),
-        false,
-    );
-    assert_eq!(pilot["skills"][0]["name"], "射击学");
-    let skill_text = pilot["skill_text"].as_str().unwrap();
-    assert!(skill_text.contains("射击学 5"));
     assert!(skill_text.contains("采矿驳船操作 5"));
-    let copy = call(
-        "import_skill_text",
-        json!({"text":skill_text,"base":{"default_skill_level":0,"skill_levels":{}}}),
-        false,
-    );
-    assert_eq!(copy["lines_applied"], skill_text.lines().count());
-    assert_eq!(copy["pilot"]["skill_levels"]["17940"], 5);
-
-    let env = call("describe_environment", json!({}), false);
     let zh = include_str!("../examples/kestrel-zh-cn.eft");
-    assert_eq!(env["capacitor"]["example_eft"], zh);
-    assert_eq!(env["graphs"]["example_eft"], zh);
-    assert_eq!(env["local_fitting"]["tool"], "evaluate_local_fits");
-    assert_eq!(env["implementation"]["validation_status"], "validated");
-    for area in [
-        "local_fitting",
-        "fleet",
-        "graphs",
-        "capacitor",
-        "combat_profiles",
-        "implementation",
-    ] {
-        for (key, value) in env[area].as_object().unwrap() {
-            if key.ends_with("coverage") {
-                assert!(
-                    value
-                        .as_str()
-                        .unwrap()
-                        .chars()
-                        .any(|c| ('\u{3400}'..='\u{9fff}').contains(&c)),
-                    "{area}.{key}"
-                );
-            }
-        }
-    }
-    for example in env["fleet"]["example_fits"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .chain(env["capacitor"]["schedule_fits"].as_array().unwrap())
-        .chain([&env["fleet"]["ancillary_repair_fit"]])
-    {
-        assert!(example["title"].as_str().unwrap().contains('级'));
-    }
     let en = include_str!("fixtures/kestrel-insufficient-skills.eft");
     let mixed = format!(
         "{0}\n鞭挞轻型导弹 x100",
@@ -1084,7 +1216,7 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
         rows[3]["issues"][0]["detail"]
             .as_str()
             .unwrap()
-            .contains("装备")
+            .contains("no item named")
     );
     assert_eq!(rows[4]["outcome"], "rejected");
     assert_eq!(rows[4]["issue"]["code"], "unknown_ship");
@@ -1092,7 +1224,7 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
         rows[4]["issue"]["detail"]
             .as_str()
             .unwrap()
-            .contains("找不到舰船")
+            .contains("no ship named")
     );
     let workspace = &imports["workspace"];
     let evaluation = call(
@@ -1116,7 +1248,7 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
     );
     let text = stats["text"].as_str().unwrap();
     assert!(text.contains("轻导主动盾 (茶隼级)"));
-    assert!(text.contains("单轮伤害") && text.contains("扫描分辨率"));
+    assert!(text.contains("Volley") && text.contains("Scan resolution"));
     let original = &rows[2]["revision"];
     let mut export = |format: &str| {
         let out = call(
@@ -1131,7 +1263,7 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
     assert!(eft.contains("轻型导弹发射器 I, 鞭挞轻型导弹"));
     assert!(export("multi_buy").contains("轻型导弹发射器 I x4"));
     let html = export("html_safe");
-    assert!(html.contains(r#"<html lang="zh-CN">"#));
+    assert!(html.contains(r#"<html lang="en">"#));
     assert!(html.contains("轻型导弹发射器 I, 鞭挞轻型导弹"));
     assert!(export("xml").contains("<shipType value=\"Kestrel\"/>"));
     let reimport = call(
@@ -1144,6 +1276,4 @@ fn stdio_chinese_search_import_evaluation_and_round_trip() {
         assert_eq!(reimport["inputs"][0]["revision"][key], original[key]);
     }
     call("release_workspace", json!({"workspace":workspace}), false);
-    drop(input);
-    assert!(child.wait().unwrap().success());
 }

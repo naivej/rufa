@@ -54,42 +54,6 @@ fn remembered_grants_cannot_request_writes() {
         allow_fitting_writes: true,
     };
     assert!(
-        matches!(Esi::launch(registration, Some("test"), rufa::Locale::En), Err(error) if error.code == "esi_registration")
+        matches!(Esi::launch(registration, Some("test")), Err(error) if error.code == "esi_registration")
     );
-}
-
-#[test]
-fn chinese_consent_page_only_offers_configured_permissions() {
-    test_runtime().block_on(async {
-        for writes in [false, true] {
-            let listener = listen_loopback(0).unwrap();
-            let provider = Arc::new(FakeEve::default());
-            let mut service = setup(listener.local_addr().unwrap().port(), provider.clone());
-            let config = Arc::get_mut(&mut service).unwrap();
-            config.locale = rufa::Locale::ZhCn;
-            config.allow_fitting_writes = writes;
-            let task = tokio::spawn(http::serve(listener, browser::router(service.clone())));
-            let url = service.begin().unwrap().sign_in_url;
-            let http = crate::mcp::public_http::client_builder()
-                .timeout(Duration::from_secs(3))
-                .build()
-                .unwrap();
-            let response = http.get(&url).send().await.unwrap();
-            assert_eq!(response.status(), StatusCode::OK);
-            assert_eq!(response.headers()["cache-control"], "no-store");
-            assert_eq!(response.headers()["referrer-policy"], "same-origin");
-            let html = response.text().await.unwrap();
-            assert!(html.contains("lang=zh-CN"));
-            assert!(html.contains("已保存的装配"));
-            assert_eq!(html.contains("fitting_writes=true"), writes);
-            assert_eq!(html.contains("删除单个或全部"), writes);
-            assert_eq!(html.contains("前往 EVE Online"), !writes);
-            assert_eq!(
-                http.post(&url).send().await.unwrap().status(),
-                StatusCode::FORBIDDEN
-            );
-            assert_eq!(provider.exchanges.load(Ordering::SeqCst), 0);
-            task.abort();
-        }
-    });
 }

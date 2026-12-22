@@ -1,16 +1,21 @@
 ---
 name: use-rufa
-description: Set up or troubleshoot Rufa MCP and use it to build, compare, price or repair EVE Online ship fits. Use for EFT imports, Pyfa saved fits and live tabs, pilot skills, fleet effects, and EVE fittings through ESI. 支持中文安装和排查 Rufa、EVE 配船、装配比较、技能导入、估价、Pyfa 和 ESI。
+description: Set up or troubleshoot Rufa MCP and use it to build, compare, price or repair EVE Online ship fits. Use for EFT imports, Pyfa saved fits and live tabs, pilot skills, fleet effects, and EVE fittings through ESI.
 ---
 
-# Use Rufa · EVE 配船助手
-
-中文请求请先读[简体中文指南](references/zh-CN/guide.md)，按任务查阅其中的中文参考。安装中文服务时按照[中文安装步骤](references/zh-CN/setup.md)检查所用版本。Rufa v0.1.0 发布包不支持 `--lang zh-CN`。若只用中文交流，已有可用的英文服务也可以复用。
+# Use Rufa
 
 For setup, troubleshooting or a new integration, follow [Local setup](references/setup.md)
 and report the resulting configuration, even when reusing an existing server.
 For fitting work, reuse the connected server. Keep experiments in memory unless
 the player asks to save, change the desktop or act on an account.
+
+## Language
+
+Reply in the player's language. Reuse the connected server regardless of the
+language of the conversation. For official EVE names, use the player's game
+language and confirm ambiguous names by type ID. Consult the [fitting glossary](references/glossary.md)
+for player shorthand. Preserve custom fit titles, notes and character names.
 
 ## Choose the source
 

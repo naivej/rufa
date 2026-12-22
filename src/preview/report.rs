@@ -87,7 +87,6 @@ pub(super) fn render(
     }
     Ok(stats(
         calculated,
-        catalog.locale,
         catalog.display_name(revision.fit.ship_type_id),
         &revision.title,
     ))
@@ -197,7 +196,7 @@ pub(super) fn validate_fit(fit: &Fit) -> Result<(), Issue> {
     Ok(())
 }
 
-fn stats(report: &FitReport, locale: crate::Locale, hull: &str, title: &str) -> String {
+fn stats(report: &FitReport, hull: &str, title: &str) -> String {
     let amount = |value| format_amount(value, false);
     let ehp = |value| format_amount(value, true);
     let mut text = format!("{title} ({hull})\n\n");
@@ -205,29 +204,26 @@ fn stats(report: &FitReport, locale: crate::Locale, hull: &str, title: &str) -> 
         let dps = amount(report.dps);
         writeln!(
             text,
-            "DPS: {dps} ({}: {dps}, {}: 0, {}: {})\n",
-            locale.text("Weapon", "武器"),
-            locale.text("Drone", "无人机"),
-            locale.text("Volley", "单轮伤害"),
+            "DPS: {dps} (Weapon: {dps}, Drone: 0, Volley: {})\n",
             amount(report.volley)
         )
         .unwrap();
     }
     let layers = [
         (
-            locale.text("Shield", "护盾"),
+            "Shield",
             report.tank.hp.shield,
             report.tank.ehp.shield,
             &report.tank.resonance.shield,
         ),
         (
-            locale.text("Armor", "装甲"),
+            "Armor",
             report.tank.hp.armor,
             report.tank.ehp.armor,
             &report.tank.resonance.armor,
         ),
         (
-            locale.text("Hull", "结构"),
+            "Hull",
             report.tank.hp.hull,
             report.tank.ehp.hull,
             &report.tank.resonance.hull,
@@ -250,13 +246,9 @@ fn stats(report: &FitReport, locale: crate::Locale, hull: &str, title: &str) -> 
         }
     }
     let [em, th, kin, exp] = by_damage.map(ehp);
-    let em_label = locale.text("Em", "电磁");
-    let th_label = locale.text("Th", "热能");
-    let kin_label = locale.text("Kin", "动能");
-    let exp_label = locale.text("Exp", "爆炸");
     writeln!(
         text,
-        "EHP: {} ({em_label}: {em}, {th_label}: {th}, {kin_label}: {kin}, {exp_label}: {exp})",
+        "EHP: {} (Em: {em}, Th: {th}, Kin: {kin}, Exp: {exp})",
         ehp(total)
     )
     .unwrap();
@@ -264,7 +256,7 @@ fn stats(report: &FitReport, locale: crate::Locale, hull: &str, title: &str) -> 
         let [em, th, kin, exp] = channels(resonance).map(|ratio| (1.0 - ratio) * 100.0);
         writeln!(
             text,
-            "{name}: {} ({em_label}: {em:.0}%, {th_label}: {th:.0}%, {kin_label}: {kin:.0}%, {exp_label}: {exp:.0}%)",
+            "{name}: {} (Em: {em:.0}%, Th: {th:.0}%, Kin: {kin:.0}%, Exp: {exp:.0}%)",
             ehp(effective.unwrap_or(hp))
         )
         .unwrap();
@@ -272,16 +264,14 @@ fn stats(report: &FitReport, locale: crate::Locale, hull: &str, title: &str) -> 
     if report.shield_repair != 0.0 {
         write!(
             text,
-            "\n{}: {} EHP/s",
-            locale.text("Self shield repair", "本地护盾维修"),
+            "\nSelf shield repair: {} EHP/s",
             ehp(report.shield_repair)
         )
         .unwrap();
         if report.shield_repair != report.sustained_shield_repair {
             write!(
                 text,
-                " ({}: {} EHP/s)",
-                locale.text("Sustained", "持续"),
+                " (Sustained: {} EHP/s)",
                 ehp(report.sustained_shield_repair)
             )
             .unwrap();
@@ -290,44 +280,27 @@ fn stats(report: &FitReport, locale: crate::Locale, hull: &str, title: &str) -> 
     }
     writeln!(
         text,
-        "\n{}: {} m/s\n{}: {} m",
-        locale.text("Speed", "速度"),
+        "\nSpeed: {} m/s\nSignature: {} m",
         amount(report.speed),
-        locale.text("Signature", "信号半径"),
         ehp(report.signature)
     )
     .unwrap();
     let cap_state = match report.capacitor.as_ref().expect("requested Stats report") {
         CapacitorOutcome::Stable {
             equilibrium_fraction,
-        } => format!(
-            "{} {:.0}%",
-            locale.text("Stable at", "稳定在"),
-            100.0 * equilibrium_fraction
-        ),
+        } => format!("Stable at {:.0}%", 100.0 * equilibrium_fraction),
         CapacitorOutcome::Depletes { duration_s } => {
             let seconds = duration_s.trunc() as u64;
-            let lasts = locale.text("Lasts", "可持续");
             if *duration_s <= 60.0 {
-                format!("{lasts} {seconds}s")
+                format!("Lasts {seconds}s")
             } else {
-                format!("{lasts} {}m{}s", seconds / 60, seconds % 60)
+                format!("Lasts {}m{}s", seconds / 60, seconds % 60)
             }
         }
     };
-    writeln!(
-        text,
-        "{}: {} GJ ({cap_state})\n{}: {} km\n{}: {:.0} mm\n{}: {}",
-        locale.text("Capacitor", "电容"),
-        ehp(report.capacity),
-        locale.text("Targeting range", "锁定距离"),
-        amount(report.targeting_range / 1000.0),
-        locale.text("Scan resolution", "扫描分辨率"),
-        report.scan_resolution,
-        locale.text("Sensor strength", "感应强度"),
-        amount(report.sensor_strength)
-    )
-    .unwrap();
+    writeln!(text, "Capacitor: {} GJ ({cap_state})\nTargeting range: {} km\nScan resolution: {:.0} mm\nSensor strength: {}",
+        ehp(report.capacity), amount(report.targeting_range / 1000.0), report.scan_resolution,
+        amount(report.sensor_strength)).unwrap();
     text
 }
 
@@ -391,11 +364,11 @@ fn efs(
             let mut name = if module.type_id == refine_data::REPORT_MWD {
                 "5MN Microwarpdrive I"
             } else {
-                catalog.export_name(module.type_id)
+                catalog.display_name(module.type_id)
             }
             .to_owned();
             if let Some(charge) = module.charge_type_id {
-                write!(name, ":  {}", catalog.export_name(charge)).unwrap();
+                write!(name, ":  {}", catalog.display_name(charge)).unwrap();
                 ids.push(json!([module.type_id, charge]));
             } else {
                 ids.push(json!(module.type_id));
@@ -412,7 +385,7 @@ fn efs(
     }
     body["name"] = json!(format!(
         "{}: {}",
-        catalog.export_name(fit.ship_type_id),
+        catalog.display_name(fit.ship_type_id),
         revision.title
     ));
     body["modTypeIDs"] = json!(ids);

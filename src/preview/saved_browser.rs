@@ -124,7 +124,7 @@ pub struct BrowseAddFits {
     pub profile: u64,
     /// Each whitespace-separated token must occur in the title, full hull name or short hull name. At most 256 UTF-8 bytes.
     pub text: Option<String>,
-    /// Effective Eos language for full and short hull names. Defaults to English.
+    /// Effective Eos language for full and short hull names. Defaults to the session game-data language.
     pub game_data_language: Option<GameDataLanguage>,
     /// Resume after this fit ID.
     pub after_id: Option<i64>,
@@ -397,7 +397,7 @@ impl Attachment {
         validate_saved_fit_page(request.limit, request.text.as_deref())?;
         let language = request
             .game_data_language
-            .unwrap_or_else(|| catalog.locale.into());
+            .unwrap_or(catalog.game_data_language);
         let tokens: Vec<String> = request
             .text
             .as_deref()
@@ -536,7 +536,7 @@ impl Attachment {
                     let name = row.name.as_deref().unwrap_or("").to_lowercase();
                     let ship = row.ship_name.as_deref().unwrap_or("").to_lowercase();
                     let english = hull
-                        .filter(|_| catalog.locale == crate::Locale::ZhCn)
+                        .filter(|_| catalog.game_data_language != GameDataLanguage::En)
                         .map(|item| item.name.to_lowercase());
                     if tokens.iter().all(|t| {
                         name.contains(t)

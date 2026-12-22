@@ -77,7 +77,7 @@ impl Preview {
             .map(|path| collection_path(path, output))
             .transpose()?;
         let mut fits = self.read_saved_collection(request.profile, output, cancellation)?;
-        fits.sort_by_key(|entry| (self.catalog.export_name(entry.fit.ship_type_id), entry.id));
+        fits.sort_by_key(|entry| (self.catalog.display_name(entry.fit.ship_type_id), entry.id));
         let text = self.render_collection(&fits, request.mode, cancellation)?;
         check_cancelled(cancellation, output)?;
         let bytes = text.len();
@@ -106,20 +106,12 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<String, Issue> {
         let catalog = &self.catalog;
-        let locale = self.locale();
-        let lang = locale.text("en", "zh-CN");
-        let heading = locale.text("Saved fittings", "已保存的装配");
-        let mut text = format!(
-            "<!doctype html>\n<html lang=\"{lang}\">\n<head><meta charset=\"utf-8\"><title>{heading}</title></head>\n<body>\n<h1>{heading}</h1>\n"
+        let mut text = String::from(
+            "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>Saved fittings</title></head>\n<body>\n<h1>Saved fittings</h1>\n",
         );
         if !fits.is_empty() {
             // Both admitted hulls belong to the Frigate group in the pinned catalog.
-            writeln!(
-                text,
-                "<section>\n<h2>{}</h2>",
-                locale.text("Frigate", "护卫舰")
-            )
-            .unwrap();
+            text.push_str("<section>\n<h2>Frigate</h2>\n");
             for ship in fits.chunk_by(|a, b| a.fit.ship_type_id == b.fit.ship_type_id) {
                 let ship_name = escape(catalog.display_name(ship[0].fit.ship_type_id));
                 writeln!(text, "<section>\n<h3>{ship_name}</h3>").unwrap();
@@ -195,7 +187,7 @@ fn escape(text: &str) -> String {
     escaped
 }
 
-pub(super) fn render(locale: crate::Locale, title: &str, eft: &str) -> Result<String, Issue> {
+pub(super) fn render(title: &str, eft: &str) -> Result<String, Issue> {
     // HTML parsers replace NUL with U+FFFD, silently changing the fit name.
     if title.contains('\0') || eft.contains('\0') {
         return Err(Issue::new(
@@ -205,11 +197,10 @@ pub(super) fn render(locale: crate::Locale, title: &str, eft: &str) -> Result<St
             false,
         ));
     }
-    let lang = locale.text("en", "zh-CN");
     let title = escape(title);
     let eft = escape(eft);
     Ok(format!(
-        "<!doctype html>\n<html lang=\"{lang}\">\n<head><meta charset=\"utf-8\"><title>{title}</title></head>\n<body>\n<h1>{title}</h1>\n<pre>{eft}</pre>\n</body>\n</html>\n"
+        "<!doctype html>\n<html lang=\"en\">\n<head><meta charset=\"utf-8\"><title>{title}</title></head>\n<body>\n<h1>{title}</h1>\n<pre>{eft}</pre>\n</body>\n</html>\n"
     ))
 }
 
@@ -219,22 +210,14 @@ mod tests {
 
     #[test]
     fn report_escapes_markup_in_title_and_eft() {
-        let html = render(crate::Locale::En, "a<&\"'\r", "[Kestrel, </pre><script>]").unwrap();
+        let html = render("a<&\"'\r", "[Kestrel, </pre><script>]").unwrap();
         assert!(html.contains("<title>a&lt;&amp;&quot;&#39;&#13;</title>"));
         assert!(html.contains("<pre>[Kestrel, &lt;/pre&gt;&lt;script&gt;]</pre>"));
         assert!(!html.contains("<script>"));
     }
 
     #[test]
-    fn chinese_report_escapes_user_text_without_translating_it() {
-        let html = render(crate::Locale::ZhCn, "Shield & 护盾", "[茶隼级, </pre>]").unwrap();
-        assert!(html.contains(r#"<html lang="zh-CN">"#));
-        assert!(html.contains("<title>Shield &amp; 护盾</title>"));
-        assert!(html.contains("<pre>[茶隼级, &lt;/pre&gt;]</pre>"));
-    }
-
-    #[test]
     fn report_rejects_nul_instead_of_changing_name() {
-        assert!(render(crate::Locale::En, "name\0other", "fit").is_err());
+        assert!(render("name\0other", "fit").is_err());
     }
 }

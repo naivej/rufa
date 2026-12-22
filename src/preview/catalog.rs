@@ -20,7 +20,7 @@ use super::{
     replacements::{MarketReplacements, ReplacementIndex},
     skill_text::{CatalogSkillInfo, InspectCatalogSkills},
 };
-use crate::{Locale, TypeId, catalog::CatalogError};
+use crate::{TypeId, catalog::CatalogError};
 use rusqlite::Connection;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -138,7 +138,7 @@ pub struct LocalizedNames {
     pub zh: Option<Arc<str>>,
 }
 
-/// Effective Eos game-data language. An omitted selector uses English.
+/// Effective Eos game-data language. An omitted selector uses the session default (English unless set with --lang).
 #[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "lowercase")]
 pub enum GameDataLanguage {
@@ -151,11 +151,18 @@ pub enum GameDataLanguage {
     Zh,
 }
 
-impl From<Locale> for GameDataLanguage {
-    fn from(locale: Locale) -> Self {
-        match locale {
-            Locale::En => Self::En,
-            Locale::ZhCn => Self::Zh,
+impl std::str::FromStr for GameDataLanguage {
+    type Err = ();
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_ascii_lowercase().replace('_', "-").as_str() {
+            "en" | "en-us" => Ok(Self::En),
+            "fr" | "fr-fr" => Ok(Self::Fr),
+            "ja" | "ja-jp" => Ok(Self::Ja),
+            "ko" | "ko-kr" => Ok(Self::Ko),
+            "ru" | "ru-ru" => Ok(Self::Ru),
+            "zh" | "zh-cn" | "zh-hans" => Ok(Self::Zh),
+            _ => Err(()),
         }
     }
 }
@@ -180,13 +187,13 @@ impl GameDataLanguage {
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct BrowseCatalog {
-    /// Raw lookup uses an English substring of at least three characters. Market, ship and skill queries use their Pyfa syntax.
+    /// Raw lookup needs at least three characters, or two for ja, ko and zh. Market, ship and skill queries use their Pyfa syntax.
     pub text: String,
     #[serde(default)]
     pub view: CatalogView,
     /// Market only. Use this attached profile's saved user_jargon.yaml overrides.
     pub profile: Option<u64>,
-    /// With view=market or view=ships, selects the language for matching and returned names. Defaults to en.
+    /// Language for matching and returned names in any view. Defaults to the session game-data language.
     pub game_data_language: Option<GameDataLanguage>,
     pub category_id: Option<u32>,
     pub group_id: Option<u32>,
@@ -238,7 +245,7 @@ pub enum InspectCatalogItem {
         /// Include the bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
-        /// Game data language for Description and Traits. Defaults to en.
+        /// Game data language for Description and Traits. Defaults to the session game-data language.
         game_data_language: Option<GameDataLanguage>,
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
@@ -263,7 +270,7 @@ pub enum InspectCatalogItem {
         skill_info: Option<InspectCatalogSkills>,
     },
     Name {
-        /// Exact case-sensitive English name or Pyfa legacy name, up to 256 UTF-8 bytes.
+        /// Exact English, localized or Pyfa legacy name (case-sensitive), up to 256 UTF-8 bytes.
         name: String,
         /// Include the game text used by Pyfa's Description page.
         #[serde(default)]
@@ -271,7 +278,7 @@ pub enum InspectCatalogItem {
         /// Include the bonus text used by Pyfa's Traits page.
         #[serde(default)]
         include_traits: bool,
-        /// Game data language for Description and Traits. Defaults to en.
+        /// Game data language for Description and Traits. Defaults to the session game-data language.
         game_data_language: Option<GameDataLanguage>,
         /// Include Market item columns and the capacity per cargo container when applicable.
         #[serde(default)]
@@ -298,7 +305,7 @@ pub enum InspectCatalogItem {
 }
 
 pub(super) struct BrowseIndex {
-    pub(super) locale: Locale,
+    pub(super) game_data_language: GameDataLanguage,
     items: Vec<CatalogItem>,
     folded_names: Vec<String>,
     meta_levels: Box<[u8]>,
@@ -401,7 +408,10 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 impl BrowseIndex {
-    pub(super) fn load(db: &Connection, locale: Locale) -> Result<Self, CatalogError> {
+    pub(super) fn load(
+        db: &Connection,
+        game_data_language: GameDataLanguage,
+    ) -> Result<Self, CatalogError> {
         let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.iconID, t.typeDescription, t.typeDescription_fr, t.typeDescription_ja, t.typeDescription_ko, t.typeDescription_ru, t.typeDescription_zh FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
         let rows = query.query_map([], |r| {
             Ok((
@@ -574,7 +584,7 @@ impl BrowseIndex {
         }
         let market_tree = MarketTree::load(
             db,
-            locale,
+            game_data_language,
             &items,
             &MARKET.market_roots,
             &MARKET.market_group_validity,
@@ -589,7 +599,7 @@ impl BrowseIndex {
                 .map(|item| (effective_group(item).0, item)),
         )?;
         Ok(Self {
-            locale,
+            game_data_language,
             market_search: MarketSearch::new(&items),
             items,
             folded_names,
@@ -627,7 +637,7 @@ impl BrowseIndex {
     }
 
     pub(super) fn item_names(&self) -> impl Iterator<Item = (&CatalogItem, Option<&str>)> {
-        let language = GameDataLanguage::from(self.locale).translation_index();
+        let language = self.game_data_language.translation_index();
         self.items.iter().enumerate().map(move |(i, item)| {
             (
                 item,
@@ -643,7 +653,7 @@ impl BrowseIndex {
     ) -> Result<CatalogPage, Issue> {
         let language = request
             .game_data_language
-            .unwrap_or_else(|| self.locale.into());
+            .unwrap_or(self.game_data_language);
         if request.view == CatalogView::Market {
             let matches =
                 self.market_search
@@ -725,7 +735,7 @@ impl BrowseIndex {
     ) -> Result<CatalogPage, Issue> {
         let language = request
             .game_data_language
-            .unwrap_or_else(|| self.locale.into());
+            .unwrap_or(self.game_data_language);
         let indices = self
             .market_search
             .read_async(&request.text, language, jargon, cancellation, scan)
@@ -808,23 +818,12 @@ impl BrowseIndex {
 }
 
 impl BrowseCatalog {
-    pub(super) fn validate(&self, locale: Locale) -> Result<(), Issue> {
+    pub(super) fn validate(&self, game_data_language: GameDataLanguage) -> Result<(), Issue> {
         if self.profile.is_some() && self.view != CatalogView::Market {
             return Err(Issue::new(
                 "invalid_profile",
                 "profile",
                 "Use profile only with view=market to apply saved jargon.",
-                false,
-            ));
-        }
-        if locale == Locale::En
-            && matches!(self.view, CatalogView::Raw | CatalogView::Skills)
-            && self.game_data_language.is_some()
-        {
-            return Err(Issue::new(
-                "invalid_game_data_language",
-                "game_data_language",
-                "Select view=ships or view=market to search names in a game-data language.",
                 false,
             ));
         }
@@ -836,22 +835,19 @@ impl BrowseCatalog {
                 false,
             ));
         }
-        let chinese =
-            self.game_data_language.unwrap_or_else(|| locale.into()) == GameDataLanguage::Zh;
-        let minimum = if chinese { 2 } else { 3 };
+        let minimum = match self.game_data_language.unwrap_or(game_data_language) {
+            GameDataLanguage::Ja | GameDataLanguage::Ko | GameDataLanguage::Zh => 2,
+            _ => 3,
+        };
         if self.text.len() > 256
             || (self.view == CatalogView::Raw && self.text.chars().count() < minimum)
         {
             return Err(Issue::new(
                 "invalid_text",
                 "text",
-                if locale == Locale::ZhCn {
-                    format!(
-                        "搜索词最长为 256 个 UTF-8 字节。原始目录搜索至少需要 {minimum} 个字符。"
-                    )
-                } else {
-                    "Supply at most 256 UTF-8 bytes. Raw catalog search requires at least three characters.".into()
-                },
+                format!(
+                    "Supply at most 256 UTF-8 bytes. Raw catalog search requires at least {minimum} characters."
+                ),
                 false,
             ));
         }
@@ -1028,7 +1024,7 @@ impl BrowseIndex {
     }
 
     pub(super) fn display_name(&self, item: &CatalogItem) -> Arc<str> {
-        self.translated_type_name(item.type_id, self.locale.into())
+        self.translated_type_name(item.type_id, self.game_data_language)
             .map(Arc::from)
             .unwrap_or_else(|| item.name.clone())
     }

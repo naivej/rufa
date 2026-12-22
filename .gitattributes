@@ -7,6 +7,4 @@ src/preview/pyfa_market_search.json text eol=lf
 src/preview/pyfa_item_effects.json text eol=lf
 tools/prepare.py text eol=lf
 tests/fixtures/*.eft -text diff
-src/mcp/zh_cn/*.json text eol=lf
-src/mcp/zh_cn/*.md text eol=lf
 examples/*.eft text eol=lf

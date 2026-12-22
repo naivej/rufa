@@ -100,7 +100,7 @@ def main():
         standalone = os.environ | {"RUFA_STDIO_BINARY": str(root / binary), "RUFA_EVE_DB": str(root / "eve.db")}
         cargo("test", "--test", "mcp_stdio", "--", "--ignored", "--exact",
               "stdio_discovery_and_inline_requests_close_cleanly",
-              "stdio_chinese_search_import_evaluation_and_round_trip",
+              "stdio_localized_game_data_and_english_tools",
               "stdio_negotiates_and_returns_structured_results_and_tool_errors",
               "stdio_session_registration_exposes_only_the_consented_esi_routes", env=standalone)
         if set(root.iterdir()) != {root / binary, root / "eve.db"}:

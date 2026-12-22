@@ -970,7 +970,7 @@ mod tests {
         let eve_db =
             Connection::open_with_flags(eve_db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap();
-        BrowseIndex::load(&eve_db, crate::Locale::En).unwrap()
+        BrowseIndex::load(&eve_db, crate::preview::GameDataLanguage::En).unwrap()
     }
 
     #[test]

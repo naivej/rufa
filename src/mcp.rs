@@ -8,7 +8,6 @@ use rmcp::{
     tool, tool_handler, tool_router,
     transport::{async_rw::AsyncRwTransport, stdio},
 };
-use rufa::Locale;
 use rufa::preview::ResolveMarketQuotes;
 use rufa::preview::{
     AddFitPage, ApplicationProfileOptions, AttachProfile, AttachResult,
@@ -179,7 +178,6 @@ mod dynamic_items;
 mod esi;
 mod market;
 mod public_http;
-mod zh_cn;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -354,7 +352,7 @@ enum SavedFitsView {
         profile: u64,
         /// Saved title substring with Pyfa's * wildcard. At most 256 UTF-8 bytes.
         text: String,
-        /// Effective Eos language for hull names and their order. Defaults to en.
+        /// Effective Eos language for hull names and their order. Defaults to the session game-data language.
         game_data_language: Option<GameDataLanguage>,
     },
 }
@@ -1056,7 +1054,7 @@ impl Server {
 #[tool_router(router = shared_tool_router)]
 impl Server {
     #[tool(
-        description = "Read the saved Recently Used Market items with {\"profile\":1}. Supports settings up to 4 KiB and 64 item IDs. Entries preserve the saved order and duplicates, with English catalog records or null for unresolved IDs. Both Pyfa position arrays use zero-based positions in entries. They show the visits on a fresh Pyfa service read and the items left in its memory afterward. This call is read-only."
+        description = "Read the saved Recently Used Market items with {\"profile\":1}. Supports settings up to 4 KiB and 64 item IDs. Entries preserve the saved order and duplicates, with catalog records in the session game-data language or null for unresolved IDs. Both Pyfa position arrays use zero-based positions in entries. They show the visits on a fresh Pyfa service read and the items left in its memory afterward. This call is read-only."
     )]
     fn browse_recent_market_items(
         &self,
@@ -1069,9 +1067,9 @@ impl Server {
     }
 
     #[tool(
-        description = r#"Find types in the pinned catalog. The default raw view matches an English literal substring of at least three characters. Use view=ships for Pyfa's ship and structure search, with space-separated terms and * as a wildcard. Use view=market for Pyfa's default Market item search, for example {"view":"market","text":"shield sml booster"}. Market terms match in any order. It expands whole jargon terms before the minimum search length, and * matches zero or more word characters and ? matches zero or one. Prefix re: for a bounded regex subset with literals, simple classes, plain and noncapturing groups, alternation, repetition counts without spaces and i, m, s, u flags. Unsupported syntax returns invalid_market_regex. Market uses normal publication and all meta buttons selected. For saved abbreviations pass the attached profile, for example {"view":"market","profile":1,"text":"shield sml booster"}. Check jargon.file_sha256 across pages. A null digest means no user_jargon.yaml. Use Pyfa's indented ASCII block lists up to 65536 bytes, 512 keys of up to 64 bytes and 32 replacements of up to 256 bytes per key. Unsupported definitions return unsupported_market_jargon. Omit profile for bundled jargon only. Live Market selections are unavailable.
-Ships and Market accept the effective game_data_language (defaults to en) for matching and returned names. Pyfa checks publication after the first 100 matching candidates. Raw, Ships and Market use type ID order.
-For Character Editor skill search use {"view":"skills","text":"Operation Missile","limit":64}. Enter nonempty English text. Space-separated terms match in any order, * matches any sequence, % and _ are literal. Skills are sorted by name after the first 100 matches in skill group and type ID order. Narrow the query to see other matches. Pass up to 64 returned type IDs as skill_type_ids to inspect_pyfa_character for pilot levels.
+        description = r#"Find types in the pinned catalog. The default raw view matches a literal substring of at least three characters, or two for ja, ko and zh. Use view=ships for Pyfa's ship and structure search, with space-separated terms and * as a wildcard. Use view=market for Pyfa's default Market item search, for example {"view":"market","text":"shield sml booster"}. Market terms match in any order. It expands whole jargon terms before the minimum search length, and * matches zero or more word characters and ? matches zero or one. Prefix re: for a bounded regex subset with literals, simple classes, plain and noncapturing groups, alternation, repetition counts without spaces and i, m, s, u flags. Unsupported syntax returns invalid_market_regex. Market uses normal publication and all meta buttons selected. For saved abbreviations pass the attached profile, for example {"view":"market","profile":1,"text":"shield sml booster"}. Check jargon.file_sha256 across pages. A null digest means no user_jargon.yaml. Use Pyfa's indented ASCII block lists up to 65536 bytes, 512 keys of up to 64 bytes and 32 replacements of up to 256 bytes per key. Unsupported definitions return unsupported_market_jargon. Omit profile for bundled jargon only. Live Market selections are unavailable.
+All views accept game_data_language for matching and returned names. It defaults to the session game-data language (en unless configured with --lang). Pyfa checks publication after the first 100 matching candidates. Raw, Ships and Market use type ID order.
+For Character Editor skill search use {"view":"skills","text":"Operation Missile","limit":64}. Enter nonempty text in the selected language. Space-separated terms match in any order, * matches any sequence, % and _ are literal. Skills are sorted by name after the first 100 matches in skill group and type ID order. Narrow the query to see other matches. Pass up to 64 returned type IDs as skill_type_ids to inspect_pyfa_character for pilot levels.
 Optional category_id, group_id and published filters select raw fields within the resulting set. Retry market_search_busy after the current scan completes. Pass type_id to inspect_catalog_item to resolve an item."#
     )]
     async fn browse_catalog(
@@ -1090,7 +1088,7 @@ Optional category_id, group_id and published filters select raw fields within th
     }
 
     #[tool(
-        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. For Pyfa's root list, sort the returned groups by name using Unicode scalar order. Try {\"group_id\":25,\"races\":[]} for Pyfa race and name order, each hull's race (null if raceless), and available_races before hide_empty. Pass offered keys such as [\"caldari\"] to select those races and keep raceless hulls. If no requested race is offered, show all. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Omit either selector for English. For managed Pyfa use both selectors from attach_profile access.startup_language when present. For saved choices see inspect_pyfa_preferences (pyfa_item_name_locale and a supported locale.value). Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
+        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. For Pyfa's root list, sort the returned groups by name using Unicode scalar order. Try {\"group_id\":25,\"races\":[]} for Pyfa race and name order, each hull's race (null if raceless), and available_races before hide_empty. Pass offered keys such as [\"caldari\"] to select those races and keep raceless hulls. If no requested race is offered, show all. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Game data defaults to the session language. The UI locale defaults to en_US. For managed Pyfa use both selectors from attach_profile access.startup_language when present. For saved choices see inspect_pyfa_preferences (pyfa_item_name_locale and a supported locale.value). Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
     )]
     async fn browse_ship_groups(
         &self,
@@ -1187,7 +1185,7 @@ Optional category_id, group_id and published filters select raw fields within th
     }
 
     #[tool(
-        description = "Browse the English Pyfa Market tree. Send {} for its stock roots or supply a returned market_group_id for its available children. Groups are ordered by ID. has_types reports Pyfa's check for a group with items, and declared_has_types gives the original database flag. Use browse_market_items to list member types."
+        description = "Browse the Pyfa Market tree in the session game-data language. Send {} for its stock roots or supply a returned market_group_id for its available children. Groups are ordered by ID. has_types reports Pyfa's check for a group with items, and declared_has_types gives the original database flag. Use browse_market_items to list member types."
     )]
     fn browse_market_groups(
         &self,
@@ -1224,7 +1222,7 @@ Optional category_id, group_id and published filters select raw fields within th
     }
 
     #[tool(
-        description = "Inspect one exact type_id or English name. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. An implant or booster with a stored slot returns slot. Sort selected or all fitted additions by slot and join their English names with line feeds for Pyfa pane text. This field describes the catalog item. Check derive_fit for supported equipment. Set include_item_columns=true for the Market row's Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf, with null for absent values. For a cargo container this also returns cargo_container_capacity_m3, the capacity of one container shown in Pyfa's fitting list. Set include_attributes=true for Item Stats raw catalog attributes in attribute_id order. Use name for the internal key and display_name for the optional English label. Values include zeros and unpublished attributes, before fitting or overrides. Read unit_name before converting (speed on a launcher uses Milliseconds). For resolved typeID, groupID or attributeID values, value_name gives the English type or group name or internal attribute name. Set compare_attributes=true for attribute_comparison across 2 to 512 variations. Rows start in Pyfa Item Compare order. Match values to columns by position. Stable-sort on raw values, with null (blank) as zero. For Inversed Modifier Percent display (1 - value) * 100. Join optional price_comparison by type_id. Set include_effects=true for the pinned Pyfa Item Stats Effects page. Rows are ordered by name and contain name, active_by_default (true for Yes, false for No, null for blank) and types in display order. An empty page returns effects: []. Try {\"type_id\":527,\"include_effects\":true,\"include_attributes\":true}. Check assistive and offensive independently. Both can be true, and projected tags alone do not decide either. For a fitted launcher or charge, use its type_id or charge_type_id from the selected rack slot. Set include_damage_weights=true to include raw damage_weights in EM, thermal, kinetic, explosive order. A missing axis is zero and the field is absent for an item with no damage attribute. For a qualified Kestrel with incoming damage from this item, pass finite nonnegative amounts to evaluate_fits metrics.profiles.incoming_damage_weights with metrics.kind profiles. This applies to that comparison. Set include_description=true for Pyfa's Description text and include_traits=true for the Traits bonuses, with original EVE markup. Select the effective game_data_language (en, fr, ja, ko, ru or zh) for these two fields; English is the default. For example, {\"type_id\":602,\"game_data_language\":\"ja\",\"include_description\":true,\"include_traits\":true}. Use pyfa_item_name_locale from inspect_pyfa_preferences to follow a saved profile. A requested field is omitted when the selected language has no page; other fields and English name lookup do not change. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply skill_info: {} for the displayed requirements tree and direct skill dependents. Requirement parent_index values are zero-based row positions, with null for direct requirements. A non-skill has null dependents. Dependents are ordered by required level and English name. Pass next_offset as skill_info.dependent_offset for the next page and use dependent_limit from 1 to 100 (default 50). Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer. Supply compare_prices: {\"profile\":1} to read Item Compare prices for the variation family offline. Rows contain names, IDs and numeric ISK or null for a blank Pyfa cell. Choose default, price_ascending or price_descending order. Blank prices sort as infinity. The price cache receipt distinguishes stored zero from a missing row and includes validity at the requested or current time.",
+        description = "Inspect one exact type_id, English name or unambiguous name in the session game-data language. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. An implant or booster with a stored slot returns slot. Sort selected or all fitted additions by slot and join their English names with line feeds for Pyfa pane text. This field describes the catalog item. Check derive_fit for supported equipment. Set include_item_columns=true for the Market row's Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf, with null for absent values. For a cargo container this also returns cargo_container_capacity_m3, the capacity of one container shown in Pyfa's fitting list. Set include_attributes=true for Item Stats raw catalog attributes in attribute_id order. Use name for the internal key and display_name for the optional English label. Values include zeros and unpublished attributes, before fitting or overrides. Read unit_name before converting (speed on a launcher uses Milliseconds). For resolved typeID, groupID or attributeID values, value_name gives the English type or group name or internal attribute name. Set compare_attributes=true for attribute_comparison across 2 to 512 variations. Rows start in Pyfa Item Compare order. Match values to columns by position. Stable-sort on raw values, with null (blank) as zero. For Inversed Modifier Percent display (1 - value) * 100. Join optional price_comparison by type_id. Set include_effects=true for the pinned Pyfa Item Stats Effects page. Rows are ordered by name and contain name, active_by_default (true for Yes, false for No, null for blank) and types in display order. An empty page returns effects: []. Try {\"type_id\":527,\"include_effects\":true,\"include_attributes\":true}. Check assistive and offensive independently. Both can be true, and projected tags alone do not decide either. For a fitted launcher or charge, use its type_id or charge_type_id from the selected rack slot. Set include_damage_weights=true to include raw damage_weights in EM, thermal, kinetic, explosive order. A missing axis is zero and the field is absent for an item with no damage attribute. For a qualified Kestrel with incoming damage from this item, pass finite nonnegative amounts to evaluate_fits metrics.profiles.incoming_damage_weights with metrics.kind profiles. This applies to that comparison. Set include_description=true for Pyfa's Description text and include_traits=true for the Traits bonuses, with original EVE markup. Select the effective game_data_language (en, fr, ja, ko, ru or zh) for these two fields. The session game-data language is the default. For example, {\"type_id\":602,\"game_data_language\":\"ja\",\"include_description\":true,\"include_traits\":true}. Use pyfa_item_name_locale from inspect_pyfa_preferences to follow a saved profile. A requested field is omitted when the selected language has no page; other fields and English name lookup do not change. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply skill_info: {} for the displayed requirements tree and direct skill dependents. Requirement parent_index values are zero-based row positions, with null for direct requirements. A non-skill has null dependents. Dependents are ordered by required level and English name. Pass next_offset as skill_info.dependent_offset for the next page and use dependent_limit from 1 to 100 (default 50). Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer. Supply compare_prices: {\"profile\":1} to read Item Compare prices for the variation family offline. Rows contain names, IDs and numeric ISK or null for a blank Pyfa cell. Choose default, price_ascending or price_descending order. Blank prices sort as infinity. The price cache receipt distinguishes stored zero from a missing row and includes validity at the requested or current time.",
         input_schema = object_schema::<InspectCatalogItem>()
     )]
     async fn inspect_catalog_item(
@@ -1295,7 +1293,7 @@ Optional category_id, group_id and published filters select raw fields within th
         output_schema = object_schema::<SavedFitsResponse>(),
         description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names. To check a saved collection, keep the fit_id and any issue from each capture_fit. Evaluate successful captures with the captured pilot and release their workspaces. A null ship_name can indicate a missing or non-hull type. Check inspect_catalog_item by type_id to distinguish unknown_type from a known type outside the capture scope.
 Use {"profile":1,"mode":"command_sources","fit_id":1} for a recipient's saved Command Fits and Generic Links, including disabled rows. One snapshot. Over 100 of either kind or a link type over 4096 UTF-8 bytes returns resource_limit without partial results. Keep missing_fit and unknown link types separate. Add "include_layouts":true for the fitted Kestrel and up to five linked two-burst Vultures with optional Shield Command Mindlink, at most eight links total. Use nonblank titles up to 128 UTF-8 bytes, built-in All 5, high security, fit implants, Uniform damage and no target. Pass each layout's title and fit to derive_fit operation register in one workspace. These typed revisions have no save base. For evaluate_fits map saved IDs to participants, use each returned pilot and copy active for each command_boost. Only shield_harmonizing with strength 0 to 5 maps to generic_command_boost with strength, mindlink and active on a supported Kestrel.
-Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"} for Pyfa title search with Japanese hull names. It takes the first 100 title matches by ID and orders them by English ship group, selected hull name and full saved title. Only * acts as a wildcard. Use game_data_language from attach_profile access.startup_language for managed Pyfa, pyfa_item_name_locale from inspect_pyfa_preferences for a saved profile, or omit for English. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag.
+Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"} for Pyfa title search with Japanese hull names. It takes the first 100 title matches by ID and orders them by English ship group, selected hull name and full saved title. Only * acts as a wildcard. Use game_data_language from attach_profile access.startup_language for managed Pyfa, pyfa_item_name_locale from inspect_pyfa_preferences for a saved profile, or omit for the session game-data language. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag.
 Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit chooser. Each whitespace-separated token must match the saved title, localized hull name or Pyfa short name, ignoring case. Page by next_after_id. Each call scans up to 1000 rows in a fresh committed snapshot. The page limit includes fit IDs for unresolved types in invalid_hull_fit_ids. Known unpublished and non-ship types remain eligible. Always omit excluded fit IDs. Omit staged IDs when the query is blank. A nonblank search can show staged fits again. Add removes rows from current choices and stages distinct IDs in displayed row order. Remove restores rows even if they miss the current query. After changes, stable-sort each list by ship_name and name in Unicode order, preserving insertion order for ties. name_oversize and unresolved_name_matches flag omitted titles that can affect ordering or matching. Use capture_fit to open a supported result by fit_id."#
     )]
     async fn browse_saved_fits(
@@ -1337,7 +1335,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 .preview
                 .search_saved_fits_in_language(
                     SearchSavedFits { profile, text },
-                    game_data_language.unwrap_or_else(|| self.preview.locale().into()),
+                    game_data_language.unwrap_or(self.preview.game_data_language()),
                 )
                 .map(SavedFitsResponse::TitlePattern),
             SavedFitsRequest::Paged(request) => {
@@ -1373,7 +1371,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
 
     #[tool(
         input_schema = character_inspection_schema(),
-        description = r#"Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show English names, effective level, uncapped_level, learned state, and whether a level came from the preset, a saved row, or the character default. uncapped_level shows the nullable saved or default level before Alpha caps, or the fixed preset level. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. Set include_skill_text to true for all skills or to super_condensed for trained skills above their implied prerequisites. Add fit_requirements with workspace and revision to see missing training by fitted item on ordinary workspace fits, saved or live captures and supported forks and edits. For a saved Caracal or Vexor use combat_profiles=true. Training includes stowed drones and skips cargo. Use workspace and revision from capture_fit or capture_live_fit, for example {"preset":"all_0","fit_requirements":{"workspace":1,"revision":1,"export":"plain"}}. Use plain, super_condensed or evemon for clipboard text. Use plan_text or plan_xml for Pyfa training files in fitted order. Save export.text as UTF-8 with LF, or gzip the XML bytes for EMP. Training uses the captured equipment and implant source with the requested preset or committed pilot. Temporary pilot edits are excluded. Live Fit implant plans require a launcher that captures file order. Live projected targeting, captured projected modules and mutated items return unsupported_training_fit. With Character implants, training reads up to 64 rows for the inspected saved pilot. It checks the first valid implant in each slot in saved ID order, including implants with disabled or unset active states. Profile-free presets have an empty implant list. With Fit implants, training checks the revision's fit implant list, including disabled rows in propulsion_context.fit_implants. Set include_implants=true to return the saved character's raw implant rows in ID order. Each row has implant_id, type_id and active. Nulls identify missing saved values. To try resolved implants on a supported inline fit, pass their type_id and active values in fit.implants. That field is separate from the returned pilot skills. Set include_security_status=true for security_status. stored_value preserves the full saved number or SQL null. A profile-free preset has no saved row. effective_value is the unrounded input to editor_display, the two-decimal English label. source is saved, null_default (zero for a saved null), or preset (fixed zero or five, including saved preset names). source_state identifies a preset without a profile. A malformed saved value returns invalid_security_status. Set include_esi_links=true on a saved pilot to get esi_links with the saved account ID, EVE character ID, name and server. An empty list means no stored links. These rows can include other Pyfa installations. They do not establish which account is signed in or whether it can fetch skills. Use edit_saved_character_roster to change a stored link."#
+        description = r#"Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show names in the session game-data language, effective level, uncapped_level, learned state, and whether a level came from the preset, a saved row, or the character default. uncapped_level shows the nullable saved or default level before Alpha caps, or the fixed preset level. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. Set include_skill_text to true for all skills or to super_condensed for trained skills above their implied prerequisites. Add fit_requirements with workspace and revision to see missing training by fitted item on ordinary workspace fits, saved or live captures and supported forks and edits. For a saved Caracal or Vexor use combat_profiles=true. Training includes stowed drones and skips cargo. Use workspace and revision from capture_fit or capture_live_fit, for example {"preset":"all_0","fit_requirements":{"workspace":1,"revision":1,"export":"plain"}}. Use plain, super_condensed or evemon for clipboard text. Use plan_text or plan_xml for Pyfa training files in fitted order. Save export.text as UTF-8 with LF, or gzip the XML bytes for EMP. Training uses the captured equipment and implant source with the requested preset or committed pilot. Temporary pilot edits are excluded. Live Fit implant plans require a launcher that captures file order. Live projected targeting, captured projected modules and mutated items return unsupported_training_fit. With Character implants, training reads up to 64 rows for the inspected saved pilot. It checks the first valid implant in each slot in saved ID order, including implants with disabled or unset active states. Profile-free presets have an empty implant list. With Fit implants, training checks the revision's fit implant list, including disabled rows in propulsion_context.fit_implants. Set include_implants=true to return the saved character's raw implant rows in ID order. Each row has implant_id, type_id and active. Nulls identify missing saved values. To try resolved implants on a supported inline fit, pass their type_id and active values in fit.implants. That field is separate from the returned pilot skills. Set include_security_status=true for security_status. stored_value preserves the full saved number or SQL null. A profile-free preset has no saved row. effective_value is the unrounded input to editor_display, the two-decimal English label. source is saved, null_default (zero for a saved null), or preset (fixed zero or five, including saved preset names). source_state identifies a preset without a profile. A malformed saved value returns invalid_security_status. Set include_esi_links=true on a saved pilot to get esi_links with the saved account ID, EVE character ID, name and server. An empty list means no stored links. These rows can include other Pyfa installations. They do not establish which account is signed in or whether it can fetch skills. Use edit_saved_character_roster to change a stored link."#
     )]
     async fn inspect_pyfa_character(
         &self,
@@ -1877,7 +1875,7 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
     }
 
     #[tool(
-        description = "Convert Pyfa character-editor skill text into a local pilot for evaluate_local_fits. Supply text and an explicit base pilot representing a custom character. Lines use exact English skill names and Arabic levels 0–5 or uppercase Roman I–V. Applies prerequisite training and strict dependent clearing in line order. An unlearned skill is represented by effective level 0. Unknown names, invalid lines and oversized inputs fail atomically; unlike Pyfa's editor no partial changes occur. No profile or clipboard is changed."
+        description = "Convert Pyfa character-editor skill text into a local pilot for evaluate_local_fits. Supply text and an explicit base pilot representing a custom character. Lines accept exact English skill names or unambiguous names in the session game-data language and Arabic levels 0–5 or uppercase Roman I–V. Applies prerequisite training and strict dependent clearing in line order. An unlearned skill is represented by effective level 0. Unknown names, invalid lines and oversized inputs fail atomically; unlike Pyfa's editor no partial changes occur. No profile or clipboard is changed."
     )]
     fn import_skill_text(
         &self,
@@ -1902,24 +1900,9 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
-    async fn call_tool(
-        &self,
-        request: rmcp::model::CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        let mut response = self.tool_router.call(call).await?;
-        if self.preview.locale() == Locale::ZhCn
-            && let rmcp::model::CallToolResponse::Complete(result) = &mut response
-        {
-            zh_cn::localize_result(result);
-        }
-        Ok(response)
-    }
-
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions(self.preview.locale().text("Call describe_environment for supported coverage. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.", zh_cn::INSTRUCTIONS))
+            .with_instructions("Call describe_environment for supported coverage. Use the player’s language in conversation. The --lang setting selects EVE names, skill text, EFT and MultiBuy. English names remain valid. Use type IDs to resolve ambiguous translations. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 
@@ -1931,7 +1914,6 @@ struct EsiOptions<'a> {
 
 fn esi_options(
     args: &[OsString],
-    locale: Locale,
 ) -> Result<(&[OsString], EsiOptions<'_>), Box<dyn std::error::Error>> {
     let (remaining, check_on_start) = match args {
         [before @ .., flag] if flag == "--esi-check-on-start" => (before, true),
@@ -1943,15 +1925,12 @@ fn esi_options(
         {
             (
                 &remaining[..previous.len() + 2],
-                Some(
-                    slot.to_str()
-                        .ok_or(locale.text("Invalid ESI slot", "无效的 ESI 授权槽位。"))?,
-                ),
+                Some(slot.to_str().ok_or("Invalid ESI slot")?),
             )
         }
         _ if check_on_start => {
             return Err(
-                locale.text("--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT", "--esi-check-on-start 需要同时指定 --esi-registration PATH --esi-remember SLOT。").into(),
+                "--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT".into(),
             );
         }
         previous => (previous, None),
@@ -1974,26 +1953,19 @@ fn esi_options(
 
 pub fn run(
     mut args: impl Iterator<Item = OsString>,
-    locale: Locale,
+    language: GameDataLanguage,
 ) -> Result<(), Box<dyn std::error::Error>> {
     const USAGE: &str = "Usage: rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH]";
-    let usage = locale.text(USAGE, "用法：rufa --lang zh-CN mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH [--esi-remember SLOT [--esi-check-on-start]]]");
     let (Some(flag), Some(path)) = (args.next(), args.next()) else {
-        return Err(usage.into());
+        return Err(USAGE.into());
     };
     if flag != "--eve-db" {
-        return Err(usage.into());
+        return Err(USAGE.into());
     }
     let eve_db = PathBuf::from(path);
     let remaining: Vec<_> = args.collect();
-    let (remaining, options) = esi_options(&remaining, locale)?;
-    let mut preview = Preview::open_with_locale(&eve_db, locale).map_err(|error| match locale {
-        Locale::En => error.to_string(),
-        Locale::ZhCn => format!(
-            "无法载入游戏数据库，请检查路径及 Pyfa 版本（{}）。{error}",
-            rufa::PYFA_BUILD.pyfa_release
-        ),
-    })?;
+    let (remaining, options) = esi_options(&remaining)?;
+    let mut preview = Preview::open_with_game_data_language(&eve_db, language)?;
     let mut live = None;
     match remaining {
         [] => {}
@@ -2010,22 +1982,15 @@ pub fn run(
         [flag, registration, hash_flag, hash]
             if flag == "--live-registration" && hash_flag == "--registration-sha256" =>
         {
-            let hash = hash
-                .to_str()
-                .ok_or(locale.text("Invalid registration hash", "注册文件的校验值无效。"))?;
+            let hash = hash.to_str().ok_or("Invalid registration hash")?;
             let client = LiveClient::launch(std::path::Path::new(registration), hash)
                 .map_err(|issue| format!("{}: {}", issue.code, issue.detail))?;
             if client.game_db() != eve_db.canonicalize()? {
-                return Err(locale
-                    .text(
-                        "The registered game database differs from MCP game data.",
-                        "注册文件中的游戏数据库与 MCP 使用的数据库不一致。",
-                    )
-                    .into());
+                return Err("The registered game database differs from MCP game data.".into());
             }
             live = Some(LiveDesktop::new(client));
         }
-        _ => return Err(usage.into()),
+        _ => return Err(USAGE.into()),
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -2033,12 +1998,9 @@ pub fn run(
     runtime.block_on(async move {
         let esi = options.registration.map(|path| {
             esi::Registration::load(path)
-                .and_then(|registration| esi::Esi::launch(registration, options.remember, locale))
+                .and_then(|registration| esi::Esi::launch(registration, options.remember))
         });
-        let mut tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
-        if locale == Locale::ZhCn {
-            zh_cn::localize_tools(&mut tool_router);
-        }
+        let tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
         let server = Server {
             preview: Arc::new(preview),
             tool_router,

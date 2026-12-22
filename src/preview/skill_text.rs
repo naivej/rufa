@@ -230,7 +230,7 @@ impl SkillIndex {
             }
         }
         let mut localized_skills = HashMap::new();
-        if catalog.locale == crate::Locale::ZhCn {
+        if catalog.game_data_language != super::GameDataLanguage::En {
             for item in catalog.skills_by_name() {
                 localized_skills
                     .entry(catalog.display_name(item))
@@ -467,12 +467,9 @@ impl SkillIndex {
                     invalid(
                         format!("text.line.{count}"),
                         if self.localized_skills.get(name) == Some(&None) {
-                            "技能中文名不唯一，请改用英文全名。"
+                            "Ambiguous skill name. Use the exact English name."
                         } else {
-                            catalog.locale.text(
-                                "Unknown exact English skill name.",
-                                "未找到完全匹配的中文或英文技能名。",
-                            )
+                            "Unknown skill. Use the exact English or localized skill name."
                         },
                     )
                 })?;

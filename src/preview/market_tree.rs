@@ -1,4 +1,4 @@
-//! The reachable English Market tree from the verified EVE catalog.
+//! The reachable Market tree from the verified EVE catalog.
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, LazyLock, OnceLock},
@@ -250,32 +250,37 @@ struct RawGroup {
 impl MarketTree {
     pub(super) fn load(
         db: &Connection,
-        locale: crate::Locale,
+        language: super::GameDataLanguage,
         items: &[CatalogItem],
         roots: &[u32],
         validity: &BTreeMap<u32, bool>,
         forced_members: &BTreeMap<TypeId, u32>,
     ) -> Result<Self, CatalogError> {
         let mut query = db.prepare(
-            "SELECT marketGroupID, CASE WHEN ?1 THEN COALESCE(NULLIF(marketGroupName_zh, ''), marketGroupName)
-                     ELSE marketGroupName END, parentGroupID, hasTypes
-             FROM invmarketgroups ORDER BY marketGroupID",
+            "SELECT marketGroupID, COALESCE(NULLIF(CASE ?1
+                WHEN 0 THEN marketGroupName_fr WHEN 1 THEN marketGroupName_ja
+                WHEN 2 THEN marketGroupName_ko WHEN 3 THEN marketGroupName_ru
+                WHEN 4 THEN marketGroupName_zh END, ''), marketGroupName),
+                parentGroupID, hasTypes FROM invmarketgroups ORDER BY marketGroupID",
         )?;
         let mut raw = query
-            .query_map([locale == crate::Locale::ZhCn], |row| {
-                Ok((
-                    row.get::<_, u32>(0)?,
-                    RawGroup {
-                        name: row.get::<_, String>(1)?.into(),
-                        parent: row.get(2)?,
-                        declared_has_types: row.get(3)?,
-                        children: Vec::new(),
-                        members: Vec::new(),
-                        has_types: false,
-                        valid: false,
-                    },
-                ))
-            })?
+            .query_map(
+                [language.translation_index().map(|index| index as i32)],
+                |row| {
+                    Ok((
+                        row.get::<_, u32>(0)?,
+                        RawGroup {
+                            name: row.get::<_, String>(1)?.into(),
+                            parent: row.get(2)?,
+                            declared_has_types: row.get(3)?,
+                            children: Vec::new(),
+                            members: Vec::new(),
+                            has_types: false,
+                            valid: false,
+                        },
+                    ))
+                },
+            )?
             .collect::<Result<BTreeMap<_, _>, _>>()?;
         let parent_edges: Vec<_> = raw
             .iter()
