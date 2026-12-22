@@ -2,7 +2,7 @@
 //!
 //! Offline settings and attachment file identity are checked by the caller.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
@@ -2119,36 +2119,54 @@ pub(super) fn scan_saved_fit_headers(
     if module_ids == Some(&[]) {
         return Ok(());
     }
-    let matches = if module_ids.is_some() {
-        "EXISTS (SELECT 1 FROM modules WHERE modules.fitID = fits.ID
-            AND modules.itemID IN (SELECT value FROM json_each(?3)))"
-    } else {
-        "1"
-    };
-    let columns = format!("{SAVED_FIT_HEADER_COLUMNS}, {matches}");
-    let mut query = db
-        .prepare(&saved_fit_window_sql(&columns, after_id))
-        .map_err(db_error)?;
     let start = after_id.unwrap_or(i64::MIN);
-    let (rows, decode) = match module_ids {
-        Some(ids) => (
-            query.query((
-                start,
-                SAVED_FIT_TEXT_BYTES * 2,
-                serde_json::to_string(ids).expect("numeric module IDs serialize"),
-            )),
-            bounded_saved_fit_header as fn(&rusqlite::Row<'_>) -> _,
-        ),
-        None => (
-            query.query((start, SAVED_FIT_TEXT_BYTES)),
-            saved_fit_header as _,
-        ),
+    let mut query = db
+        .prepare(&saved_fit_window_sql(SAVED_FIT_HEADER_COLUMNS, after_id))
+        .map_err(db_error)?;
+    let Some(ids) = module_ids else {
+        let headers = query
+            .query_map((start, SAVED_FIT_TEXT_BYTES), saved_fit_header)
+            .map_err(db_error)?;
+        for row in headers {
+            let header = row.map_err(db_error)?;
+            if !visit(header.fit_id, Some(header)) {
+                break;
+            }
+        }
+        return Ok(());
     };
-    let mut rows = rows.map_err(db_error)?;
+
+    // Let SQLite use Pyfa's modules.fitID index when present. Without it
+    // this is still a single scan, never a scan per fit. Only IDs from the
+    // current window can be retained, including for out-of-order modules.
+    let window = saved_fit_window_sql("fits.ID", after_id);
+    let mut modules = db
+        .prepare(&format!(
+            "SELECT DISTINCT fitID FROM modules WHERE fitID IN ({window})
+         AND itemID IN (SELECT value FROM json_each(?2))"
+        ))
+        .map_err(db_error)?;
+    let ids = serde_json::to_string(ids).expect("numeric module IDs serialize");
+    let mut hits = modules
+        .query_map((start, ids), |row| row.get::<_, i64>(0))
+        .map_err(db_error)?;
+    let mut matched = HashSet::new();
+    let mut rows = query
+        .query((start, SAVED_FIT_TEXT_BYTES * 2))
+        .map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
-        let matches: bool = row.get(10).map_err(db_error)?;
-        let header = matches.then(|| decode(row)).transpose().map_err(db_error)?;
-        if !visit(row.get(0).map_err(db_error)?, header) {
+        let id = row.get(0).map_err(db_error)?;
+        // A dense first page can finish without reading all later modules.
+        while !matched.contains(&id) {
+            let Some(hit) = hits.next() else { break };
+            matched.insert(hit.map_err(db_error)?);
+        }
+        let header = matched
+            .contains(&id)
+            .then(|| bounded_saved_fit_header(row))
+            .transpose()
+            .map_err(db_error)?;
+        if !visit(id, header) {
             break;
         }
     }
@@ -2201,6 +2219,53 @@ mod tests {
         fs,
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    #[test]
+    fn module_filter_work_is_linear_even_without_a_fit_id_index() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        };
+
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE fits (ID INTEGER PRIMARY KEY, name TEXT, shipID INTEGER, notes TEXT,
+                   booster INTEGER, created TEXT, modified TEXT, timestamp INTEGER);
+             CREATE TABLE modules (fitID INTEGER NOT NULL, itemID INTEGER);
+             WITH RECURSIVE ids(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM ids WHERE n < 1001)
+             INSERT INTO fits SELECT n, 'fit', 602, NULL, 0, NULL, NULL, 0 FROM ids;
+             INSERT INTO modules SELECT f.ID, CASE WHEN f.ID % 139 = 0 THEN 6205 ELSE 499 END
+             FROM fits f CROSS JOIN (SELECT ID FROM fits LIMIT 13) ORDER BY f.ID DESC;",
+        )
+        .unwrap();
+        for indexed in [false, true] {
+            if indexed {
+                db.execute_batch("CREATE INDEX ix_modules_fitID ON modules(fitID)")
+                    .unwrap();
+            }
+            for (filter, expected) in [(&[77][..], 0), (&[6205, 6205], 7), (&[499, 6205], 1001)] {
+                // Bound SQLite work, independent of machine speed. One pass over
+                // 13,013 modules fits comfortably in a million VM instructions.
+                let calls = Arc::new(AtomicUsize::new(0));
+                let count = calls.clone();
+                db.progress_handler(
+                    1000,
+                    Some(move || count.fetch_add(1, Ordering::Relaxed) >= 1000),
+                )
+                .unwrap();
+                let (mut scanned, mut hits) = (0, 0);
+                let result = scan_saved_fit_headers(&db, None, Some(filter), |id, row| {
+                    scanned += 1;
+                    assert_eq!(id, scanned);
+                    hits += usize::from(row.is_some());
+                    true
+                });
+                db.progress_handler(0, None::<fn() -> bool>).unwrap();
+                assert!(result.is_ok(), "indexed={indexed} {filter:?} {result:?}");
+                assert_eq!((scanned, hits), (1001, expected));
+            }
+        }
+    }
 
     #[test]
     fn chooser_fit_labels_use_utf8_size_in_utf16_profiles() {

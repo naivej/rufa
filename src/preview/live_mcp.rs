@@ -2585,25 +2585,33 @@ mod tests {
 
     #[test]
     fn only_receipt_presentation_defaults_unmarked_desktop_busy_to_retryable() {
-        for (code, flag, expected) in [
-            ("desktop_busy", None, true),
-            ("desktop_busy", Some(false), false),
-            ("desktop_busy", Some(true), true),
-            ("desktop_presentation_unsupported", Some(false), false),
-            ("revision_changed", None, false),
-            ("verification_failed", None, false),
+        for code in [
+            "desktop_busy",
+            "desktop_pending_edit",
+            "desktop_presentation_unsupported",
+            "revision_changed",
+            "verification_failed",
+            "desktop_unavailable",
+            "no_active_fit",
         ] {
-            let mut wire = json!({"error": {"code": code, "message": "fixture refusal"}});
-            if let Some(flag) = flag {
-                wire["error"]["retryable"] = json!(flag);
-            }
-            let presentation: SaveReply = serde_json::from_value(wire.clone()).unwrap();
-            let issue = presentation.into_presentation_result().unwrap_err();
-            assert_eq!((issue.code, issue.retryable), (code, expected));
+            for flag in [None, Some(false), Some(true)] {
+                for field in ["message", "detail"] {
+                    let mut wire = json!({"error": {"code": code, (field): "fixture refusal"}});
+                    if let Some(flag) = flag {
+                        wire["error"]["retryable"] = json!(flag);
+                    }
+                    let presentation: SaveReply = serde_json::from_value(wire.clone()).unwrap();
+                    let issue = presentation.into_presentation_result().unwrap_err();
+                    assert_eq!(
+                        (issue.code, issue.retryable),
+                        (code, flag.unwrap_or(code == "desktop_busy"))
+                    );
 
-            let save: SaveReply = serde_json::from_value(wire).unwrap();
-            let issue = save.into_result().unwrap_err();
-            assert_eq!((issue.code, issue.retryable), (code, flag.unwrap_or(false)));
+                    let save: SaveReply = serde_json::from_value(wire).unwrap();
+                    let issue = save.into_result().unwrap_err();
+                    assert_eq!((issue.code, issue.retryable), (code, flag.unwrap_or(false)));
+                }
+            }
         }
     }
 
@@ -2618,13 +2626,22 @@ mod tests {
         }))
         .unwrap();
         assert!(implants.check().is_ok());
-        let mut order = super::HIGH_GRADE_CRYSTALS;
-        order.reverse();
-        implants.fit_order = Some(order);
-        assert!(implants.check().is_ok());
-        order[0] = order[1];
-        implants.fit_order = Some(order);
-        assert_eq!(implants.check().unwrap_err().code, "desktop_mismatch");
+        // All 6^6 file orders, including duplicate and missing slots.
+        let ids = super::HIGH_GRADE_CRYSTALS;
+        for mut index in 0..ids.len().pow(6) {
+            let mut seen = [false; 6];
+            implants.fit_order = Some(std::array::from_fn(|_| {
+                let slot = index % ids.len();
+                index /= ids.len();
+                seen[slot] = true;
+                ids[slot]
+            }));
+            if seen.iter().all(|&present| present) {
+                implants.check().unwrap();
+            } else {
+                assert_eq!(implants.check().unwrap_err().code, "desktop_mismatch");
+            }
+        }
     }
 
     #[test]
@@ -2668,11 +2685,35 @@ mod tests {
         );
         assert!(capture.check_temporary_skills().is_ok());
         assert_eq!(capture.resolved_settings().unwrap().1, "live_pyfa");
-        capture.pilot.skill_levels.insert(3319, 4);
-        assert_eq!(
-            capture.check_temporary_skills().unwrap_err().code,
-            "unsupported_pilot"
-        );
+        for level in 0..=5 {
+            capture.pilot.skill_levels.insert(3319, level);
+            if level == 5 {
+                capture.check_temporary_skills().unwrap();
+            } else {
+                assert_eq!(
+                    capture.check_temporary_skills().unwrap_err().code,
+                    "unsupported_pilot"
+                );
+            }
+        }
+        for id in [3300, 3330, 3405] {
+            capture.pilot.skill_levels.insert(id, 0);
+            capture
+                .details
+                .as_mut()
+                .unwrap()
+                .unlearned_skill_ids
+                .push(id);
+            capture.check_temporary_skills().unwrap();
+            for level in 1..=5 {
+                capture.pilot.skill_levels.insert(id, level);
+                assert_eq!(
+                    capture.check_temporary_skills().unwrap_err().code,
+                    "desktop_mismatch"
+                );
+            }
+            capture.pilot.skill_levels.insert(id, 0);
+        }
         capture.details.as_mut().unwrap().settings.factor_reload = true;
         assert_eq!(
             capture.resolved_settings().unwrap_err().code,
