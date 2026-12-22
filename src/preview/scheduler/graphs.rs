@@ -10,6 +10,7 @@ use super::{
     ComparisonMetrics, ComparisonRequest, EvaluationError, Fit, LOCAL_SETTINGS, PilotPreset,
     RefineEvaluator, RetryInit, Scenario, ScheduledPilot,
 };
+use crate::preview::fleet::{FleetPilot, remote};
 use crate::{
     refine_data::Snapshot,
     refine_graph::{self, Navigation, NavigationKind, SimulatedTimeline},
@@ -22,6 +23,7 @@ use crate::{
 /// and the portion of the scheduler key that describes this work.
 #[derive(Serialize)]
 pub(super) enum Setup {
+    Remote,
     Burst,
     Ewar(refine_graph::EwarGraphSeries),
     Passive { offline_cap_recharger: bool },
@@ -32,6 +34,7 @@ pub(super) enum Setup {
 }
 
 pub(super) enum Prepared {
+    Remote(Box<remote::Pair>),
     Burst(refine_graph::FittedBurst),
     Ewar(refine_graph::FittedEwar),
     Passive(Box<refine_graph::FittedCharge>),
@@ -39,6 +42,28 @@ pub(super) enum Prepared {
     Navigation(Navigation),
     Missile(MissileInputs),
     Target(TargetInputs),
+}
+
+pub(super) struct Source {
+    pub fit: Arc<Fit>,
+    pub key: [u8; 32],
+    pub pilot: ScheduledPilot,
+    pub setup: Setup,
+}
+
+impl Source {
+    pub(super) fn remote(fit: Arc<Fit>, key: [u8; 32], pilot: FleetPilot) -> Self {
+        let preset = match pilot {
+            FleetPilot::All0 => PilotPreset::All0,
+            FleetPilot::All5 => PilotPreset::All5,
+        };
+        Self {
+            fit,
+            key,
+            pilot: ScheduledPilot::Preset(preset),
+            setup: Setup::Remote,
+        }
+    }
 }
 
 impl Setup {
@@ -170,6 +195,7 @@ impl Prepared {
 }
 
 pub(super) struct Engines {
+    fleet: Arc<RefineEvaluator>,
     db: Arc<Snapshot>,
     local: RetryInit<RefineEvaluator>,
     missile: RetryInit<MissileGraphEvaluator>,
@@ -196,8 +222,9 @@ pub(super) fn missile_scenario(pilot: &ScheduledPilot) -> Result<Scenario, Evalu
 }
 
 impl Engines {
-    pub(super) fn new(db: Arc<Snapshot>) -> Self {
+    pub(super) fn new(db: Arc<Snapshot>, fleet: Arc<RefineEvaluator>) -> Self {
         Self {
+            fleet,
             db,
             local: RetryInit::new(),
             missile: RetryInit::new(),
@@ -223,7 +250,7 @@ impl Engines {
 
     pub(super) fn prepare(
         &self,
-        fit: &Fit,
+        source: Arc<Fit>,
         pilot: ScheduledPilot,
         setup: Setup,
         cancel: &CancellationToken,
@@ -240,7 +267,16 @@ impl Engines {
             }
         };
         let cancelled = || cancel.is_cancelled();
+        let fit = &*source;
         let guidance = match setup {
+            Setup::Remote => {
+                let level = match pilot {
+                    ScheduledPilot::Preset(PilotPreset::All0) => 0,
+                    ScheduledPilot::Preset(PilotPreset::All5) => 5,
+                    _ => unreachable!("fleet pilots use All 0 or All 5"),
+                };
+                return remote::Pair::fit(&self.fleet, source, level, cancel).map(Prepared::Remote);
+            }
             Setup::Burst => "Use All 0 or All 5 for ECM Burst graphs.",
             Setup::Ewar(_) => "Use All 0 or All 5 for EWAR graphs.",
             Setup::Missile(setup) => {
@@ -291,8 +327,8 @@ impl Engines {
             Setup::Navigation(kind) => engine
                 .navigation(fit, &scenario, kind, &cancelled)
                 .map(Prepared::Navigation),
-            Setup::Missile(_) | Setup::Target(_) => {
-                unreachable!("missiles use a different evaluator")
+            Setup::Remote | Setup::Missile(_) | Setup::Target(_) => {
+                unreachable!("this plot uses a different evaluator")
             }
         }
     }

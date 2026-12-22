@@ -102,21 +102,32 @@ impl Key {
 }
 
 impl Product {
-    fn charge(&self) -> Option<&crate::refine_graph::FittedCharge> {
-        if let Self::Prepared(setup) = self
-            && let super::graphs::Prepared::Passive(fit) = setup.as_ref()
-        {
-            Some(fit)
-        } else {
-            None
+    // Some preparations keep a complete Refine system behind a lock.
+    // A panic poisons the system and forces a fresh solve on the next request.
+    fn system_failed(&self) -> Option<bool> {
+        use super::graphs::Prepared;
+        let Self::Prepared(setup) = self else {
+            return None;
+        };
+        match setup.as_ref() {
+            Prepared::Passive(fit) => Some(fit.failed()),
+            Prepared::Remote(pair) => Some(pair.failed()),
+            _ => None,
         }
     }
 }
 
 impl State {
+    pub(super) fn touch(&mut self, index: usize) -> Product {
+        let item = self.cache.remove(index).unwrap();
+        let result = item.1.clone();
+        self.cache.push_back(item);
+        result
+    }
+
     pub(super) fn lookup(&mut self, key: Key, allow_superset: bool) -> (Key, Option<usize>) {
         if let Some(index) = self.cache.iter().position(|(cached, _)| *cached == key) {
-            if self.cache[index].1.charge().is_some_and(|fit| fit.failed()) {
+            if self.cache[index].1.system_failed() == Some(true) {
                 // A panicking statistics reader invalidates this Refine state.
                 // Rebuild through the ordinary queue on the next request.
                 self.cache.remove(index);
@@ -147,17 +158,16 @@ impl State {
             }
             self.cache.retain(|(cached, _)| !key.covers(*cached));
         }
-        // Passive graphs keep a complete fitted ship. Eight cover all four
-        // qualified module-state combinations at both pilot presets.
-        const MAX_CHARGE_FITS: usize = 8;
-        if value.charge().is_some()
+        // Keep the same limit for fitted systems across all plot families.
+        const MAX_SYSTEMS: usize = 8;
+        if value.system_failed().is_some()
             && let Some((index, _)) = self
                 .cache
                 .iter()
                 .enumerate()
                 .rev()
-                .filter(|(_, (_, item))| item.charge().is_some())
-                .nth(MAX_CHARGE_FITS - 1)
+                .filter(|(_, (_, item))| item.system_failed().is_some())
+                .nth(MAX_SYSTEMS - 1)
         {
             self.cache.remove(index);
         }

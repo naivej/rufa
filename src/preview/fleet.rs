@@ -6,7 +6,7 @@ use std::{
 use refine_core::{
     AddMode, FitId, ItemCommon, ItemId, ModuleState as RefineState, PValue, SecZone,
     SecZoneCorruption, SkillLevel, SolOwned, UnitInterval,
-    stats::{StatCapDeltaSrcKinds, StatCritOptions, StatOutRepItemKinds},
+    stats::{StatCapDeltaSrcKinds, StatCritOptions},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,6 +37,7 @@ use crate::{
 };
 
 pub(super) mod outgoing;
+pub(super) mod remote;
 
 pub(super) const MAX_SHIPS: usize = 6;
 pub(super) const MAX_LINKS: usize = 8;
@@ -1648,18 +1649,9 @@ impl Preview {
             "remote_repair_graph",
         )?
         .into();
-        let engine = Arc::clone(&self.engine);
-        let fit = fit.fit;
-        let samples = graph.ranges_m.clone();
-        let level = graph.pilot.level();
-        let ignore = graph.ignore_lock_range;
         let values = self
             .scheduler
-            .evaluate_remote_graph(
-                key,
-                move |cancel| calculate_remote_graph(&engine, fit, level, &samples, ignore, cancel),
-                cancellation,
-            )
+            .evaluate_remote_graph(key, fit.key, fit.fit, graph.clone(), cancellation)
             .await?;
         Ok(RemoteRepairGraphEvaluation {
             workspace: request.workspace,
@@ -1765,15 +1757,9 @@ impl Preview {
             "remote_repair_time_graph",
         )?
         .into();
-        let engine = Arc::clone(&self.engine);
-        let calculation = graph.clone();
         let values = self
             .scheduler
-            .evaluate_remote_time_graph(
-                key,
-                move |cancel| calculate_remote_time_graph(&engine, fit, &calculation, cancel),
-                cancellation,
-            )
+            .evaluate_remote_time_graph(key, fit_key, fit, graph.clone(), cancellation)
             .await?;
         Ok(RemoteRepairTimeEvaluation {
             workspace: request.workspace,
@@ -2229,211 +2215,6 @@ fn calculate(
         .into_iter()
         .map(|result| result.expect("measured fleet ship"))
         .collect())
-}
-
-fn calculate_remote_graph(
-    engine: &crate::RefineEvaluator,
-    fit: Arc<Fit>,
-    level: u8,
-    ranges: &[f64],
-    ignore_lock_range: bool,
-    cancellation: &CancellationToken,
-) -> Result<RemoteRepairGraphValues, EvaluationError> {
-    let recipient =
-        Arc::new(normalize_fit(example_fit("Kestrel", KESTREL).fit).expect("qualified example"));
-    let (mut sol, ships) = install_fleet(engine, &[fit, recipient], &[level, 5], cancellation)?;
-    let error =
-        |detail: String| EvaluationError::new("refine_engine_error", "remote_repair_graph", detail);
-    let (source, target, repair) = (
-        ships[0].fit,
-        ships[1].ship,
-        ships[0].repair.expect("qualified repair"),
-    );
-    sol.get_module(&repair)
-        .expect("installed repair")
-        .add_proj(&target)
-        .map_err(|e| error(e.to_string()))?;
-    let mut fit = sol.get_fit(&source).expect("installed source");
-    let mut stats = fit.stats();
-    let lock = stats
-        .get_stat_lock_range()
-        .map_err(|e| error(e.to_string()))?
-        .into_f64();
-    let mut points = Vec::with_capacity(ranges.len());
-    for &range in ranges {
-        if cancellation.is_cancelled() {
-            return Err(EvaluationError::new(
-                "cancelled",
-                "remote_repair_graph",
-                "Graph evaluation cancelled.",
-            ));
-        }
-        // Pyfa's graph accepts kilometres and converts them back to metres for projection.
-        let graph_range_m = range / 1000.0 * 1000.0;
-        sol.get_module(&repair)
-            .expect("installed repair")
-            .get_proj(&target)
-            .expect("installed projection")
-            .set_range(PValue::from_f64_checked(graph_range_m).expect("checked distance"));
-        let rps = if !ignore_lock_range && graph_range_m > lock {
-            0.0
-        } else {
-            sol.get_fit(&source)
-                .expect("installed source")
-                .stats()
-                .get_stat_outgoing_rps_applied(
-                    StatOutRepItemKinds::default().with_pyfa_graph_range_rounding(true),
-                    Default::default(),
-                    &target,
-                )
-                .map_err(|e| error(e.to_string()))?
-                .shield
-                .into_f64()
-        };
-        points.push((range, rps));
-    }
-    Ok(RemoteRepairGraphValues {
-        source_lock_range_m: lock,
-        x_unit: "m",
-        y_unit: "HP/s",
-        points,
-    })
-}
-
-fn calculate_remote_time_graph(
-    engine: &crate::RefineEvaluator,
-    fit: Arc<Fit>,
-    request: &RemoteRepairTimeRequest,
-    cancellation: &CancellationToken,
-) -> Result<RemoteRepairTimeValues, EvaluationError> {
-    use crate::time_graph::{TimeGraphError, remote_repair_schedule_graph};
-    use refine_core::pyfa_graph::{RemoteRepairCycle, RemoteRepairSchedule};
-    let ancillary = has_ancillary_repair(&fit);
-    let ancillary_reload = ancillary.then_some(request.ancillary_reload.unwrap_or(true));
-    let active = fit.modules.iter().any(|m| {
-        matches!(
-            m.type_id,
-            REMOTE_SHIELD_BOOSTER | ANCILLARY_REMOTE_SHIELD_BOOSTER
-        ) && m.state == Some(ModuleState::Active)
-    });
-    let recipient =
-        Arc::new(normalize_fit(example_fit("Kestrel", KESTREL).fit).expect("qualified example"));
-    let (mut sol, ships) = install_fleet(
-        engine,
-        &[fit, recipient],
-        &[request.pilot.level(), 5],
-        cancellation,
-    )?;
-    let (source, target, repair) = (
-        ships[0].fit,
-        ships[1].ship,
-        ships[0].repair.expect("qualified repair"),
-    );
-    let error = |detail: String| {
-        EvaluationError::new("refine_engine_error", "remote_repair_time_graph", detail)
-    };
-    let lock = sol
-        .get_fit(&source)
-        .expect("installed source")
-        .stats()
-        .get_stat_lock_range()
-        .map_err(|e| error(e.to_string()))?
-        .into_f64();
-    let schedule = if active {
-        let mut module = sol.get_module(&repair).expect("installed repair");
-        let schedule = if ancillary {
-            module
-                .get_pyfa_ancillary_shield_schedule()
-                .map(|mut schedule| {
-                    if ancillary_reload == Some(false) {
-                        schedule.reload = None;
-                    }
-                    schedule
-                })
-        } else {
-            module
-                .get_pyfa_simple_shield_cycle()
-                .map(|(duration_s, amount_hp)| RemoteRepairSchedule {
-                    cycle: RemoteRepairCycle {
-                        duration_s,
-                        amount_hp,
-                    },
-                    reload: None,
-                })
-        };
-        Some(schedule.ok_or_else(|| {
-            EvaluationError::new(
-                "unsupported_graph_fit",
-                "remote_repair_time_graph",
-                "The repair module does not have a supported immediate shield repair schedule.",
-            )
-        })?)
-    } else {
-        None
-    };
-    let application = if !active {
-        0.0
-    } else if let Some(distance) = request.distance_m {
-        let range = distance / 1000.0 * 1000.0;
-        if !request.ignore_lock_range && range > lock {
-            0.0
-        } else {
-            let mut module = sol.get_module(&repair).expect("installed repair");
-            module
-                .add_proj(&target)
-                .map_err(|e| error(e.to_string()))?
-                .set_range(PValue::from_f64_checked(range).expect("checked distance"));
-            let applied = sol
-                .get_fit(&source)
-                .expect("installed source")
-                .stats()
-                .get_stat_outgoing_rps_applied(
-                    StatOutRepItemKinds::default().with_pyfa_graph_range_rounding(true),
-                    Default::default(),
-                    &target,
-                )
-                .map_err(|e| error(e.to_string()))?
-                .shield
-                .into_f64();
-            let raw = schedule.expect("active schedule").cycle;
-            (applied / (raw.amount_hp / raw.duration_s)).clamp(0.0, 1.0)
-        }
-    } else {
-        1.0
-    };
-    let result = remote_repair_schedule_graph(
-        schedule,
-        application,
-        request.series,
-        &request.samples_s,
-        request.plot_range_s,
-        &|| cancellation.is_cancelled(),
-    )
-    .map_err(|failure| match failure {
-        TimeGraphError::Cancelled => EvaluationError::new(
-            "cancelled",
-            "remote_repair_time_graph",
-            "Graph evaluation cancelled.",
-        ),
-        TimeGraphError::PointLimit => EvaluationError::new(
-            "resource_limit",
-            "remote_repair_time_graph",
-            "The repair cycle produces too many events.",
-        ),
-        TimeGraphError::InvalidInput => error("Invalid native repair-time graph inputs".into()),
-    })?;
-    Ok(RemoteRepairTimeValues {
-        source_lock_range_m: lock,
-        x_unit: "s",
-        y_unit: if matches!(request.series, RemoteRepairTimeSeries::Rps) {
-            "HP/s"
-        } else {
-            "HP"
-        },
-        markers: result.markers,
-        ancillary_reload,
-        plot: result.plot,
-    })
 }
 
 pub(super) fn racks(hull: TypeId) -> &'static [(Slot, usize)] {

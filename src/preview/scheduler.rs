@@ -9,7 +9,10 @@ use std::{
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 
-use super::fleet::{FleetMetrics, RemoteRepairGraphValues, RemoteRepairTimeValues};
+use super::fleet::{
+    FleetMetrics, RemoteRepairGraphRequest, RemoteRepairGraphValues, RemoteRepairTimeRequest,
+    RemoteRepairTimeValues,
+};
 use super::model::{
     ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, LocalFitMetrics, PilotPreset,
     ReactiveArmorPattern, SETTINGS,
@@ -402,7 +405,7 @@ type Work = dyn Fn(
     + Send
     + Sync;
 type GraphWork = dyn Fn(
-        &Fit,
+        Arc<Fit>,
         ScheduledPilot,
         graphs::Setup,
         &CancellationToken,
@@ -548,7 +551,7 @@ impl Drop for Scheduler {
 
 impl Scheduler {
     pub(super) fn new(engine: Arc<RefineEvaluator>, db: Arc<crate::refine_data::Snapshot>) -> Self {
-        let engines = Arc::new(graphs::Engines::new(db.clone()));
+        let engines = Arc::new(graphs::Engines::new(db.clone(), engine.clone()));
         let vedmak = RetryInit::new();
         let target_damage = RetryInit::new();
         // Each of the two targets admits six Ishtar deployment counts and one Stormbringer fit.
@@ -1328,7 +1331,7 @@ impl Scheduler {
         + Sync
         + 'static,
         graph_work: impl Fn(
-            &Fit,
+            Arc<Fit>,
             ScheduledPilot,
             graphs::Setup,
             &CancellationToken,
@@ -1419,43 +1422,15 @@ impl Scheduler {
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
         if let Some(setup) = graphs::Setup::for_request(&fit, &metrics).map_err(Issue::from)? {
-            if request.is_cancelled() {
-                return Err(cancelled());
-            }
-            // A plot can outlive its fitted inputs. Check it before re-running preparation.
-            {
-                let mut state = self.shared.state.lock().unwrap();
-                if let Some(index) = state.cache.iter().position(|(cached, _)| *cached == key) {
-                    let item = state.cache.remove(index).unwrap();
-                    let result = item.1.clone();
-                    state.cache.push_back(item);
-                    return match result {
-                        Product::Fit(value) => Ok(value),
-                        _ => unreachable!("fit key returns fit result"),
-                    };
-                }
-            }
-            let setup_key = Key::GraphSetup(
-                content_key,
-                pilot.key(),
-                content_hash(&setup, "metrics")?.into(),
-            );
-            let prepare = self.shared.graph_work.clone();
-            let prepared = match self
-                .schedule(setup_key, request, move |cancel| {
-                    prepare(&fit, pilot, setup, cancel)
-                        .map(|value| Product::Prepared(Arc::new(value)))
-                })
-                .await?
-            {
-                Product::Prepared(value) => value,
-                _ => unreachable!("graph setup key returns fitted inputs"),
+            let source = graphs::Source {
+                fit,
+                key: content_key,
+                pilot,
+                setup,
             };
             return match self
-                .schedule(key, request, move |cancel| {
-                    prepared
-                        .render(&metrics, cancel)
-                        .map(|value| Product::Fit(Arc::new(value)))
+                .schedule_graph(key, source, request, move |prepared, cancel| {
+                    prepared.render(&metrics, cancel).map(Product::metrics)
                 })
                 .await?
             {
@@ -1613,18 +1588,66 @@ impl Scheduler {
         }
     }
 
-    pub(super) async fn evaluate_remote_graph(
+    async fn schedule_graph(
         &self,
-        content_key: [u8; 32],
-        work: impl FnOnce(&CancellationToken) -> Result<RemoteRepairGraphValues, EvaluationError>
+        key: Key,
+        source: graphs::Source,
+        request: &CancellationToken,
+        render: impl FnOnce(&graphs::Prepared, &CancellationToken) -> Result<Product, EvaluationError>
         + Send
         + 'static,
+    ) -> Result<Product, Issue> {
+        if request.is_cancelled() {
+            return Err(cancelled());
+        }
+        // A plot can outlive its fitted inputs. Check it before re-running preparation.
+        {
+            let mut state = self.shared.state.lock().unwrap();
+            if let Some(index) = state.cache.iter().position(|(cached, _)| *cached == key) {
+                return Ok(state.touch(index));
+            }
+        }
+        let setup_key = Key::GraphSetup(
+            source.key,
+            source.pilot.key(),
+            content_hash(&source.setup, "metrics")?.into(),
+        );
+        let prepare = self.shared.graph_work.clone();
+        let fitted = self
+            .schedule(setup_key, request, move |cancel| {
+                prepare(source.fit, source.pilot, source.setup, cancel)
+                    .map(|value| Product::Prepared(Arc::new(value)))
+            })
+            .await?;
+        let Product::Prepared(prepared) = fitted else {
+            unreachable!("graph setup key returns fitted inputs")
+        };
+        self.schedule(key, request, move |cancel| render(&prepared, cancel))
+            .await
+    }
+
+    pub(super) async fn evaluate_remote_graph(
+        &self,
+        key: [u8; 32],
+        fit_key: [u8; 32],
+        fit: Arc<Fit>,
+        graph: RemoteRepairGraphRequest,
         request: &CancellationToken,
     ) -> Result<Arc<RemoteRepairGraphValues>, Issue> {
+        let source = graphs::Source::remote(fit, fit_key, graph.pilot);
         match self
-            .schedule(Key::RemoteGraph(content_key), request, move |cancel| {
-                work(cancel).map(|value| Product::RemoteGraph(Arc::new(value)))
-            })
+            .schedule_graph(
+                Key::RemoteGraph(key),
+                source,
+                request,
+                move |prepared, cancel| {
+                    let graphs::Prepared::Remote(pair) = prepared else {
+                        unreachable!()
+                    };
+                    pair.range(&graph, cancel)
+                        .map(|value| Product::RemoteGraph(Arc::new(value)))
+                },
+            )
             .await?
         {
             Product::RemoteGraph(result) => Ok(result),
@@ -1634,18 +1657,35 @@ impl Scheduler {
 
     pub(super) async fn evaluate_remote_time_graph(
         &self,
-        content_key: [u8; 32],
-        work: impl FnOnce(&CancellationToken) -> Result<RemoteRepairTimeValues, EvaluationError>
-        + Send
-        + 'static,
+        key: [u8; 32],
+        fit_key: [u8; 32],
+        fit: Arc<Fit>,
+        graph: RemoteRepairTimeRequest,
         request: &CancellationToken,
     ) -> Result<Arc<RemoteRepairTimeValues>, Issue> {
-        match self
-            .schedule(Key::RemoteTimeGraph(content_key), request, move |cancel| {
-                work(cancel).map(|value| Product::RemoteTimeGraph(Arc::new(value)))
-            })
-            .await?
-        {
+        let source = graphs::Source::remote(fit, fit_key, graph.pilot);
+        let result = self
+            .schedule_graph(
+                Key::RemoteTimeGraph(key),
+                source,
+                request,
+                move |prepared, cancel| {
+                    let graphs::Prepared::Remote(pair) = prepared else {
+                        unreachable!()
+                    };
+                    pair.time(&graph, cancel)
+                        .map(|value| Product::RemoteTimeGraph(Arc::new(value)))
+                },
+            )
+            .await
+            .map_err(|mut issue| {
+                // Fitting is shared with the range graph. Report failures on the caller's field.
+                if issue.field == "remote_repair_graph" {
+                    issue.field = "remote_repair_time_graph".into();
+                }
+                issue
+            })?;
+        match result {
             Product::RemoteTimeGraph(result) => Ok(result),
             _ => unreachable!("remote time graph key returns graph"),
         }
@@ -1739,10 +1779,7 @@ impl Scheduler {
             let mut state = self.shared.state.lock().unwrap();
             let (key, cached) = state.lookup(key, matches!(policy, Policy::AllowSuperset));
             if let Some(index) = cached {
-                let item = state.cache.remove(index).unwrap();
-                let result = item.1.clone();
-                state.cache.push_back(item);
-                return (key, Ok(result));
+                return (key, Ok(state.touch(index)));
             }
             if let Some((entry, waiters)) = state.entries.get_mut(&key) {
                 *waiters += 1;
@@ -2091,6 +2128,65 @@ mod tests {
             },
         );
         work
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn repair_ranges_and_time_markers_share_the_same_fitted_pair_per_pilot() {
+        use super::super::DeriveResult;
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let (mut preview, workspace, _) = capacitor_workspace().await;
+            let cancel = CancellationToken::new();
+            let input = serde_json::from_value(json!({
+                "operation":"register", "workspace":workspace, "title":"Basilisk",
+                "fit":{"ship_type_id":11985,"modules":[{"type_id":3608},{"type_id":12102}]}
+            }))
+            .unwrap();
+            let DeriveResult::Register { revision, .. } =
+                preview.derive(input, &cancel).await.unwrap()
+            else {
+                panic!("expected registered source");
+            };
+            let work = count_evaluations(&mut preview);
+            for step in 1..=24 {
+                for (pilot, lock) in [("all_0", 80_000.0), ("all_5", 100_000.0)] {
+                    let distance = 4800.0 * f64::from(step);
+                    let ignore = step % 3 == 2;
+                    let range = serde_json::from_value(json!({
+                        "workspace":workspace, "remote_repair_graph":{"revision":revision.id,
+                            "pilot":pilot,"ranges_m":[0,distance,200000],"ignore_lock_range":ignore}
+                    }))
+                    .unwrap();
+                    let time = serde_json::from_value(json!({
+                        "workspace":workspace, "remote_repair_time_graph":{"revision":revision.id,
+                            "pilot":pilot,"distance_m":distance,"ignore_lock_range":ignore,
+                            "samples_s":[0,step,110],"series":"rps"}
+                    }))
+                    .unwrap();
+                    let (by_range, by_time) = tokio::join!(
+                        preview.evaluate_remote_repair_graph(range, &cancel),
+                        preview.evaluate_remote_repair_time_graph(time, &cancel),
+                    );
+                    let range = by_range.unwrap().graph;
+                    let time = by_time.unwrap().graph;
+                    assert_eq!(range.source_lock_range_m, lock);
+                    assert_eq!(time.source_lock_range_m, lock);
+                    assert_eq!(range.points[0], (0.0, 85.0));
+                    let per_second = range.points[1].1;
+                    if distance > lock && !ignore {
+                        assert_eq!(per_second, 0.0);
+                    }
+                    assert!(
+                        time.markers
+                            .iter()
+                            .all(|&(_, y)| (y - per_second).abs() < 1e-10)
+                    );
+                }
+            }
+            assert_eq!(work.load(Ordering::SeqCst), 2);
+        });
     }
 
     #[test]
