@@ -1,9 +1,12 @@
 //! Local type identities and cargo volumes from the verified Pyfa game database.
-use std::collections::HashMap;
+use std::collections::BTreeSet;
 
 use rusqlite::Connection;
 
-use crate::{CargoStack, EvaluationError, TypeId, catalog::CatalogError};
+use crate::{
+    CargoStack, EvaluationError, TypeId,
+    catalog::{Attributes, CatalogError},
+};
 
 // The largest pinned loss has 91 stacks.
 pub(crate) const MAX_CARGO_STACKS: usize = 128;
@@ -21,16 +24,24 @@ pub(crate) fn workspace_variation(hull: TypeId, type_id: TypeId) -> bool {
 
 #[derive(Debug)]
 struct LocalType {
+    id: TypeId,
+    published: bool,
     volume: f64,
     category: u16,
+    group: u16,
 }
 
 /// Immutable, bounded catalog shared by all local evaluations.
 #[derive(Debug)]
-pub(crate) struct LocalTypeCatalog(HashMap<TypeId, LocalType>);
+#[cfg_attr(test, derive(Default))]
+pub(crate) struct LocalTypeCatalog(Box<[LocalType]>);
 
 impl LocalTypeCatalog {
-    pub(crate) fn load(db: &Connection) -> Result<Self, CatalogError> {
+    pub(crate) fn load(
+        db: &Connection,
+        attributes: &Attributes,
+        selection: Option<&BTreeSet<TypeId>>,
+    ) -> Result<Self, CatalogError> {
         // Pyfa's getModifiedItemAttr("volume") uses attribute 161 and its
         // default when the type has no value. This database's default is zero.
         let default: f64 = db.query_row(
@@ -38,38 +49,53 @@ impl LocalTypeCatalog {
             [],
             |row| row.get(0),
         )?;
-        let mut types =
-            db.prepare("SELECT typeID, categoryID FROM invtypes JOIN invgroups USING(groupID)")?;
-        let mut items = types
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, TypeId>(0)?,
-                    LocalType {
-                        volume: default,
-                        category: row.get(1)?,
-                    },
-                ))
-            })?
-            .collect::<Result<HashMap<_, _>, _>>()?;
-        // One sequential scan avoids a separate attribute lookup for each type.
-        let mut attributes = db.prepare(
-            "SELECT typeID, value FROM dgmtypeattribs WHERE attributeID = 161 AND value IS NOT NULL",
-        )?;
-        for entry in attributes.query_map([], |row| Ok((row.get::<_, TypeId>(0)?, row.get(1)?)))? {
-            let (id, volume) = entry?;
-            if let Some(item) = items.get_mut(&id) {
-                item.volume = volume;
-            }
-        }
+        let read = |row: &rusqlite::Row<'_>| -> rusqlite::Result<LocalType> {
+            let id = row.get(0)?;
+            Ok(LocalType {
+                id,
+                volume: attributes.value(id, 161).unwrap_or(default),
+                category: row.get(1)?,
+                group: row.get(2)?,
+                published: row.get(3)?,
+            })
+        };
+        let query = "SELECT typeID, categoryID, groupID, COALESCE(t.published, 0)
+                     FROM invtypes t JOIN invgroups USING(groupID)";
+        let items = if let Some(ids) = selection {
+            let mut get = db.prepare(&format!("{query} WHERE typeID = ?"))?;
+            ids.iter()
+                .map(|&id| get.query_row([id], read))
+                .collect::<Result<_, _>>()?
+        } else {
+            db.prepare(&format!("{query} ORDER BY typeID"))?
+                .query_map([], read)?
+                .collect::<Result<_, _>>()?
+        };
         Ok(Self(items))
     }
 
+    fn get(&self, id: TypeId) -> Option<&LocalType> {
+        let index = self.0.binary_search_by_key(&id, |item| item.id).ok()?;
+        Some(&self.0[index])
+    }
+
+    pub(crate) fn group(&self, id: TypeId) -> Option<u16> {
+        self.get(id).map(|item| item.group)
+    }
+
     pub(crate) fn category(&self, id: TypeId) -> Option<u16> {
-        self.0.get(&id).map(|item| item.category)
+        self.get(id).map(|item| item.category)
     }
 
     pub(crate) fn identities(&self) -> impl Iterator<Item = (TypeId, u16)> + '_ {
-        self.0.iter().map(|(&id, item)| (id, item.category))
+        self.0.iter().map(|item| (item.id, item.category))
+    }
+
+    pub(crate) fn hulls(&self) -> impl Iterator<Item = (TypeId, bool)> + '_ {
+        self.0
+            .iter()
+            .filter(|item| item.category == 6)
+            .map(|item| (item.id, item.published))
     }
 
     pub(crate) fn check_stack_count(count: usize) -> Result<(), EvaluationError> {
@@ -88,7 +114,7 @@ impl LocalTypeCatalog {
         index: usize,
         type_id: TypeId,
     ) -> Result<f64, EvaluationError> {
-        self.0.get(&type_id).map(|item| item.volume).ok_or_else(|| {
+        self.get(type_id).map(|item| item.volume).ok_or_else(|| {
             EvaluationError::new(
                 "unsupported_cargo",
                 format!("fit.cargo[{index}].type_id"),

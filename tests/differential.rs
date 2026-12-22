@@ -484,23 +484,30 @@ fn refine_preview_matches_pyfa_with_charge_edits_and_empty_slots() {
     let inputs = fixtures.inputs("kestrel-preview.jsonl");
     let ids = fixture_ids(&inputs);
     assert_eq!(ids.len(), 30);
-    let cases: Vec<_> = ids.iter().map(String::as_str).collect();
-    let output = fixtures
-        .comparison(
-            &fixtures.expected("kestrel-preview/manifest.json"),
-            &inputs,
-            &fixtures.expected("kestrel-preview/kestrel-preview.jsonl"),
-            &cases,
-        )
-        .args(["--engine", "refine"])
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(String::from_utf8_lossy(&output.stdout).contains("Matched 30 case(s)"));
+    // One-shot preview selects fewer database rows than a long-running MCP session.
+    // It must still resolve all magazine inputs, including archived fits outside the slice.
+    for stride in [1, 3, ids.len()] {
+        let cases: Vec<_> = ids.iter().step_by(stride).map(String::as_str).collect();
+        let output = fixtures
+            .comparison(
+                &fixtures.expected("kestrel-preview/manifest.json"),
+                &inputs,
+                &fixtures.expected("kestrel-preview/kestrel-preview.jsonl"),
+                &cases,
+            )
+            .args(["--engine", "refine"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains(&format!("Matched {} case(s)", cases.len()))
+        );
+    }
 }
 
 #[cfg(feature = "refine-engine")]
@@ -706,6 +713,48 @@ fn evaluator_keeps_pilot_and_module_state_local_to_each_case() {
     assert_eq!(error.field, "fit.modules[0].charge_type_id");
 }
 
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn repeated_local_evaluations_are_independent_of_order_and_returned_edits() {
+    let fixtures = Fixtures::load();
+    let evaluator = rufa::RefineEvaluator::open_local(&fixtures.eve_db).unwrap();
+    let cases: Vec<_> = fs::read_to_string(fixtures.inputs("kestrel-local.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| {
+            let case: Value = serde_json::from_str(line).unwrap();
+            let fit: Fit = serde_json::from_value(case["fit"].clone()).unwrap();
+            let scenario: Scenario = serde_json::from_value(case["scenario"].clone()).unwrap();
+            (case["id"].as_str().unwrap().to_owned(), fit, scenario)
+        })
+        .collect();
+    // The differential family checks each first observation against Pyfa.
+    // Here the invariant is stronger: every later result must be bit-for-bit
+    // identical for the same input, even after a caller mutates its own copy.
+    let originals: Vec<_> = cases
+        .iter()
+        .map(|(_, fit, scenario)| serde_json::to_vec(&evaluator.evaluate(fit, scenario)).unwrap())
+        .collect();
+    for step in [1, 7, 13] {
+        for i in (0..cases.len()).rev().step_by(step) {
+            let (id, fit, scenario) = &cases[i];
+            let result = evaluator.evaluate(fit, scenario);
+            assert_eq!(serde_json::to_vec(&result).unwrap(), originals[i], "{id}");
+            if let Ok(mut value) = result {
+                value.modules.clear();
+                value.resources.clear();
+                value.fitting_issues.push("caller edit".into());
+            }
+            let mut invalid = scenario.clone();
+            invalid.pilot.default_skill_level = 6;
+            assert!(evaluator.evaluate(fit, &invalid).is_err(), "{id}");
+            let again = evaluator.evaluate(fit, scenario);
+            assert_eq!(serde_json::to_vec(&again).unwrap(), originals[i], "{id}");
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
 fn native_evaluator_reports_unsupported_fields() {
@@ -794,6 +843,57 @@ fn artifact_pin(contents: &str) -> Value {
 
 fn write_json(path: &Path, value: &Value) {
     fs::write(path, serde_json::to_vec(value).unwrap()).unwrap();
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and development fixtures"]
+fn differential_joins_selected_cases_by_id_across_independent_row_orders() {
+    let fixtures = Fixtures::load();
+    let inputs = TemporaryFile::new("ordered-inputs.jsonl");
+    let results = TemporaryFile::new("ordered-results.jsonl");
+    let manifest = TemporaryFile::new("ordered-manifest.json");
+    let mut pins: Value =
+        serde_json::from_slice(&fs::read(fixtures.expected("manifest.json")).unwrap()).unwrap();
+    let (shard, ids) = FOCUSED_KESTREL_CASES[1];
+    let materialize = |path: PathBuf| {
+        ids.iter()
+            .map(|id| row(&path, id).to_string())
+            .collect::<Vec<_>>()
+    };
+    let mut given = materialize(fixtures.inputs(shard));
+    let mut expected = materialize(fixtures.expected(shard));
+    expected.reverse();
+    for offset in 0..ids.len() {
+        given.rotate_left(1);
+        expected.rotate_right(1);
+        let selected = &ids[offset..];
+        let cases = given.join("\n");
+        let answers = expected.join("\r\n") + "\r\n";
+        pins["input_files"][inputs.name()] = artifact_pin(&cases);
+        pins["files"][results.name()] = artifact_pin(&answers);
+        write_json(&manifest.0, &pins);
+        fs::write(&inputs.0, &cases).unwrap();
+        fs::write(&results.0, &answers).unwrap();
+        let compare = || fixtures.compare(&manifest.0, &inputs.0, &results.0, selected);
+        let output = compare();
+        assert!(output.status.success(), "{output:?}");
+        assert!(
+            String::from_utf8_lossy(&output.stdout)
+                .contains(&format!("Matched {} case(s)", selected.len()))
+        );
+
+        // The first ID is outside every partial selection, regardless of row order.
+        // Even whitespace on that row must invalidate the entire file's pin.
+        for (path, data, rows) in [(&inputs, &cases, &given), (&results, &answers, &expected)] {
+            let changed = rows
+                .iter()
+                .find(|line| serde_json::from_str::<Value>(line).unwrap()["id"] == ids[0])
+                .unwrap();
+            fs::write(&path.0, data.replacen(changed, &format!(" {changed}"), 1)).unwrap();
+            assert_failure(compare(), &[path.name(), "SHA-256 mismatch"]);
+            fs::write(&path.0, data).unwrap();
+        }
+    }
 }
 
 #[test]
@@ -939,16 +1039,48 @@ fn catalog_rejects_same_size_database_with_changed_bytes() {
         .write(true)
         .open(&mutated.0)
         .unwrap();
-    let mut byte = [0];
-    file.read_exact(&mut byte).unwrap();
-    file.seek(SeekFrom::Start(0)).unwrap();
-    file.write_all(&[byte[0] ^ 1]).unwrap();
-    drop(file);
-    assert!(matches!(
-        Catalog::open(&mutated.0),
-        Err(CatalogError::Digest { expected_build, .. })
-            if expected_build == rufa::PYFA_BUILD.eve_client_build
-    ));
+    // A single bit anywhere in the snapshot must fail the pin check, even
+    // outside the tables read by this evaluator. Restore it between trials.
+    let len = file.metadata().unwrap().len();
+    for (trial, offset) in [
+        0,
+        99,
+        4095,
+        4096,
+        (1 << 20) - 1,
+        1 << 20,
+        (1 << 20) + 1,
+        len / 3,
+        len / 2,
+        len - 4096,
+        len - 1,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let bit = trial % 8;
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        let mut byte = [0];
+        file.read_exact(&mut byte).unwrap();
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(&[byte[0] ^ (1 << bit)]).unwrap();
+        assert!(
+            matches!(
+                Catalog::open(&mutated.0),
+                Err(CatalogError::Digest { expected_build, .. })
+                    if expected_build == rufa::PYFA_BUILD.eve_client_build
+            ),
+            "bit {bit} at offset {offset}"
+        );
+        file.seek(SeekFrom::Start(offset)).unwrap();
+        file.write_all(&byte).unwrap();
+    }
+    for size in [len + 1, len - 1, 4096, 0] {
+        file.set_len(size).unwrap();
+        assert!(matches!(Catalog::open(&mutated.0),
+            Err(CatalogError::Size { expected, actual, .. }) if expected == len && actual == size
+        ));
+    }
 }
 
 #[cfg(feature = "refine-engine")]
@@ -1483,6 +1615,46 @@ fn catalog_rejects_tank_metrics_before_opening_data() {
             output,
             &["unsupported_metric", &format!("metrics.{metric}")],
         );
+    }
+}
+
+// Weapon Upgrades must precede the rig drawbacks. A one-cent launcher CPU
+// difference accumulates across the five launchers on each observed Jackdaw.
+#[cfg(feature = "refine-engine")]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db and observed-fit fixtures"]
+fn jackdaw_launcher_cpu_rounds_per_module_independently_of_fit_and_rig_order() {
+    let fixtures = Fixtures::load();
+    let engine = rufa::RefineEvaluator::open_catalog(&fixtures.eve_db).unwrap();
+    let shard = "observed-fits.jsonl";
+    let cases = ["everef-139926188", "everef-89629915"].map(|id| {
+        let input = row(&fixtures.inputs(shard), id);
+        let expected = row(&fixtures.expected(shard), id);
+        let fit: Fit = serde_json::from_value(input["fit"].clone()).unwrap();
+        let scenario: Scenario = serde_json::from_value(input["scenario"].clone()).unwrap();
+        let cpu: [f64; 2] =
+            serde_json::from_value(expected["expected"]["resources"]["cpu_tf"].clone()).unwrap();
+        assert_eq!(fit.modules.iter().filter(|m| m.type_id == 2404).count(), 5);
+        (id, fit, scenario, cpu)
+    });
+    for offset in 0..cases[0].1.modules.len() {
+        for (id, fit, scenario, expected) in &cases {
+            let mut permuted = fit.clone();
+            permuted.modules.rotate_left(offset);
+            if offset % 2 == 1 {
+                permuted.modules.reverse();
+            }
+            let result = engine.evaluate(&permuted, scenario).unwrap();
+            for (value, want) in result.resources[&rufa::Resource::CpuTf]
+                .iter()
+                .zip(expected)
+            {
+                assert!(
+                    (value - want).abs() < 1e-8,
+                    "{id} offset {offset}: {value} != {want}"
+                );
+            }
+        }
     }
 }
 

@@ -1,16 +1,14 @@
 //! Pinned Pyfa data translation shared with the parity fixtures.
 use crate::catalog::CatalogError;
-use crate::refine_cargo::LocalTypeCatalog;
 use crate::{Fit, Module, ModuleState, Pilot, Slot, TypeId};
 use crate::{refine_breacher, refine_drones, refine_fighters};
 use refine_core::{
     AttrId, EveAttrId, ItemTypeId, ModuleRack, Src,
     ed::{self, err::EveDataHandlerError},
 };
-use rusqlite::{Connection, OptionalExtension, Statement};
 use serde::Deserialize;
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, hash_map::Entry},
+    collections::{BTreeSet, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -24,6 +22,8 @@ mod industry;
 mod mixed;
 pub(crate) mod rupture;
 mod scout;
+mod snapshot;
+pub(crate) use snapshot::Snapshot;
 pub(crate) mod tempest;
 mod weapon;
 
@@ -65,7 +65,7 @@ enum DamageGraphCatalog {
 }
 
 // The exporter writes positional rows in this field order.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct AttributeRow {
     id: i32,
     name: String,
@@ -217,6 +217,64 @@ fn fighter_damage(source: i32, operation: i32) -> impl Iterator<Item = Mod> {
         .map(move |target| owner_skill(source, target, operation, 23069))
 }
 
+// Refine reads four physical fields from the item itself. Populate these
+// while exporting attributes, without duplicating every (item, attribute)
+// pair in a temporary map. Reactor factors are needed later for Pyfa bonuses.
+fn load_items(game: &GameData, data: &mut ed::EData) -> HashMap<i32, f64> {
+    let dynamic: HashSet<_> = game.mutations.iter().map(|tuple| tuple.2).collect();
+    data.items.data = game
+        .items
+        .iter()
+        .map(|&(id, group)| ed::EItem {
+            id: db_item_id(id),
+            group_id: group_id(group),
+            is_dynamic: dynamic.contains(&id),
+            capacity: None,
+            mass: None,
+            radius: None,
+            volume: None,
+        })
+        .collect();
+    let mut items: HashMap<_, _> = data
+        .items
+        .data
+        .iter_mut()
+        .map(|item| (item.id.into_i32(), item))
+        .collect();
+    let radius = game
+        .attrs
+        .iter()
+        .find(|row| row.name == "radius")
+        .map(|row| row.id);
+    let mut factors = HashMap::new();
+    data.item_attrs.data = game
+        .item_attrs
+        .iter()
+        .map(|&(id, attr, value)| {
+            if attr == 145 && game.local {
+                factors.insert(id, value);
+            }
+            if (matches!(attr, 4 | 38 | 161) || Some(attr) == radius)
+                && let Some(item) = items.get_mut(&id)
+            {
+                let field = match attr {
+                    4 => &mut item.mass,
+                    38 => &mut item.capacity,
+                    161 => &mut item.volume,
+                    _ => &mut item.radius,
+                };
+                *field = Some(float(value));
+            }
+            ed::EItemAttr {
+                item_id: db_item_id(id),
+                attr_id: attr_id(attr),
+                value: float(value),
+            }
+        })
+        .collect();
+    factors
+}
+
 impl ed::EveDataHandlerCore for Handler {
     fn get_data_version(&self) -> Result<String, EveDataHandlerError> {
         Ok(format!(
@@ -231,30 +289,7 @@ impl ed::EveDataHandlerCore for Handler {
         let bay_survival_effects =
             e.local && e.catalog.is_none() && e.catalog_item_effects.contains(&(24313, 6585));
         let mut data = ed::EData::new();
-        let raw_attrs: HashMap<(i32, i32), f64> = e
-            .item_attrs
-            .iter()
-            .map(|&(item, attr, value)| ((item, attr), value))
-            .collect();
-        let names: HashMap<&str, i32> = e
-            .attrs
-            .iter()
-            .map(|attr| (attr.name.as_str(), attr.id))
-            .collect();
-        let dynamic_ids: HashSet<_> = e.mutations.iter().map(|tuple| tuple.2).collect();
-        data.items.data = e
-            .items
-            .iter()
-            .map(|&(id, group)| ed::EItem {
-                id: db_item_id(id),
-                group_id: group_id(group),
-                is_dynamic: dynamic_ids.contains(&id),
-                capacity: raw_attrs.get(&(id, 38)).copied().map(float),
-                mass: raw_attrs.get(&(id, 4)).copied().map(float),
-                radius: raw_attrs.get(&(id, names["radius"])).copied().map(float),
-                volume: raw_attrs.get(&(id, 161)).copied().map(float),
-            })
-            .collect();
+        let reactor_factors = load_items(e, &mut data);
         data.groups.data = e
             .groups
             .iter()
@@ -307,15 +342,6 @@ impl ed::EveDataHandlerCore for Handler {
                 max_attr_id: attr.max.map(attr_id),
             })
             .collect();
-        data.item_attrs.data = e
-            .item_attrs
-            .iter()
-            .map(|&(item, attr, value)| ed::EItemAttr {
-                item_id: db_item_id(item),
-                attr_id: attr_id(attr),
-                value: float(value),
-            })
-            .collect();
         if e.local {
             // Pyfa groups the reactor multiplier with Power Grid Management
             // before applying the combined factor once to the base.
@@ -329,7 +355,7 @@ impl ed::EveDataHandlerCore for Handler {
                 max_attr_id: None,
             });
             if e.catalog.is_none()
-                && let Some(&factor) = raw_attrs.get(&(common::REACTOR_CONTROL_UNIT_I as i32, 145))
+                && let Some(&factor) = reactor_factors.get(&(common::REACTOR_CONTROL_UNIT_I as i32))
             {
                 data.item_attrs.data.push(ed::EItemAttr {
                     item_id: db_item_id(common::REACTOR_CONTROL_UNIT_I as i32),
@@ -339,7 +365,7 @@ impl ed::EveDataHandlerCore for Handler {
             }
             for &(item, effect) in &e.catalog_item_effects {
                 if effect == 56
-                    && let Some(factor) = raw_attrs.get(&(item, 145))
+                    && let Some(factor) = reactor_factors.get(&item)
                 {
                     data.item_attrs.data.push(ed::EItemAttr {
                         item_id: db_item_id(item),
@@ -2156,18 +2182,85 @@ pub(crate) const EFS_CHARACTER_SKILLS: &[TypeId] = &[3429, 3430, 3437, 23566];
 pub(crate) const REPORT_MWD_SUPPORT: ModuleSupport =
     ModuleSupport::new(REPORT_MWD, ModuleRack::Mid, true, &[]);
 
-pub(crate) fn prepare(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, false, false, false, None)
+fn preview_items() -> impl Iterator<Item = TypeId> {
+    std::iter::once(KESTREL).chain(
+        MODULES
+            .iter()
+            .flat_map(|module| std::iter::once(module.id).chain(module.charges.iter().copied())),
+    )
+}
+
+fn preview_extras() -> impl Iterator<Item = TypeId> {
+    let extras = TANK_SKILLS.iter().copied();
+    #[cfg(feature = "mcp-preview")]
+    let extras = extras
+        .chain(REPORT_SKILLS.iter().copied())
+        .chain(EFS_CHARACTER_SKILLS.iter().copied())
+        .chain(CAPACITOR_SKILLS.iter().copied())
+        .chain(std::iter::once(REPORT_MWD));
+    extras
+}
+
+fn fleet_extras() -> impl Iterator<Item = TypeId> {
+    [CARACAL, MJOLNIR_ROCKET, THERMODYNAMICS]
+        .into_iter()
+        .chain(CARACAL_REPORT_SKILLS.iter().copied())
+}
+
+fn fleet_items() -> Vec<TypeId> {
+    [
+        BASILISK,
+        ZARMAZD,
+        MUTADAPTIVE_ARMOR_REPAIRER,
+        MOROS,
+        SIEGE_MODULE_I,
+        CAPITAL_ARMOR_REPAIRER_I,
+        REMOTE_SHIELD_BOOSTER,
+        SMALL_REMOTE_HULL_REPAIRER_I,
+        refine_drones::DOMINIX,
+        LARGE_REMOTE_ARMOR_REPAIRER_I,
+        ANCILLARY_REMOTE_SHIELD_BOOSTER,
+        NAVY_CAP_BOOSTER_200,
+        REMOTE_CAPACITOR_TRANSMITTER,
+        WEBIFIER_II,
+        NEUTRALIZER_II,
+    ]
+    .into_iter()
+    .chain(fleet_bursts::ITEMS.iter().copied())
+    .collect()
+}
+
+fn fleet_fighters() -> Vec<TypeId> {
+    let mut fighters = vec![refine_fighters::THANATOS, DRONE_DAMAGE_AMPLIFIER_II];
+    fighters.extend(refine_fighters::FIRBOLGS);
+    fighters
+}
+
+pub(crate) fn prepare_preview(db: &rusqlite::Connection) -> Result<PreparedLocal, CatalogError> {
+    let mut ids: BTreeSet<_> = preview_items().chain(preview_extras()).collect();
+    if cfg!(feature = "mcp-preview") {
+        ids.extend(fleet_items());
+        ids.extend(fleet_extras());
+        ids.extend(fleet_fighters());
+        // DNA export needs this magazine even though the archived Vexor
+        // is not one of the preview engine's fitted ships.
+        ids.extend([DUAL_150MM_RAILGUN_I, ANTIMATTER_CHARGE_M]);
+    }
+    prepare(&Snapshot::preview(db, ids)?)
+}
+
+pub(crate) fn prepare(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Preview)
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn prepare_missile_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, true, false, false, None)
+pub(crate) fn prepare_missile_graph(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Missiles { crossover: false })
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn prepare_t2_crossover(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, false, None, true, true, false, None)
+pub(crate) fn prepare_t2_crossover(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Missiles { crossover: true })
 }
 
 const MISSILE_PROFILE_TARGETS: [(i32, f64, f64, f64); 2] =
@@ -2178,17 +2271,14 @@ pub(crate) const MISSILE_SWEEP_TARGETS: [[TypeId; 3]; 2] =
 pub(crate) const SIGNATURE_RADIUS: i32 = 552;
 
 #[cfg(feature = "mcp-preview")]
-fn add_missile_sweep_targets(db: &Connection, export: &mut GameData) -> Result<(), CatalogError> {
+fn add_missile_sweep_targets(db: &Snapshot, export: &mut GameData) -> Result<(), CatalogError> {
     for id in MISSILE_SWEEP_TARGETS
         .into_iter()
         .flatten()
         .map(|id| id as i32)
     {
-        if db.query_row(
-            "SELECT EXISTS(SELECT 1 FROM invtypes WHERE typeID=?1)",
-            [id],
-            |row| row.get::<_, bool>(0),
-        )? || export.items.iter().any(|(existing, _)| *existing == id)
+        if db.types.group(id as TypeId).is_some()
+            || export.items.iter().any(|(existing, _)| *existing == id)
         {
             return Err(CatalogError::Refine(format!(
                 "Private missile sweep target type {id} collides with game data"
@@ -2261,70 +2351,35 @@ pub(crate) fn confessor_mode(fit: &Fit) -> TypeId {
     fit.mode_type_id.unwrap_or(CONFESSOR_MODES[0])
 }
 
-pub(crate) fn prepare_local(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, None, false, false, false, None)
+pub(crate) fn prepare_local(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Local)
 }
 
-fn collect_required_skills(
-    query: &mut Statement<'_>,
-    requirements: &mut HashMap<TypeId, Vec<TypeId>>,
-    mut pending: Vec<TypeId>,
-    skills: &mut BTreeSet<TypeId>,
-) -> Result<(), rusqlite::Error> {
+fn collect_required_skills(db: &Snapshot, mut pending: Vec<TypeId>, skills: &mut BTreeSet<TypeId>) {
     while let Some(id) = pending.pop() {
-        let required = match requirements.entry(id) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(
-                query
-                    .query_map([id], |row| row.get(0))?
-                    .collect::<Result<_, _>>()?,
-            ),
-        };
-        for &skill in required.iter() {
-            if skills.insert(skill) {
-                pending.push(skill);
+        for (attr, value) in db.attributes.for_type(id) {
+            if matches!(attr, 182..=184 | 1285 | 1289 | 1290) {
+                let skill = value as TypeId;
+                if skills.insert(skill) {
+                    pending.push(skill);
+                }
             }
         }
     }
-    Ok(())
 }
 
-pub(crate) fn prepare_catalog(
-    db: &Connection,
-    types: &LocalTypeCatalog,
-) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, Some(types), false, false, false, None)
+pub(crate) fn prepare_catalog(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Catalog)
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn prepare_vedmak_spool_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(db, true, None, false, false, true, None)
+pub(crate) fn prepare_target_damage_graph(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Damage(DamageGraphCatalog::Projected))
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn prepare_target_damage_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(
-        db,
-        false,
-        None,
-        false,
-        false,
-        false,
-        Some(DamageGraphCatalog::Projected),
-    )
-}
-
-#[cfg(feature = "mcp-preview")]
-pub(crate) fn prepare_vedmak_damage_graph(db: &Connection) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice_inner(
-        db,
-        false,
-        None,
-        false,
-        false,
-        false,
-        Some(DamageGraphCatalog::Vedmak),
-    )
+pub(crate) fn prepare_vedmak_damage_graph(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Damage(DamageGraphCatalog::Vedmak))
 }
 
 const ISHTAR_GRAPH_ITEMS: &[TypeId] = &[12005, 2446, DRONE_DAMAGE_AMPLIFIER_II];
@@ -2357,22 +2412,35 @@ const VEDMAK_GRAPH_SKILLS: &[TypeId] = &[
 ];
 const VEDMAK_GRAPH_CATALOG_SKILLS: &[TypeId] = &[3311, 3312, 3317, 3437, 23566, 47868];
 
-fn prepare_slice_inner(
-    db: &Connection,
-    local: bool,
-    catalog_types: Option<&LocalTypeCatalog>,
-    missile_graph: bool,
-    crossover: bool,
-    vedmak_spool: bool,
-    target_damage_graph: Option<DamageGraphCatalog>,
-) -> Result<PreparedLocal, CatalogError> {
-    let catalog_profile = catalog_types.is_some();
+// Mutually exclusive products of the same verified snapshot. Keep construction
+// of Refine's public data model and the feature-specific selections here.
+#[derive(Clone, Copy)]
+enum Selection {
+    Preview,
+    Local,
+    Catalog,
+    #[cfg(feature = "mcp-preview")]
+    Missiles {
+        crossover: bool,
+    },
+    #[cfg(feature = "mcp-preview")]
+    Damage(DamageGraphCatalog),
+}
+
+fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, CatalogError> {
+    let local = matches!(selection, Selection::Local | Selection::Catalog);
+    let catalog_profile = matches!(selection, Selection::Catalog);
+    let (missile_graph, crossover, target_damage_graph) = match selection {
+        #[cfg(feature = "mcp-preview")]
+        Selection::Missiles { crossover } => (true, crossover, None),
+        #[cfg(feature = "mcp-preview")]
+        Selection::Damage(graph) => (false, false, Some(graph)),
+        _ => (false, false, None),
+    };
     let projected_damage_graph = target_damage_graph == Some(DamageGraphCatalog::Projected);
     let vedmak_damage_graph = target_damage_graph == Some(DamageGraphCatalog::Vedmak);
-    let fleet =
-        cfg!(feature = "mcp-preview") && !local && !missile_graph && target_damage_graph.is_none();
-    let crystal_repair = local && !catalog_profile && !vedmak_spool;
-    let local_catalog_effects = local && !catalog_profile && !vedmak_spool;
+    let fleet = cfg!(feature = "mcp-preview") && matches!(selection, Selection::Preview);
+    let local_catalog_effects = matches!(selection, Selection::Local);
     let local_mcp_effects = cfg!(feature = "mcp-preview") && local_catalog_effects;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
@@ -2401,13 +2469,9 @@ fn prepare_slice_inner(
     if vedmak_damage_graph {
         ids.extend(VEDMAK_GRAPH_ITEMS);
     }
-    ids.insert(KESTREL);
+    ids.extend(preview_items());
     if missile_graph {
         ids.insert(WEBIFIER_II);
-    }
-    for module in MODULES {
-        ids.insert(module.id);
-        ids.extend(module.charges);
     }
     #[cfg(feature = "mcp-preview")]
     if local_mcp_effects {
@@ -2438,11 +2502,6 @@ fn prepare_slice_inner(
     let mut bare_drone = Vec::new();
     let mut industrial_drone = Vec::new();
     let mut ordinary_drone_hulls = HashSet::new();
-    let mut req = db.prepare(
-        "SELECT CAST(value AS INTEGER) FROM dgmtypeattribs
-         WHERE typeID = ?1 AND attributeID IN (182,183,184,1285,1289,1290)",
-    )?;
-    let mut requirements = HashMap::new();
     if local {
         let mixed_ids: Vec<_> = local_modules()
             .flat_map(|module| std::iter::once(module.id).chain(module.charges.iter().copied()))
@@ -2458,7 +2517,7 @@ fn prepare_slice_inner(
         mixed_skills.extend(scout::EFFECT_SKILLS);
         mixed_skills.extend(EFFECT_SKILLS);
         ids.extend(refine_drones::HELIOS_TRAVEL_SKILLS);
-        collect_required_skills(&mut req, &mut requirements, mixed_ids, &mut mixed_skills)?;
+        collect_required_skills(db, mixed_ids, &mut mixed_skills);
         ids.extend(&mixed_skills);
         if !catalog_profile {
             ids.extend(tempest::EFFECT_SKILLS);
@@ -2473,45 +2532,25 @@ fn prepare_slice_inner(
                 DRONE_SHARPSHOOTING,
             ]);
         }
-        // The pinned schema makes resultingTypeID non-null. SQLite can build
-        // the exclusion set once instead of rescanning it for each type.
-        let mut drone_types = db.prepare(
-            "SELECT t.typeID FROM invtypes t JOIN invgroups g USING(groupID)
-             WHERE g.categoryID = 18
-               AND t.typeID NOT IN (SELECT resultingTypeID FROM mutaplasmids)
-             ORDER BY t.typeID",
-        )?;
-        for drone in drone_types.query_map([], |row| row.get(0))? {
-            let drone = drone?;
+        for &drone in &db.drones {
             let mut relevant = BTreeSet::new();
-            collect_required_skills(&mut req, &mut requirements, vec![drone], &mut relevant)?;
+            collect_required_skills(db, vec![drone], &mut relevant);
             ids.insert(drone);
             ids.extend(&relevant);
             drones.insert(drone, relevant.into_iter().collect());
         }
 
-        let hulls: Vec<(TypeId, bool)> = db.prepare("SELECT t.typeID, COALESCE(t.published, 0) FROM invtypes t JOIN invgroups g USING(groupID) WHERE g.categoryID=6 ORDER BY t.typeID")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<Result<_,_>>()?;
-        let mut eff = db.prepare("SELECT effectID FROM dgmtypeeffects WHERE typeID=?1")?;
-        let mut has_attr =
-            db.prepare("SELECT 1 FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=496")?;
         ids.extend(refine_fighters::FIRBOLGS);
         if !catalog_profile {
-            collect_required_skills(
-                &mut req,
-                &mut requirements,
-                refine_fighters::FIRBOLGS.to_vec(),
-                &mut fighter_skills,
-            )?;
+            collect_required_skills(db, refine_fighters::FIRBOLGS.to_vec(), &mut fighter_skills);
             fighter_skills.insert(DRONE_NAVIGATION_SKILL);
             ids.extend(&fighter_skills);
         }
-        for (hull, published) in hulls {
+        for (hull, published) in db.types.hulls() {
             let mut relevant: BTreeSet<TypeId> = [3413, 3426, 3436, 24613].into_iter().collect();
-            collect_required_skills(&mut req, &mut requirements, vec![hull], &mut relevant)?;
+            collect_required_skills(db, vec![hull], &mut relevant);
             let mut ordinary_drone = published;
-            for effect in eff.query_map([hull], |r| r.get::<_, i32>(0))? {
-                let effect = effect?;
+            for effect in db.item_effects(hull) {
                 if effect == 6789 {
                     industrial_drone.push(hull as i32);
                 }
@@ -2522,7 +2561,14 @@ fn prepare_slice_inner(
                 }
                 let pair = match effect {
                     529 => Some((494, 3343)),
-                    726 => Some((if has_attr.exists([hull])? { 496 } else { 813 }, 3340)),
+                    726 => Some((
+                        if db.attributes.value(hull, 496).is_some() {
+                            496
+                        } else {
+                            813
+                        },
+                        3340,
+                    )),
                     727 => Some((495, 3342)),
                     728 => Some((493, 3341)),
                     1668 => Some((887, 20524)),
@@ -2545,66 +2591,30 @@ fn prepare_slice_inner(
             bare.insert(hull, relevant.into_iter().collect());
         }
     }
-    collect_required_skills(
-        &mut req,
-        &mut requirements,
-        local_ids.into_iter().collect(),
-        &mut skills,
-    )?;
+    collect_required_skills(db, local_ids.into_iter().collect(), &mut skills);
     let mut fleet_skills = BTreeSet::new();
     if fleet {
-        ids.extend([CARACAL, MJOLNIR_ROCKET, THERMODYNAMICS]);
-        ids.extend(CARACAL_REPORT_SKILLS);
-        let fleet_ids: Vec<_> = [
-            BASILISK,
-            ZARMAZD,
-            MUTADAPTIVE_ARMOR_REPAIRER,
-            MOROS,
-            SIEGE_MODULE_I,
-            CAPITAL_ARMOR_REPAIRER_I,
-            REMOTE_SHIELD_BOOSTER,
-            SMALL_REMOTE_HULL_REPAIRER_I,
-            refine_drones::DOMINIX,
-            LARGE_REMOTE_ARMOR_REPAIRER_I,
-            ANCILLARY_REMOTE_SHIELD_BOOSTER,
-            NAVY_CAP_BOOSTER_200,
-            REMOTE_CAPACITOR_TRANSMITTER,
-            WEBIFIER_II,
-            NEUTRALIZER_II,
-        ]
-        .into_iter()
-        .chain(fleet_bursts::ITEMS.iter().copied())
-        .collect();
+        ids.extend(fleet_extras());
+        let fleet_ids = fleet_items();
         fleet_skills.extend(&skills);
         fleet_skills.extend(TANK_SKILLS);
         fleet_skills.insert(3428);
         // Navigation and Acceleration Control determine the qualified Kestrels' maximum speeds.
         fleet_skills.extend([3449, 3452]);
         fleet_skills.extend(fleet_bursts::SKILLS);
-        collect_required_skills(
-            &mut req,
-            &mut requirements,
-            fleet_ids.clone(),
-            &mut fleet_skills,
-        )?;
+        collect_required_skills(db, fleet_ids.clone(), &mut fleet_skills);
         ids.extend(fleet_ids);
         ids.extend(&fleet_skills);
 
-        let mut fighter_ids = vec![refine_fighters::THANATOS, DRONE_DAMAGE_AMPLIFIER_II];
-        fighter_ids.extend(refine_fighters::FIRBOLGS);
+        let fighter_ids = fleet_fighters();
         ids.extend(&fighter_ids);
-        collect_required_skills(
-            &mut req,
-            &mut requirements,
-            fighter_ids,
-            &mut fighter_skills,
-        )?;
+        collect_required_skills(db, fighter_ids, &mut fighter_skills);
         fighter_skills.insert(DRONE_NAVIGATION_SKILL);
         fighter_skills.retain(|skill| !fleet_skills.contains(skill));
         ids.extend(&fighter_skills);
     }
-    if let Some(types) = catalog_types {
-        for (id, category) in types.identities() {
+    if catalog_profile {
+        for (id, category) in db.types.identities() {
             if category == 16 {
                 skills.insert(id);
             }
@@ -2613,13 +2623,10 @@ fn prepare_slice_inner(
     }
     ids.extend(skills.iter().copied());
     // Prepare these types without adding them to the ordinary pilot skill set.
-    ids.extend(TANK_SKILLS.iter().copied());
-    #[cfg(feature = "mcp-preview")]
-    if !local {
-        ids.extend(REPORT_SKILLS);
-        ids.extend(EFS_CHARACTER_SKILLS);
-        ids.extend(CAPACITOR_SKILLS);
-        ids.insert(REPORT_MWD);
+    if local {
+        ids.extend(TANK_SKILLS);
+    } else {
+        ids.extend(preview_extras());
     }
     if local {
         ids.extend(CAPACITOR_SKILLS.iter().copied());
@@ -2651,8 +2658,6 @@ fn prepare_slice_inner(
             crate::refine_tank::NAVY_CAP_BOOSTER_400,
             crate::refine_tank::SHIELD_OPERATION,
         ]);
-    }
-    if crystal_repair {
         // Crystal prerequisites are installed only for a requested fit with implants.
         ids.extend(CRYSTAL_GRADES.into_iter().flatten());
         ids.extend(CRYSTAL_PREREQUISITES);
@@ -2664,7 +2669,7 @@ fn prepare_slice_inner(
     if local_catalog_effects {
         let result = refine_drones::mutation::RESULT;
         let mut relevant = BTreeSet::new();
-        collect_required_skills(&mut req, &mut requirements, vec![result], &mut relevant)?;
+        collect_required_skills(db, vec![result], &mut relevant);
         ids.extend(&relevant);
         ids.insert(result);
         drones.insert(result, relevant.into_iter().collect());
@@ -2749,12 +2754,6 @@ fn prepare_slice_inner(
             (LOCAL_CHARACTER as i32, 458, 20_000.0),
         ]);
     }
-    let mut item = db.prepare("SELECT typeID,groupID FROM invtypes WHERE typeID=?1")?;
-    let mut attrs = db.prepare(
-        "SELECT typeID,attributeID,value FROM dgmtypeattribs WHERE typeID=?1 ORDER BY attributeID",
-    )?;
-    let mut effects =
-        db.prepare("SELECT effectID FROM dgmtypeeffects WHERE typeID=?1 ORDER BY effectID")?;
     let timings =
         || {
             EFFECTS
@@ -2792,7 +2791,7 @@ fn prepare_slice_inner(
                 .chain(LOCAL_EFFECTS.iter().filter(|effect| {
                     projected_damage_graph && matches!(effect.id, 10 | 146 | 1730)
                 }))
-                .chain(CRYSTAL_EFFECTS.iter().filter(|_| crystal_repair))
+                .chain(CRYSTAL_EFFECTS.iter().filter(|_| local_catalog_effects))
                 .chain(local_mcp_effects.then_some(&ROGUE_NAVIGATION_EFFECT))
                 .chain(
                     LOCAL_EFFECTS
@@ -2815,17 +2814,21 @@ fn prepare_slice_inner(
     #[cfg(feature = "mcp-preview")]
     let mut dna_attrs = HashMap::new();
     for id in ids {
-        let item_row = item
-            .query_row([id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()?
-            .ok_or(CatalogError::Missing(id))?;
+        let group = db.types.group(id).ok_or(CatalogError::Missing(id))?;
+        let item_row = (id as i32, i32::from(group));
         export.items.push(item_row);
-        let item_attrs = attrs
-            .query_map([id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
-            .collect::<Result<Vec<(i32, i32, f64)>, _>>()?;
+        let start = export.item_attrs.len();
+        export.item_attrs.extend(
+            db.attributes
+                .for_type(id)
+                .map(|(attr, value)| (item_row.0, i32::from(attr), value)),
+        );
+        // Refine consumes attribute ID order. Item Compare keeps SQLite row order.
+        let item_attrs = &mut export.item_attrs[start..];
+        item_attrs.sort_unstable_by_key(|row| row.1);
         #[cfg(feature = "mcp-preview")]
         if fleet {
-            for &(_, attr, value) in &item_attrs {
+            for &(_, attr, value) in item_attrs.iter() {
                 if (attr == 38 && MODULES.iter().any(|m| m.id == id && !m.charges.is_empty()))
                     || (attr == 161
                         && (id == MJOLNIR_ROCKET
@@ -2835,7 +2838,6 @@ fn prepare_slice_inner(
                 }
             }
         }
-        export.item_attrs.extend(item_attrs);
         let catalog_effects = projected_damage_graph
             && (ISHTAR_GRAPH_ITEMS.contains(&id)
                 || (ISHTAR_GRAPH_SKILLS.contains(&id) && id != 3428)
@@ -2866,8 +2868,7 @@ fn prepare_slice_inner(
         #[cfg(feature = "mcp-preview")]
         let fighter =
             fighter || local_mcp_effects && crate::refine_incoming_ecm::SCARABS.contains(&id);
-        for effect in effects.query_map([id], |r| r.get::<_, i32>(0))? {
-            let effect = effect?;
+        for effect in db.item_effects(id) {
             if catalog_effects
                 // The CONCORD chain caps the fit's pilot security bonus before
                 // applying it to modules requiring Shield Operation (Pyfa Effect6871).
@@ -2967,37 +2968,17 @@ fn prepare_slice_inner(
             }
         }
     }
-    export.groups = db.prepare("SELECT groupID,categoryID FROM invgroups WHERE categoryID IS NOT NULL ORDER BY groupID")?.query_map([], |r| Ok((r.get(0)?,r.get(1)?)))?.collect::<Result<_,_>>()?;
-    export.attrs = db.prepare("SELECT attributeID,attributeName,defaultValue,highIsGood,minAttributeID,maxAttributeID FROM dgmattribs ORDER BY attributeID")?.query_map([], |r| Ok(AttributeRow { id:r.get(0)?, name:r.get(1)?, default:r.get(2)?, high_is_good:r.get(3)?, min:r.get(4)?, max:r.get(5)? }))?.collect::<Result<_,_>>()?;
-    let mut query = db.prepare(
-        "SELECT isAssistance,isOffensive,resistanceID FROM dgmeffects WHERE effectID=?1",
-    )?;
-    for timing in timings() {
-        let id = timing.id;
-        export.effects.push(query.query_row([id], |r| {
-            Ok(EffectRow {
-                id,
-                assistance: r.get::<_, Option<bool>>(0)?.unwrap_or(false),
-                offensive: r.get::<_, Option<bool>>(1)?.unwrap_or(false),
-                resist: r.get(2)?,
-                category: timing.category,
-                cap: timing.capacitor,
-                duration: timing.duration,
-                optimal: timing.optimal,
-                falloff: timing.falloff,
-                tracking: timing.tracking,
-            })
-        })?);
-    }
+    export.groups.clone_from(&db.groups);
+    export.attrs.clone_from(&db.definitions);
+    export.effects = timings()
+        .map(|timing| db.effect(timing))
+        .collect::<Result<_, _>>()?;
     if missile_graph || projected_damage_graph {
         // Target-only types are private to this focused source. Never insert
         // them into Rufa's public catalog or ordinary fitting sources.
         for (id, radius, signature, speed) in MISSILE_PROFILE_TARGETS {
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM invtypes WHERE typeID=?1)",
-                [id],
-                |row| row.get::<_, bool>(0),
-            )? || export.items.iter().any(|(existing, _)| *existing == id)
+            if db.types.group(id as TypeId).is_some()
+                || export.items.iter().any(|(existing, _)| *existing == id)
             {
                 return Err(CatalogError::Refine(format!(
                     "Private missile target type {id} collides with game data"
@@ -3044,15 +3025,14 @@ fn prepare_slice_inner(
         }
         // The archived Vexor's rail and charge are outside this evaluator slice.
         let rail_magazine = (DUAL_150MM_RAILGUN_I, ANTIMATTER_CHARGE_M);
-        let (capacity, volume): (f64, f64) = db.query_row(
-            "SELECT capacity.value, volume.value
-             FROM dgmtypeattribs capacity
-             JOIN dgmtypeattribs volume ON volume.typeID = ?2 AND volume.attributeID = 161
-             WHERE capacity.typeID = ?1 AND capacity.attributeID = 38
-               AND capacity.value > 0 AND volume.value > 0",
-            [rail_magazine.0, rail_magazine.1],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )?;
+        let (capacity, volume) = db
+            .attributes
+            .value(rail_magazine.0, 38)
+            .zip(db.attributes.value(rail_magazine.1, 161))
+            .filter(|&(capacity, volume)| capacity > 0.0 && volume > 0.0)
+            .ok_or_else(|| {
+                CatalogError::Refine("Missing railgun capacity or charge volume".into())
+            })?;
         let count = crate::evaluation::pyfa_charge_count(capacity / volume);
         if !(1.0..=f64::from(u32::MAX)).contains(&count) {
             return Err(CatalogError::Refine(
@@ -3068,11 +3048,7 @@ fn prepare_slice_inner(
         let [target, mutated, mutator] =
             [TARGET, TARGET_MUTATED, TARGET_MUTATOR].map(|id| id as i32);
         for id in [target, mutated, mutator] {
-            if db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM invtypes WHERE typeID=?1)",
-                [id],
-                |row| row.get::<_, bool>(0),
-            )? {
+            if db.types.group(id as TypeId).is_some() {
                 return Err(CatalogError::Refine(format!(
                     "Private breacher target type {id} collides with game data"
                 )));
@@ -3092,11 +3068,9 @@ fn prepare_slice_inner(
             .push((mutator, HULL_HP, 0.0, f64::from(MAX_TARGET_HP)));
     }
     if local_catalog_effects {
-        refine_drones::mutation::Rolls::load(db)?.add_dogma(&mut export);
+        db.drone_rolls.add_dogma(&mut export);
     }
-    let scrambler_bounds = local_catalog_effects
-        .then(|| crate::refine_scrambler::add_dogma(db, &mut export))
-        .transpose()?;
+    let scrambler_bounds = local_catalog_effects.then(|| db.scrambler.add_dogma(&mut export));
     let export = Arc::new(export);
     let source = make_source(export.clone(), MissileEffects::Pyfa)?;
     Ok(PreparedLocal {

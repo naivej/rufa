@@ -117,7 +117,7 @@ fn prepare_t2_crossover(
 }
 
 pub(crate) fn prepare_crossover_candidates(
-    db: &rusqlite::Connection,
+    db: &refine_data::Snapshot,
 ) -> Result<Vec<Candidate>, CatalogError> {
     let candidates = load_launcher_candidates(db, 2404, &[384, 394, 653])?;
     if candidates.len() != 33 {

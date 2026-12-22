@@ -1,16 +1,16 @@
 //! Item restrictions Pyfa checks before placing a module during import.
 
-use std::collections::{HashMap, HashSet};
+use std::{collections::HashMap, sync::Arc};
 
-use rusqlite::Connection;
-
-use crate::{Slot, TypeId, catalog::CatalogError};
+use crate::{
+    Slot, TypeId, catalog::CatalogError, refine_cargo::LocalTypeCatalog, refine_data::Snapshot,
+};
 
 #[cfg_attr(test, derive(Default))]
 pub(super) struct FittingRestrictions {
     hulls: HashMap<TypeId, Hull>,
     modules: HashMap<TypeId, RestrictedModule>,
-    fitting_groups: HashMap<TypeId, u32>,
+    types: Arc<LocalTypeCatalog>,
 }
 
 struct Hull {
@@ -20,7 +20,6 @@ struct Hull {
 
 struct RestrictedModule {
     slot: Slot,
-    group: u32,
     max_group_fitted: usize,
     rig_size: Option<u32>,
     ship_types: Vec<TypeId>,
@@ -34,106 +33,106 @@ pub(super) struct RejectedModule {
 }
 
 impl FittingRestrictions {
-    pub(super) fn load(db: &Connection, hull_ids: &[TypeId]) -> Result<Self, CatalogError> {
-        let mut hull_query = db.prepare(
-            "SELECT t.groupID, CAST(a.value AS INTEGER) FROM invtypes AS t
-             JOIN dgmtypeattribs AS a ON a.typeID = t.typeID
-             JOIN dgmattribs AS d USING (attributeID)
-             WHERE t.typeID = ?1 AND d.attributeName = 'rigSize'",
-        )?;
+    pub(super) fn load(data: &Snapshot, hull_ids: &[TypeId]) -> Result<Self, CatalogError> {
         let mut hulls = HashMap::with_capacity(hull_ids.len());
+        const RIG_SIZE: u16 = 1547;
         for &id in hull_ids {
-            let hull = hull_query.query_row([id], |row| {
-                Ok(Hull {
-                    group: row.get(0)?,
-                    rig_size: row.get(1)?,
-                })
-            })?;
-            hulls.insert(id, hull);
+            let group = data.types.group(id).ok_or(CatalogError::Missing(id))?;
+            let size = data
+                .attributes
+                .value(id, RIG_SIZE)
+                .ok_or(CatalogError::Missing(id))?;
+            hulls.insert(
+                id,
+                Hull {
+                    group: group.into(),
+                    rig_size: size as u32,
+                },
+            );
         }
 
-        // Start from the module category and use the type and attribute indexes.
-        let mut query = db.prepare(
-            "SELECT t.typeID, d.attributeName, CAST(a.value AS INTEGER), e.effectName, t.groupID
-             FROM invgroups AS g CROSS JOIN invtypes AS t ON t.groupID = g.groupID
-             CROSS JOIN dgmtypeattribs AS a ON a.typeID = t.typeID
-             CROSS JOIN dgmattribs AS d ON d.attributeID = a.attributeID
-             CROSS JOIN dgmtypeeffects AS s ON s.typeID = t.typeID
-             CROSS JOIN dgmeffects AS e ON e.effectID = s.effectID
-             WHERE g.categoryID = 7 AND a.value IS NOT NULL
-               AND a.attributeID IN (
-                   SELECT attributeID FROM dgmattribs
-                   WHERE attributeName IN ('rigSize', 'fitsToShipType', 'maxGroupFitted')
-                   OR attributeName GLOB 'canFitShipGroup*' OR attributeName GLOB 'canFitShipType*'
-               )
-               AND e.effectName IN ('hiPower', 'medPower', 'loPower', 'rigSlot')",
-        )?;
-        let mut rows = query.query([])?;
+        // Attribute suffixes are numbered independently in the game data.
+        // Resolve their meaning once, then walk each module's own rows.
+        enum Rule {
+            Rig,
+            Limit,
+            Group,
+            Type,
+        }
+        let rules: HashMap<_, _> = data
+            .attribute_names()
+            .filter_map(|(id, name)| {
+                let rule = match name {
+                    "rigSize" => Rule::Rig,
+                    "maxGroupFitted" => Rule::Limit,
+                    "fitsToShipType" => Rule::Type,
+                    name if name.starts_with("canFitShipType") => Rule::Type,
+                    name if name.starts_with("canFitShipGroup") => Rule::Group,
+                    _ => return None,
+                };
+                Some((id, rule))
+            })
+            .collect();
         let mut modules = HashMap::new();
-        while let Some(row) = rows.next()? {
-            let id = row.get(0)?;
-            let attribute: String = row.get(1)?;
-            let value = row.get(2)?;
-            let effect: String = row.get(3)?;
-            let group = row.get(4)?;
-            let slot = match effect.as_str() {
-                "hiPower" => Slot::High,
-                "medPower" => Slot::Med,
-                "loPower" => Slot::Low,
-                "rigSlot" => Slot::Rig,
-                _ => unreachable!("restricted to fitting rack effects"),
-            };
-            let module = modules.entry(id).or_insert_with(|| RestrictedModule {
-                slot,
-                group,
-                max_group_fitted: 0,
-                rig_size: None,
-                ship_types: Vec::new(),
-                ship_groups: Vec::new(),
+        for (id, category) in data.types.identities() {
+            if category != 7 {
+                continue;
+            }
+            let mut limits = data
+                .attributes
+                .for_type(id)
+                .filter_map(|(attr, value)| {
+                    rules.get(&i32::from(attr)).map(|rule| (rule, value as u32))
+                })
+                .peekable();
+            if limits.peek().is_none() {
+                continue;
+            }
+            let mut racks = data.item_effects(id).filter_map(|effect| match effect {
+                11 => Some(Slot::Low),
+                12 => Some(Slot::High),
+                13 => Some(Slot::Med),
+                2663 => Some(Slot::Rig),
+                _ => None,
             });
-            if module.slot != slot {
+            let Some(slot) = racks.next() else { continue };
+            if racks.any(|other| other != slot) {
                 return Err(CatalogError::Refine(format!(
                     "Module {id} has conflicting rack effects in the pinned database"
                 )));
             }
-            match attribute.as_str() {
-                "rigSize" => module.rig_size = Some(value),
-                "maxGroupFitted" => module.max_group_fitted = value as usize,
-                attribute if attribute.starts_with("canFitShipGroup") => {
-                    module.ship_groups.push(value)
+            let mut module = RestrictedModule {
+                slot,
+                max_group_fitted: 0,
+                rig_size: None,
+                ship_types: Vec::new(),
+                ship_groups: Vec::new(),
+            };
+            for (rule, value) in limits {
+                match rule {
+                    Rule::Rig => module.rig_size = Some(value),
+                    Rule::Limit => module.max_group_fitted = value as usize,
+                    Rule::Group => module.ship_groups.push(value),
+                    Rule::Type => module.ship_types.push(value),
                 }
-                _ => module.ship_types.push(value),
             }
-        }
-        // An admitted module counts against another type's limit even if it has
-        // no personal limit. Load all members of groups with a fitting limit.
-        let limited_groups = modules
-            .values()
-            .filter(|module| module.max_group_fitted > 0)
-            .map(|module| module.group)
-            .collect::<HashSet<_>>();
-        let mut members = db.prepare("SELECT typeID FROM invtypes WHERE groupID = ?1")?;
-        let mut fitting_groups = HashMap::new();
-        for group in limited_groups {
-            let mut rows = members.query([group])?;
-            while let Some(row) = rows.next()? {
-                fitting_groups.insert(row.get(0)?, group);
-            }
+            modules.insert(id, module);
         }
         Ok(Self {
             hulls,
             modules,
-            fitting_groups,
+            types: Arc::clone(&data.types),
         })
     }
 
     pub(super) fn group(&self, id: TypeId) -> Option<u32> {
-        self.fitting_groups.get(&id).copied()
+        // A module without its own limit still counts toward a sibling's limit.
+        self.types.group(id).map(u32::from)
     }
 
     pub(super) fn group_limit(&self, id: TypeId) -> Option<(u32, usize)> {
-        let module = self.modules.get(&id)?;
-        (module.max_group_fitted > 0).then_some((module.group, module.max_group_fitted))
+        let limit = self.modules.get(&id)?.max_group_fitted;
+        (limit > 0).then_some((self.group(id)?, limit))
     }
 
     pub(super) fn rejected_module(

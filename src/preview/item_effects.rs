@@ -30,8 +30,10 @@ struct ItemEffects {
 // The generator sorts each item's rows by name and shares rows between items.
 // Prepare the pinned table on the first opt-in request.
 static ITEM_EFFECTS: LazyLock<ItemEffects> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("pyfa_item_effects.json"))
-        .expect("valid pinned Pyfa Item Stats Effects")
+    crate::catalog::packed_table(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/pyfa_item_effects.lz4"
+    )))
 });
 
 // Rows are shared and ordered by name, so the slice also identifies

@@ -8,7 +8,7 @@ license = "AGPL-3.0-or-later"
 [features]
 default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:getrandom", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
+mcp-preview = ["refine-engine", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:getrandom", "dep:hashbrown", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:lz4_flex", "dep:memchr", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
 
 # Keep development accounts separate from the release's opt-in slots.
 esi-development-vault = ["mcp-preview"]
@@ -17,10 +17,13 @@ esi-development-vault = ["mcp-preview"]
 axum = { version = "=0.8.9", default-features = false, features = ["http1", "query", "tokio"], optional = true }
 base64 = { version = "0.23", optional = true }
 getrandom = { version = "0.4", optional = true }
+hashbrown = { version = "0.17.1", default-features = false, optional = true }
 hyper = { version = "1.12", default-features = false, features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"], optional = true }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"], optional = true }
 refine-core = { git = "https://github.com/naivej/refine", rev = "489604fedc820e5739456716ce0def318a1eb8c9", optional = true }
+lz4_flex = { version = "0.12.3", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"], optional = true }
+memchr = { version = "2", optional = true }
 regex = { version = "1.13.1", optional = true }
 regex-syntax = { version = "0.8.11", optional = true }
 rmcp = { version = "=3.10.0", features = ["transport-io"], optional = true }
@@ -62,8 +65,26 @@ security-framework = { version = "3.7", optional = true }
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [build-dependencies]
+lz4_flex = { version = "0.12.3", default-features = false, features = ["std", "safe-encode"], optional = true }
 serde_json = "1"
 
 # Keep Refine's effect-table initialization within the Windows main-thread stack.
 [profile.dev.package.refine-core]
 opt-level = 1
+
+# Keep fitting, SQLite and catalog codecs speed-optimized in a small distribution.
+[profile.release]
+opt-level = "s"
+strip = "symbols"
+
+[profile.release.package.refine-core]
+opt-level = 3
+
+[profile.release.package.libsqlite3-sys]
+opt-level = 3
+
+[profile.release.package.lz4_flex]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3

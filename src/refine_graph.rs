@@ -129,12 +129,50 @@ pub struct MobilityGraphEvaluation {
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn measure_mobility(
+#[derive(Clone, Copy, Serialize)]
+pub(crate) enum NavigationKind {
+    Mobility,
+    Lock,
+    Warp,
+}
+
+// Keep fitted scalars only. A plot or marker request never retains a Refine solar system.
+#[cfg(feature = "mcp-preview")]
+pub(crate) enum Navigation {
+    Mobility(FittedMobility),
+    Lock { scan: f64 },
+    Warp(FittedWarp),
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) struct FittedMobility {
+    pub(crate) speed: f64,
+    pub(crate) mass: f64,
+    pub(crate) inertia: f64,
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) struct FittedWarp {
+    warp_speed: f64,
+    max_range_m: f64,
+    subwarp: f64,
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn navigation(
     fit: &mut Fit<'_>,
-    request: &MobilityGraphRequest,
+    kind: NavigationKind,
     is_cancelled: &dyn Fn() -> bool,
-) -> Result<MobilityGraphEvaluation, EvaluationError> {
-    use refine_core::pyfa_graph::{BumpSample, MotionSample};
+) -> Result<Navigation, EvaluationError> {
+    match kind {
+        NavigationKind::Mobility => measure_mobility(fit),
+        NavigationKind::Lock => measure_lock(fit),
+        NavigationKind::Warp => measure_warp(fit, is_cancelled),
+    }
+}
+
+#[cfg(feature = "mcp-preview")]
+fn measure_mobility(fit: &mut Fit<'_>) -> Result<Navigation, EvaluationError> {
     let speed = fit
         .stats()
         .get_stat_speed()
@@ -152,6 +190,25 @@ pub(crate) fn measure_mobility(
         .map_err(graph_error)?
         .modified
         .into_f64();
+    Ok(Navigation::Mobility(FittedMobility {
+        speed,
+        mass,
+        inertia,
+    }))
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn render_mobility(
+    fitted: &FittedMobility,
+    request: &MobilityGraphRequest,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<MobilityGraphEvaluation, EvaluationError> {
+    let FittedMobility {
+        speed,
+        mass,
+        inertia,
+    } = *fitted;
+    use refine_core::pyfa_graph::{BumpSample, MotionSample};
     let target_mass = matches!(
         request.series,
         MobilitySeries::BumpSpeed | MobilitySeries::BumpDistance
@@ -731,11 +788,7 @@ pub struct LockGraphEvaluation {
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn measure_lock(
-    fit: &mut Fit<'_>,
-    request: &LockGraphRequest,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<LockGraphEvaluation, EvaluationError> {
+fn measure_lock(fit: &mut Fit<'_>) -> Result<Navigation, EvaluationError> {
     let scan = fit
         .stats()
         .get_stat_scan_res()
@@ -744,6 +797,15 @@ pub(crate) fn measure_lock(
     if !scan.is_finite() || scan <= 0.0 {
         return Err(graph_error("Qualified fit has no positive scan resolution"));
     }
+    Ok(Navigation::Lock { scan })
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn render_lock(
+    scan: f64,
+    request: &LockGraphRequest,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<LockGraphEvaluation, EvaluationError> {
     let points = sample_points(&request.signatures_m, is_cancelled, |x| {
         refine_core::pyfa_graph::lock_time_s(scan, 0.0, x)
             .ok_or_else(|| graph_error("Invalid Lock Time inputs"))
@@ -813,11 +875,10 @@ pub struct WarpGraphEvaluation {
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn measure_warp(
+fn measure_warp(
     fit: &mut Fit<'_>,
-    request: &WarpGraphRequest,
     is_cancelled: &dyn Fn() -> bool,
-) -> Result<WarpGraphEvaluation, EvaluationError> {
+) -> Result<Navigation, EvaluationError> {
     use refine_core::{Lender, ModuleRack, ModuleState};
     const AU: f64 = 149_597_870_700.0;
     // Pyfa obtains range with the original active state, then disables propulsion for subwarp speed.
@@ -861,6 +922,24 @@ pub(crate) fn measure_warp(
     {
         return Err(graph_error("Invalid resolved Warp Time fit statistics"));
     }
+    Ok(Navigation::Warp(FittedWarp {
+        warp_speed,
+        max_range_m,
+        subwarp,
+    }))
+}
+
+#[cfg(feature = "mcp-preview")]
+pub(crate) fn render_warp(
+    fitted: &FittedWarp,
+    request: &WarpGraphRequest,
+    is_cancelled: &dyn Fn() -> bool,
+) -> Result<WarpGraphEvaluation, EvaluationError> {
+    let FittedWarp {
+        warp_speed,
+        max_range_m,
+        subwarp,
+    } = *fitted;
     let sample = |distance: f64, marker_index: Option<usize>, requested: f64| {
         refine_core::pyfa_graph::warp_time_s(distance, warp_speed, subwarp).ok_or_else(|| {
             let field = match marker_index {

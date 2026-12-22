@@ -17,7 +17,7 @@ pub use target_sweep::{
 
 use crate::time_graph::{TimeGraphError, missile_damage_time_graph};
 use crate::{
-    CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, catalog, refine_data,
+    CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, refine_data,
     refine_evaluation::add_module,
 };
 use refine_core::{
@@ -27,7 +27,7 @@ use refine_core::{
     stats::{StatCritOptions, StatResistsLayer},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, path::Path};
+use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -186,7 +186,7 @@ pub(crate) fn missile_web_baseline(fit: &Fit) -> Result<Option<(Fit, usize)>, Ev
 }
 
 impl MissileTimeGraphRequest {
-    fn range_request(&self) -> MissileGraphRequest {
+    pub(crate) fn range_request(&self) -> MissileGraphRequest {
         MissileGraphRequest {
             target: Some(self.target),
             target_resistances: Some(self.target_resistances),
@@ -240,6 +240,59 @@ pub struct MissileTimeGraphEvaluation {
     pub markers: Vec<(f64, f64)>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plot: Option<Vec<(f64, f64)>>,
+}
+
+pub(crate) struct MissileTimeInputs {
+    magazine: MissileMagazine,
+    volley: f64,
+    lock: f64,
+}
+
+impl MissileTimeInputs {
+    pub(crate) fn render(
+        &self,
+        request: &MissileTimeGraphRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<MissileTimeGraphEvaluation, EvaluationError> {
+        let magazine = self.magazine;
+        let y_unit = match request.series {
+            MissileTimeSeries::Dps => "HP/s",
+            MissileTimeSeries::Volley | MissileTimeSeries::Damage => "HP",
+        };
+        let graph = missile_damage_time_graph(
+            magazine,
+            self.volley,
+            request.series,
+            &request.samples_s,
+            request.plot_range_s,
+            cancelled,
+        )
+        .map_err(|failure| {
+            let (code, detail) = match failure {
+                TimeGraphError::Cancelled => {
+                    ("cancelled", "Missile time graph evaluation was cancelled.")
+                }
+                TimeGraphError::PointLimit => {
+                    ("resource_limit", "The magazine generates too many events.")
+                }
+                TimeGraphError::InvalidInput => (
+                    "refine_engine_error",
+                    "The fitted missile magazine could not be sampled.",
+                ),
+            };
+            EvaluationError::new(code, "metrics.missile_time_graph", detail)
+        })?;
+        Ok(MissileTimeGraphEvaluation {
+            source_lock_range_m: self.lock,
+            cycle_s: magazine.cycle_s,
+            magazine_cycles: magazine.cycles,
+            reload_s: magazine.reload_s,
+            x_unit: "s",
+            y_unit,
+            markers: graph.markers,
+            plot: graph.plot,
+        })
+    }
 }
 
 pub(crate) struct MissileGraphEvaluator {
@@ -369,12 +422,7 @@ fn missile_resists(fractions: [f64; 4]) -> StatResistsLayer {
 }
 
 impl MissileGraphEvaluator {
-    pub(crate) fn open(path: &Path) -> Result<Self, CatalogError> {
-        let db = catalog::open_verified(path)?;
-        Self::from_verified(&db)
-    }
-
-    pub(crate) fn from_verified(db: &rusqlite::Connection) -> Result<Self, CatalogError> {
+    pub(crate) fn from_verified(db: &refine_data::Snapshot) -> Result<Self, CatalogError> {
         let prepared = refine_data::prepare_missile_graph(db)?;
         Ok(Self {
             source: prepared.source,
@@ -382,7 +430,7 @@ impl MissileGraphEvaluator {
         })
     }
 
-    pub(crate) fn from_verified_t2(db: &rusqlite::Connection) -> Result<Self, CatalogError> {
+    pub(crate) fn from_verified_t2(db: &refine_data::Snapshot) -> Result<Self, CatalogError> {
         let prepared = refine_data::prepare_t2_crossover(db)?;
         Ok(Self {
             source: prepared.source,
@@ -401,58 +449,20 @@ impl MissileGraphEvaluator {
             .map(|(range, _)| range)
     }
 
-    pub(crate) fn evaluate_time(
+    pub(crate) fn prepare_time(
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        request: &MissileTimeGraphRequest,
+        range: &MissileGraphRequest,
+        apply_projected: bool,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<MissileTimeGraphEvaluation, EvaluationError> {
-        request.validate()?;
-        let (range, magazine) = self.evaluate_applied(
-            fit,
-            scenario,
-            &request.range_request(),
-            Some(request.apply_projected),
-            cancelled,
-        )?;
-        let magazine = magazine.expect("requested a qualified magazine");
-        let y_unit = match request.series {
-            MissileTimeSeries::Dps => "HP/s",
-            MissileTimeSeries::Volley | MissileTimeSeries::Damage => "HP",
-        };
-        let graph = missile_damage_time_graph(
-            magazine,
-            range.points[0].2,
-            request.series,
-            &request.samples_s,
-            request.plot_range_s,
-            cancelled,
-        )
-        .map_err(|failure| {
-            let (code, detail) = match failure {
-                TimeGraphError::Cancelled => {
-                    ("cancelled", "Missile time graph evaluation was cancelled.")
-                }
-                TimeGraphError::PointLimit => {
-                    ("resource_limit", "The magazine generates too many events.")
-                }
-                TimeGraphError::InvalidInput => (
-                    "refine_engine_error",
-                    "The fitted missile magazine could not be sampled.",
-                ),
-            };
-            EvaluationError::new(code, "metrics.missile_time_graph", detail)
-        })?;
-        Ok(MissileTimeGraphEvaluation {
-            source_lock_range_m: range.source_lock_range_m,
-            cycle_s: magazine.cycle_s,
-            magazine_cycles: magazine.cycles,
-            reload_s: magazine.reload_s,
-            x_unit: "s",
-            y_unit,
-            markers: graph.markers,
-            plot: graph.plot,
+    ) -> Result<MissileTimeInputs, EvaluationError> {
+        let (range, magazine) =
+            self.evaluate_applied(fit, scenario, range, Some(apply_projected), cancelled)?;
+        Ok(MissileTimeInputs {
+            magazine: magazine.expect("requested a qualified magazine"),
+            volley: range.points[0].2,
+            lock: range.source_lock_range_m,
         })
     }
 

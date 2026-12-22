@@ -12,7 +12,10 @@ use super::{
     Issue,
     catalog_browse::{BrowseIndex, check_comparison_size},
 };
-use crate::{TypeId, catalog::CatalogError};
+use crate::{
+    TypeId,
+    catalog::{Attributes, CatalogError},
+};
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct CatalogAttribute {
@@ -72,12 +75,11 @@ struct Definition {
 pub(super) struct AttributeIndex {
     definitions: HashMap<u16, Definition>,
     groups: HashMap<u32, Arc<str>>,
-    entries: Box<[(TypeId, u16, u16)]>,
-    values: Box<[f64]>,
+    attributes: Arc<Attributes>,
 }
 
 impl AttributeIndex {
-    pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
+    pub(super) fn load(db: &Connection, attributes: Arc<Attributes>) -> Result<Self, CatalogError> {
         let definitions = db
             .prepare(
                 "SELECT a.attributeID, a.attributeName, a.displayName, a.published, a.unitID, u.unitName, u.displayName
@@ -103,37 +105,11 @@ impl AttributeIndex {
                 Ok((row.get(0)?, Arc::from(row.get::<_, String>(1)?)))
             })?
             .collect::<Result<_, _>>()?;
-        // The pinned snapshot repeats fewer than 5,000 values across 300,000 rows.
-        // Share exact bit patterns so each (type, attribute, value index) takes eight bytes.
-        let mut indices = HashMap::new();
-        let mut values = Vec::new();
-        let mut entries = db
-            .prepare("SELECT typeID, attributeID, value FROM dgmtypeattribs ORDER BY rowid")?
-            .query_map([], |row| {
-                let value: f64 = row.get(2)?;
-                let index = indices.entry(value.to_bits()).or_insert_with(|| {
-                    let next = u16::try_from(values.len()).expect("pinned attribute value count");
-                    values.push(value);
-                    next
-                });
-                Ok((row.get(0)?, row.get(1)?, *index))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
-        // The pinned Pyfa read visits an item's attributes in SQLite row order.
-        // Keep that order for Compare, including late rows such as launcher capacity.
-        entries.sort_by_key(|entry| entry.0);
         Ok(Self {
             definitions,
             groups,
-            entries: entries.into_boxed_slice(),
-            values: values.into_boxed_slice(),
+            attributes,
         })
-    }
-
-    fn entries_for(&self, type_id: TypeId) -> &[(TypeId, u16, u16)] {
-        let start = self.entries.partition_point(|row| row.0 < type_id);
-        let rest = &self.entries[start..];
-        &rest[..rest.partition_point(|row| row.0 == type_id)]
     }
 
     fn value_name(
@@ -171,7 +147,7 @@ impl AttributeIndex {
         let mut positions = HashMap::new();
         let mut candidates: Vec<(u16, Vec<Option<f64>>)> = Vec::new();
         for (i, (item, _)) in items.iter().enumerate() {
-            for &(_, id, value) in self.entries_for(item.type_id) {
+            for (id, value) in self.attributes.for_type(item.type_id) {
                 if self.definitions[&id]
                     .display_name
                     .as_deref()
@@ -183,7 +159,7 @@ impl AttributeIndex {
                     candidates.push((id, vec![None; family.len()]));
                     candidates.len() - 1
                 });
-                candidates[pos].1[i] = Some(self.values[usize::from(value)]);
+                candidates[pos].1[i] = Some(value);
             }
         }
         candidates.retain(|(_, values)| values.iter().any(|v| *v != values[0]));
@@ -229,11 +205,7 @@ impl AttributeIndex {
     ) -> Option<(Arc<str>, Option<f64>)> {
         let id = u16::try_from(attribute_id).ok()?;
         let definition = self.definitions.get(&id)?;
-        let base = self
-            .entries_for(type_id)
-            .iter()
-            .find(|row| row.1 == id)
-            .map(|row| self.values[usize::from(row.2)]);
+        let base = self.attributes.value(type_id, id);
         Some((definition.name.clone(), base))
     }
 
@@ -245,8 +217,8 @@ impl AttributeIndex {
         attribute_id: u32,
         name: &str,
     ) -> bool {
-        self.entries_for(type_id).iter().any(|row| {
-            u32::from(row.1) != attribute_id && self.definitions[&row.1].name.as_ref() == name
+        self.attributes.for_type(type_id).any(|(id, _)| {
+            u32::from(id) != attribute_id && self.definitions[&id].name.as_ref() == name
         })
     }
 
@@ -256,11 +228,10 @@ impl AttributeIndex {
         type_name: impl Fn(TypeId) -> Option<Arc<str>>,
     ) -> Vec<CatalogAttribute> {
         let mut rows: Vec<_> = self
-            .entries_for(type_id)
-            .iter()
-            .map(|&(_, attribute_id, index)| {
+            .attributes
+            .for_type(type_id)
+            .map(|(attribute_id, value)| {
                 let definition = &self.definitions[&attribute_id];
-                let value = self.values[usize::from(index)];
                 CatalogAttribute {
                     attribute_id: attribute_id.into(),
                     name: definition.name.clone(),
@@ -298,7 +269,8 @@ mod tests {
              INSERT INTO dgmtypeattribs VALUES (20, 7, 7.0), (20, 8, 7.0), (20, 9, 7.0),
                                                (20, 10, 7.0), (20, 11, 8.0);",
         ).unwrap();
-        let index = AttributeIndex::load(&db).unwrap();
+        let index =
+            AttributeIndex::load(&db, Arc::new(Attributes::load(&db, None).unwrap())).unwrap();
         let rows = index.for_item(20, |id| (id == 7).then(|| Arc::from("Type")));
         assert_eq!(
             rows.iter()
@@ -335,10 +307,10 @@ mod tests {
                                                (9, 10, 0.0), (7, 10, -0.125);",
         )
         .unwrap();
-        let index = AttributeIndex::load(&db).unwrap();
-        assert_eq!(index.values.len(), 3);
+        let index =
+            AttributeIndex::load(&db, Arc::new(Attributes::load(&db, None).unwrap())).unwrap();
         // Compare sees storage order. A plain attributes request still sees ID order.
-        assert_eq!(index.entries_for(9)[0].1, 11);
+        assert_eq!(index.attributes.for_type(9).next().unwrap().0, 11);
         assert_eq!(index.for_item(7, |_| None)[0].value, -0.125);
         assert!(index.for_item(8, |_| None).is_empty());
         let last = index.for_item(9, |_| None);

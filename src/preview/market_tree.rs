@@ -211,8 +211,10 @@ struct MarketItemAttributes {
 // The pinned database's type/attribute index leads with type ID. Keep the
 // three sorted sparse columns available without a startup scan of dogma.
 static ITEM_ATTRIBUTES: LazyLock<MarketItemAttributes> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("pyfa_market_item_attributes.json"))
-        .expect("valid pinned Pyfa Market item attributes")
+    crate::catalog::packed_table(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/pyfa_market_item_attributes.lz4"
+    )))
 });
 
 pub(super) fn market_item_columns(type_id: TypeId, icon_id: u16) -> MarketItemColumns {

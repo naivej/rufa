@@ -1,6 +1,7 @@
 use std::{env, fs, path::PathBuf};
 
 fn main() {
+    println!("cargo:rustc-check-cfg=cfg(rufa_bundled_tools)");
     const LAUNCHER: &str = "pyfa_adapter/launcher.py";
     println!("cargo:rerun-if-changed={LAUNCHER}");
     let launcher = fs::read_to_string(LAUNCHER).expect("read the Pyfa launcher");
@@ -45,4 +46,19 @@ pub const PYFA_ORACLE_SOURCE_SHA256: &str = {oracle_sha256:?};
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     fs::write(out.join("pyfa_pin.rs"), output).expect("write compiled Pyfa pin");
+
+    // Leave the pinned, independently regenerated JSON intact in source releases.
+    // Only the native application needs the full set of optional catalog views.
+    #[cfg(feature = "mcp-preview")]
+    for (directory, table) in [
+        ("src", "catalog_dogma"),
+        ("src/preview", "pyfa_item_effects"),
+        ("src/preview", "pyfa_market_item_attributes"),
+    ] {
+        let input = format!("{directory}/{table}.json");
+        println!("cargo:rerun-if-changed={input}");
+        let data = fs::read(input).expect("read catalog table");
+        let block = lz4_flex::block::compress_prepend_size(&data);
+        fs::write(out.join(format!("{table}.lz4")), block).expect("write packed catalog table");
+    }
 }

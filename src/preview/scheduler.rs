@@ -1,6 +1,7 @@
+mod graphs;
+
 use std::{
     collections::{HashMap, VecDeque},
-    path::PathBuf,
     sync::{Arc, Mutex, OnceLock},
 };
 
@@ -14,7 +15,7 @@ use super::model::{
 };
 use super::{content_hash, projected_targeting};
 use crate::refine_incoming_targeting::{ModuleProjections, qualify_projections};
-use crate::{EvaluationEngine, EvaluationError, Fit, RefineEvaluator, Scenario};
+use crate::{EvaluationError, Fit, RefineEvaluator, Scenario};
 
 // These bounds include work that has lost all waiters but is still running.
 pub(super) const MAX_EVALUATIONS: usize = 32;
@@ -318,7 +319,7 @@ enum Key {
     RegisteredFighterGraph([u8; 32]),
     RemoteGraph([u8; 32]),
     RemoteTimeGraph([u8; 32]),
-    SimulatedTimeline([u8; 32], ScenarioKey, u64),
+    GraphSetup([u8; 32], ScenarioKey, [u8; 32]),
 }
 
 #[derive(Clone)]
@@ -328,7 +329,7 @@ enum Product {
     Fleet(Arc<Vec<FleetMetrics>>),
     RemoteGraph(Arc<RemoteRepairGraphValues>),
     RemoteTimeGraph(Arc<RemoteRepairTimeValues>),
-    SimulatedTimeline(Arc<crate::refine_graph::SimulatedTimeline>),
+    Prepared(Arc<graphs::Prepared>),
 }
 
 type Outcome = Result<Arc<ComparisonMetrics>, EvaluationError>;
@@ -341,12 +342,12 @@ type Work = dyn Fn(
     ) -> Outcome
     + Send
     + Sync;
-type TimelineWork = dyn Fn(
+type GraphWork = dyn Fn(
         &Fit,
         ScheduledPilot,
-        f64,
+        graphs::Setup,
         &CancellationToken,
-    ) -> Result<crate::refine_graph::SimulatedTimeline, EvaluationError>
+    ) -> Result<graphs::Prepared, EvaluationError>
     + Send
     + Sync;
 
@@ -402,19 +403,26 @@ struct Shared {
     state: Mutex<State>,
     workers: Arc<Semaphore>,
     work: Arc<Work>,
-    timeline_work: Arc<TimelineWork>,
+    graph_work: Arc<GraphWork>,
 }
 
 pub(super) struct Scheduler {
     shared: Arc<Shared>,
+    preparation: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Drop for Scheduler {
+    fn drop(&mut self) {
+        if let Some(worker) = self.preparation.take() {
+            let _ = worker.join();
+        }
+    }
 }
 
 impl Scheduler {
-    pub(super) fn new(engine: Arc<RefineEvaluator>, db_path: PathBuf) -> Self {
-        let local = Arc::new(RetryInit::new());
-        let missile = RetryInit::new();
-        let vedmak_spool = RetryInit::new();
-        let vedmak_distance = RetryInit::new();
+    pub(super) fn new(engine: Arc<RefineEvaluator>, db: Arc<crate::refine_data::Snapshot>) -> Self {
+        let engines = Arc::new(graphs::Engines::new(db.clone()));
+        let vedmak = RetryInit::new();
         let target_damage = RetryInit::new();
         // Each of the two targets admits six Ishtar deployment counts and one Stormbringer fit.
         let prepared_target_damage: [[_;
@@ -424,19 +432,11 @@ impl Scheduler {
         // Exactly one T2 fit/pilot/target tuple is admitted, so one bounded prepared state suffices.
         let crossover_prepared = RetryInit::new();
         let t2_missile = RetryInit::new();
-        let timeline_local = local.clone();
-        let timeline_db_path = db_path.clone();
-        Self::with_work_and_timeline(
+        let graph_engines = engines.clone();
+        let preparation = engines.clone();
+        let mut scheduler = Self::with_work_and_graphs(
             move |fit, pilot, metrics, owned_modules, cancellation| {
-                let local_evaluator = || {
-                    local
-                        .get_or_try_init(|| {
-                            RefineEvaluator::open_local(&db_path).map_err(|error| error.to_string())
-                        })
-                        .map_err(|error| {
-                            EvaluationError::new("local_engine_unavailable", "evaluation", error)
-                        })
-                };
+                let local_evaluator = || engines.local();
                 if matches!(metrics, ComparisonRequest::RackHeat {}) {
                     let preset;
                     let scenario = match &pilot {
@@ -901,7 +901,6 @@ impl Scheduler {
                             application_profile,
                         )?;
                         let prepared = crossover_prepared.get_or_try_init_with(|| {
-                            let db = crate::catalog::open_verified(&db_path).map_err(|e| EvaluationError::new("local_engine_unavailable", "evaluation", e.to_string()))?;
                             let evaluator = t2_missile.get_or_try_init(|| crate::refine_missile_graph::MissileGraphEvaluator::from_verified_t2(&db).map_err(|e|e.to_string())).map_err(|e|EvaluationError::new("local_engine_unavailable", "evaluation", e))?;
                             let candidates = crate::refine_missile_graph::prepare_crossover_candidates(&db).map_err(|e|EvaluationError::new("local_engine_unavailable", "evaluation", e.to_string()))?;
                             evaluator.prepare_crossover(fit, &scenario, application_profile, &candidates, &||cancellation.is_cancelled())
@@ -915,29 +914,13 @@ impl Scheduler {
                     }
                     let candidates = application_candidates
                         .get_or_try_init(|| {
-                            let db = crate::catalog::open_verified(&db_path)
-                                .map_err(|e| e.to_string())?;
-                            // If the missile source is cold, prepare both from this same verified snapshot.
-                            missile.get_or_try_init(|| {
-                                crate::refine_missile_graph::MissileGraphEvaluator::from_verified(
-                                    &db,
-                                )
-                                .map_err(|e| e.to_string())
-                            })?;
                             crate::refine_missile_graph::prepare_application_candidates(&db)
                                 .map_err(|e| e.to_string())
                         })
                         .map_err(|e| {
                             EvaluationError::new("local_engine_unavailable", "evaluation", e)
                         })?;
-                    let evaluator = missile
-                        .get_or_try_init(|| {
-                            crate::refine_missile_graph::MissileGraphEvaluator::open(&db_path)
-                                .map_err(|e| e.to_string())
-                        })
-                        .map_err(|e| {
-                            EvaluationError::new("local_engine_unavailable", "evaluation", e)
-                        })?;
+                    let evaluator = engines.missile()?;
                     return evaluator
                         .evaluate_application(
                             fit,
@@ -986,7 +969,10 @@ impl Scheduler {
                     let cancelled = || cancellation.is_cancelled();
                     let source = || {
                         target_damage
-                            .get_or_try_init(|| graph::prepare(&db_path))
+                            .get_or_try_init(|| {
+                                crate::refine_data::prepare_target_damage_graph(&db)
+                                    .map_err(|error| error.to_string())
+                            })
                             .map_err(graph_error)
                     };
                     let lock_error = || {
@@ -995,9 +981,9 @@ impl Scheduler {
                         )
                     };
                     let values = match graph_fit {
-                        GraphFit::Vedmak(cycles) => vedmak_distance
+                        GraphFit::Vedmak(cycles) => vedmak
                             .get_or_try_init_with(
-                                || graph::prepare_vedmak(&db_path, &cancelled),
+                                || graph::prepare_vedmak(&db, &cancelled),
                                 lock_error,
                             )?
                             .sample(cycles, target_damage_graph, &cancelled),
@@ -1039,16 +1025,11 @@ impl Scheduler {
                             "Spool graph cancelled.",
                         ));
                     }
-                    let prepared = vedmak_spool.get_or_try_init_with(
+                    let prepared = vedmak.get_or_try_init_with(
                         || {
-                            let db = crate::catalog::open_verified(&db_path).map_err(|e| {
-                                EvaluationError::new(
-                                    "local_engine_unavailable",
-                                    "evaluation",
-                                    e.to_string(),
-                                )
-                            })?;
-                            crate::refine_spool_graph::prepare(&db, &|| cancellation.is_cancelled())
+                            crate::refine_target_damage_graph::prepare_vedmak(&db, &|| {
+                                cancellation.is_cancelled()
+                            })
                         },
                         || {
                             EvaluationError::new(
@@ -1058,38 +1039,20 @@ impl Scheduler {
                             )
                         },
                     )?;
-                    return crate::refine_spool_graph::sample(prepared, spool_time_graph, &|| {
-                        cancellation.is_cancelled()
-                    })
+                    return crate::refine_spool_graph::sample(
+                        &prepared.time,
+                        spool_time_graph,
+                        &|| cancellation.is_cancelled(),
+                    )
                     .map(|v| Arc::new(ComparisonMetrics::SpoolTimeGraph(v)));
                 }
                 if matches!(
                     &metrics,
                     ComparisonRequest::MissileGraph { .. }
                         | ComparisonRequest::MissileTargetGraph { .. }
-                        | ComparisonRequest::MissileTimeGraph { .. }
                 ) {
-                    let scenario = match &pilot {
-                        ScheduledPilot::Preset(PilotPreset::All5) => {
-                            PilotPreset::All5.known_scenario(LOCAL_SETTINGS)
-                        }
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 5 for the qualified applied missile graph.",
-                        )
-                    })?;
-                    let evaluator = missile
-                        .get_or_try_init(|| {
-                            crate::refine_missile_graph::MissileGraphEvaluator::open(&db_path)
-                                .map_err(|e| e.to_string())
-                        })
-                        .map_err(|e| {
-                            EvaluationError::new("local_engine_unavailable", "evaluation", e)
-                        })?;
+                    let scenario = graphs::missile_scenario(&pilot)?;
+                    let evaluator = engines.missile()?;
                     if cancellation.is_cancelled() {
                         return Err(EvaluationError::new(
                             "cancelled",
@@ -1107,9 +1070,6 @@ impl Scheduler {
                         } => evaluator
                             .evaluate_target(fit, &scenario, missile_target_graph, &cancelled)
                             .map(ComparisonMetrics::MissileTargetGraph),
-                        ComparisonRequest::MissileTimeGraph { missile_time_graph } => evaluator
-                            .evaluate_time(fit, &scenario, missile_time_graph, &cancelled)
-                            .map(ComparisonMetrics::MissileTimeGraph),
                         _ => unreachable!("matched a missile graph"),
                     }
                     .map(Arc::new);
@@ -1134,58 +1094,6 @@ impl Scheduler {
                             cancellation.is_cancelled()
                         })
                         .map(|value| Arc::new(ComparisonMetrics::FighterRangeGraph(value)));
-                }
-                if let ComparisonRequest::WarpGraph { warp_graph } = &metrics {
-                    let scenario = match &pilot {
-                        ScheduledPilot::Preset(pilot) => pilot.known_scenario(LOCAL_SETTINGS),
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 0 or All 5 for Warp Time.",
-                        )
-                    })?;
-                    let evaluator = local_evaluator()?;
-                    if cancellation.is_cancelled() {
-                        return Err(EvaluationError::new(
-                            "cancelled",
-                            "evaluation",
-                            "The evaluation request was cancelled.",
-                        ));
-                    }
-                    return evaluator
-                        .evaluate_warp_graph_cancellable(fit, &scenario, warp_graph, &|| {
-                            cancellation.is_cancelled()
-                        })
-                        .map(|value| Arc::new(ComparisonMetrics::WarpGraph(value)));
-                }
-                if let ComparisonRequest::LockGraph { lock_graph } = &metrics {
-                    let scenario = match &pilot {
-                        ScheduledPilot::Preset(pilot) => pilot.known_scenario(LOCAL_SETTINGS),
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 0 or All 5 for Lock Time graphs.",
-                        )
-                    })?;
-                    let evaluator = local_evaluator()?;
-                    if cancellation.is_cancelled() {
-                        return Err(EvaluationError::new(
-                            "cancelled",
-                            "evaluation",
-                            "The evaluation request was cancelled.",
-                        ));
-                    }
-                    return evaluator
-                        .evaluate_lock_graph_cancellable(fit, &scenario, lock_graph, &|| {
-                            cancellation.is_cancelled()
-                        })
-                        .map(|value| Arc::new(ComparisonMetrics::LockGraph(value)));
                 }
                 if let ComparisonRequest::EcmBurstGraph { ecm_burst_graph } = &metrics {
                     let scenario = match &pilot {
@@ -1215,35 +1123,6 @@ impl Scheduler {
                             &|| cancellation.is_cancelled(),
                         )
                         .map(|value| Arc::new(ComparisonMetrics::EcmBurstGraph(value)));
-                }
-                if let ComparisonRequest::MobilityGraph { mobility_graph } = &metrics {
-                    let scenario = match &pilot {
-                        ScheduledPilot::Preset(pilot) => pilot.known_scenario(LOCAL_SETTINGS),
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 0 or All 5 for Mobility graphs.",
-                        )
-                    })?;
-                    let evaluator = local_evaluator()?;
-                    if cancellation.is_cancelled() {
-                        return Err(EvaluationError::new(
-                            "cancelled",
-                            "evaluation",
-                            "The evaluation request was cancelled.",
-                        ));
-                    }
-                    return evaluator
-                        .evaluate_mobility_graph_cancellable(
-                            fit,
-                            &scenario,
-                            mobility_graph,
-                            &|| cancellation.is_cancelled(),
-                        )
-                        .map(|value| Arc::new(ComparisonMetrics::MobilityGraph(value)));
                 }
                 if let ComparisonRequest::EwarGraph { ewar_graph } = &metrics {
                     let scenario = match &pilot {
@@ -1280,7 +1159,7 @@ impl Scheduler {
                                 "Capture a saved pilot first.",
                             )
                         })?;
-                        engine.evaluate(fit, &scenario)
+                        engine.evaluate_fitting(fit, &scenario)
                     }
                     ScheduledPilot::Saved { scenario, .. } => {
                         if matches!(metrics, ComparisonRequest::Propulsion) {
@@ -1303,7 +1182,7 @@ impl Scheduler {
                             {
                                 Some(weights) => evaluator
                                     .evaluate_with_rah_incoming_damage(fit, &scenario, weights),
-                                None => evaluator.evaluate(fit, &scenario),
+                                None => evaluator.evaluate_fitting(fit, &scenario),
                             }
                         }
                         LocalFitMetrics::ShieldRepair => local_evaluator()?
@@ -1367,34 +1246,30 @@ impl Scheduler {
                 };
                 result.map(|value| Arc::new(ComparisonMetrics::Fitting(value)))
             },
-            move |fit, pilot, start_pct, cancellation| {
-                let scenario = match &pilot {
-                    ScheduledPilot::Preset(pilot) => pilot.known_scenario(LOCAL_SETTINGS),
-                    _ => None,
-                }
-                .ok_or_else(|| {
-                    EvaluationError::new(
-                        "unsupported_graph_pilot",
-                        "pilots",
-                        "Use All 0 or All 5 for charge graphs.",
-                    )
-                })?;
-                let evaluator = timeline_local
-                    .get_or_try_init(|| {
-                        RefineEvaluator::open_local(&timeline_db_path)
-                            .map_err(|error| error.to_string())
-                    })
-                    .map_err(|error| {
-                        EvaluationError::new("local_engine_unavailable", "evaluation", error)
-                    })?;
-                evaluator.evaluate_simulated_timeline_cancellable(
-                    fit,
-                    &scenario,
-                    start_pct,
-                    &|| cancellation.is_cancelled(),
-                )
+            move |fit, pilot, setup, cancellation| {
+                graph_engines.prepare(fit, pilot, setup, cancellation)
             },
-        )
+        );
+        // Local fit comparisons and navigation plots use this source. Prepare
+        // it during MCP discovery under the existing worker budget. A racing
+        // request joins the initializer. Failed attempts retry on demand.
+        scheduler.start_preparation(move || {
+            let _ = preparation.local();
+        });
+        scheduler
+    }
+
+    fn start_preparation(&mut self, work: impl FnOnce() + Send + 'static) {
+        let Ok(permit) = self.shared.workers.clone().try_acquire_owned() else {
+            return;
+        };
+        self.preparation = std::thread::Builder::new()
+            .name("rufa-local".into())
+            .spawn(move || {
+                let _permit = permit;
+                work();
+            })
+            .ok();
     }
 
     #[cfg(test)]
@@ -1404,19 +1279,19 @@ impl Scheduler {
         + Sync
         + 'static,
     ) -> Self {
-        Self::with_work_and_timeline(
+        Self::with_work_and_graphs(
             move |fit, pilot, metrics, _, cancel| work(fit, pilot, metrics, cancel),
             |_, _, _, _| {
                 Err(EvaluationError::new(
                     "evaluation_failed",
                     "graph",
-                    "Unexpected timeline request",
+                    "Unexpected graph preparation",
                 ))
             },
         )
     }
 
-    fn with_work_and_timeline(
+    fn with_work_and_graphs(
         work: impl Fn(
             &Fit,
             ScheduledPilot,
@@ -1427,18 +1302,18 @@ impl Scheduler {
         + Send
         + Sync
         + 'static,
-        timeline_work: impl Fn(
+        graph_work: impl Fn(
             &Fit,
             ScheduledPilot,
-            f64,
+            graphs::Setup,
             &CancellationToken,
-        )
-            -> Result<crate::refine_graph::SimulatedTimeline, EvaluationError>
+        ) -> Result<graphs::Prepared, EvaluationError>
         + Send
         + Sync
         + 'static,
     ) -> Self {
         Self {
+            preparation: None,
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
                     entries: HashMap::new(),
@@ -1447,7 +1322,7 @@ impl Scheduler {
                 }),
                 workers: Arc::new(Semaphore::new(MAX_WORKERS)),
                 work: Arc::new(work),
-                timeline_work: Arc::new(timeline_work),
+                graph_work: Arc::new(graph_work),
             }),
         }
     }
@@ -1517,14 +1392,11 @@ impl Scheduler {
             _ => MetricKey::new(&metrics, owned_modules)?,
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
-        if let ComparisonRequest::Graph { graph, .. } = &metrics
-            && graph.simulated
-        {
-            graph.validate().map_err(Issue::from)?;
+        if let Some(setup) = graphs::Setup::for_request(&metrics).map_err(Issue::from)? {
             if request.is_cancelled() {
                 return Err(cancelled());
             }
-            // Preserve the existing full-result cache without reloading an evicted timeline.
+            // A plot can outlive its fitted inputs. Check it before re-running preparation.
             {
                 let mut state = self.shared.state.lock().unwrap();
                 if let Some(index) = state.cache.iter().position(|(cached, _)| *cached == key) {
@@ -1537,33 +1409,27 @@ impl Scheduler {
                     };
                 }
             }
-            let start_pct = graph.starting_pct.unwrap_or(100.0);
-            let start_key = if start_pct == 0.0 {
-                0.0f64.to_bits()
-            } else {
-                start_pct.to_bits()
-            };
-            let timeline_key = Key::SimulatedTimeline(content_key, pilot.key(), start_key);
-            let timeline_work = self.shared.timeline_work.clone();
-            let timeline_fit = fit.clone();
-            let timeline_pilot = pilot.clone();
-            let timeline = match self
-                .schedule(timeline_key, request, move |cancel| {
-                    timeline_work(&timeline_fit, timeline_pilot, start_pct, cancel)
-                        .map(|value| Product::SimulatedTimeline(Arc::new(value)))
+            let setup_key = Key::GraphSetup(
+                content_key,
+                pilot.key(),
+                content_hash(&setup, "metrics")?.into(),
+            );
+            let prepare = self.shared.graph_work.clone();
+            let prepared = match self
+                .schedule(setup_key, request, move |cancel| {
+                    prepare(&fit, pilot, setup, cancel)
+                        .map(|value| Product::Prepared(Arc::new(value)))
                 })
                 .await?
             {
-                Product::SimulatedTimeline(value) => value,
-                _ => unreachable!("timeline key returns timeline"),
+                Product::Prepared(value) => value,
+                _ => unreachable!("graph setup key returns fitted inputs"),
             };
-            let graph = graph.clone();
             return match self
                 .schedule(key, request, move |cancel| {
-                    crate::refine_graph::render_simulated_time(&timeline, &graph, &|| {
-                        cancel.is_cancelled()
-                    })
-                    .map(|value| Product::Fit(Arc::new(ComparisonMetrics::Graph(value))))
+                    prepared
+                        .render(&metrics, cancel)
+                        .map(|value| Product::Fit(Arc::new(value)))
                 })
                 .await?
             {
@@ -2131,6 +1997,81 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn independent_local_candidates_run_together_and_stop_at_batch_cancellation() {
+        runtime().block_on(async {
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
+            let (scheduler, calls, gate) = blocked_scheduler();
+            preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
+            let candidates = [602, 587, 603, 629].map(|ship| {
+                serde_json::json!({
+                    "fit": {"ship_type_id": ship, "modules": []},
+                    "pilot": {"default_skill_level": 5, "skill_levels": {}}
+                })
+            });
+            let input =
+                serde_json::from_value(serde_json::json!({"candidates": candidates})).unwrap();
+            let cancel = CancellationToken::new();
+            let token = cancel.clone();
+            let work = tokio::spawn(async move { preview.evaluate_local(input, &token).await });
+            until(|| calls.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            cancel.cancel();
+            let error = work.await.unwrap().unwrap_err();
+            assert_eq!(error.code, "cancelled");
+            gate.open();
+            assert_eq!(calls.load(Ordering::SeqCst), MAX_WORKERS);
+        });
+    }
+
+    #[test]
+    fn resampling_preserves_one_fitted_graph_per_pilot_and_fit() {
+        runtime().block_on(async {
+            let count = Arc::new(AtomicUsize::new(0));
+            let calls = count.clone();
+            let scheduler = Scheduler::with_work_and_graphs(
+                |_, _, _, _, _| panic!("this graph has a separate sampling step"),
+                move |_, _, _, _| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    Ok(graphs::Prepared::Navigation(
+                        crate::refine_graph::Navigation::Lock { scan: 600.0 },
+                    ))
+                },
+            );
+            let cancellation = CancellationToken::new();
+            let measure = |id, pilot, signature| {
+                scheduler.evaluate(
+                    fit(),
+                    [id; 32],
+                    ScheduledPilot::Preset(pilot),
+                    ComparisonRequest::LockGraph {
+                        lock_graph: Box::new(crate::LockGraphRequest {
+                            signatures_m: vec![signature],
+                        }),
+                    },
+                    &cancellation,
+                )
+            };
+            for id in 1..=2 {
+                for pilot in [PilotPreset::All0, PilotPreset::All5] {
+                    for signature in 1..=80 {
+                        let result = measure(id, pilot, f64::from(signature)).await.unwrap();
+                        let ComparisonMetrics::LockGraph(graph) = result.as_ref() else {
+                            panic!()
+                        };
+                        assert_eq!(graph.points[0].0, f64::from(signature));
+                    }
+                    assert_eq!(
+                        measure(id, pilot, 0.).await.unwrap_err().code,
+                        "invalid_graph_samples"
+                    );
+                }
+            }
+            assert_eq!(count.load(Ordering::SeqCst), 4);
+        });
+    }
+
+    #[test]
     fn bombing_reuses_fitted_state_across_red_giants_and_scaled_weights_only() {
         use crate::{
             ModuleState,
@@ -2356,6 +2297,36 @@ mod tests {
     }
 
     #[test]
+    fn local_preparation_uses_one_worker_and_joins_the_same_initializer_as_the_first_request() {
+        let mut scheduler = Scheduler::with_work(|_, _, _, _| Ok(result()));
+        let workers = scheduler.shared.workers.clone();
+        let engine = Arc::new(RetryInit::new());
+        let shared = engine.clone();
+        let (started, ready) = std::sync::mpsc::channel();
+        let (finish, gate) = std::sync::mpsc::channel();
+        scheduler.start_preparation(move || {
+            shared
+                .get_or_try_init(|| {
+                    started.send(()).unwrap();
+                    gate.recv().unwrap();
+                    Ok(42)
+                })
+                .unwrap();
+        });
+        ready
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert_eq!(workers.available_permits(), MAX_WORKERS - 1);
+        std::thread::scope(|scope| {
+            let waiter = scope.spawn(|| engine.get_or_try_init(|| panic!("prepared twice")));
+            finish.send(()).unwrap();
+            drop(scheduler);
+            assert_eq!(workers.available_permits(), MAX_WORKERS);
+            assert_eq!(waiter.join().unwrap(), Ok(&42));
+        });
+    }
+
+    #[test]
     fn failed_local_initialization_retries_on_same_scheduler() {
         runtime().block_on(async {
             let init = RetryInit::new();
@@ -2487,7 +2458,7 @@ mod tests {
             let work_count = count.clone();
             let work_gate = gate_state.clone();
             let gate = TestGate(gate_state);
-            let scheduler = Arc::new(Scheduler::with_work_and_timeline(
+            let scheduler = Arc::new(Scheduler::with_work_and_graphs(
                 |_, _, _, _, _| Ok(result()),
                 move |_, _, _, _| {
                     work_count.fetch_add(1, Ordering::SeqCst);
@@ -2496,12 +2467,14 @@ mod tests {
                     while !*open {
                         open = condition.wait(open).unwrap();
                     }
-                    Ok(crate::refine_graph::SimulatedTimeline {
-                        capacity: 100.0,
-                        recharge_time_s: 100.0,
-                        starting_amount: 100.0,
-                        events: vec![],
-                    })
+                    Ok(graphs::Prepared::Simulated(
+                        crate::refine_graph::SimulatedTimeline {
+                            capacity: 100.0,
+                            recharge_time_s: 100.0,
+                            starting_amount: 100.0,
+                            events: vec![],
+                        },
+                    ))
                 },
             ));
             let spawn = |scheduler: Arc<Scheduler>, start| {
@@ -2608,7 +2581,7 @@ mod tests {
             let worker_count = count.clone();
             let worker_gate = gate_state.clone();
             let gate = TestGate(gate_state);
-            let scheduler = Arc::new(Scheduler::with_work_and_timeline(
+            let scheduler = Arc::new(Scheduler::with_work_and_graphs(
                 |_, _, _, _, _| Ok(result()),
                 move |_, _, _, cancel| {
                     worker_count.fetch_add(1, Ordering::SeqCst);
@@ -2618,12 +2591,14 @@ mod tests {
                         open = condition.wait(open).unwrap();
                     }
                     assert!(!cancel.is_cancelled());
-                    Ok(crate::refine_graph::SimulatedTimeline {
-                        capacity: 100.0,
-                        recharge_time_s: 100.0,
-                        starting_amount: 100.0,
-                        events: vec![],
-                    })
+                    Ok(graphs::Prepared::Simulated(
+                        crate::refine_graph::SimulatedTimeline {
+                            capacity: 100.0,
+                            recharge_time_s: 100.0,
+                            starting_amount: 100.0,
+                            events: vec![],
+                        },
+                    ))
                 },
             ));
             let spawn = |seconds, token: CancellationToken| {
@@ -2853,10 +2828,21 @@ mod tests {
             ] {
                 let count = Arc::new(AtomicUsize::new(0));
                 let work_count = count.clone();
-                let scheduler = Scheduler::with_work(move |_, _, _, _| {
-                    work_count.fetch_add(1, Ordering::SeqCst);
-                    Ok(result())
-                });
+                let scheduler = Scheduler::with_work_and_graphs(
+                    |_, _, _, _, _| panic!("expected fitted mobility inputs"),
+                    move |_, _, _, _| {
+                        work_count.fetch_add(1, Ordering::SeqCst);
+                        Ok(graphs::Prepared::Navigation(
+                            crate::refine_graph::Navigation::Mobility(
+                                crate::refine_graph::FittedMobility {
+                                    speed: 300.,
+                                    mass: 1_000_000.,
+                                    inertia: 3.,
+                                },
+                            ),
+                        ))
+                    },
+                );
                 let omitted = crate::MobilityGraphRequest {
                     series,
                     samples_s: vec![0.0, 1.0],

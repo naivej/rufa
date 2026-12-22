@@ -112,8 +112,18 @@ enum Admission {
     Read(Subscriber, Option<Job>),
 }
 
+// Plain AND terms cannot span a newline. Search the longest one across
+// the Market population in a single pass, then verify the other terms
+// (including user regex and jargon) on the individual matching rows.
+struct MarketNames {
+    language: GameDataLanguage,
+    text: String,
+    ends: Vec<u32>,
+}
+
 pub(super) struct MarketSearch {
     candidates: Vec<usize>,
+    names: Mutex<Option<MarketNames>>,
     state: Arc<Mutex<SearchState>>,
 }
 
@@ -130,6 +140,7 @@ impl MarketSearch {
             .collect();
         Self {
             candidates,
+            names: Mutex::default(),
             state: Arc::default(),
         }
     }
@@ -260,6 +271,7 @@ impl MarketSearch {
 
     pub(super) fn scan<'a>(
         &self,
+        language: GameDataLanguage,
         text: &str,
         jargon: Option<&Dictionary>,
         name: impl Fn(usize) -> Option<&'a str>,
@@ -269,11 +281,47 @@ impl MarketSearch {
         if let Some(query) = Query::parse(text, jargon, cancellation)? {
             // Stock SQLite scans the verified Market population in type ID order,
             // applies the 100-row limit and only then checks publication.
-            for &index in &self.candidates {
-                check_cancelled(cancellation)?;
-                if name(index).is_some_and(|name| query.matches(name)) {
+            let mut visit = |index: usize| {
+                if name(index).is_some_and(|s| query.terms.iter().all(|t| t.matches(s))) {
                     matching.push(index);
-                    if matching.len() == CANDIDATE_LIMIT {
+                }
+                matching.len() < CANDIDATE_LIMIT
+            };
+            if let Some(first) = query.literal {
+                // Admission permits one active search. Keep just its last language,
+                // separate from the shared scan state used by concurrent subscribers.
+                let mut cache = self.names.lock().expect("Market language");
+                if cache.as_ref().is_none_or(|n| n.language != language) {
+                    let mut text = String::new();
+                    let mut ends = Vec::with_capacity(self.candidates.len());
+                    for &index in &self.candidates {
+                        check_cancelled(cancellation)?;
+                        text.push_str(name(index).unwrap_or_default());
+                        text.push('\n');
+                        ends.push(u32::try_from(text.len()).expect("pinned Market names"));
+                    }
+                    *cache = Some(MarketNames {
+                        language,
+                        text,
+                        ends,
+                    });
+                }
+                let names = cache.as_ref().unwrap();
+                let mut offset = 0;
+                while let Some(hit) = first.find_at(&names.text, offset) {
+                    check_cancelled(cancellation)?;
+                    let row = names
+                        .ends
+                        .partition_point(|&end| end as usize <= hit.start());
+                    if !visit(self.candidates[row]) {
+                        break;
+                    }
+                    offset = names.ends[row] as usize;
+                }
+            } else {
+                for &index in &self.candidates {
+                    check_cancelled(cancellation)?;
+                    if !visit(index) {
                         break;
                     }
                 }
@@ -303,7 +351,10 @@ pub(super) fn check_cancelled(cancellation: &CancellationToken) -> Result<(), Is
     Ok(())
 }
 
-struct Query(Vec<Pattern>);
+struct Query {
+    terms: Vec<Pattern>,
+    literal: Option<Regex>,
+}
 
 impl Query {
     fn parse(
@@ -362,6 +413,7 @@ impl Query {
         }
         let mut seen = HashSet::new();
         let mut patterns = Vec::new();
+        let mut longest = None;
         for (token, jargon) in tokens.iter().zip(expanded) {
             check_cancelled(cancellation)?;
             if seen.insert(token.as_str()) {
@@ -374,15 +426,22 @@ impl Query {
                             "A selected user_jargon.yaml replacement exceeds the supported Market regex syntax or size.",
                         ))?
                     }
-                    None => Pattern::request(token, custom_regex)?,
+                    None => {
+                        if !custom_regex && !token.contains('\\')
+                            && longest.is_none_or(|(length, _)| length < token.len())
+                        {
+                            longest = Some((token.len(), patterns.len()));
+                        }
+                        Pattern::request(token, custom_regex)?
+                    }
                 });
             }
         }
-        Ok(Some(Self(patterns)))
-    }
-
-    fn matches(&self, name: &str) -> bool {
-        self.0.iter().all(|token| token.matches(name))
+        let literal = longest.and_then(|(_, index)| patterns.swap_remove(index).regex);
+        Ok(Some(Self {
+            terms: patterns,
+            literal,
+        }))
     }
 }
 

@@ -401,6 +401,7 @@ impl EftCatalog {
     pub(super) fn from_verified(
         db: &Connection,
         index: &super::catalog_browse::BrowseIndex,
+        snapshot: &crate::refine_data::Snapshot,
     ) -> Result<Self, CatalogError> {
         // Detect a wrong or incomplete database before accepting any input.
         let mut find = db.prepare(
@@ -459,7 +460,7 @@ impl EftCatalog {
         Ok(Self {
             names: index.name_index(false),
             compatible_charges: load_compatible_charges(db)?,
-            fitting_restrictions: FittingRestrictions::load(db, &EFT_HULLS)?,
+            fitting_restrictions: FittingRestrictions::load(snapshot, &EFT_HULLS)?,
             export_items,
             xml_files: super::xml::FileRules::load(db)?,
             cache: Mutex::new(VecDeque::new()),

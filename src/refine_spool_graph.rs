@@ -1,8 +1,5 @@
 //! Bounded Vedmak Damage Stats spool time markers.
-use crate::{CatalogError, EvaluationError, Fit, refine_data, refine_scenario::CapacitorSchedule};
-use refine_core::{
-    AddMode, ModuleRack, ModuleState, SecZone, SecZoneCorruption, SkillLevel, SolOwned,
-};
+use crate::{EvaluationError, Fit, refine_scenario::CapacitorSchedule};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, JsonSchema)]
@@ -127,49 +124,6 @@ fn native_error(e: SpoolTimeError) -> EvaluationError {
         ),
     }
 }
-pub fn prepare(
-    db: &rusqlite::Connection,
-    cancel: &dyn Fn() -> bool,
-) -> Result<VedmakSpoolTimePrepared, EvaluationError> {
-    let source = refine_data::prepare_vedmak_spool_graph(db).map_err(|e: CatalogError| {
-        EvaluationError::new("local_engine_unavailable", "evaluation", e.to_string())
-    })?;
-    let mut sol = SolOwned::new_with_pyfa_compatibility(&source.source);
-    sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
-    let mut fit = sol.add_fit();
-    fit.set_ship(refine_data::item_id(47270), None, None);
-    fit.set_character(refine_data::item_id(refine_data::LOCAL_CHARACTER));
-    let mut skills = std::collections::BTreeSet::new();
-    skills.extend(source.skills.iter().copied());
-    skills.extend(source.mixed_skills.iter().copied());
-    skills.extend(refine_data::CAPACITOR_SKILLS.iter().copied());
-    skills.extend([3300, 3310, 3316, 47868, 47870, 47871]);
-    if let Some(bare) = source.bare_skills.get(&47270) {
-        skills.extend(bare.iter().copied());
-    }
-    for skill in skills {
-        if cancel() {
-            return Err(native_error(SpoolTimeError::Cancelled));
-        }
-        fit.add_skill(
-            refine_data::item_id(skill),
-            SkillLevel::from_i32_checked(5).unwrap(),
-        )
-        .map_err(|e| {
-            EvaluationError::new("refine_engine_error", "scenario.pilot", e.to_string())
-        })?;
-    }
-    let mut module = fit
-        .add_module(
-            ModuleRack::High,
-            AddMode::Append,
-            refine_data::item_id(47273),
-            ModuleState::Active,
-        )
-        .map_err(|e| EvaluationError::new("refine_engine_error", "fit.modules", e.to_string()))?;
-    module.set_charge_type_id(refine_data::item_id(47886));
-    VedmakSpoolTimePrepared::from_fit(&mut fit, cancel).map_err(native_error)
-}
 pub fn sample(
     prepared: &VedmakSpoolTimePrepared,
     request: &SpoolTimeRequest,
@@ -212,96 +166,20 @@ pub struct VedmakSpoolTimePrepared {
     volleys: Vec<f64>,
 }
 impl VedmakSpoolTimePrepared {
-    pub fn from_fit(
-        fit: &mut refine_core::Fit<'_>,
-        is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<Self, SpoolTimeError> {
-        use refine_core::Lender;
-
-        use refine_core::{
-            AttrId, Count, EveAttrId, ItemCommon, ItemTypeId, ModuleRack, ModuleState, Spool,
-            stats::{StatCritOptions, StatTimeOptions, StatTimeOptionsBurst},
-        };
-        if is_cancelled() {
-            return Err(SpoolTimeError::Cancelled);
-        }
-        let id = |x| ItemTypeId::from_i32(x);
-        if fit
-            .get_ship()
-            .is_none_or(|ship| ship.get_type_id() != id(47270))
+    pub(crate) fn from_cycles(
+        cycle_s: f64,
+        optimal_m: f64,
+        volleys: Vec<f64>,
+    ) -> Result<Self, EvaluationError> {
+        if !optimal_m.is_finite()
+            || optimal_m < 10000.0
+            || !cycle_s.is_finite()
+            || cycle_s < 1.0
+            || volleys.is_empty()
+            || volleys.len() > 65
+            || volleys.iter().any(|v| !v.is_finite() || *v < 0.0)
         {
-            return Err(SpoolTimeError::InvalidInput);
-        }
-        for rack in [ModuleRack::Mid, ModuleRack::Low] {
-            if fit.iter_modules(rack).next().is_some() {
-                return Err(SpoolTimeError::InvalidInput);
-            }
-        }
-        let (cycle_s, cap) = {
-            let mut modules = fit.iter_modules(ModuleRack::High);
-            let (cycle_s, cap) = {
-                let mut module = modules.next().ok_or(SpoolTimeError::InvalidInput)?;
-                if module.get_type_id() != id(47273)
-                    || module.get_state() != ModuleState::Active
-                    || module
-                        .get_charge()
-                        .is_none_or(|charge| charge.get_type_id() != id(47886))
-                {
-                    return Err(SpoolTimeError::InvalidInput);
-                }
-                let attr = |n| AttrId::Eve(EveAttrId::from_i32(n));
-                let optimal = module
-                    .get_attr(&attr(54))
-                    .map_err(|_| SpoolTimeError::InvalidInput)?
-                    .modified
-                    .into_f64();
-                let cycle_s = module
-                    .get_attr(&attr(51))
-                    .map_err(|_| SpoolTimeError::InvalidInput)?
-                    .modified
-                    .into_f64()
-                    / 1000.0;
-                let cap = module
-                    .get_spool_info_effective()
-                    .and_then(crate::refine_scenario::single_spool_effect)
-                    .ok_or(SpoolTimeError::InvalidInput)?
-                    .max
-                    .into_u32();
-                if !optimal.is_finite()
-                    || optimal < 10000.0
-                    || !cycle_s.is_finite()
-                    || cycle_s < 1.0
-                    || cap > 64
-                {
-                    return Err(SpoolTimeError::InvalidInput);
-                }
-                (cycle_s, cap)
-            };
-            if modules.next().is_some() {
-                return Err(SpoolTimeError::InvalidInput);
-            }
-            (cycle_s, cap)
-        };
-        let mut volleys = Vec::with_capacity(cap as usize + 1);
-        for index in 0..=cap {
-            if is_cancelled() {
-                return Err(SpoolTimeError::Cancelled);
-            }
-            let stats = fit.stats().get_stat_dmg(
-                Default::default(),
-                StatTimeOptions::Burst(StatTimeOptionsBurst {
-                    spool: Some(Spool::Cycles(Count::from_u32(index))),
-                }),
-                StatCritOptions::Exclude,
-            );
-            let v = stats.volley.em.into_f64()
-                + stats.volley.thermal.into_f64()
-                + stats.volley.kinetic.into_f64()
-                + stats.volley.explosive.into_f64();
-            if !v.is_finite() || v < 0.0 {
-                return Err(SpoolTimeError::InvalidInput);
-            }
-            volleys.push(v);
+            return Err(native_error(SpoolTimeError::InvalidInput));
         }
         // Static within optimal: chance-to-hit is one; Pyfa includes wrecking hits.
         let wreck = 0.01;

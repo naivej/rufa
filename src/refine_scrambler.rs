@@ -65,28 +65,36 @@ pub(crate) fn round_multiplier(value: f64) -> f64 {
     (value * 1000.0).round_ties_even() / 1000.0
 }
 
-pub(crate) fn add_dogma(
-    db: &Connection,
-    data: &mut GameData,
-) -> Result<OptimalBounds, CatalogError> {
-    let bounds = OptimalBounds::load(db)?;
-    data.mutations
-        .push((MUTAPLASMID as i32, BASE as i32, ABYSSAL as i32));
-    let mut query = db.prepare(
-        "SELECT attributeID, min, max FROM mutaplasmidAttributes WHERE typeID = ?1 ORDER BY attributeID",
-    )?;
-    for row in query.query_map([MUTAPLASMID], |row| {
-        Ok((row.get::<_, i32>(0)?, row.get(1)?, row.get(2)?))
-    })? {
-        let (id, low, high) = row?;
-        data.mutation_attrs.push((
-            MUTAPLASMID as i32,
-            id,
-            round_multiplier(low),
-            round_multiplier(high),
-        ));
+pub(crate) struct ScramblerData {
+    pub bounds: OptimalBounds,
+    attributes: Vec<(i32, i32, f64, f64)>,
+}
+
+impl ScramblerData {
+    pub(crate) fn load(db: &Connection) -> Result<Self, CatalogError> {
+        let bounds = OptimalBounds::load(db)?;
+        let mut query = db.prepare(
+            "SELECT attributeID, min, max FROM mutaplasmidAttributes WHERE typeID = ?1 ORDER BY attributeID",
+        )?;
+        let attributes = query
+            .query_map([MUTAPLASMID], |row| {
+                Ok((
+                    MUTAPLASMID as i32,
+                    row.get(0)?,
+                    round_multiplier(row.get(1)?),
+                    round_multiplier(row.get(2)?),
+                ))
+            })?
+            .collect::<Result<_, _>>()?;
+        Ok(Self { bounds, attributes })
     }
-    Ok(bounds)
+
+    pub(crate) fn add_dogma(&self, data: &mut GameData) -> OptimalBounds {
+        data.mutations
+            .push((MUTAPLASMID as i32, BASE as i32, ABYSSAL as i32));
+        data.mutation_attrs.extend_from_slice(&self.attributes);
+        self.bounds
+    }
 }
 
 pub(crate) fn has_mutation(fit: &Fit) -> bool {

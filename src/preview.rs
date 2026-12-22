@@ -36,8 +36,10 @@ mod implant_set_edit;
 mod implant_set_import;
 mod item_attributes;
 mod item_effects;
+mod item_text;
 pub mod live_client;
 mod live_mcp;
+mod local_batch;
 mod market_jargon;
 mod market_overrides;
 mod market_recent;
@@ -62,6 +64,7 @@ mod projected_ecm;
 mod projected_targeting;
 mod purchase_plan;
 mod purchase_revision;
+mod raw_search;
 mod replacements;
 mod report;
 mod report_html;
@@ -321,6 +324,7 @@ pub struct Preview {
     catalog: EftCatalog,
     browse_index: catalog_browse::BrowseIndex,
     attributes: item_attributes::AttributeIndex,
+    item_text: item_text::ItemText,
     builtin_implant_sets: Box<[BuiltinImplantSet]>,
     skill_index: skill_text::SkillIndex,
     jargon: market_jargon::Cache,
@@ -339,29 +343,59 @@ pub struct Preview {
 impl Preview {
     pub fn open(eve_db: &Path) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db)?;
-        let engine = Arc::new(RefineEvaluator::from_verified(&db)?);
-        let browse_index = catalog_browse::BrowseIndex::load(&db)?;
-        let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
-        Ok(Self {
-            drone_rolls: refine_drones::mutation::Rolls::load(&db)?,
-            scrambler_bounds: crate::refine_scrambler::OptimalBounds::load(&db)?,
-            scrambler_clipboard: mutated_module::ScramblerClipboard::load(&db, &browse_index)?,
-            catalog: EftCatalog::from_verified(&db, &browse_index)?,
-            builtin_implant_sets: builtin_implant_sets::load(&db, &browse_index)?,
-            browse_index,
-            attributes: item_attributes::AttributeIndex::load(&db)?,
-            skill_index,
-            jargon: market_jargon::Cache::default(),
-            jargon_reads: Arc::new(Semaphore::new(market_search::MAX_SUBSCRIBERS)),
-            profiles: Mutex::new(Profiles::default()),
-            workspaces: Mutex::new(Workspaces::default()),
-            scheduler: Scheduler::new(engine.clone(), eve_db.to_path_buf()),
-            engine,
-            comparisons: Semaphore::new(MAX_COMPARISONS),
-            searches: search::Searches::new(),
-            offline_registration: None,
-            library_imports: Arc::new(Semaphore::new(2)),
-            saved_capture_reads: Arc::new(Semaphore::new(2)),
+        // Each thread owns its SQLite connection. All read the same verified
+        // bytes, which are released before we serve any requests.
+        let fitting_db = db.reader()?;
+        let text_db = db.reader()?;
+        std::thread::scope(|scope| {
+            let text = std::thread::Builder::new()
+                .name("rufa-item-text".into())
+                .spawn_scoped(scope, move || item_text::ItemText::load(&text_db))?;
+            let fitting = std::thread::Builder::new()
+                .name("rufa-fitting-data".into())
+                .spawn_scoped(scope, move || -> Result<_, CatalogError> {
+                    let snapshot = Arc::new(refine_data::Snapshot::load(&fitting_db)?);
+                    let prepared = refine_data::prepare(&snapshot)?;
+                    let engine = Arc::new(RefineEvaluator::from_prepared(prepared));
+                    let attributes = item_attributes::AttributeIndex::load(
+                        &fitting_db,
+                        Arc::clone(&snapshot.attributes),
+                    )?;
+                    Ok((snapshot, engine, attributes))
+                })?;
+            let browse_index = catalog_browse::BrowseIndex::load(&db)?;
+            let skill_index = skill_text::SkillIndex::load(&db, &browse_index)?;
+            let scrambler_clipboard = mutated_module::ScramblerClipboard::load(&db, &browse_index)?;
+            let builtin_implant_sets = builtin_implant_sets::load(&db, &browse_index)?;
+            let (snapshot, engine, attributes) = fitting
+                .join()
+                .map_err(|_| CatalogError::Refine("fitting data preparation stopped".into()))??;
+            let catalog = EftCatalog::from_verified(&db, &browse_index, &snapshot)?;
+            let item_text = text
+                .join()
+                .map_err(|_| CatalogError::Refine("catalog text preparation stopped".into()))??;
+            Ok(Self {
+                drone_rolls: snapshot.drone_rolls,
+                scrambler_bounds: snapshot.scrambler.bounds,
+                scrambler_clipboard,
+                catalog,
+                builtin_implant_sets,
+                item_text,
+                browse_index,
+                attributes,
+                skill_index,
+                jargon: market_jargon::Cache::default(),
+                jargon_reads: Arc::new(Semaphore::new(market_search::MAX_SUBSCRIBERS)),
+                profiles: Mutex::new(Profiles::default()),
+                workspaces: Mutex::new(Workspaces::default()),
+                scheduler: Scheduler::new(engine.clone(), snapshot),
+                engine,
+                comparisons: Semaphore::new(MAX_COMPARISONS),
+                searches: search::Searches::new(),
+                offline_registration: None,
+                library_imports: Arc::new(Semaphore::new(2)),
+                saved_capture_reads: Arc::new(Semaphore::new(2)),
+            })
         })
     }
 
@@ -594,14 +628,16 @@ impl Preview {
                     )
                 }
             };
-        let mut details = self.browse_index.inspect(
-            type_id,
-            rigs.as_deref(),
-            description,
-            traits,
-            language.unwrap_or_default(),
-            item_columns,
-        )?;
+        let mut details = self
+            .browse_index
+            .inspect(type_id, rigs.as_deref(), item_columns)?;
+        let text_index = language.unwrap_or_default().item_text_index();
+        if description {
+            details.description = self.item_text.description(type_id, text_index);
+        }
+        if traits {
+            details.traits = self.item_text.traits(type_id, text_index);
+        }
         if include_damage_weights {
             details.damage_weights = catalog_browse::item_damage_weights(type_id);
         }
@@ -3792,482 +3828,6 @@ impl Preview {
             cancellation,
         )
         .await
-    }
-
-    pub async fn evaluate_local(
-        &self,
-        request: EvaluateLocalFits,
-        cancellation: &CancellationToken,
-    ) -> Result<LocalEvaluationResult, Issue> {
-        check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
-        let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
-        let structure_service = matches!(request.metrics, LocalFitMetrics::StructureService);
-        let outgoing = matches!(request.metrics, LocalFitMetrics::OutgoingRepairs);
-        let bay_survival = matches!(request.metrics, LocalFitMetrics::BaySurvival);
-        let settings = Settings {
-            security: if targeting {
-                "nullsec"
-            } else {
-                LOCAL_SETTINGS.security
-            },
-            factor_reload: request.factor_reload,
-            spool_scale: LOCAL_SETTINGS
-                .spool_scale
-                .filter(|_| request.spool.is_none()),
-            spool: request.spool,
-            ..LOCAL_SETTINGS
-        };
-        let _permit = self.comparisons.try_acquire().map_err(|_| {
-            Issue::new(
-                "resource_limit",
-                "candidates",
-                "Wait for an active comparison to finish.",
-                true,
-            )
-        })?;
-        // Resolve membership for the whole batch before awaiting any evaluation.
-        let candidates = {
-            let workspaces = self.lock()?;
-            request
-                .candidates
-                .into_iter()
-                .map(|candidate| match candidate {
-                    LocalCandidate::Inline {
-                        fit,
-                        pilot,
-                        target_hp,
-                        system_security,
-                        pilot_security,
-                        incoming_damage_weights,
-                    } => (
-                        pilot,
-                        target_hp,
-                        system_security,
-                        pilot_security,
-                        incoming_damage_weights,
-                        None,
-                        Ok((Arc::<Fit>::from(fit), None, None, Default::default(), None)),
-                    ),
-                    LocalCandidate::Revision {
-                        workspace,
-                        revision,
-                        pilot,
-                        target_hp,
-                        system_security,
-                        pilot_security,
-                        incoming_damage_weights,
-                    } => (
-                        pilot,
-                        target_hp,
-                        system_security,
-                        pilot_security,
-                        incoming_damage_weights,
-                        Some(LocalRevisionReference {
-                            workspace,
-                            revision,
-                        }),
-                        workspaces
-                            .revision(workspace, revision, "revision")
-                            .and_then(|revision| {
-                                revision.check_local_source()?;
-                                Ok((
-                                    revision.fit.clone(),
-                                    Some(revision.content_hash),
-                                    revision.system_security,
-                                    revision.pilot_security,
-                                    revision.reactive_armor_pattern,
-                                ))
-                            }),
-                    ),
-                })
-                .collect::<Vec<_>>()
-        };
-        let mut variants = Vec::with_capacity(candidates.len());
-        for (
-            index,
-            (
-                pilot,
-                target_hp,
-                system_security,
-                pilot_security,
-                incoming_damage_weights,
-                source,
-                input,
-            ),
-        ) in candidates.into_iter().enumerate()
-        {
-            if cancellation.is_cancelled() {
-                return Err(Issue::new(
-                    "cancelled",
-                    "candidates",
-                    "Comparison cancelled.",
-                    true,
-                ));
-            }
-            let (
-                mut fit,
-                known_hash,
-                stored_security,
-                stored_pilot_security,
-                reactive_armor_pattern,
-            ) = match input {
-                Ok(input) => input,
-                Err(issue) => {
-                    variants.push(LocalVariant::Failed {
-                        index,
-                        pilot,
-                        source,
-                        issue,
-                    });
-                    continue;
-                }
-            };
-            if request.spool.is_some()
-                && !outgoing
-                && (!matches!(request.metrics, LocalFitMetrics::Fitting)
-                    || !crate::refine_scenario::has_vedmak_disintegrator(&fit))
-            {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: Issue::new(
-                        "unsupported_spool",
-                        "spool",
-                        "Use fit-wide spool with Vedmak fitting metrics or outgoing_repairs.",
-                        false,
-                    ),
-                });
-                continue;
-            }
-            let explicit_security = system_security.and_then(|security| security.0);
-            let pilot_security = match pilot_security::resolve(
-                fit.ship_type_id,
-                request.metrics,
-                stored_pilot_security,
-                pilot_security,
-            ) {
-                Ok(resolved) => resolved,
-                Err(issue) => {
-                    variants.push(LocalVariant::Failed {
-                        index,
-                        pilot,
-                        source,
-                        issue,
-                    });
-                    continue;
-                }
-            };
-            let rupture_fitting = matches!(request.metrics, LocalFitMetrics::Fitting)
-                && refine_data::rupture::applies(&fit);
-            let cyclone_repair = matches!(request.metrics, LocalFitMetrics::ShieldRepair)
-                && fit.ship_type_id == crate::refine_tank::CYCLONE;
-            if bay_survival
-                && let Err(issue) = check_bay_survival(
-                    &fit,
-                    &pilot,
-                    system_security,
-                    settings.factor_reload,
-                    incoming_damage_weights,
-                )
-            {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue,
-                });
-                continue;
-            }
-            if reactive_armor_pattern.is_some() && !rupture_fitting {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: reactive_armor_pattern_scope(),
-                });
-                continue;
-            }
-            if !targeting
-                && !matches!(request.metrics, LocalFitMetrics::Activation)
-                && (explicit_security.is_some()
-                    || (rupture_fitting || structure_service || outgoing)
-                        && system_security.is_some())
-            {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: Issue::new(
-                        "unsupported_system_security",
-                        "system_security",
-                        "Use system_security for a qualified activation or targeting comparison.",
-                        false,
-                    ),
-                });
-                continue;
-            }
-            if target_hp.is_some() && !matches!(request.metrics, LocalFitMetrics::Fitting) {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: Issue::new(
-                        "unsupported_target_hp",
-                        "target_hp",
-                        "Use fitting metrics for the qualified Tholos target comparison.",
-                        false,
-                    ),
-                });
-                continue;
-            }
-            if incoming_damage_weights.is_some()
-                && !rupture_fitting
-                && !bay_survival
-                && !cyclone_repair
-            {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: Issue::new(
-                        "unsupported_damage_pattern",
-                        "incoming_damage_weights",
-                        "Use incoming damage weights for qualified Rupture fitting, Cyclone shield repair or bay_survival.",
-                        false,
-                    ),
-                });
-                continue;
-            }
-            if settings.factor_reload
-                && !outgoing
-                && fit.ship_type_id != refine_fighters::THANATOS
-                && !(matches!(
-                    request.metrics,
-                    LocalFitMetrics::ShieldRepair | LocalFitMetrics::Fitting
-                ) && refine_data::golem::applies(&fit))
-                && !cyclone_repair
-            {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: Issue::new(
-                        "unsupported_reload",
-                        "factor_reload",
-                        "Reload factoring supports qualified Thanatos fits, Golem fitting and shield repair, Cyclone shield repair and ancillary Basilisk outgoing repairs.",
-                        false,
-                    ),
-                });
-                continue;
-            }
-            if !targeting && !structure_service && fit.modules.iter().any(|m| m.type_id == 2404) {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: Issue::new(
-                        "unsupported_graph_fit",
-                        "fit.modules",
-                        "Light Missile Launcher II is supported only by an EFT-imported Application Profile fit.",
-                        false,
-                    ),
-                });
-                continue;
-            }
-            if matches!(request.metrics, LocalFitMetrics::Propulsion)
-                && let Some(id) = pilot
-                    .skill_levels
-                    .keys()
-                    .find(|&&id| !self.skill_index.contains(id))
-                    .copied()
-            {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue: Issue::new(
-                        "unsupported_skill",
-                        format!("scenario.pilot.skill_levels.{id}"),
-                        format!("Skill {id} is outside the pinned Pyfa catalog"),
-                        false,
-                    ),
-                });
-                continue;
-            }
-            let mut roll_diagnostics = Vec::new();
-            if source.is_none()
-                && fit.drones.iter().any(|stack| stack.mutation.is_some())
-                && let Err(issue) = mutated_drone::normalize_input(
-                    self.drone_rolls,
-                    Arc::make_mut(&mut fit),
-                    &mut roll_diagnostics,
-                )
-            {
-                variants.push(LocalVariant::Failed {
-                    index,
-                    pilot,
-                    source,
-                    issue,
-                });
-                continue;
-            }
-            let fit_hash = match known_hash {
-                Some(hash) => hash,
-                None => content_hash(fit.as_ref(), "fit")?.into(),
-            };
-            let mut scenario = settings.scenario(pilot.clone());
-            scenario.target_hp = target_hp;
-            if let Some(weights) = incoming_damage_weights {
-                scenario.damage_pattern = weights;
-            }
-            let damage_pattern = scenario.damage_pattern;
-            let adaptation_override = reactive_armor_pattern.filter(|&pattern| {
-                fit.modules.first().and_then(|module| module.state) != Some(ModuleState::Online)
-                    && pattern.adaptation_weights() != Some(damage_pattern)
-            });
-            let structure_security = StructureSecurity::new(
-                system_security.map_or(stored_security, |security| security.0),
-            );
-            if targeting {
-                scenario.system_security = structure_security.effective;
-            } else if let Some(security) = explicit_security {
-                scenario.system_security = security;
-            }
-            let outcome = self
-                .local_fitting(
-                    fit.clone(),
-                    fit_hash,
-                    scenario,
-                    request.metrics,
-                    scheduler::LocalAdjustments {
-                        reactive_armor_pattern: adaptation_override,
-                        pilot_security: pilot_security.as_ref().map(|status| {
-                            refine_core::FitSecStatus::from_f64_clamped(status.effective)
-                        }),
-                    },
-                    cancellation,
-                )
-                .await;
-            if cancellation.is_cancelled() {
-                return Err(Issue::new(
-                    "cancelled",
-                    "candidates",
-                    "Comparison cancelled.",
-                    true,
-                ));
-            }
-            variants.push(match outcome {
-                Ok(result) => {
-                    let (metrics, mut fitting_diagnostics) = match result.as_ref() {
-                        ComparisonMetrics::Mining(metrics) => {
-                            (LocalMetrics::Mining(metrics.clone()), Vec::new())
-                        }
-                        ComparisonMetrics::Activation(metrics) => {
-                            (LocalMetrics::Activation(metrics.clone()), Vec::new())
-                        }
-                        ComparisonMetrics::StructureTargeting(stats) => (
-                            LocalMetrics::Targeting {
-                                system_security: structure_security,
-                                stats: stats.clone(),
-                            },
-                            Vec::new(),
-                        ),
-                        ComparisonMetrics::StructureService(metrics) => {
-                            (LocalMetrics::StructureService(metrics.clone()), Vec::new())
-                        }
-                        ComparisonMetrics::OutgoingRepairs(metrics) => {
-                            (LocalMetrics::OutgoingRepairs(metrics.clone()), Vec::new())
-                        }
-                        ComparisonMetrics::BaySurvival(metrics) => {
-                            (LocalMetrics::BaySurvival(metrics.clone()), Vec::new())
-                        }
-                        _ => {
-                            let metrics = fitting_metrics(&result);
-                            let mutation_clips =
-                                (source.is_none() && fit.ship_type_id == refine_data::KESTREL)
-                                    .then(|| {
-                                        fit.modules.iter().enumerate().filter_map(
-                                            |(index, module)| {
-                                                let clip = crate::refine_scrambler::observe_clip(
-                                                    module.mutation.as_ref()?,
-                                                    self.scrambler_bounds,
-                                                )?;
-                                                Some(mutation_clamp_issue(
-                                                    &format!("fit.modules[{index}].mutation"),
-                                                    clip,
-                                                ))
-                                            },
-                                        )
-                                    })
-                                    .into_iter()
-                                    .flatten();
-                            let diagnostics = drone_stacks::bandwidth_issue(&fit, metrics, || {
-                                "fit.drones[0].active_quantity".into()
-                            })
-                            .into_iter()
-                            .chain(fighter_light_slots_issue(&fit, metrics, || {
-                                "fit.fighters".into()
-                            }))
-                            .chain(powergrid_limits::diagnostic(&fit, metrics))
-                            .chain(mutation_clips)
-                            .collect();
-                            (
-                                LocalMetrics::Fitting(Box::new(metrics.clone())),
-                                diagnostics,
-                            )
-                        }
-                    };
-                    fitting_diagnostics.extend(roll_diagnostics);
-                    LocalVariant::Complete {
-                        index,
-                        pilot,
-                        source,
-                        pilot_security,
-                        incoming_damage_weights: match &metrics {
-                            LocalMetrics::Fitting(metrics) if metrics.armor_resonance.is_some() => {
-                                Some(damage_pattern)
-                            }
-                            LocalMetrics::BaySurvival(_) => Some(damage_pattern),
-                            _ if cyclone_repair => incoming_damage_weights,
-                            _ => None,
-                        },
-                        reactive_armor_pattern: rupture_fitting
-                            .then(|| reactive_armor_pattern.unwrap_or_default()),
-                        metrics,
-                        fitting_diagnostics,
-                    }
-                }
-                Err(mut issue) => {
-                    if issue.field == "scenario.damage_pattern" {
-                        issue.field = "incoming_damage_weights".into();
-                    }
-                    if settings.factor_reload
-                        && let Some(field) = issue
-                            .field
-                            .strip_prefix("scenario.")
-                            .filter(|field| field.starts_with("pilot."))
-                    {
-                        issue.field = field.into();
-                    }
-                    LocalVariant::Failed {
-                        index,
-                        pilot,
-                        source,
-                        issue,
-                    }
-                }
-            });
-        }
-        Ok(LocalEvaluationResult {
-            implementation: Implementation {
-                coverage: "guarded local fitting families",
-                validation_status: "qualified maintained family cases including Thanatos fighter mobility and reload",
-                ..implementation()
-            },
-            settings,
-            variants,
-        })
     }
 
     pub fn release(&self, request: ReleaseWorkspace) -> Result<ReleaseResult, Issue> {

@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 pub(crate) use crate::refine_data::STORMBRINGER;
 use crate::refine_data::{VORTON_CHARGE, VORTON_PROJECTOR};
 use crate::{
-    Damage, DroneStack, EvaluationError, Fit, ModuleState, TypeId, catalog,
+    Damage, DroneStack, EvaluationError, Fit, ModuleState, TypeId,
     refine_data::{self, PreparedLocal, item_id},
     refine_evaluation::paper_damage,
     refine_missile_graph::{MAX_TARGET_AXIS, MissileTarget},
     refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
+    refine_spool_graph::VedmakSpoolTimePrepared,
 };
 
 pub(crate) const ISHTAR: TypeId = 12005;
@@ -285,11 +286,6 @@ pub(crate) fn check_fit(fit: &Fit) -> Result<GraphFit, EvaluationError> {
     Ok(GraphFit::Projected(ProjectedFit::Ishtar(*active_quantity)))
 }
 
-pub(crate) fn prepare(path: &std::path::Path) -> Result<PreparedLocal, String> {
-    let db = catalog::open_verified(path).map_err(|error| error.to_string())?;
-    refine_data::prepare_target_damage_graph(&db).map_err(|error| error.to_string())
-}
-
 fn engine_error(error: &dyn std::fmt::Display) -> EvaluationError {
     EvaluationError::new("refine_engine_error", FIELD, error.to_string())
 }
@@ -488,13 +484,27 @@ pub(crate) fn calculate(
 }
 
 pub(crate) fn prepare_vedmak(
-    path: &std::path::Path,
+    db: &refine_data::Snapshot,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<PreparedVedmak, EvaluationError> {
+    // Time and distance plots share this fitted source. The caller already
+    // validated the request, so failures here describe the evaluation itself.
+    fit_vedmak(db, cancelled).map_err(|error| {
+        if error.code == "cancelled" {
+            EvaluationError::new("cancelled", "evaluation", "Vedmak preparation cancelled.")
+        } else {
+            EvaluationError::new(error.code, "evaluation", error.detail)
+        }
+    })
+}
+
+fn fit_vedmak(
+    db: &refine_data::Snapshot,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<PreparedVedmak, EvaluationError> {
     check_cancelled(cancelled)?;
-    let db = catalog::open_verified(path).map_err(|error| engine_error(&error))?;
     let source =
-        refine_data::prepare_vedmak_damage_graph(&db).map_err(|error| engine_error(&error))?;
+        refine_data::prepare_vedmak_damage_graph(db).map_err(|error| engine_error(&error))?;
     let mut sol = SolOwned::new_with_pyfa_compatibility(&source.source);
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     sol.set_default_spool(Spool::SpoolScale(UnitInterval::from_f64_clamped(1.0)));
@@ -506,17 +516,22 @@ pub(crate) fn prepare_vedmak(
         .map_err(|e| engine_error(&e))?
         .modified
         .into_f64();
-    let (default_cycles, gun) = {
+    let (default_cycles, cycle_s, gun) = {
         let mut module = CapacitorSchedule::Disintegrator
             .add_module(&mut fit, None)?
             .expect("disintegrator schedule has a fitted module");
         let default_cycles = module
             .get_spool_info_effective()
             .and_then(crate::refine_scenario::single_spool_effect)
+            .filter(|spool| spool.max.into_u32() == DISINTEGRATOR_MAX_CYCLES)
             .map(|spool| spool.current.into_u32())
             .filter(|&cycles| cycles <= DISINTEGRATOR_MAX_CYCLES)
             .ok_or_else(|| engine_error(&"Full spool is outside the fitted Vedmak cycle range"))?;
-        (default_cycles, turret_attributes(&mut module)?)
+        (
+            default_cycles,
+            attribute(&mut module, 51)? / 1000.0,
+            turret_attributes(&mut module)?,
+        )
     };
     let mut stats = fit.stats();
     let lock_range_m = stats
@@ -528,25 +543,24 @@ pub(crate) fn prepare_vedmak(
         .map_err(|e| engine_error(&e))?
         .into_f64();
     let mut paper_dps_by_cycles = [Damage::default(); DISINTEGRATOR_MAX_CYCLES as usize + 1];
-    // The fit has one damage source. Each burst request models its local cycle choice,
-    // and the inherited choice uses the full-spool cycle count resolved by Refine above.
+    let mut volleys = Vec::with_capacity(paper_dps_by_cycles.len());
+    // Refine returns both values in a single burst calculation. The distance graph
+    // chooses a spool cycle, while the time graph samples the entire sequence.
     for (cycles, paper_dps) in (0..=DISINTEGRATOR_MAX_CYCLES).zip(&mut paper_dps_by_cycles) {
         check_cancelled(cancelled)?;
-        *paper_dps = paper_damage(
-            stats
-                .get_stat_dmg(
-                    Default::default(),
-                    StatTimeOptions::Burst(StatTimeOptionsBurst {
-                        spool: Some(Spool::Cycles(Count::from_u32(cycles))),
-                    }),
-                    StatCritOptions::Exclude,
-                )
-                .dps,
-            FIELD,
-        )?;
+        let damage = stats.get_stat_dmg(
+            Default::default(),
+            StatTimeOptions::Burst(StatTimeOptionsBurst {
+                spool: Some(Spool::Cycles(Count::from_u32(cycles))),
+            }),
+            StatCritOptions::Exclude,
+        );
+        *paper_dps = paper_damage(damage.dps, FIELD)?;
+        volleys.push(paper_damage(damage.volley, FIELD)?.total);
     }
     check_cancelled(cancelled)?;
     Ok(PreparedVedmak {
+        time: VedmakSpoolTimePrepared::from_cycles(cycle_s, gun.optimal_m, volleys)?,
         lock_range_m,
         drone_control_range_m,
         default_cycles,
@@ -561,6 +575,7 @@ pub(crate) fn prepare_vedmak(
 }
 
 pub(crate) struct PreparedVedmak {
+    pub(crate) time: VedmakSpoolTimePrepared,
     lock_range_m: f64,
     drone_control_range_m: f64,
     default_cycles: u32,

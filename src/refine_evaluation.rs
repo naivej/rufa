@@ -27,6 +27,11 @@ use crate::{
     refine_scrambler,
 };
 
+#[cfg(feature = "mcp-preview")]
+use crate::refine_graph::{Navigation, NavigationKind};
+
+mod recent;
+
 #[derive(Clone, Copy)]
 enum CalculationRequest<'a> {
     Fitting(Option<refine_core::DpsProfile>),
@@ -81,13 +86,8 @@ enum CalculationRequest<'a> {
         is_cancelled: &'a dyn Fn() -> bool,
     },
     #[cfg(feature = "mcp-preview")]
-    WarpGraph {
-        request: &'a crate::WarpGraphRequest,
-        is_cancelled: &'a dyn Fn() -> bool,
-    },
-    #[cfg(feature = "mcp-preview")]
-    LockGraph {
-        request: &'a crate::LockGraphRequest,
+    Navigation {
+        kind: NavigationKind,
         is_cancelled: &'a dyn Fn() -> bool,
     },
     #[cfg(feature = "mcp-preview")]
@@ -98,11 +98,6 @@ enum CalculationRequest<'a> {
     #[cfg(feature = "mcp-preview")]
     SimulatedTimeline {
         start_pct: f64,
-        is_cancelled: &'a dyn Fn() -> bool,
-    },
-    #[cfg(feature = "mcp-preview")]
-    MobilityGraph {
-        request: &'a crate::MobilityGraphRequest,
         is_cancelled: &'a dyn Fn() -> bool,
     },
     #[cfg(feature = "mcp-preview")]
@@ -141,15 +136,11 @@ enum CalculatedResults {
     #[cfg(feature = "mcp-preview")]
     FighterRangeGraph(crate::FighterRangeGraphEvaluation),
     #[cfg(feature = "mcp-preview")]
-    LockGraph(crate::LockGraphEvaluation),
+    Navigation(Navigation),
     #[cfg(feature = "mcp-preview")]
     EcmBurstGraph(crate::EcmBurstGraphEvaluation),
     #[cfg(feature = "mcp-preview")]
     SimulatedTimeline(crate::refine_graph::SimulatedTimeline),
-    #[cfg(feature = "mcp-preview")]
-    MobilityGraph(crate::MobilityGraphEvaluation),
-    #[cfg(feature = "mcp-preview")]
-    WarpGraph(crate::WarpGraphEvaluation),
     #[cfg(feature = "mcp-preview")]
     EwarGraph(crate::EwarGraphEvaluation),
 }
@@ -167,6 +158,7 @@ impl CalculatedResults {
 ///
 /// Open once for a verified game database. Each evaluation uses independent fit and pilot state.
 pub struct RefineEvaluator {
+    recent: recent::Recent,
     source: Src,
     #[cfg(feature = "mcp-preview")]
     override_sources: Option<refine_data::OverrideSources>,
@@ -186,7 +178,7 @@ pub struct RefineEvaluator {
     fighter_skills: Vec<TypeId>,
     ordinary_drone_hulls: HashSet<TypeId>,
     mixed_skills: Vec<TypeId>,
-    local_types: Option<LocalTypeCatalog>,
+    local_types: Option<std::sync::Arc<LocalTypeCatalog>>,
     catalog_modules: HashMap<TypeId, refine_data::CatalogModule>,
     scrambler_bounds: Option<refine_scrambler::OptimalBounds>,
 }
@@ -317,12 +309,12 @@ impl RefineEvaluator {
 
     pub fn open(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
-        Self::from_verified(&db)
+        Ok(Self::from_prepared(refine_data::prepare_preview(&db)?))
     }
 
-    pub(crate) fn from_verified(db: &rusqlite::Connection) -> Result<Self, CatalogError> {
-        let prepared = refine_data::prepare(db)?;
-        Ok(Self {
+    pub(crate) fn from_prepared(prepared: refine_data::PreparedLocal) -> Self {
+        Self {
+            recent: recent::Recent::default(),
             source: prepared.source,
             #[cfg(feature = "mcp-preview")]
             override_sources: prepared.override_sources,
@@ -345,7 +337,7 @@ impl RefineEvaluator {
             local_types: None,
             catalog_modules: HashMap::new(),
             scrambler_bounds: None,
-        })
+        }
     }
 
     #[cfg(feature = "mcp-preview")]
@@ -378,7 +370,14 @@ impl RefineEvaluator {
         catalog_profile: bool,
     ) -> Result<Self, CatalogError> {
         let db = catalog::open_verified(eve_db.as_ref())?;
-        let local_types = LocalTypeCatalog::load(&db)?;
+        Self::from_local_snapshot(&refine_data::Snapshot::load(&db)?, catalog_profile)
+    }
+
+    pub(crate) fn from_local_snapshot(
+        db: &refine_data::Snapshot,
+        catalog_profile: bool,
+    ) -> Result<Self, CatalogError> {
+        let local_types = db.types.clone();
         let refine_data::PreparedLocal {
             source,
             #[cfg(feature = "mcp-preview")]
@@ -398,11 +397,12 @@ impl RefineEvaluator {
             catalog_modules,
             scrambler_bounds,
         } = if catalog_profile {
-            refine_data::prepare_catalog(&db, &local_types)?
+            refine_data::prepare_catalog(db)?
         } else {
-            refine_data::prepare_local(&db)?
+            refine_data::prepare_local(db)?
         };
         Ok(Self {
+            recent: recent::Recent::default(),
             source,
             #[cfg(feature = "mcp-preview")]
             override_sources,
@@ -414,9 +414,7 @@ impl RefineEvaluator {
             #[cfg(feature = "mcp-preview")]
             saved_missile_volumes: HashMap::new(),
             #[cfg(feature = "mcp-preview")]
-            bombing_catalog: (!catalog_profile)
-                .then(|| crate::refine_bombing::Catalog::load(&db))
-                .transpose()?,
+            bombing_catalog: (!catalog_profile).then_some(db.bombing),
             local: true,
             catalog_profile,
             bare_skills,
@@ -458,12 +456,21 @@ impl RefineEvaluator {
 
 impl EvaluationEngine for RefineEvaluator {
     fn evaluate(&self, fit: &Fit, scenario: &Scenario) -> Result<Evaluation, EvaluationError> {
-        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Fitting(None))
-            .map(|result| result.fitting().0)
+        self.recent
+            .evaluate(fit, scenario, || self.evaluate_fitting(fit, scenario))
     }
 }
 
 impl RefineEvaluator {
+    pub(crate) fn evaluate_fitting(
+        &self,
+        fit: &Fit,
+        scenario: &Scenario,
+    ) -> Result<Evaluation, EvaluationError> {
+        self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Fitting(None))
+            .map(|result| result.fitting().0)
+    }
+
     #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_with_rah_incoming_damage(
         &self,
@@ -1044,14 +1051,13 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
-    pub(crate) fn evaluate_lock_graph_cancellable(
+    pub(crate) fn navigation(
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        request: &crate::LockGraphRequest,
+        kind: NavigationKind,
         is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<crate::LockGraphEvaluation, EvaluationError> {
-        request.validate()?;
+    ) -> Result<Navigation, EvaluationError> {
         crate::refine_scenario::check_scope(fit, scenario, self.local).map_err(|issue| {
             EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
         })?;
@@ -1059,13 +1065,10 @@ impl RefineEvaluator {
             fit,
             scenario,
             false,
-            CalculationRequest::LockGraph {
-                request,
-                is_cancelled,
-            },
+            CalculationRequest::Navigation { kind, is_cancelled },
         )? {
-            CalculatedResults::LockGraph(result) => Ok(result),
-            _ => unreachable!("requested Lock Time graph"),
+            CalculatedResults::Navigation(result) => Ok(result),
+            _ => unreachable!("requested navigation statistics"),
         }
     }
 
@@ -1142,58 +1145,6 @@ impl RefineEvaluator {
         )? {
             CalculatedResults::EcmBurstGraph(result) => Ok(result),
             _ => unreachable!("requested ECM Burst graph"),
-        }
-    }
-
-    #[cfg(feature = "mcp-preview")]
-    pub(crate) fn evaluate_mobility_graph_cancellable(
-        &self,
-        fit: &Fit,
-        scenario: &Scenario,
-        request: &crate::MobilityGraphRequest,
-        is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<crate::MobilityGraphEvaluation, EvaluationError> {
-        request.validate()?;
-        crate::refine_scenario::check_scope(fit, scenario, self.local).map_err(|issue| {
-            EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
-        })?;
-        match self.evaluate_with_pilot(
-            fit,
-            scenario,
-            false,
-            CalculationRequest::MobilityGraph {
-                request,
-                is_cancelled,
-            },
-        )? {
-            CalculatedResults::MobilityGraph(result) => Ok(result),
-            _ => unreachable!("requested Mobility graph"),
-        }
-    }
-
-    #[cfg(feature = "mcp-preview")]
-    pub(crate) fn evaluate_warp_graph_cancellable(
-        &self,
-        fit: &Fit,
-        scenario: &Scenario,
-        request: &crate::WarpGraphRequest,
-        is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<crate::WarpGraphEvaluation, EvaluationError> {
-        request.validate()?;
-        crate::refine_scenario::check_scope(fit, scenario, self.local).map_err(|issue| {
-            EvaluationError::new("unsupported_graph_fit", issue.field, issue.detail)
-        })?;
-        match self.evaluate_with_pilot(
-            fit,
-            scenario,
-            false,
-            CalculationRequest::WarpGraph {
-                request,
-                is_cancelled,
-            },
-        )? {
-            CalculatedResults::WarpGraph(result) => Ok(result),
-            _ => unreachable!("requested Warp Time graph"),
         }
     }
 
@@ -1987,28 +1938,48 @@ impl RefineEvaluator {
             extra_skills.extend([3428, 3431]);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::LockGraph { .. }) {
+        if matches!(
+            request,
+            CalculationRequest::Navigation {
+                kind: NavigationKind::Lock,
+                ..
+            }
+        ) {
             extra_skills.insert(3431);
         }
         #[cfg(feature = "mcp-preview")]
         if propulsion
             || matches!(
                 request,
-                CalculationRequest::MobilityGraph { .. }
-                    | CalculationRequest::Profiles {
-                        include_ship_geometry: true,
-                        ..
-                    }
+                CalculationRequest::Navigation {
+                    kind: NavigationKind::Mobility,
+                    ..
+                } | CalculationRequest::Profiles {
+                    include_ship_geometry: true,
+                    ..
+                }
             )
         {
             extra_skills.extend(refine_data::PROPULSION_SPEED_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::MobilityGraph { .. }) {
+        if matches!(
+            request,
+            CalculationRequest::Navigation {
+                kind: NavigationKind::Mobility,
+                ..
+            }
+        ) {
             extra_skills.extend([3327, 3453]);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::WarpGraph { .. }) {
+        if matches!(
+            request,
+            CalculationRequest::Navigation {
+                kind: NavigationKind::Warp,
+                ..
+            }
+        ) {
             extra_skills.extend(refine_data::CAPACITOR_SKILLS);
             extra_skills.extend(refine_data::WARP_GRAPH_SKILLS);
         }
@@ -2540,22 +2511,9 @@ impl RefineEvaluator {
                 .map(CalculatedResults::Graph);
         }
         #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::WarpGraph {
-            request,
-            is_cancelled,
-        } = request
-        {
-            return crate::refine_graph::measure_warp(&mut calculation, request, is_cancelled)
-                .map(CalculatedResults::WarpGraph);
-        }
-        #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::LockGraph {
-            request,
-            is_cancelled,
-        } = request
-        {
-            return crate::refine_graph::measure_lock(&mut calculation, request, is_cancelled)
-                .map(CalculatedResults::LockGraph);
+        if let CalculationRequest::Navigation { kind, is_cancelled } = request {
+            return crate::refine_graph::navigation(&mut calculation, kind, is_cancelled)
+                .map(CalculatedResults::Navigation);
         }
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::EcmBurstGraph {
@@ -2565,15 +2523,6 @@ impl RefineEvaluator {
         {
             return crate::refine_graph::measure_ecm_burst(&mut calculation, request, is_cancelled)
                 .map(CalculatedResults::EcmBurstGraph);
-        }
-        #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::MobilityGraph {
-            request,
-            is_cancelled,
-        } = request
-        {
-            return crate::refine_graph::measure_mobility(&mut calculation, request, is_cancelled)
-                .map(CalculatedResults::MobilityGraph);
         }
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::EwarGraph {
@@ -3773,21 +3722,14 @@ mod vedmak_spool_proof {
             serde_json::from_str(recorded.lines().next().unwrap()).unwrap();
         let expected = row["raw_volley_by_cycle"].as_array().unwrap();
         let db = crate::catalog::open_verified(std::path::Path::new(&path)).unwrap();
-        let prepared_source = refine_data::prepare_vedmak_spool_graph(&db).unwrap();
+        let snapshot = refine_data::Snapshot::load(&db).unwrap();
+        let prepared_source = refine_data::prepare_vedmak_damage_graph(&snapshot).unwrap();
         let mut sol = SolOwned::new_with_pyfa_compatibility(&prepared_source.source);
         sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
         let mut fit = sol.add_fit();
         fit.set_ship(refine_data::item_id(47270), None, None);
         fit.set_character(refine_data::item_id(refine_data::LOCAL_CHARACTER));
-        let mut skills = std::collections::BTreeSet::new();
-        skills.extend(refine_data::CAPACITOR_SKILLS.iter().copied());
-        skills.extend([3300, 3310, 3316, 47868, 47870, 47871]);
-        skills.extend(prepared_source.skills.iter().copied());
-        skills.extend(prepared_source.mixed_skills.iter().copied());
-        if let Some(bare) = prepared_source.bare_skills.get(&47270) {
-            skills.extend(bare.iter().copied());
-        }
-        for skill in skills {
+        for skill in prepared_source.skills {
             fit.add_skill(
                 refine_data::item_id(skill),
                 SkillLevel::from_i32_checked(5).unwrap(),
@@ -3847,13 +3789,22 @@ mod vedmak_spool_proof {
         assert!((application - row["application"].as_f64().unwrap()).abs() < 1e-12);
         let cycle_s = cycle_native;
         assert!((cycle_s - row["duration_s"].as_f64().unwrap()).abs() < 1e-12);
-        assert!(matches!(
-            crate::refine_spool_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| true),
-            Err(crate::refine_spool_graph::SpoolTimeError::Cancelled)
-        ));
-        let prepared =
-            crate::refine_spool_graph::VedmakSpoolTimePrepared::from_fit(&mut fit, &|| false)
-                .unwrap();
+        // Both time and distance plots use this work. Neither can blame the
+        // other's request fields when preparation is interrupted.
+        for stop in [0, 1, 5, 12, 25] {
+            let checks = std::cell::Cell::new(0);
+            let error = crate::refine_target_damage_graph::prepare_vedmak(&snapshot, &|| {
+                checks.set(checks.get() + 1);
+                checks.get() > stop
+            })
+            .err()
+            .unwrap();
+            assert_eq!(error.code, "cancelled");
+            assert_eq!(error.field, "evaluation");
+        }
+        let prepared = crate::refine_target_damage_graph::prepare_vedmak(&snapshot, &|| false)
+            .unwrap()
+            .time;
         assert_eq!(
             prepared.sample(&[601.0], &|| false).unwrap_err(),
             crate::refine_spool_graph::SpoolTimeError::InvalidInput

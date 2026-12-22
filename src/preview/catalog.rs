@@ -1,7 +1,8 @@
 //! Read-only raw game-data discovery; does not assert fitting support.
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BinaryHeap, HashMap, HashSet},
+    collections::{BTreeMap, BinaryHeap, HashMap},
+    hash::{BuildHasher, RandomState},
     sync::{Arc, LazyLock},
 };
 
@@ -11,6 +12,7 @@ use super::market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroupPage, MarketItemColumns, MarketItemPage,
     MarketMember, MarketTree, market_item_columns,
 };
+use super::raw_search::RawSearch;
 use super::ship_groups::ShipGroups;
 use super::{
     Issue,
@@ -152,7 +154,7 @@ pub enum GameDataLanguage {
 }
 
 impl GameDataLanguage {
-    fn item_text_index(self) -> usize {
+    pub(super) fn item_text_index(self) -> usize {
         self.translation_index().map_or(0, |index| index + 1)
     }
 
@@ -290,10 +292,8 @@ pub enum InspectCatalogItem {
 
 pub(super) struct BrowseIndex {
     items: Vec<CatalogItem>,
-    folded_names: Vec<String>,
+    raw_search: RawSearch,
     meta_levels: Box<[u8]>,
-    descriptions: Box<[[Option<Arc<str>>; 6]]>,
-    traits: HashMap<u32, [Arc<str>; 6]>,
     ship_indices: Vec<usize>,
     skills_by_name: Box<[usize]>,
     skills_by_group: Box<[usize]>,
@@ -303,8 +303,7 @@ pub(super) struct BrowseIndex {
     category_names: BTreeMap<u32, String>,
     market_search: MarketSearch,
     market_icon_ids: Box<[u16]>,
-    localized_names: Vec<[(u32, u32); 5]>,
-    localized_text: Arc<str>,
+    translations: Arc<Translations>,
     variation_edges: Vec<(u32, u32)>,
     variation_groups: HashMap<u32, Vec<u32>>,
     implant_slots: HashMap<u32, i64>,
@@ -390,23 +389,77 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
     fragments
 });
 
-struct Translation {
-    start: u32,
-    end: u32,
+const LANGUAGES: usize = 5;
+
+struct TranslatedItem {
     id: TypeId,
+    skill: bool,
+    names: [(u32, u32); LANGUAGES],
 }
 
-impl Translation {
-    fn name<'a>(&self, text: &'a str) -> &'a str {
-        &text[self.start as usize..self.end as usize]
+/// Browse, fitting and skill lookups share the same UTF-8 names. The
+/// reverse index stores only the position of each name in the catalog.
+#[derive(Default)]
+struct Translations {
+    text: Box<str>,
+    items: Box<[TranslatedItem]>,
+    hasher: RandomState,
+    by_name: hashbrown::HashTable<u32>,
+}
+
+impl Translations {
+    fn new(text: String, items: Vec<TranslatedItem>) -> Self {
+        let mut this = Self {
+            text: text.into_boxed_str(),
+            items: items.into_boxed_slice(),
+            ..Self::default()
+        };
+        let count = u32::try_from(this.items.len() * LANGUAGES).expect("pinned catalog size");
+        let mut by_name = hashbrown::HashTable::with_capacity(count as usize);
+        let hash = |i: &u32| this.hasher.hash_one(this.at(*i));
+        for i in 0..count {
+            if !this.at(i).is_empty() {
+                by_name.insert_unique(hash(&i), i, hash);
+            }
+        }
+        this.by_name = by_name;
+        this
+    }
+
+    fn at(&self, i: u32) -> &str {
+        self.name(i as usize / LANGUAGES, i as usize % LANGUAGES)
+            .unwrap_or_default()
+    }
+
+    fn name(&self, index: usize, language: usize) -> Option<&str> {
+        let (start, end) = self.items[index].names[language];
+        (end != u32::MAX).then(|| &self.text[start as usize..end as usize])
+    }
+
+    fn lookup(&self, name: &str, skills_only: bool) -> Result<Option<TypeId>, Vec<TypeId>> {
+        let mut ids: Vec<_> = self
+            .by_name
+            .iter_hash(self.hasher.hash_one(name))
+            .filter(|&&i| self.at(i) == name)
+            .map(|&i| &self.items[i as usize / LANGUAGES])
+            .filter(|item| !skills_only || item.skill)
+            .map(|item| item.id)
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        match ids.as_slice() {
+            [] => Ok(None),
+            [id] => Ok(Some(*id)),
+            _ => Err(ids),
+        }
     }
 }
 
 #[derive(Default)]
 pub(super) struct NameIndex {
     english: HashMap<Arc<str>, TypeId>,
-    translations: Vec<Translation>,
-    text: Arc<str>,
+    translations: Arc<Translations>,
+    skills_only: bool,
 }
 
 impl NameIndex {
@@ -422,61 +475,24 @@ impl NameIndex {
         if let Some(&id) = self.english.get(name) {
             return Ok(Some(id));
         }
-        let start = self
-            .translations
-            .partition_point(|row| row.name(&self.text) < name);
-        let mut ids = self.translations[start..]
-            .iter()
-            .take_while(|row| row.name(&self.text) == name)
-            .map(|row| row.id);
-        match (ids.next(), ids.next()) {
-            (Some(first), Some(second)) => Err([first, second].into_iter().chain(ids).collect()),
-            (id, _) => Ok(id),
-        }
+        self.translations.lookup(name, self.skills_only)
     }
 }
 
 impl BrowseIndex {
     pub(super) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut query = db.prepare("SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0), t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr, t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements, t.metaLevel, t.iconID, t.typeDescription, t.typeDescription_fr, t.typeDescription_ja, t.typeDescription_ko, t.typeDescription_ru, t.typeDescription_zh FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeName IS NOT NULL ORDER BY t.typeID")?;
-        let rows = query.query_map([], |r| {
-            Ok((
-                CatalogItem {
-                    type_id: r.get(0)?,
-                    name: r.get::<_, String>(1)?.into(),
-                    group_id: r.get(2)?,
-                    category_id: r.get(3)?,
-                    published: r.get(4)?,
-                    market_group_id: r.get(5)?,
-                    meta_group_id: r.get(6)?,
-                    variation_parent_type_id: r.get(7)?,
-                },
-                [
-                    r.get::<_, Option<String>>(8)?,
-                    r.get(9)?,
-                    r.get(10)?,
-                    r.get(11)?,
-                    r.get(12)?,
-                ],
-                r.get::<_, Option<String>>(13)?,
-                r.get::<_, Option<u8>>(14)?,
-                r.get::<_, Option<u16>>(15)?,
-                [
-                    r.get::<_, Option<String>>(16)?,
-                    r.get(17)?,
-                    r.get(18)?,
-                    r.get(19)?,
-                    r.get(20)?,
-                    r.get(21)?,
-                ],
-            ))
-        })?;
+        let mut query = db.prepare(
+            "SELECT t.typeID, t.typeName, t.groupID, g.categoryID, COALESCE(t.published, 0),
+                t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr,
+                t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements,
+                t.metaLevel, t.iconID
+             FROM invtypes t JOIN invgroups g USING(groupID)
+             WHERE t.typeName IS NOT NULL ORDER BY t.typeID",
+        )?;
+        let mut rows = query.query([])?;
         let mut items = Vec::new();
         let mut meta_levels = Vec::new();
-        let mut descriptions = Vec::new();
         let mut icon_ids = Vec::new();
-        // Variations often share a description. Intern identical text across all language columns.
-        let mut unique_descriptions = HashSet::<Arc<str>>::new();
         let mut ship_indices = Vec::new();
         let mut skills_by_name = Vec::new();
         let mut localized_names = Vec::new();
@@ -484,18 +500,20 @@ impl BrowseIndex {
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut replacement_rows = Vec::new();
         let mut command_burst_ids = Vec::new();
-        for row in rows {
-            let (item, names, replacements, meta_level, icon_id, text) = row?;
-            descriptions.push(text.map(|description| {
-                description.filter(|text| !text.is_empty()).map(|text| {
-                    if let Some(shared) = unique_descriptions.get(text.as_str()) {
-                        return Arc::clone(shared);
-                    }
-                    let shared = Arc::<str>::from(text);
-                    unique_descriptions.insert(Arc::clone(&shared));
-                    shared
-                })
-            }));
+        while let Some(row) = rows.next()? {
+            let item = CatalogItem {
+                type_id: row.get(0)?,
+                name: Arc::from(row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?),
+                group_id: row.get(2)?,
+                category_id: row.get(3)?,
+                published: row.get(4)?,
+                market_group_id: row.get(5)?,
+                meta_group_id: row.get(6)?,
+                variation_parent_type_id: row.get(7)?,
+            };
+            let replacements = row.get::<_, Option<String>>(13)?;
+            let meta_level = row.get::<_, Option<u8>>(14)?;
+            let icon_id = row.get::<_, Option<u16>>(15)?;
             // Pyfa's Command Fits menu uses the raw Command Burst group.
             if item.group_id == 1770 {
                 command_burst_ids.push(i64::from(item.type_id));
@@ -503,22 +521,19 @@ impl BrowseIndex {
             if let Some(text) = replacements.filter(|text| !text.is_empty()) {
                 replacement_rows.push((item.type_id, text));
             }
-            let mut ranges = [(0, u32::MAX); 5];
-            for (range, name) in ranges.iter_mut().zip(names) {
-                if let Some(name) = name {
-                    let start = u32::try_from(localized_text.len()).map_err(|_| {
-                        CatalogError::Refine("localized catalog exceeds index capacity".into())
-                    })?;
-                    localized_text.push_str(&name);
-                    let end = u32::try_from(localized_text.len()).map_err(|_| {
-                        CatalogError::Refine("localized catalog exceeds index capacity".into())
-                    })?;
-                    if end == u32::MAX {
-                        return Err(CatalogError::Refine(
-                            "localized catalog exceeds index capacity".into(),
-                        ));
+            let mut ranges = [(0, u32::MAX); LANGUAGES];
+            for (language, range) in ranges.iter_mut().enumerate() {
+                if let Some(name) = row
+                    .get_ref(8 + language)?
+                    .as_str_or_null()
+                    .map_err(rusqlite::Error::from)?
+                {
+                    let start = localized_text.len();
+                    localized_text.push_str(name);
+                    if localized_text.len() >= u32::MAX as usize {
+                        return Err(CatalogError::Capacity("localized names"));
                     }
-                    *range = (start, end);
+                    *range = (start as u32, localized_text.len() as u32);
                 }
             }
             if matches!(item.category_id, 18 | 20 | 87) {
@@ -533,6 +548,11 @@ impl BrowseIndex {
             if item.category_id == 16 {
                 skills_by_name.push(items.len());
             }
+            localized_names.push(TranslatedItem {
+                id: item.type_id,
+                skill: item.category_id == 16,
+                names: ranges,
+            });
             items.push(item);
             icon_ids.push(icon_id.unwrap_or(0));
             if meta_level == Some(MISSING_META_LEVEL) {
@@ -541,18 +561,12 @@ impl BrowseIndex {
                 ));
             }
             meta_levels.push(meta_level.unwrap_or(MISSING_META_LEVEL));
-            localized_names.push(ranges);
         }
-        drop(unique_descriptions);
         // The pinned Character Editor query scans skill groups, then type IDs, before LIMIT 100.
         let mut skills_by_group = skills_by_name.clone();
         skills_by_group
             .sort_unstable_by_key(|&index| (items[index].group_id, items[index].type_id));
         skills_by_name.sort_unstable_by(|&left, &right| items[left].name.cmp(&items[right].name));
-        let folded_names = items
-            .iter()
-            .map(|item: &CatalogItem| item.name.to_lowercase())
-            .collect();
         let mut variation_edges: Vec<_> = items
             .iter()
             .filter_map(|item| {
@@ -583,31 +597,6 @@ impl BrowseIndex {
         let cargo_container_capacities = container_query
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<Result<_, _>>()?;
-        let mut traits = HashMap::new();
-        let mut trait_query = db.prepare(
-            "SELECT typeID, traitText, traitText_fr, traitText_ja, traitText_ko, traitText_ru, traitText_zh FROM invtraits",
-        )?;
-        let mut rows = trait_query.query([])?;
-        while let Some(row) = rows.next()? {
-            let type_id = row.get(0)?;
-            if items
-                .binary_search_by_key(&type_id, |item| item.type_id)
-                .is_ok()
-            {
-                let trait_text = |column| row.get::<_, String>(column).map(Arc::from);
-                traits.insert(
-                    type_id,
-                    [
-                        trait_text(1)?,
-                        trait_text(2)?,
-                        trait_text(3)?,
-                        trait_text(4)?,
-                        trait_text(5)?,
-                        trait_text(6)?,
-                    ],
-                );
-            }
-        }
         let market_tree = MarketTree::load(
             db,
             &items,
@@ -625,11 +614,9 @@ impl BrowseIndex {
         )?;
         Ok(Self {
             market_search: MarketSearch::new(&items),
+            raw_search: RawSearch::new(items.iter().map(|item| item.name.as_ref())),
             items,
-            folded_names,
             meta_levels: meta_levels.into_boxed_slice(),
-            descriptions: descriptions.into_boxed_slice(),
-            traits,
             ship_indices,
             skills_by_name: skills_by_name.into_boxed_slice(),
             skills_by_group: skills_by_group.into_boxed_slice(),
@@ -641,8 +628,7 @@ impl BrowseIndex {
                 .collect::<Result<_, _>>()?,
             market_icon_ids: icon_ids.into_boxed_slice(),
             replacements: ReplacementIndex::load(db, replacement_rows)?,
-            localized_names,
-            localized_text: localized_text.into(),
+            translations: Arc::new(Translations::new(localized_text, localized_names)),
             variation_edges,
             variation_groups,
             implant_slots,
@@ -660,35 +646,18 @@ impl BrowseIndex {
         self.skills_by_name.iter().map(|&i| &self.items[i])
     }
 
-    // The reverse index shares the catalog's UTF-8 buffer. A name can occur
-    // in several languages for one ID, or identify different IDs across languages.
     pub(super) fn name_index(&self, skills_only: bool) -> NameIndex {
         let mut english = HashMap::new();
-        let mut translations = Vec::new();
-        for (item, ranges) in self.items.iter().zip(&self.localized_names) {
-            if skills_only && item.category_id != 16 {
-                continue;
-            }
-            // Canonical English names follow Pyfa's first-row rule.
-            english.entry(item.name.clone()).or_insert(item.type_id);
-            for &(start, end) in ranges {
-                if end != u32::MAX && start != end {
-                    translations.push(Translation {
-                        start,
-                        end,
-                        id: item.type_id,
-                    });
-                }
+        for item in &self.items {
+            if !skills_only || item.category_id == 16 {
+                // Canonical English names follow Pyfa's first-row rule.
+                english.entry(item.name.clone()).or_insert(item.type_id);
             }
         }
-        let text = self.localized_text.clone();
-        translations
-            .sort_unstable_by(|a, b| a.name(&text).cmp(b.name(&text)).then(a.id.cmp(&b.id)));
-        translations.dedup_by(|a, b| a.id == b.id && a.name(&text) == b.name(&text));
         NameIndex {
             english,
-            translations,
-            text,
+            translations: self.translations.clone(),
+            skills_only,
         }
     }
 
@@ -711,7 +680,7 @@ impl BrowseIndex {
             let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
             let matches = |&&index: &&usize| {
                 let name = match language.translation_index() {
-                    None => Cow::Borrowed(self.folded_names[index].as_str()),
+                    None => Cow::Borrowed(self.raw_search.english(index)),
                     Some(language) => {
                         let Some(name) = self.translated_name(index, language) else {
                             return false;
@@ -754,17 +723,19 @@ impl BrowseIndex {
                 .filter(|item| market_publication(item, false) && request.matches_filters(item));
             return Ok(self.localized_page(&request, visible, language));
         }
-        let needle = request.text.to_lowercase();
-        let caseless = needle.to_uppercase() == needle;
-        let matches = self.items.iter().enumerate().filter_map(|(i, item)| {
-            let found = || match language.translation_index() {
-                None => self.folded_names[i].contains(&needle),
-                Some(lang) => self.translated_name(i, lang).is_some_and(|name| {
-                    name.contains(&needle) || (!caseless && name.to_lowercase().contains(&needle))
-                }),
-            };
-            (request.matches_filters(item) && found()).then_some(item)
-        });
+        let names =
+            self.items
+                .iter()
+                .enumerate()
+                .map(|(index, item)| match language.translation_index() {
+                    None => Some(item.name.as_ref()),
+                    Some(lang) => self.translated_name(index, lang),
+                });
+        let positions = self.raw_search.find(language, &request.text, names);
+        let matches = positions
+            .iter()
+            .map(|&index| &self.items[index])
+            .filter(|item| request.matches_filters(item));
         Ok(self.localized_page(&request, matches, language))
     }
 
@@ -794,6 +765,7 @@ impl BrowseIndex {
     ) -> Result<Arc<[usize]>, Issue> {
         let translated = language.translation_index();
         self.market_search.scan(
+            language,
             text,
             jargon,
             |index| match translated {
@@ -841,8 +813,7 @@ impl BrowseIndex {
     }
 
     fn translated_name(&self, index: usize, language: usize) -> Option<&str> {
-        let (start, end) = self.localized_names[index][language];
-        (end != u32::MAX).then(|| &self.localized_text[start as usize..end as usize])
+        self.translations.name(index, language)
     }
 
     pub(super) fn translated_type_name(
@@ -1111,9 +1082,6 @@ impl BrowseIndex {
         &self,
         type_id: u32,
         rig_ids: Option<&[u32]>,
-        include_description: bool,
-        include_traits: bool,
-        game_data_language: GameDataLanguage,
         include_item_columns: bool,
     ) -> Result<CatalogItemDetails, Issue> {
         let fitted_sets = rig_ids
@@ -1132,22 +1100,11 @@ impl BrowseIndex {
                     ru: names.next().flatten(),
                     zh: names.next().flatten(),
                 };
-                let language = game_data_language.item_text_index();
                 CatalogItemDetails {
                     item: item.clone(),
                     meta_level: self.meta_level(index),
-                    description: if include_description {
-                        self.descriptions[index][language].clone()
-                    } else {
-                        None
-                    },
-                    traits: if include_traits {
-                        self.traits
-                            .get(&type_id)
-                            .map(|text| Arc::clone(&text[language]))
-                    } else {
-                        None
-                    },
+                    description: None,
+                    traits: None,
                     localized_names,
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),

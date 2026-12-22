@@ -56,8 +56,18 @@ struct RawModifier {
 
 impl CatalogDogma {
     pub(super) fn open() -> Self {
-        serde_json::from_str(include_str!("../catalog_dogma.json"))
-            .expect("valid pinned catalog metadata")
+        #[cfg(feature = "mcp-preview")]
+        {
+            crate::catalog::packed_table(include_bytes!(concat!(
+                env!("OUT_DIR"),
+                "/catalog_dogma.lz4"
+            )))
+        }
+        #[cfg(not(feature = "mcp-preview"))]
+        {
+            serde_json::from_str(include_str!("../catalog_dogma.json"))
+                .expect("valid pinned catalog metadata")
+        }
     }
 
     pub(super) fn open_target_damage() -> Self {

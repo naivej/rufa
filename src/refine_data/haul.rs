@@ -268,7 +268,7 @@ pub(super) fn supports_alternate_pilot(fit: &Fit, pilot: &Pilot) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{aid, item_id, prepare_local};
+    use super::super::{Snapshot, aid, item_id, prepare_local};
     use refine_core::{ItemCommon, SkillLevel, SolOwned};
 
     // Pinned Pyfa: tools/pyfa/shield_recharge.py --check.
@@ -281,7 +281,9 @@ mod tests {
         let connection =
             rusqlite::Connection::open_with_flags(db, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
                 .unwrap();
-        let source = prepare_local(&connection).unwrap().source;
+        let source = prepare_local(&Snapshot::load(&connection).unwrap())
+            .unwrap()
+            .source;
         for (level, expected) in [
             (0, [1_400_000.0, 1_120_000.0, 896_000.0, 1_400_000.0]),
             (3, [1_190_000.0, 952_000.0, 761_600.0, 1_190_000.0]),

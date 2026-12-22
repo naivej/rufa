@@ -10,7 +10,6 @@ use refine_core::pyfa_application_profile::{
     ChargeAttributes, ChargePreparation, LoadedModifiers, PreparedCharge,
 };
 use refine_core::{ItemCommon, SecZone, SecZoneCorruption, SkillLevel, SolOwned};
-use rusqlite::OptionalExtension;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -37,26 +36,9 @@ struct PreparedAmmunition {
     charge: PreparedCharge,
 }
 
-fn optional_charge_attribute(
-    q: &mut rusqlite::Statement<'_>,
-    id: i64,
-    attribute: i64,
-) -> rusqlite::Result<Option<f64>> {
-    q.query_row(rusqlite::params![id, attribute], |row| row.get(0))
-        .optional()
-}
-
-fn load_charge_attributes(
-    q: &mut rusqlite::Statement<'_>,
-    id: i64,
-) -> rusqlite::Result<ChargeAttributes> {
-    let mut values = [0.0; 11];
-    for (value, attribute) in values
-        .iter_mut()
-        .zip([37, 281, 4, 70, 654, 653, 1353, 114, 118, 117, 116])
-    {
-        *value = optional_charge_attribute(q, id, attribute)?.unwrap_or_default();
-    }
+fn load_charge_attributes(db: &refine_data::Snapshot, id: u32) -> ChargeAttributes {
+    let values = [37, 281, 4, 70, 654, 653, 1353, 114, 118, 117, 116]
+        .map(|attr| db.attributes.value(id, attr).unwrap_or_default());
     let [
         velocity,
         flight_time_ms,
@@ -70,7 +52,7 @@ fn load_charge_attributes(
         kinetic,
         explosive,
     ] = values;
-    Ok(ChargeAttributes {
+    ChargeAttributes {
         velocity,
         flight_time_ms,
         mass,
@@ -79,7 +61,7 @@ fn load_charge_attributes(
         explosion_velocity,
         damage_reduction_factor,
         damage: [em, thermal, kinetic, explosive],
-    })
+    }
 }
 
 fn prepare_ammunition(
@@ -336,53 +318,46 @@ pub struct ApplicationProfileEvaluation {
 }
 
 fn load_launcher_candidates(
-    db: &rusqlite::Connection,
-    launcher: i64,
-    expected_groups: &[i64],
+    db: &refine_data::Snapshot,
+    launcher: u32,
+    expected_groups: &[u16],
 ) -> Result<Vec<(Candidate, Option<i64>)>, CatalogError> {
-    let mut aq =
-        db.prepare("SELECT value FROM dgmtypeattribs WHERE typeID=?1 AND attributeID=?2")?;
-    let attr = optional_charge_attribute;
-    let mut groups = Vec::new();
-    for a in [604, 605, 606, 609, 610] {
-        if let Some(v) = attr(&mut aq, launcher, a)?
-            && v > 0.0
-        {
-            groups.push(v as i64);
-        }
-    }
+    let attrs = &db.attributes;
+    let groups: Vec<_> = [604, 605, 606, 609, 610]
+        .into_iter()
+        .filter_map(|a| attrs.value(launcher, a))
+        .filter(|&value| value > 0.0)
+        .map(|value| value as u16)
+        .collect();
     if groups != expected_groups {
         return Err(rusqlite::Error::InvalidQuery.into());
     }
-    let capacity = attr(&mut aq, launcher, 38)?.ok_or(rusqlite::Error::InvalidQuery)?;
-    let size = attr(&mut aq, launcher, 128)?.unwrap_or(0.0);
-    let mut stmt = db.prepare(
-        "SELECT typeID, typeName, metaGroupID FROM invtypes
-         WHERE published=1 AND groupID IN (?1,?2,?3) ORDER BY typeName",
-    )?;
-    let rows = stmt.query_map([groups.first(), groups.get(1), groups.get(2)], |r| {
-        Ok((
-            r.get::<_, i64>(0)?,
-            r.get::<_, String>(1)?,
-            r.get::<_, Option<i64>>(2)?,
-        ))
-    })?;
+    let capacity = attrs
+        .value(launcher, 38)
+        .ok_or(rusqlite::Error::InvalidQuery)?;
+    let size = attrs.value(launcher, 128).unwrap_or(0.0);
     let mut candidates = Vec::new();
-    for row in rows {
-        let (id, name, meta) = row?;
-        if attr(&mut aq, id, 161)?.is_some_and(|v| v > capacity)
-            || (size > 0.0 && attr(&mut aq, id, 128)?.unwrap_or(0.0) != size)
+    for charge in &db.charges {
+        let id = charge.id;
+        if !groups.contains(&charge.group)
+            || attrs.value(id, 161).is_some_and(|v| v > capacity)
+            || (size > 0.0 && attrs.value(id, 128).unwrap_or(0.0) != size)
         {
             continue;
         }
-        let attrs = load_charge_attributes(&mut aq, id)?;
-        candidates.push((Candidate { name, attrs }, meta));
+        candidates.push((
+            Candidate {
+                name: charge.name.clone(),
+                attrs: load_charge_attributes(db, id),
+            },
+            charge.meta,
+        ));
     }
     Ok(candidates)
 }
 
 pub(crate) fn prepare_application_candidates(
-    db: &rusqlite::Connection,
+    db: &refine_data::Snapshot,
 ) -> Result<[Vec<Candidate>; 3], CatalogError> {
     let mut tiers: [Vec<Candidate>; 3] = [Vec::new(), Vec::new(), Vec::new()];
     for (candidate, meta) in load_launcher_candidates(db, 499, &[384, 394])? {
