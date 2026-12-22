@@ -11,30 +11,24 @@ use super::{
     RefineEvaluator, RetryInit, Scenario, ScheduledPilot,
 };
 use crate::{
-    MissileGraphRequest,
     refine_data::Snapshot,
     refine_graph::{self, Navigation, NavigationKind, SimulatedTimeline},
-    refine_missile_graph::{MissileGraphEvaluator, MissileTimeInputs},
+    refine_missile_graph::{MissileGraphEvaluator, MissileInputs, MissileSetup},
 };
 
 /// This is both the full set of inputs to preparation (besides fit and pilot)
 /// and the portion of the scheduler key that describes this work.
 #[derive(Serialize)]
 pub(super) enum Setup {
-    Simulated {
-        start_pct: f64,
-    },
+    Simulated { start_pct: f64 },
     Navigation(NavigationKind),
-    Missile {
-        range: MissileGraphRequest,
-        apply_projected: bool,
-    },
+    Missile(MissileSetup),
 }
 
 pub(super) enum Prepared {
     Simulated(SimulatedTimeline),
     Navigation(Navigation),
-    Missile(MissileTimeInputs),
+    Missile(MissileInputs),
 }
 
 impl Setup {
@@ -50,14 +44,12 @@ impl Setup {
                     start_pct: if pct == 0.0 { 0.0 } else { pct },
                 }
             }
+            Request::MissileGraph { missile_graph } => Self::Missile(missile_graph.setup(None)?),
             Request::MissileTimeGraph {
                 missile_time_graph: graph,
             } => {
                 graph.validate()?;
-                Self::Missile {
-                    range: graph.range_request(),
-                    apply_projected: graph.apply_projected,
-                }
+                Self::Missile(graph.range_request().setup(Some(graph.apply_projected))?)
             }
             Request::LockGraph { lock_graph } => {
                 lock_graph.validate()?;
@@ -89,8 +81,11 @@ impl Prepared {
                 refine_graph::render_simulated_time(timeline, graph, &cancelled)
                     .map(ComparisonMetrics::Graph)
             }
+            (Self::Missile(fitted), Request::MissileGraph { missile_graph }) => fitted
+                .render_range(missile_graph, &cancelled)
+                .map(ComparisonMetrics::MissileGraph),
             (Self::Missile(fitted), Request::MissileTimeGraph { missile_time_graph }) => fitted
-                .render(missile_time_graph, &cancelled)
+                .render_time(missile_time_graph, &cancelled)
                 .map(ComparisonMetrics::MissileTimeGraph),
             (Self::Navigation(Navigation::Lock { scan }), Request::LockGraph { lock_graph }) => {
                 refine_graph::render_lock(*scan, lock_graph, &cancelled)
@@ -182,15 +177,12 @@ impl Engines {
         };
         let cancelled = || cancel.is_cancelled();
         let guidance = match setup {
-            Setup::Missile {
-                range,
-                apply_projected,
-            } => {
+            Setup::Missile(setup) => {
                 let scenario = missile_scenario(&pilot)?;
                 let engine = self.missile()?;
                 check()?;
                 return engine
-                    .prepare_time(fit, &scenario, &range, apply_projected, &cancelled)
+                    .prepare(fit, &scenario, setup, &cancelled)
                     .map(Prepared::Missile);
             }
             Setup::Simulated { .. } => "Use All 0 or All 5 for charge graphs.",
@@ -214,7 +206,7 @@ impl Engines {
             Setup::Navigation(kind) => engine
                 .navigation(fit, &scenario, kind, &cancelled)
                 .map(Prepared::Navigation),
-            Setup::Missile { .. } => unreachable!("missiles use a different evaluator"),
+            Setup::Missile(_) => unreachable!("missiles use a different evaluator"),
         }
     }
 }

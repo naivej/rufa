@@ -1110,11 +1110,10 @@ impl Scheduler {
                     )
                     .map(|v| Arc::new(ComparisonMetrics::SpoolTimeGraph(v)));
                 }
-                if matches!(
-                    &metrics,
-                    ComparisonRequest::MissileGraph { .. }
-                        | ComparisonRequest::MissileTargetGraph { .. }
-                ) {
+                if let ComparisonRequest::MissileTargetGraph {
+                    missile_target_graph,
+                } = &metrics
+                {
                     let scenario = graphs::missile_scenario(&pilot)?;
                     let evaluator = engines.missile()?;
                     if cancellation.is_cancelled() {
@@ -1124,19 +1123,11 @@ impl Scheduler {
                             "The evaluation request was cancelled.",
                         ));
                     }
-                    let cancelled = || cancellation.is_cancelled();
-                    return match &metrics {
-                        ComparisonRequest::MissileGraph { missile_graph } => evaluator
-                            .evaluate(fit, &scenario, missile_graph, &cancelled)
-                            .map(ComparisonMetrics::MissileGraph),
-                        ComparisonRequest::MissileTargetGraph {
-                            missile_target_graph,
-                        } => evaluator
-                            .evaluate_target(fit, &scenario, missile_target_graph, &cancelled)
-                            .map(ComparisonMetrics::MissileTargetGraph),
-                        _ => unreachable!("matched a missile graph"),
-                    }
-                    .map(Arc::new);
+                    return evaluator
+                        .evaluate_target(fit, &scenario, missile_target_graph, &|| {
+                            cancellation.is_cancelled()
+                        })
+                        .map(|value| Arc::new(ComparisonMetrics::MissileTargetGraph(value)));
                 }
                 if let ComparisonRequest::FighterRangeGraph {
                     fighter_range_graph,
@@ -2098,37 +2089,41 @@ mod tests {
         });
     }
 
+    async fn capacitor_workspace() -> (super::super::Preview, u64, u64) {
+        use super::super::model::Imported;
+        use super::super::{CAPACITOR_EXAMPLE_EFT, DeriveFit, DeriveResult, ImportFormat, Preview};
+
+        let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+        let preview = Preview::open(std::path::Path::new(&db)).unwrap();
+        let token = CancellationToken::new();
+        let DeriveResult::Import { workspace, inputs } = preview
+            .derive(
+                DeriveFit::Import {
+                    workspace: None,
+                    format: ImportFormat::Eft,
+                    ship_type_id: None,
+                    inputs: vec![CAPACITOR_EXAMPLE_EFT.to_owned()],
+                },
+                &token,
+            )
+            .await
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        let Imported::Accepted { revision, .. } = &inputs[0] else {
+            panic!("invalid example")
+        };
+        (preview, workspace, revision.id)
+    }
+
     #[test]
     #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
     fn revision_comparisons_share_duplicate_work_and_keep_pilot_and_error_order() {
-        use super::super::model::Imported;
-        use super::super::{
-            CAPACITOR_EXAMPLE_EFT, DeriveFit, DeriveResult, EvaluateFits, ImportFormat, Preview,
-        };
-
+        use super::super::EvaluateFits;
         runtime().block_on(async {
-            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
-            let mut preview = Preview::open(std::path::Path::new(&db)).unwrap();
+            let (mut preview, workspace, id) = capacitor_workspace().await;
             let token = CancellationToken::new();
-            let DeriveResult::Import { workspace, inputs } = preview
-                .derive(
-                    DeriveFit::Import {
-                        workspace: None,
-                        format: ImportFormat::Eft,
-                        ship_type_id: None,
-                        inputs: vec![CAPACITOR_EXAMPLE_EFT.to_owned()],
-                    },
-                    &token,
-                )
-                .await
-                .unwrap()
-            else {
-                unreachable!()
-            };
-            let Imported::Accepted { revision, .. } = &inputs[0] else {
-                panic!("invalid example")
-            };
-            let id = revision.id;
             let (scheduler, calls, gate) = blocked_scheduler();
             preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
             let request = EvaluateFits {
@@ -2157,6 +2152,65 @@ mod tests {
                 }
             }
             assert_eq!(calls.load(Ordering::SeqCst), 2);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn missile_resistance_sweeps_share_only_compatible_fitted_damage() {
+        use super::super::EvaluateFits;
+        use serde_json::json;
+        runtime().block_on(async {
+            let (mut preview, workspace, id) = capacitor_workspace().await;
+            let cancel = CancellationToken::new();
+            let normal = preview.scheduler.shared.work.clone();
+            let prepare = preview.scheduler.shared.graph_work.clone();
+            let work = Arc::new(AtomicUsize::new(0));
+            let calls = work.clone();
+            let setups = work.clone();
+            preview.scheduler = Scheduler::with_work_and_graphs(
+                move |fit, pilot, metrics, projections, cancel| {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    normal(fit, pilot, metrics, projections, cancel)
+                },
+                move |fit, pilot, setup, cancel| {
+                    setups.fetch_add(1, Ordering::SeqCst);
+                    prepare(fit, pilot, setup, cancel)
+                },
+            );
+            for kind in ["missile_graph", "missile_time_graph"] {
+                for lock in [false, true] {
+                    for [radius, signature, speed] in [[25, 38, 350], [250, 400, 60]] {
+                        for i in 0..=80 {
+                            let mut graph = json!({
+                                "target": {"radius_m":radius,"signature_m":signature,
+                                    "speed_m_per_s":speed,"angle_deg":90},
+                                "target_resistances":[0,0,f64::from(i)/80.,0],
+                                "ignore_lock_range":lock
+                            });
+                            if kind == "missile_graph" {
+                                graph["ranges_m"] = json!([0, 5000, 63000]);
+                            } else {
+                                graph["samples_s"] = json!([0, 120]);
+                                graph["series"] = json!("volley");
+                            }
+                            let input = EvaluateFits {
+                                workspace,
+                                revisions: vec![id],
+                                pilots: vec![PilotPreset::All5],
+                                metrics: serde_json::from_value(json!({"kind":kind,(kind):graph}))
+                                    .unwrap(),
+                            };
+                            let result = serde_json::to_value(
+                                preview.evaluate(input, &cancel).await.unwrap(),
+                            )
+                            .unwrap();
+                            assert_eq!(result["variants"][0]["outcome"], "complete", "{result}");
+                        }
+                    }
+                }
+            }
+            assert_eq!(work.load(Ordering::SeqCst), 8);
         });
     }
 

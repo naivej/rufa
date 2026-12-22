@@ -303,9 +303,8 @@ impl MissileGraphEvaluator {
                     .set_value(Some(Value::from_f64_clamped(value)))
                     .map_err(|error| err(&error))?;
             }
-            let (dps, volley) = applied
-                .damage(&target_id, resists)
-                .map_err(target_graph_error)?;
+            let hit = applied.damage(&target_id).map_err(target_graph_error)?;
+            let (dps, volley) = super::after_resists(&hit, resists);
             Ok(match (request.series, time_factor) {
                 (_, Some(factor)) => volley * factor,
                 (MissileTimeSeries::Dps, None) => dps,

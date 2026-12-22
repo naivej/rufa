@@ -17,14 +17,14 @@ pub use target_sweep::{
 
 use crate::time_graph::{TimeGraphError, missile_damage_time_graph};
 use crate::{
-    CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, refine_data,
+    CatalogError, EvaluationError, Fit, ModuleState, Scenario, Slot, TypeId, refine_data,
     refine_evaluation::add_module,
 };
 use refine_core::{
     Coordinates, Direction, FitId, ItemCommon, ItemId, Movement, PValue, SecZone,
     SecZoneCorruption, SkillLevel, SolOwned, Src, UnitInterval, Value,
     pyfa_graph::MissileMagazine,
-    stats::{StatCritOptions, StatResistsLayer},
+    stats::{StatCritOptions, StatDmgApplied, StatResistsLayer},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -242,26 +242,94 @@ pub struct MissileTimeGraphEvaluation {
     pub plot: Option<Vec<(f64, f64)>>,
 }
 
-pub(crate) struct MissileTimeInputs {
-    magazine: MissileMagazine,
-    volley: f64,
+/// Refine applies target resistances to the resolved damage. Keep them out
+/// of the fitted inputs, including for a one-distance magazine trace.
+#[derive(Serialize)]
+pub(crate) struct MissileSetup {
+    target_id: TypeId,
+    ranges_m: Vec<f64>,
+    ignore_lock_range: bool,
+    // Only the time graph accepts the fitted web and applies its switch.
+    time_projection: Option<bool>,
+}
+
+impl MissileGraphRequest {
+    pub(crate) fn setup(
+        &self,
+        time_projection: Option<bool>,
+    ) -> Result<MissileSetup, EvaluationError> {
+        self.validate()?;
+        let target_id = self.target_id().ok_or_else(|| {
+            EvaluationError::new(
+                "missing_graph_target",
+                "metrics.missile_graph.target",
+                "Supply or capture one of the two qualified targets.",
+            )
+        })?;
+        if self.target_resistances.is_none() {
+            return Err(EvaluationError::new(
+                "missing_graph_resistances",
+                "metrics.missile_graph.target_resistances",
+                "Supply or capture four target resistance fractions.",
+            ));
+        }
+        Ok(MissileSetup {
+            target_id,
+            ranges_m: self.ranges_m.clone(),
+            ignore_lock_range: self.ignore_lock_range,
+            time_projection,
+        })
+    }
+}
+
+// No live Refine fit survives preparation. None marks a point outside the lock range.
+pub(crate) struct MissileInputs {
+    damage: Vec<Option<StatDmgApplied>>,
+    magazine: Option<MissileMagazine>,
     lock: f64,
 }
 
-impl MissileTimeInputs {
-    pub(crate) fn render(
+impl MissileInputs {
+    pub(crate) fn render_range(
+        &self,
+        request: &MissileGraphRequest,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<MissileGraphEvaluation, EvaluationError> {
+        let resists = missile_resists(request.target_resistances.expect("resolved target layer"));
+        let mut points = Vec::with_capacity(self.damage.len());
+        for (&distance, damage) in request.ranges_m.iter().zip(&self.damage) {
+            check_range_cancelled(cancelled)?;
+            let (dps, volley) = damage
+                .as_ref()
+                .map_or((0., 0.), |shot| after_resists(shot, resists));
+            points.push((distance, dps, volley));
+        }
+        Ok(MissileGraphEvaluation {
+            x_unit: "m",
+            dps_unit: "HP/s",
+            volley_unit: "HP",
+            source_lock_range_m: self.lock,
+            points,
+        })
+    }
+
+    pub(crate) fn render_time(
         &self,
         request: &MissileTimeGraphRequest,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<MissileTimeGraphEvaluation, EvaluationError> {
-        let magazine = self.magazine;
+        let magazine = self.magazine.expect("time graphs prepare the magazine");
+        let resists = missile_resists(request.target_resistances);
+        let volley = self.damage[0]
+            .as_ref()
+            .map_or(0., |shot| after_resists(shot, resists).1);
         let y_unit = match request.series {
             MissileTimeSeries::Dps => "HP/s",
             MissileTimeSeries::Volley | MissileTimeSeries::Damage => "HP",
         };
         let graph = missile_damage_time_graph(
             magazine,
-            self.volley,
+            volley,
             request.series,
             &request.samples_s,
             request.plot_range_s,
@@ -341,13 +409,8 @@ impl AppliedMissiles {
         Ok(())
     }
 
-    fn damage(
-        &mut self,
-        target: &ItemId,
-        resists: StatResistsLayer,
-    ) -> Result<(f64, f64), EvaluationError> {
-        let result = self
-            .sol
+    fn damage(&mut self, target: &ItemId) -> Result<StatDmgApplied, EvaluationError> {
+        self.sol
             .get_fit(&self.fit_id)
             .map_err(|e| missile_engine_error(&e))?
             .stats()
@@ -357,21 +420,7 @@ impl AppliedMissiles {
                 StatCritOptions::Exclude,
                 target,
             )
-            .map_err(|e| missile_engine_error(&e))?
-            .after_target_resists(resists);
-        let total = |entry: refine_core::stats::StatDmgEntryApplied| {
-            [
-                entry.em,
-                entry.thermal,
-                entry.kinetic,
-                entry.explosive,
-                entry.breacher,
-            ]
-            .into_iter()
-            .map(PValue::into_f64)
-            .sum::<f64>()
-        };
-        Ok((total(result.dps), total(result.volley)))
+            .map_err(|e| missile_engine_error(&e))
     }
 
     fn magazine(&mut self) -> Result<MissileMagazine, EvaluationError> {
@@ -387,6 +436,34 @@ impl AppliedMissiles {
                 )
             })
     }
+}
+
+fn after_resists(shot: &StatDmgApplied, resists: StatResistsLayer) -> (f64, f64) {
+    let result = shot.after_target_resists(resists);
+    let total = |entry: refine_core::stats::StatDmgEntryApplied| {
+        [
+            entry.em,
+            entry.thermal,
+            entry.kinetic,
+            entry.explosive,
+            entry.breacher,
+        ]
+        .into_iter()
+        .map(PValue::into_f64)
+        .sum::<f64>()
+    };
+    (total(result.dps), total(result.volley))
+}
+
+fn check_range_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationError> {
+    if cancelled() {
+        return Err(EvaluationError::new(
+            "cancelled",
+            "metrics.missile_graph",
+            "Missile graph evaluation was cancelled.",
+        ));
+    }
+    Ok(())
 }
 
 fn missile_engine_error(error: &dyn std::fmt::Display) -> EvaluationError {
@@ -438,101 +515,45 @@ impl MissileGraphEvaluator {
         })
     }
 
-    pub(crate) fn evaluate(
+    pub(crate) fn prepare(
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        request: &MissileGraphRequest,
+        setup: MissileSetup,
         cancelled: &dyn Fn() -> bool,
-    ) -> Result<MissileGraphEvaluation, EvaluationError> {
-        self.evaluate_applied(fit, scenario, request, None, cancelled)
-            .map(|(range, _)| range)
-    }
-
-    pub(crate) fn prepare_time(
-        &self,
-        fit: &Fit,
-        scenario: &Scenario,
-        range: &MissileGraphRequest,
-        apply_projected: bool,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<MissileTimeInputs, EvaluationError> {
-        let (range, magazine) =
-            self.evaluate_applied(fit, scenario, range, Some(apply_projected), cancelled)?;
-        Ok(MissileTimeInputs {
-            magazine: magazine.expect("requested a qualified magazine"),
-            volley: range.points[0].2,
-            lock: range.source_lock_range_m,
-        })
-    }
-
-    fn evaluate_applied(
-        &self,
-        fit: &Fit,
-        scenario: &Scenario,
-        request: &MissileGraphRequest,
-        time_projection: Option<bool>,
-        cancelled: &dyn Fn() -> bool,
-    ) -> Result<(MissileGraphEvaluation, Option<MissileMagazine>), EvaluationError> {
-        request.validate()?;
-        let target_id = request.target_id().ok_or_else(|| {
-            EvaluationError::new(
-                "missing_graph_target",
-                "metrics.missile_graph.target",
-                "Supply or capture one of the two qualified targets.",
-            )
-        })?;
-        let target_resistances = request.target_resistances.ok_or_else(|| {
-            EvaluationError::new(
-                "missing_graph_resistances",
-                "metrics.missile_graph.target_resistances",
-                "Supply or capture four target resistance fractions.",
-            )
-        })?;
-        let mut applied = self.prepare_launchers(fit, scenario, time_projection)?;
+    ) -> Result<MissileInputs, EvaluationError> {
+        let mut applied = self.prepare_launchers(fit, scenario, setup.time_projection)?;
         let target = applied
             .sol
             .add_fit()
             .set_ship(
-                refine_data::item_id(target_id),
+                refine_data::item_id(setup.target_id),
                 Some(origin()),
                 Some(movement(90.0, 1.0)),
             )
             .get_item_id();
         applied.add_projections(&target)?;
-        let resists = missile_resists(target_resistances);
-        let mut points = Vec::with_capacity(request.ranges_m.len());
-        for &distance in &request.ranges_m {
-            if cancelled() {
-                return Err(EvaluationError::new(
-                    "cancelled",
-                    "metrics.missile_graph",
-                    "Missile graph evaluation was cancelled.",
-                ));
-            }
+        let mut damage = Vec::with_capacity(setup.ranges_m.len());
+        for distance in setup.ranges_m {
+            check_range_cancelled(cancelled)?;
             let normalized = distance / 1000.0 * 1000.0;
-            if !request.ignore_lock_range && normalized > applied.lock {
-                points.push((distance, 0.0, 0.0));
+            if !setup.ignore_lock_range && normalized > applied.lock {
+                damage.push(None);
                 continue;
             }
             applied.set_range(&target, normalized)?;
-            let (dps, volley) = applied.damage(&target, resists)?;
-            points.push((distance, dps, volley));
+            damage.push(Some(applied.damage(&target)?));
         }
-        let magazine = time_projection
+        let magazine = setup
+            .time_projection
             .is_some()
             .then(|| applied.magazine())
             .transpose()?;
-        Ok((
-            MissileGraphEvaluation {
-                x_unit: "m",
-                dps_unit: "HP/s",
-                volley_unit: "HP",
-                source_lock_range_m: applied.lock,
-                points,
-            },
+        Ok(MissileInputs {
+            damage,
             magazine,
-        ))
+            lock: applied.lock,
+        })
     }
 
     fn prepare_launchers(
