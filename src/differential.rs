@@ -186,15 +186,15 @@ fn build_label(build: Build) -> String {
 fn run_checked(options: &Options) -> Result<(), String> {
     match options.engine {
         Engine::Native => {
-            let catalog = Catalog::open(&options.eve_db)
-                .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
+            let (catalog, cases) =
+                prepare_comparison(options, CALCULATED_FIELDS, |path| Catalog::open(path))?;
             let evaluator = Evaluator::new(&catalog);
             let evaluate = |fit: &Fit, scenario: &Scenario| {
                 evaluator
                     .evaluate(fit, scenario)
                     .map(|result| (result, None))
             };
-            run_cases(options, &evaluate, CALCULATED_FIELDS, None)
+            run_cases(options, cases, &evaluate, CALCULATED_FIELDS, None)
         }
         Engine::Refine | Engine::RefineLocal | Engine::RefineCatalog => run_refine(options),
     }
@@ -236,13 +236,6 @@ fn run_refine(options: &Options) -> Result<(), String> {
         &fields
     };
     let local = matches!(options.engine, Engine::RefineLocal | Engine::RefineCatalog);
-    let evaluator = match options.engine {
-        Engine::RefineLocal => RefineEvaluator::open_local(&options.eve_db),
-        Engine::RefineCatalog => RefineEvaluator::open_catalog(&options.eve_db),
-        Engine::Refine => RefineEvaluator::open(&options.eve_db),
-        Engine::Native => unreachable!("native uses its own evaluator"),
-    }
-    .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
     let resource_fields = (!local).then_some(RefineEvaluator::RESOURCE_FIELDS);
     let wants_tank = fields
         .iter()
@@ -252,6 +245,12 @@ fn run_refine(options: &Options) -> Result<(), String> {
     if fields.contains(&"tactical_mode") && (wants_tank || wants_shield_repair) {
         return Err("Compare tactical_mode separately from tank or shield repair metrics.".into());
     }
+    let (evaluator, cases) = prepare_comparison(options, fields, |path| match options.engine {
+        Engine::RefineLocal => RefineEvaluator::open_local(path),
+        Engine::RefineCatalog => RefineEvaluator::open_catalog(path),
+        Engine::Refine => RefineEvaluator::open(path),
+        Engine::Native => unreachable!("native uses its own evaluator"),
+    })?;
     let evaluate: Box<EvaluationFn<'_>> = if fields.contains(&"tactical_mode") {
         Box::new(|fit, scenario| {
             evaluator
@@ -289,18 +288,50 @@ fn run_refine(options: &Options) -> Result<(), String> {
                 .map(|result| (result, None))
         })
     };
-    run_cases(options, &*evaluate, fields, resource_fields)
+    run_cases(options, cases, &*evaluate, fields, resource_fields)
 }
 
-type EvaluationFn<'a> =
-    dyn Fn(&Fit, &Scenario) -> Result<(Evaluation, Option<Value>), EvaluationError> + 'a;
+struct Cases {
+    inputs: BTreeMap<String, Result<Case, serde_json::Error>>,
+    expected: BTreeMap<String, Option<Value>>,
+}
 
-fn run_cases(
+// A differential run has two independent inputs. Verify and decode the
+// selected cases during game-data initialization, joining before any
+// comparison. Keep the engine's error precedence and a serial fallback.
+fn prepare_comparison<T>(
     options: &Options,
-    evaluate: &EvaluationFn<'_>,
     fields: &[&str],
-    resource_fields: Option<&[&str]>,
-) -> Result<(), String> {
+    open_engine: impl FnOnce(&Path) -> Result<T, rufa::CatalogError>,
+) -> Result<(T, Cases), String> {
+    std::thread::scope(|scope| {
+        let reader = std::thread::Builder::new()
+            .name("rufa-fixtures".into())
+            .spawn_scoped(scope, || read_cases(options, fields));
+        let engine = open_engine(&options.eve_db)
+            .map_err(|error| format!("{}: {error}", options.eve_db.display()))?;
+        let cases = match reader {
+            Ok(worker) => worker.join().map_err(|_| "fixture reader failed")??,
+            Err(_) => read_cases(options, fields)?,
+        };
+        Ok((engine, cases))
+    })
+}
+
+// A fixture contains Pyfa observations for many unrelated workflows. Retain only
+// the requested fields and module identity/state, while parsing every JSON row.
+fn expected_field(metric: &str) -> (&str, Option<&str>) {
+    match metric {
+        "effective_shield_repair_hp_per_s" => ("effective_tank_hp_per_s", Some("shieldRepair")),
+        "effective_sustained_shield_repair_hp_per_s" => {
+            ("effective_sustainable_tank_hp_per_s", Some("shieldRepair"))
+        }
+        "effective_armor_repair_hp_per_s" => ("effective_tank_hp_per_s", Some("armorRepair")),
+        _ => (metric, None),
+    }
+}
+
+fn read_cases(options: &Options, fields: &[&str]) -> Result<Cases, String> {
     let manifest = read_manifest(&options.manifest, PYFA_BUILD)?;
     let input_name = file_name(&options.inputs)?;
     let expected_name = file_name(&options.expected)?;
@@ -317,8 +348,30 @@ fn run_cases(
         )
     })?;
     let selection = (!options.all).then_some(&options.cases);
-    let inputs = selected_rows(&options.inputs, input_pin, selection)?;
-    let expected = selected_rows(&options.expected, expected_pin, selection)?;
+    let inputs = selected_rows(
+        &options.inputs,
+        input_pin,
+        selection,
+        serde_json::from_value,
+    )?;
+    let mut keys: Vec<_> = fields.iter().map(|key| expected_field(key).0).collect();
+    keys.extend(["status", "code"]);
+    let expected = selected_rows(&options.expected, expected_pin, selection, |mut row| {
+        let mut expected = row.as_object_mut()?.remove("expected")?;
+        if let Some(values) = expected.as_object_mut() {
+            values.retain(|key, _| keys.contains(&key.as_str()));
+            if let Some(modules) = values.get_mut("modules").and_then(Value::as_array_mut) {
+                for module in modules {
+                    if let Some(data) = module.as_object_mut() {
+                        data.retain(|key, _| {
+                            MODULE_FIELDS.contains(&key.as_str()) || key == "slot_index"
+                        });
+                    }
+                }
+            }
+        }
+        Some(expected)
+    })?;
     let case_count = inputs.len();
     if case_count == 0 {
         return Err("fixture contains no input cases".into());
@@ -331,6 +384,21 @@ fn run_cases(
             "expected results contain case {id} without an input"
         ));
     }
+    Ok(Cases { inputs, expected })
+}
+
+type EvaluationFn<'a> =
+    dyn Fn(&Fit, &Scenario) -> Result<(Evaluation, Option<Value>), EvaluationError> + 'a;
+
+fn run_cases(
+    options: &Options,
+    cases: Cases,
+    evaluate: &EvaluationFn<'_>,
+    fields: &[&str],
+    resource_fields: Option<&[&str]>,
+) -> Result<(), String> {
+    let Cases { inputs, expected } = cases;
+    let case_count = inputs.len();
     let mut failures = Vec::new();
     let label = options.all.then(|| build_label(PYFA_BUILD));
     let mut report = |failure: String| {
@@ -345,7 +413,7 @@ fn run_cases(
     let mut unsupported = 0;
     let mut engine_failures = 0;
     for (id, row) in inputs {
-        let case: Case = match serde_json::from_value(row) {
+        let case = match row {
             Ok(case) => case,
             Err(error) => {
                 unreadable += 1;
@@ -354,7 +422,7 @@ fn run_cases(
             }
         };
         let expected = expected[&id]
-            .get("expected")
+            .as_ref()
             .ok_or_else(|| format!("case {id} is missing expected"))?;
         let evaluated = evaluate(&case.fit, &case.scenario);
         let actual = match evaluated {
@@ -474,11 +542,12 @@ fn open(path: &Path) -> Result<BufReader<File>, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn selected_rows(
+fn selected_rows<T>(
     path: &Path,
     pin: &Artifact,
     selection: Option<&BTreeSet<String>>,
-) -> Result<BTreeMap<String, Value>, String> {
+    keep: impl Fn(Value) -> T,
+) -> Result<BTreeMap<String, T>, String> {
     let batch = selection.is_none();
     if batch && pin.rows > MAX_BATCH_CASES {
         return Err(format!(
@@ -530,7 +599,7 @@ fn selected_rows(
             if rows.contains_key(id) {
                 return Err(format!("{}: duplicate case {id}", location()));
             }
-            rows.insert(id.to_owned(), row);
+            rows.insert(id.to_owned(), keep(row));
         }
     }
     let actual = format!("{:x}", digest.finalize());
@@ -600,19 +669,13 @@ fn compare_case(
                 }
                 continue;
             }
+            let (source, nested) = expected_field(key);
+            let value = expected.get(source);
             compare(
                 &format!("expected.{key}"),
-                match *key {
-                    "effective_shield_repair_hp_per_s" => {
-                        expected.pointer("/effective_tank_hp_per_s/shieldRepair")
-                    }
-                    "effective_sustained_shield_repair_hp_per_s" => {
-                        expected.pointer("/effective_sustainable_tank_hp_per_s/shieldRepair")
-                    }
-                    "effective_armor_repair_hp_per_s" => {
-                        expected.pointer("/effective_tank_hp_per_s/armorRepair")
-                    }
-                    _ => expected.get(key),
+                match nested {
+                    Some(field) => value.and_then(|tank| tank.get(field)),
+                    None => value,
                 },
                 actual.get(key),
                 &mut differences,
@@ -790,7 +853,7 @@ mod tests {
             rows: MAX_BATCH_CASES + 1,
             sha256: String::new(),
         };
-        let error = selected_rows(Path::new("unopened.jsonl"), &pin, None).unwrap_err();
+        let error = selected_rows(Path::new("unopened.jsonl"), &pin, None, |row| row).unwrap_err();
         assert!(error.contains("supports up to 8192 cases per artifact"));
     }
 
@@ -835,26 +898,71 @@ mod tests {
 
     #[test]
     fn compares_shield_repair_with_the_recorded_numeric_tolerances() {
-        let field = "effective_shield_repair_hp_per_s";
-        let cases = [
-            (25.936357371264965, 25.93635737126497, true),
-            (0.001, 0.001 + 5e-9, true),
-            (0.001, 0.001 + 2e-8, false),
-            (25.0, 25.0 + 2e-8, true),
-            (25.0, 25.0 + 4e-8, false),
-        ];
-        for (recorded, observed, matched) in cases {
-            let expected = json!({
-                "status": "calculated",
-                "effective_tank_hp_per_s": {"shieldRepair": recorded},
-            });
-            let actual = json!({"status": "calculated", field: observed});
-            let differences = compare_case(&expected, &actual, &[field], None, false);
-            assert_eq!(
-                differences.is_empty(),
-                matched,
-                "{recorded} vs {observed}: {differences:?}"
-            );
+        for (field, source) in [
+            (
+                "effective_shield_repair_hp_per_s",
+                "effective_tank_hp_per_s",
+            ),
+            (
+                "effective_sustained_shield_repair_hp_per_s",
+                "effective_sustainable_tank_hp_per_s",
+            ),
+        ] {
+            // Include the Pyfa last-place difference which originally failed the repair gate.
+            for recorded in [
+                0.0_f64,
+                0.001,
+                1.0,
+                10.0,
+                25.0,
+                25.936357371264965,
+                1e5,
+                1e10,
+            ] {
+                let expected = json!({
+                    "status": "calculated",
+                    source: {"shieldRepair": recorded},
+                });
+                let tolerance = 1e-8_f64.max(1e-9 * recorded);
+                for factor in [-2.0_f64, -0.5, 0.0, 1e-7, 0.5, 2.0] {
+                    let observed = recorded + tolerance * factor;
+                    let actual = json!({"status": "calculated", field: observed});
+                    let differences = compare_case(&expected, &actual, &[field], None, false);
+                    assert_eq!(
+                        differences.is_empty(),
+                        factor.abs() < 1.0,
+                        "{field}: {recorded} vs {observed}: {differences:?}"
+                    );
+                }
+                for actual in [
+                    json!({"status": "calculated"}),
+                    json!({"status": "calculated", field: null}),
+                ] {
+                    assert_eq!(
+                        compare_case(&expected, &actual, &[field], None, false).len(),
+                        1
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn tolerances_never_mask_changes_in_module_identity_or_position() {
+        for field in ["type_id", "charge_type_id", "slot_index"] {
+            for value in [0.0_f64, 1.0, 7.0, 1045.0, 99999.0] {
+                let mut expected = json!({
+                    "status": "calculated",
+                    "modules": [{"type_id": 1, "charge_type_id": 2, "slot_index": 3,
+                                 "state": "active", "slot": "high"}],
+                });
+                expected["modules"][0][field] = json!(value);
+                let mut actual = expected.clone();
+                actual["modules"][0][field] = json!(value + 1e-10);
+                let differences = compare_case(&expected, &actual, &["modules"], None, false);
+                assert_eq!(differences.len(), 1);
+                assert!(differences[0].contains(&format!("modules[0].{field}")));
+            }
         }
     }
 
