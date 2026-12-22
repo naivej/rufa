@@ -1860,6 +1860,9 @@ pub(super) fn read_module_rows(
 }
 
 const SAVED_FIT_TEXT_BYTES: i64 = 4096;
+// UTF-16 uses up to twice the UTF-8 byte count. Limit what SQLite returns,
+// then enforce the actual wire limit after conversion in saved_fit_header.
+const SAVED_FIT_STORED_BYTES: i64 = SAVED_FIT_TEXT_BYTES * 2;
 const SAVED_FIT_HEADER_COLUMNS: &str = "fits.ID,
     CASE WHEN octet_length(fits.name) <= ?2 THEN fits.name END, octet_length(fits.name) > ?2,
     fits.shipID,
@@ -1870,7 +1873,7 @@ const SAVED_FIT_HEADER_COLUMNS: &str = "fits.ID,
     fits.timestamp";
 
 fn saved_fit_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<super::saved_browser::SavedFit> {
-    Ok(super::saved_browser::SavedFit {
+    let mut fit = super::saved_browser::SavedFit {
         fit_id: row.get(0)?,
         name: row.get(1)?,
         name_oversize: row.get::<_, Option<bool>>(2)?.unwrap_or(false),
@@ -1882,7 +1885,10 @@ fn saved_fit_header(row: &rusqlite::Row<'_>) -> rusqlite::Result<super::saved_br
         created: row.get(7)?,
         modified: row.get(8)?,
         timestamp: row.get(9)?,
-    })
+    };
+    enforce_saved_fit_utf8_limit(&mut fit.name, &mut fit.name_oversize);
+    enforce_saved_fit_utf8_limit(&mut fit.notes, &mut fit.notes_oversize);
+    Ok(fit)
 }
 
 fn enforce_saved_fit_utf8_limit(value: &mut Option<String>, oversize: &mut bool) {
@@ -1893,15 +1899,6 @@ fn enforce_saved_fit_utf8_limit(value: &mut Option<String>, oversize: &mut bool)
         *value = None;
         *oversize = true;
     }
-}
-
-fn bounded_saved_fit_header(
-    row: &rusqlite::Row<'_>,
-) -> rusqlite::Result<super::saved_browser::SavedFit> {
-    let mut fit = saved_fit_header(row)?;
-    enforce_saved_fit_utf8_limit(&mut fit.name, &mut fit.name_oversize);
-    enforce_saved_fit_utf8_limit(&mut fit.notes, &mut fit.notes_oversize);
-    Ok(fit)
 }
 
 pub(super) fn recent_saved_fit_headers(
@@ -1917,7 +1914,7 @@ pub(super) fn recent_saved_fit_headers(
     );
     let mut query = db.prepare(&sql).map_err(db_error)?;
     query
-        .query_map((50, SAVED_FIT_TEXT_BYTES * 2), bounded_saved_fit_header)
+        .query_map((50, SAVED_FIT_STORED_BYTES), saved_fit_header)
         .map_err(db_error)?
         .collect::<Result<Vec<_>, _>>()
         .map_err(db_error)
@@ -2026,7 +2023,7 @@ pub(super) fn saved_command_sources(
          WHERE c.boostedID=?1 ORDER BY c.boosterID LIMIT ?3"
     ).map_err(db_error)?;
     let mut rows = fitted
-        .query((fit_id, SAVED_FIT_TEXT_BYTES * 2, MAX_ROWS as i64 + 1))
+        .query((fit_id, SAVED_FIT_STORED_BYTES, MAX_ROWS as i64 + 1))
         .map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         check_room(command_fits.len(), "command_fits")?;
@@ -2047,7 +2044,7 @@ pub(super) fn saved_command_sources(
          FROM commandLinks WHERE fitID=?1 ORDER BY ID LIMIT ?3"
     ).map_err(db_error)?;
     let mut rows = generic
-        .query((fit_id, SAVED_FIT_TEXT_BYTES * 2, MAX_ROWS as i64 + 1))
+        .query((fit_id, SAVED_FIT_STORED_BYTES, MAX_ROWS as i64 + 1))
         .map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         check_room(generic_links.len(), "generic_links")?;
@@ -2097,7 +2094,7 @@ pub(super) fn scan_saved_fit_labels(
     // Allow any title that can fit after UTF-16 conversion, then enforce the UTF-8 cap.
     let rows = query
         .query_map(
-            (after_id.unwrap_or(i64::MIN), SAVED_FIT_TEXT_BYTES * 2),
+            (after_id.unwrap_or(i64::MIN), SAVED_FIT_STORED_BYTES),
             saved_fit_label,
         )
         .map_err(db_error)?;
@@ -2125,7 +2122,7 @@ pub(super) fn scan_saved_fit_headers(
         .map_err(db_error)?;
     let Some(ids) = module_ids else {
         let headers = query
-            .query_map((start, SAVED_FIT_TEXT_BYTES), saved_fit_header)
+            .query_map((start, SAVED_FIT_STORED_BYTES), saved_fit_header)
             .map_err(db_error)?;
         for row in headers {
             let header = row.map_err(db_error)?;
@@ -2152,7 +2149,7 @@ pub(super) fn scan_saved_fit_headers(
         .map_err(db_error)?;
     let mut matched = HashSet::new();
     let mut rows = query
-        .query((start, SAVED_FIT_TEXT_BYTES * 2))
+        .query((start, SAVED_FIT_STORED_BYTES))
         .map_err(db_error)?;
     while let Some(row) = rows.next().map_err(db_error)? {
         let id = row.get(0).map_err(db_error)?;
@@ -2163,7 +2160,7 @@ pub(super) fn scan_saved_fit_headers(
         }
         let header = matched
             .contains(&id)
-            .then(|| bounded_saved_fit_header(row))
+            .then(|| saved_fit_header(row))
             .transpose()
             .map_err(db_error)?;
         if !visit(id, header) {
@@ -2196,13 +2193,8 @@ impl ProfileStorage {
                    ORDER BY fits.name COLLATE pyfa_title, fits.ID"
                 ))
                 .map_err(db_error)?;
-            // UTF-16 uses at most twice the UTF-8 byte count. A loose stored-byte
-            // bound avoids dropping short ASCII titles before UTF-8 conversion.
             query
-                .query_map(
-                    (pattern, SAVED_FIT_TEXT_BYTES * 2),
-                    bounded_saved_fit_header,
-                )
+                .query_map((pattern, SAVED_FIT_STORED_BYTES), saved_fit_header)
                 .map_err(db_error)?
                 .collect::<Result<Vec<_>, _>>()
                 .map_err(db_error)?
