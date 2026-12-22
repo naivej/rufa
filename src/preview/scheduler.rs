@@ -1110,25 +1110,6 @@ impl Scheduler {
                     )
                     .map(|v| Arc::new(ComparisonMetrics::SpoolTimeGraph(v)));
                 }
-                if let ComparisonRequest::MissileTargetGraph {
-                    missile_target_graph,
-                } = &metrics
-                {
-                    let scenario = graphs::missile_scenario(&pilot)?;
-                    let evaluator = engines.missile()?;
-                    if cancellation.is_cancelled() {
-                        return Err(EvaluationError::new(
-                            "cancelled",
-                            "evaluation",
-                            "The evaluation request was cancelled.",
-                        ));
-                    }
-                    return evaluator
-                        .evaluate_target(fit, &scenario, missile_target_graph, &|| {
-                            cancellation.is_cancelled()
-                        })
-                        .map(|value| Arc::new(ComparisonMetrics::MissileTargetGraph(value)));
-                }
                 if let ComparisonRequest::FighterRangeGraph {
                     fighter_range_graph,
                 } = &metrics
@@ -2178,7 +2159,11 @@ mod tests {
                     prepare(fit, pilot, setup, cancel)
                 },
             );
-            for kind in ["missile_graph", "missile_time_graph"] {
+            for kind in [
+                "missile_graph",
+                "missile_time_graph",
+                "missile_target_graph",
+            ] {
                 for lock in [false, true] {
                     for [radius, signature, speed] in [[25, 38, 350], [250, 400, 60]] {
                         for i in 0..=80 {
@@ -2190,6 +2175,10 @@ mod tests {
                             });
                             if kind == "missile_graph" {
                                 graph["ranges_m"] = json!([0, 5000, 63000]);
+                            } else if kind == "missile_target_graph" {
+                                graph["axis"] = json!("signature_m");
+                                graph["samples"] = json!([0, 38, 500]);
+                                graph["series"] = json!(if i % 2 == 0 { "volley" } else { "dps" });
                             } else {
                                 graph["samples_s"] = json!([0, 120]);
                                 graph["series"] = json!("volley");
@@ -2210,7 +2199,7 @@ mod tests {
                     }
                 }
             }
-            assert_eq!(work.load(Ordering::SeqCst), 8);
+            assert_eq!(work.load(Ordering::SeqCst), 12);
         });
     }
 

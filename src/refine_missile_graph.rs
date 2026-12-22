@@ -10,7 +10,7 @@ pub(crate) use application_profile::{
     prepare_application_candidates, prepare_crossover_candidates, sample_crossover,
     validate_crossover_scope,
 };
-pub(crate) use target_sweep::MAX_TARGET_AXIS;
+pub(crate) use target_sweep::{MAX_TARGET_AXIS, TargetInputs, TargetSetup};
 pub use target_sweep::{
     MissileTargetAxis, MissileTargetGraphEvaluation, MissileTargetGraphRequest,
 };
@@ -438,21 +438,23 @@ impl AppliedMissiles {
     }
 }
 
+fn components(entry: &refine_core::stats::StatDmgEntryApplied) -> [f64; 5] {
+    [
+        entry.em,
+        entry.thermal,
+        entry.kinetic,
+        entry.explosive,
+        entry.breacher,
+    ]
+    .map(PValue::into_f64)
+}
+
 fn after_resists(shot: &StatDmgApplied, resists: StatResistsLayer) -> (f64, f64) {
     let result = shot.after_target_resists(resists);
-    let total = |entry: refine_core::stats::StatDmgEntryApplied| {
-        [
-            entry.em,
-            entry.thermal,
-            entry.kinetic,
-            entry.explosive,
-            entry.breacher,
-        ]
-        .into_iter()
-        .map(PValue::into_f64)
-        .sum::<f64>()
-    };
-    (total(result.dps), total(result.volley))
+    (
+        components(&result.dps).into_iter().sum(),
+        components(&result.volley).into_iter().sum(),
+    )
 }
 
 fn check_range_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationError> {
