@@ -1163,61 +1163,6 @@ impl Scheduler {
                             Product::metrics(ComparisonMetrics::FighterRangeGraph(value))
                         });
                 }
-                if let ComparisonRequest::EcmBurstGraph { ecm_burst_graph } = &metrics {
-                    let scenario = match &pilot {
-                        ScheduledPilot::Preset(pilot) => pilot.known_scenario(LOCAL_SETTINGS),
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 0 or All 5 for ECM Burst graphs.",
-                        )
-                    })?;
-                    let evaluator = local_evaluator()?;
-                    if cancellation.is_cancelled() {
-                        return Err(EvaluationError::new(
-                            "cancelled",
-                            "evaluation",
-                            "The evaluation request was cancelled.",
-                        ));
-                    }
-                    return evaluator
-                        .evaluate_ecm_burst_graph_cancellable(
-                            fit,
-                            &scenario,
-                            ecm_burst_graph,
-                            &|| cancellation.is_cancelled(),
-                        )
-                        .map(|value| Product::metrics(ComparisonMetrics::EcmBurstGraph(value)));
-                }
-                if let ComparisonRequest::EwarGraph { ewar_graph } = &metrics {
-                    let scenario = match &pilot {
-                        ScheduledPilot::Preset(pilot) => pilot.known_scenario(LOCAL_SETTINGS),
-                        _ => None,
-                    }
-                    .ok_or_else(|| {
-                        EvaluationError::new(
-                            "unsupported_graph_pilot",
-                            "pilots",
-                            "Use All 0 or All 5 for EWAR graphs.",
-                        )
-                    })?;
-                    let evaluator = local_evaluator()?;
-                    if cancellation.is_cancelled() {
-                        return Err(EvaluationError::new(
-                            "cancelled",
-                            "evaluation",
-                            "The evaluation request was cancelled.",
-                        ));
-                    }
-                    return evaluator
-                        .evaluate_ewar_graph_cancellable(fit, &scenario, ewar_graph, &|| {
-                            cancellation.is_cancelled()
-                        })
-                        .map(|value| Product::metrics(ComparisonMetrics::EwarGraph(value)));
-                }
                 let result = match pilot {
                     ScheduledPilot::Preset(pilot) => {
                         let scenario = pilot.known_scenario(SETTINGS).ok_or_else(|| {
@@ -2146,6 +2091,50 @@ mod tests {
             },
         );
         work
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn electronic_warfare_sweeps_fit_each_ship_and_pilot_once() {
+        use super::super::{DeriveResult, EvaluateFits};
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let (mut preview, workspace, burst) = capacitor_workspace().await;
+            let cancel = CancellationToken::new();
+            let web = serde_json::from_value(json!({
+                "operation": "register", "workspace": workspace, "title":"Web",
+                "fit":{"ship_type_id":602,"modules":[{"type_id":527,"state":"active"}]}
+            })).unwrap();
+            let DeriveResult::Register { revision, .. } = preview.derive(web, &cancel).await.unwrap() else {
+                panic!("expected web source");
+            };
+            let work = count_evaluations(&mut preview);
+            for step in 1..=24 {
+                let mut requests = vec![(revision.id, json!({
+                    "kind":"ewar_graph", "ewar_graph":{"series":"web", "ranges_m":[0,step,10001],
+                    "target_resistance":f64::from(step)/25.0, "ignore_lock_range": step%2==0}
+                }))];
+                for series in ["lock_time_by_scan_resolution","lock_uptime_by_scan_resolution",
+                               "damage_by_scan_resolution","damage_by_enemy_dps"] {
+                    requests.push((burst,json!({"kind":"ecm_burst_graph","ecm_burst_graph":{
+                        "series":series,"samples":[1,step+1,600],"max_cycles":step,"apply_damps":step%2==0
+                    }})));
+                }
+                for (id,metrics) in requests {
+                    let request = EvaluateFits {
+                        workspace, revisions:vec![id], pilots:vec![PilotPreset::All0,PilotPreset::All5],
+                        metrics:serde_json::from_value(metrics).unwrap()
+                    };
+                    let reply = serde_json::to_value(preview.evaluate(request, &cancel).await.unwrap()).unwrap();
+                    for row in reply["variants"].as_array().unwrap() {
+                        assert_eq!(row["outcome"],"complete","{row}");
+                        assert_eq!(row["metrics"]["points"].as_array().unwrap().len(),3);
+                    }
+                }
+            }
+            assert_eq!(work.load(Ordering::SeqCst), 4);
+        });
     }
 
     #[test]

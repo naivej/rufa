@@ -408,130 +408,156 @@ pub struct EwarGraphEvaluation {
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn measure_ewar(
-    fit: &mut Fit<'_>,
-    request: &EwarGraphRequest,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<EwarGraphEvaluation, EvaluationError> {
-    use crate::refine_data::{aid, item_id};
-    use EwarGraphSeries::*;
-    use refine_core::pyfa_graph::{
-        PyfaEwarSource, pyfa_ewar_neut_gj_per_s, pyfa_ewar_web_percentage,
-    };
-    use refine_core::{Lender, ModuleRack, ModuleState};
+pub(crate) struct FittedEwar {
+    lock_range_m: f64,
+    sources: [refine_core::pyfa_graph::PyfaEwarSource; 2],
+    flight_time_sources: [refine_core::pyfa_graph::PyfaEwarSource; 2],
+    count: usize,
+}
 
-    let invalid_source = || graph_error("Could not resolve native EWAR source attributes");
-    let lock_range_m = fit
-        .stats()
-        .get_stat_lock_range()
-        .map_err(|_| invalid_source())?
-        .into_f64();
-    let rack = if matches!(request.series, Neutralizer) {
-        ModuleRack::High
-    } else {
-        ModuleRack::Mid
-    };
-    let module_type = item_id(request.series.module_type_id());
-    let blank = PyfaEwarSource {
-        optimal_m: 0.0,
-        falloff_m: 0.0,
-        strength: 0.0,
-        cycle_s: 1.0,
-    };
-    let mut sources = [blank; 2];
-    let mut flight_time_sources = [blank; 2];
-    let mut count = 0;
-    let mut modules = fit.iter_modules(rack);
-    while let Some(mut module) = modules.next() {
-        if module.get_type_id() != module_type {
-            return Err(invalid_source());
-        }
-        if module.get_state() != ModuleState::Active {
-            continue;
-        }
-        let slot = sources.get_mut(count).ok_or_else(invalid_source)?;
-        let mut attr = |id| {
-            module
-                .get_attr(&aid(id))
-                .map(|v| v.modified.into_f64())
-                .map_err(|_| invalid_source())
+#[cfg(feature = "mcp-preview")]
+impl FittedEwar {
+    pub(crate) fn measure(
+        fit: &mut Fit<'_>,
+        series: EwarGraphSeries,
+    ) -> Result<Self, EvaluationError> {
+        use crate::refine_data::{aid, item_id};
+        use EwarGraphSeries::*;
+        use refine_core::pyfa_graph::PyfaEwarSource;
+        use refine_core::{Lender, ModuleRack, ModuleState};
+
+        let invalid_source = || graph_error("Could not resolve native EWAR source attributes");
+        let lock_range_m = fit
+            .stats()
+            .get_stat_lock_range()
+            .map_err(|_| invalid_source())?
+            .into_f64();
+        let rack = if matches!(series, Neutralizer) {
+            ModuleRack::High
+        } else {
+            ModuleRack::Mid
         };
-        let strength = match request.series {
-            Web => attr(20)?,
-            LockRangeDamp => attr(309)?,
-            Neutralizer => attr(97)?,
-            EcmStrength => attr(238)?.max(attr(239)?).max(attr(240)?).max(attr(241)?),
-            TrackingDisruptorOptimal => attr(351)?,
-            GuidanceDisruptorRange => attr(547)?,
-            TargetPainterStrength => attr(554)?,
+        let module_type = item_id(series.module_type_id());
+        let blank = PyfaEwarSource {
+            optimal_m: 0.0,
+            falloff_m: 0.0,
+            strength: 0.0,
+            cycle_s: 1.0,
         };
-        *slot = PyfaEwarSource {
-            optimal_m: attr(54)?,
-            falloff_m: attr(2044)?,
-            strength,
-            cycle_s: if matches!(request.series, Neutralizer) {
-                attr(73)? / 1000.0
-            } else {
-                1.0
-            },
-        };
-        if matches!(request.series, GuidanceDisruptorRange) {
-            flight_time_sources[count] = PyfaEwarSource {
-                strength: attr(596)?,
-                ..*slot
+        let mut sources = [blank; 2];
+        let mut flight_time_sources = [blank; 2];
+        let mut count = 0;
+        let mut modules = fit.iter_modules(rack);
+        while let Some(mut module) = modules.next() {
+            if module.get_type_id() != module_type {
+                return Err(invalid_source());
+            }
+            if module.get_state() != ModuleState::Active {
+                continue;
+            }
+            let slot = sources.get_mut(count).ok_or_else(invalid_source)?;
+            let mut attr = |id| {
+                module
+                    .get_attr(&aid(id))
+                    .map(|v| v.modified.into_f64())
+                    .map_err(|_| invalid_source())
             };
+            let strength = match series {
+                Web => attr(20)?,
+                LockRangeDamp => attr(309)?,
+                Neutralizer => attr(97)?,
+                EcmStrength => attr(238)?.max(attr(239)?).max(attr(240)?).max(attr(241)?),
+                TrackingDisruptorOptimal => attr(351)?,
+                GuidanceDisruptorRange => attr(547)?,
+                TargetPainterStrength => attr(554)?,
+            };
+            *slot = PyfaEwarSource {
+                optimal_m: attr(54)?,
+                falloff_m: attr(2044)?,
+                strength,
+                cycle_s: if matches!(series, Neutralizer) {
+                    attr(73)? / 1000.0
+                } else {
+                    1.0
+                },
+            };
+            if matches!(series, GuidanceDisruptorRange) {
+                flight_time_sources[count] = PyfaEwarSource {
+                    strength: attr(596)?,
+                    ..*slot
+                };
+            }
+            count += 1;
         }
-        count += 1;
+        Ok(Self {
+            lock_range_m,
+            sources,
+            flight_time_sources,
+            count,
+        })
     }
-    let sources = &sources[..count];
-    let flight_time_sources = &flight_time_sources[..count];
-    let points = sample_points(&request.ranges_m, is_cancelled, |distance| {
-        let sample = |sampler: fn(&[PyfaEwarSource], f64, f64, bool, f64) -> Option<f64>,
-                      sources| {
-            sampler(
-                sources,
-                distance,
-                lock_range_m,
-                request.ignore_lock_range,
-                request.target_resistance,
-            )
-            .ok_or_else(|| graph_error("Invalid EWAR graph source or result"))
+
+    pub(crate) fn sample(
+        &self,
+        request: &EwarGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<EwarGraphEvaluation, EvaluationError> {
+        use EwarGraphSeries::*;
+        use refine_core::pyfa_graph::{
+            PyfaEwarSource, pyfa_ewar_neut_gj_per_s, pyfa_ewar_web_percentage,
         };
-        match request.series {
-            Web | LockRangeDamp | TrackingDisruptorOptimal => {
-                sample(pyfa_ewar_web_percentage, sources)
-            }
-            // With a unit cycle the additive sampler applies only distance and resistance.
-            Neutralizer | EcmStrength => sample(pyfa_ewar_neut_gj_per_s, sources),
-            GuidanceDisruptorRange => {
-                let velocity = 1.0 - sample(pyfa_ewar_web_percentage, sources)? / 100.0;
-                let time = 1.0 - sample(pyfa_ewar_web_percentage, flight_time_sources)? / 100.0;
-                Ok((1.0 - velocity * time) * 100.0)
-            }
-            TargetPainterStrength => {
-                let mut multipliers = [1.0; 2];
-                for (factor, source) in multipliers.iter_mut().zip(sources) {
-                    *factor +=
-                        sample(pyfa_ewar_neut_gj_per_s, std::slice::from_ref(source))? / 100.0;
-                }
-                Ok(
-                    (crate::evaluation::stacking_multiplier(&mut multipliers[..count]) - 1.0)
-                        * 100.0,
+        let count = self.count;
+        let lock_range_m = self.lock_range_m;
+        let sources = &self.sources[..count];
+        let flight_time_sources = &self.flight_time_sources[..count];
+        let points = sample_points(&request.ranges_m, is_cancelled, |distance| {
+            let sample = |sampler: fn(&[PyfaEwarSource], f64, f64, bool, f64) -> Option<f64>,
+                          sources| {
+                sampler(
+                    sources,
+                    distance,
+                    lock_range_m,
+                    request.ignore_lock_range,
+                    request.target_resistance,
                 )
+                .ok_or_else(|| graph_error("Invalid EWAR graph source or result"))
+            };
+            match request.series {
+                Web | LockRangeDamp | TrackingDisruptorOptimal => {
+                    sample(pyfa_ewar_web_percentage, sources)
+                }
+                // With a unit cycle the additive sampler applies only distance and resistance.
+                Neutralizer | EcmStrength => sample(pyfa_ewar_neut_gj_per_s, sources),
+                GuidanceDisruptorRange => {
+                    let velocity = 1.0 - sample(pyfa_ewar_web_percentage, sources)? / 100.0;
+                    let time = 1.0 - sample(pyfa_ewar_web_percentage, flight_time_sources)? / 100.0;
+                    Ok((1.0 - velocity * time) * 100.0)
+                }
+                TargetPainterStrength => {
+                    let mut multipliers = [1.0; 2];
+                    for (factor, source) in multipliers.iter_mut().zip(sources) {
+                        *factor +=
+                            sample(pyfa_ewar_neut_gj_per_s, std::slice::from_ref(source))? / 100.0;
+                    }
+                    Ok(
+                        (crate::evaluation::stacking_multiplier(&mut multipliers[..count]) - 1.0)
+                            * 100.0,
+                    )
+                }
             }
-        }
-    })?;
-    Ok(EwarGraphEvaluation {
-        series: request.series,
-        x_unit: "m",
-        y_unit: match request.series {
-            Neutralizer => "GJ/s",
-            EcmStrength => "strength",
-            _ => "%",
-        },
-        source_lock_range_m: lock_range_m,
-        points,
-    })
+        })?;
+        Ok(EwarGraphEvaluation {
+            series: request.series,
+            x_unit: "m",
+            y_unit: match request.series {
+                Neutralizer => "GJ/s",
+                EcmStrength => "strength",
+                _ => "%",
+            },
+            source_lock_range_m: lock_range_m,
+            points,
+        })
+    }
 }
 
 /// Registered ECM Burst + Scanres Damps axes for the no-drone Kestrel.
@@ -651,99 +677,125 @@ pub struct EcmBurstGraphEvaluation {
 }
 
 #[cfg(feature = "mcp-preview")]
-pub(crate) fn measure_ecm_burst(
-    fit: &mut Fit<'_>,
-    request: &EcmBurstGraphRequest,
-    is_cancelled: &dyn Fn() -> bool,
-) -> Result<EcmBurstGraphEvaluation, EvaluationError> {
-    use EcmBurstGraphSeries::*;
-    use refine_core::{pyfa_graph::EcmBurstScenario, stats::StatCritOptions};
-    let mut strengths = Vec::new();
-    {
-        use refine_core::{Lender, ModuleRack, ModuleState};
-        let mut modules = fit.iter_modules(ModuleRack::Mid);
-        while let Some(mut module) = modules.next() {
-            if module.get_type_id() == crate::refine_data::item_id(1969)
-                && module.get_state() == ModuleState::Active
-            {
-                strengths.push(
-                    module
-                        .get_attr(&crate::refine_data::aid(566))
-                        .map_err(graph_error)?
-                        .modified
-                        .into_f64(),
-                );
+pub(crate) struct FittedBurst {
+    signature: f64,
+    ehp: f64,
+    weapon_dps: f64,
+    source_multiplier: f64,
+}
+
+#[cfg(feature = "mcp-preview")]
+impl FittedBurst {
+    pub(crate) fn measure(fit: &mut Fit<'_>) -> Result<Self, EvaluationError> {
+        use refine_core::stats::StatCritOptions;
+        let mut strengths = Vec::new();
+        {
+            use refine_core::{Lender, ModuleRack, ModuleState};
+            let mut modules = fit.iter_modules(ModuleRack::Mid);
+            while let Some(mut module) = modules.next() {
+                if module.get_type_id() == crate::refine_data::item_id(1969)
+                    && module.get_state() == ModuleState::Active
+                {
+                    strengths.push(
+                        module
+                            .get_attr(&crate::refine_data::aid(566))
+                            .map_err(graph_error)?
+                            .modified
+                            .into_f64(),
+                    );
+                }
             }
         }
-    }
-    let source_multiplier = refine_core::pyfa_graph::pyfa_ewar_multiplier(&strengths)
-        .ok_or_else(|| graph_error("Invalid dampener strength"))?;
-    let apply_damps = request.apply_damps.unwrap_or(true);
-    let multiplier = if apply_damps { source_multiplier } else { 1.0 };
-    let mut stats = fit.stats();
-    let signature = stats.get_stat_sig_radius().map_err(graph_error)?.into_f64();
-    let damage = stats.get_stat_dmg(
-        Default::default(),
-        Default::default(),
-        StatCritOptions::Exclude,
-    );
-    let weapon_dps = crate::refine_evaluation::paper_damage(&damage.dps).total;
-    let damage_profile = crate::refine_tank::damage_profile([25.0; 4])?;
-    let layers = stats
-        .get_stat_ehp(Some(damage_profile))
-        .map_err(graph_error)?;
-    let layer = |hp: Option<refine_core::stats::StatEhpLayer>| {
-        hp.map(|layer| layer.buffer.into_f64())
-            .ok_or_else(|| graph_error("Missing source effective HP"))
-    };
-    let ehp = layer(layers.shield)? + layer(layers.armor)? + layer(layers.hull)?;
-    let scenario = EcmBurstScenario {
-        source_signature_m: signature,
-        source_ehp: ehp,
-        source_weapon_dps: weapon_dps,
-        source_drone_dps: 0.0,
-        opponent_scan_resolution_mm: request.enemy_scan_resolution_mm.unwrap_or(700.0),
-        opponent_scan_resolution_multiplier: multiplier,
-        opponent_dps: request.enemy_dps.unwrap_or(200.0),
-        uptime_adjustment_s: request.uptime_adjustment_s.unwrap_or(1.0),
-        max_cycles: request.max_cycles.unwrap_or(3),
-    };
-    let points = sample_points(&request.samples, is_cancelled, |x| {
-        let mut inputs = scenario;
-        match request.series {
-            DamageByEnemyDps => inputs.opponent_dps = x,
-            _ => inputs.opponent_scan_resolution_mm = x,
-        }
-        let result = inputs
-            .sample()
-            .ok_or_else(|| graph_error("Could not resolve native ECM Burst sample"))?;
-        Ok(match request.series {
-            LockTimeByScanResolution => result.opponent_lock_time_s,
-            LockUptimeByScanResolution => result.opponent_lock_uptime_s,
-            DamageByScanResolution | DamageByEnemyDps => result.inflicted_damage_hp,
+        let source_multiplier = refine_core::pyfa_graph::pyfa_ewar_multiplier(&strengths)
+            .ok_or_else(|| graph_error("Invalid dampener strength"))?;
+        let mut stats = fit.stats();
+        let signature = stats.get_stat_sig_radius().map_err(graph_error)?.into_f64();
+        let damage = stats.get_stat_dmg(
+            Default::default(),
+            Default::default(),
+            StatCritOptions::Exclude,
+        );
+        let weapon_dps = crate::refine_evaluation::paper_damage(&damage.dps).total;
+        let damage_profile = crate::refine_tank::damage_profile([25.0; 4])?;
+        let layers = stats
+            .get_stat_ehp(Some(damage_profile))
+            .map_err(graph_error)?;
+        let layer = |hp: Option<refine_core::stats::StatEhpLayer>| {
+            hp.map(|layer| layer.buffer.into_f64())
+                .ok_or_else(|| graph_error("Missing source effective HP"))
+        };
+        let ehp = layer(layers.shield)? + layer(layers.armor)? + layer(layers.hull)?;
+        Ok(Self {
+            signature,
+            ehp,
+            weapon_dps,
+            source_multiplier,
         })
-    })?;
-    let (x_unit, y_unit) = match request.series {
-        DamageByEnemyDps => ("HP/s", "HP"),
-        DamageByScanResolution => ("mm", "HP"),
-        LockTimeByScanResolution | LockUptimeByScanResolution => ("mm", "s"),
-    };
-    Ok(EcmBurstGraphEvaluation {
-        series: request.series,
-        x_unit,
-        y_unit,
-        source_signature_m: signature,
-        source_ehp: ehp,
-        source_weapon_dps: weapon_dps,
-        source_scan_resolution_multiplier: source_multiplier,
-        effective_scan_resolution_multiplier: multiplier,
-        apply_damps,
-        enemy_dps: request.enemy_dps.unwrap_or(200.0),
-        enemy_scan_resolution_mm: request.enemy_scan_resolution_mm.unwrap_or(700.0),
-        uptime_adjustment_s: request.uptime_adjustment_s.unwrap_or(1.0),
-        max_cycles: request.max_cycles.unwrap_or(3),
-        points,
-    })
+    }
+
+    pub(crate) fn sample(
+        &self,
+        request: &EcmBurstGraphRequest,
+        is_cancelled: &dyn Fn() -> bool,
+    ) -> Result<EcmBurstGraphEvaluation, EvaluationError> {
+        use EcmBurstGraphSeries::*;
+        use refine_core::pyfa_graph::EcmBurstScenario;
+        let Self {
+            signature,
+            ehp,
+            weapon_dps,
+            source_multiplier,
+        } = *self;
+        let apply_damps = request.apply_damps.unwrap_or(true);
+        let multiplier = if apply_damps { source_multiplier } else { 1.0 };
+        let scenario = EcmBurstScenario {
+            source_signature_m: signature,
+            source_ehp: ehp,
+            source_weapon_dps: weapon_dps,
+            source_drone_dps: 0.0,
+            opponent_scan_resolution_mm: request.enemy_scan_resolution_mm.unwrap_or(700.0),
+            opponent_scan_resolution_multiplier: multiplier,
+            opponent_dps: request.enemy_dps.unwrap_or(200.0),
+            uptime_adjustment_s: request.uptime_adjustment_s.unwrap_or(1.0),
+            max_cycles: request.max_cycles.unwrap_or(3),
+        };
+        let points = sample_points(&request.samples, is_cancelled, |x| {
+            let mut inputs = scenario;
+            match request.series {
+                DamageByEnemyDps => inputs.opponent_dps = x,
+                _ => inputs.opponent_scan_resolution_mm = x,
+            }
+            let result = inputs
+                .sample()
+                .ok_or_else(|| graph_error("Could not resolve native ECM Burst sample"))?;
+            Ok(match request.series {
+                LockTimeByScanResolution => result.opponent_lock_time_s,
+                LockUptimeByScanResolution => result.opponent_lock_uptime_s,
+                DamageByScanResolution | DamageByEnemyDps => result.inflicted_damage_hp,
+            })
+        })?;
+        let (x_unit, y_unit) = match request.series {
+            DamageByEnemyDps => ("HP/s", "HP"),
+            DamageByScanResolution => ("mm", "HP"),
+            LockTimeByScanResolution | LockUptimeByScanResolution => ("mm", "s"),
+        };
+        Ok(EcmBurstGraphEvaluation {
+            series: request.series,
+            x_unit,
+            y_unit,
+            source_signature_m: signature,
+            source_ehp: ehp,
+            source_weapon_dps: weapon_dps,
+            source_scan_resolution_multiplier: source_multiplier,
+            effective_scan_resolution_multiplier: multiplier,
+            apply_damps,
+            enemy_dps: request.enemy_dps.unwrap_or(200.0),
+            enemy_scan_resolution_mm: request.enemy_scan_resolution_mm.unwrap_or(700.0),
+            uptime_adjustment_s: request.uptime_adjustment_s.unwrap_or(1.0),
+            max_cycles: request.max_cycles.unwrap_or(3),
+            points,
+        })
+    }
 }
 
 /// Target signature samples for the Lock Time graph.

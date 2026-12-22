@@ -22,6 +22,8 @@ use crate::{
 /// and the portion of the scheduler key that describes this work.
 #[derive(Serialize)]
 pub(super) enum Setup {
+    Burst,
+    Ewar(refine_graph::EwarGraphSeries),
     Passive { offline_cap_recharger: bool },
     Simulated { start_pct: f64 },
     Navigation(NavigationKind),
@@ -30,6 +32,8 @@ pub(super) enum Setup {
 }
 
 pub(super) enum Prepared {
+    Burst(refine_graph::FittedBurst),
+    Ewar(refine_graph::FittedEwar),
     Passive(Box<refine_graph::FittedCharge>),
     Simulated(SimulatedTimeline),
     Navigation(Navigation),
@@ -44,6 +48,15 @@ impl Setup {
     ) -> Result<Option<Self>, EvaluationError> {
         use ComparisonRequest as Request;
         Ok(Some(match metrics {
+            Request::EcmBurstGraph { ecm_burst_graph } => {
+                ecm_burst_graph.validate()?;
+                Self::Burst
+            }
+            Request::EwarGraph { ewar_graph } => {
+                ewar_graph.validate()?;
+                // The axis selects the module and, where applicable, its script.
+                Self::Ewar(ewar_graph.series)
+            }
             Request::Graph { graph, .. } if graph.simulated => {
                 graph.validate()?;
                 let pct = graph.starting_pct.unwrap_or(100.0);
@@ -100,6 +113,12 @@ impl Prepared {
         use ComparisonRequest as Request;
         let cancelled = || cancel.is_cancelled();
         match (self, metrics) {
+            (Self::Burst(fitted), Request::EcmBurstGraph { ecm_burst_graph }) => fitted
+                .sample(ecm_burst_graph, &cancelled)
+                .map(ComparisonMetrics::EcmBurstGraph),
+            (Self::Ewar(fitted), Request::EwarGraph { ewar_graph }) => fitted
+                .sample(ewar_graph, &cancelled)
+                .map(ComparisonMetrics::EwarGraph),
             (
                 Self::Passive(fitted),
                 Request::Graph {
@@ -222,6 +241,8 @@ impl Engines {
         };
         let cancelled = || cancel.is_cancelled();
         let guidance = match setup {
+            Setup::Burst => "Use All 0 or All 5 for ECM Burst graphs.",
+            Setup::Ewar(_) => "Use All 0 or All 5 for EWAR graphs.",
             Setup::Missile(setup) => {
                 let scenario = missile_scenario(&pilot)?;
                 let engine = self.missile()?;
@@ -255,6 +276,10 @@ impl Engines {
         let engine = self.local()?;
         check()?;
         match setup {
+            Setup::Burst => engine.prepare_burst(fit, &scenario).map(Prepared::Burst),
+            Setup::Ewar(series) => engine
+                .prepare_ewar(fit, &scenario, series)
+                .map(Prepared::Ewar),
             Setup::Passive {
                 offline_cap_recharger,
             } => engine

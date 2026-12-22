@@ -30,7 +30,7 @@ use crate::{
 };
 
 #[cfg(feature = "mcp-preview")]
-use crate::refine_graph::{Navigation, NavigationKind};
+use crate::refine_graph::{EwarGraphSeries, FittedBurst, FittedEwar, Navigation, NavigationKind};
 
 mod recent;
 
@@ -92,10 +92,7 @@ enum CalculationRequest<'a> {
         is_cancelled: &'a dyn Fn() -> bool,
     },
     #[cfg(feature = "mcp-preview")]
-    EcmBurstGraph {
-        request: &'a crate::EcmBurstGraphRequest,
-        is_cancelled: &'a dyn Fn() -> bool,
-    },
+    Burst,
     #[cfg(feature = "mcp-preview")]
     PassiveCharge,
     #[cfg(feature = "mcp-preview")]
@@ -104,10 +101,7 @@ enum CalculationRequest<'a> {
         is_cancelled: &'a dyn Fn() -> bool,
     },
     #[cfg(feature = "mcp-preview")]
-    EwarGraph {
-        request: &'a crate::EwarGraphRequest,
-        is_cancelled: &'a dyn Fn() -> bool,
-    },
+    Ewar(EwarGraphSeries),
 }
 
 enum CalculatedResults {
@@ -141,13 +135,13 @@ enum CalculatedResults {
     #[cfg(feature = "mcp-preview")]
     Navigation(Navigation),
     #[cfg(feature = "mcp-preview")]
-    EcmBurstGraph(crate::EcmBurstGraphEvaluation),
+    Burst(FittedBurst),
     #[cfg(feature = "mcp-preview")]
     PassiveCharge(Box<crate::refine_graph::FittedCharge>),
     #[cfg(feature = "mcp-preview")]
     SimulatedTimeline(crate::refine_graph::SimulatedTimeline),
     #[cfg(feature = "mcp-preview")]
-    EwarGraph(crate::EwarGraphEvaluation),
+    Ewar(FittedEwar),
 }
 
 impl CalculatedResults {
@@ -1085,14 +1079,11 @@ impl RefineEvaluator {
     }
 
     #[cfg(feature = "mcp-preview")]
-    pub(crate) fn evaluate_ecm_burst_graph_cancellable(
+    pub(crate) fn prepare_burst(
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        request: &crate::EcmBurstGraphRequest,
-        is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<crate::EcmBurstGraphEvaluation, EvaluationError> {
-        request.validate()?;
+    ) -> Result<FittedBurst, EvaluationError> {
         if let Some(index) = fit
             .modules
             .iter()
@@ -1146,30 +1137,20 @@ impl RefineEvaluator {
             };
             EvaluationError::new("unsupported_graph_fit", issue.field, detail)
         })?;
-        match self.evaluate_with_pilot(
-            fit,
-            scenario,
-            false,
-            CalculationRequest::EcmBurstGraph {
-                request,
-                is_cancelled,
-            },
-        )? {
-            CalculatedResults::EcmBurstGraph(result) => Ok(result),
+        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Burst)? {
+            CalculatedResults::Burst(result) => Ok(result),
             _ => unreachable!("requested ECM Burst graph"),
         }
     }
 
     #[cfg(feature = "mcp-preview")]
-    pub(crate) fn evaluate_ewar_graph_cancellable(
+    pub(crate) fn prepare_ewar(
         &self,
         fit: &Fit,
         scenario: &Scenario,
-        request: &crate::EwarGraphRequest,
-        is_cancelled: &dyn Fn() -> bool,
-    ) -> Result<crate::EwarGraphEvaluation, EvaluationError> {
-        request.validate()?;
-        let expected = request.series.module_type_id();
+        series: EwarGraphSeries,
+    ) -> Result<FittedEwar, EvaluationError> {
+        let expected = series.module_type_id();
         if let Some((index, _)) = fit
             .modules
             .iter()
@@ -1181,7 +1162,7 @@ impl RefineEvaluator {
                 format!("fit.modules[{index}].type_id"),
                 format!(
                     "The requested {:?} series requires module type {expected}.",
-                    request.series
+                    series
                 ),
             ));
         }
@@ -1189,12 +1170,12 @@ impl RefineEvaluator {
             .modules
             .iter()
             .enumerate()
-            .find(|(_, module)| module.charge_type_id != request.series.required_charge())
+            .find(|(_, module)| module.charge_type_id != series.required_charge())
         {
             return Err(EvaluationError::new(
                 "unsupported_graph_fit",
                 format!("fit.modules[{index}].charge_type_id"),
-                request.series.charge_requirement(),
+                series.charge_requirement(),
             ));
         }
         if let Some((index, _)) = fit.modules.iter().enumerate().find(|(_, module)| {
@@ -1235,16 +1216,8 @@ impl RefineEvaluator {
                 "Use a qualified one- or two-module Kestrel EWAR source with All 0 or All 5 and no projected effects.",
             ));
         }
-        match self.evaluate_with_pilot(
-            fit,
-            scenario,
-            false,
-            CalculationRequest::EwarGraph {
-                request,
-                is_cancelled,
-            },
-        )? {
-            CalculatedResults::EwarGraph(result) => Ok(result),
+        match self.evaluate_with_pilot(fit, scenario, false, CalculationRequest::Ewar(series))? {
+            CalculatedResults::Ewar(result) => Ok(result),
             _ => unreachable!("requested EWAR graph"),
         }
     }
@@ -1299,7 +1272,7 @@ impl RefineEvaluator {
     ) -> Result<CalculatedResults, EvaluationError> {
         #[cfg(feature = "mcp-preview")]
         let ewar_series = match request {
-            CalculationRequest::EwarGraph { request, .. } => Some(request.series),
+            CalculationRequest::Ewar(series) => Some(series),
             _ => None,
         };
         #[cfg(feature = "mcp-preview")]
@@ -1322,7 +1295,7 @@ impl RefineEvaluator {
         #[cfg(not(feature = "mcp-preview"))]
         let fitted_modifiers = false;
         #[cfg(feature = "mcp-preview")]
-        let ecm_damps = matches!(request, CalculationRequest::EcmBurstGraph { .. })
+        let ecm_damps = matches!(request, CalculationRequest::Burst)
             && fit.modules.iter().any(|m| m.type_id == 1969);
         #[cfg(not(feature = "mcp-preview"))]
         let ecm_damps = false;
@@ -1997,7 +1970,7 @@ impl RefineEvaluator {
             extra_skills.extend(refine_data::WARP_GRAPH_SKILLS);
         }
         #[cfg(feature = "mcp-preview")]
-        if matches!(request, CalculationRequest::EwarGraph { .. }) || ecm_damps {
+        if matches!(request, CalculationRequest::Ewar(_)) || ecm_damps {
             extra_skills.extend([3428, 19759, 19760, 19766]);
         }
         #[cfg(feature = "mcp-preview")]
@@ -2016,7 +1989,7 @@ impl RefineEvaluator {
             | CalculationRequest::PassiveCharge
             | CalculationRequest::C5Pulsar
             | CalculationRequest::Bombing(_)
-            | CalculationRequest::EcmBurstGraph { .. } => true,
+            | CalculationRequest::Burst => true,
             _ => false,
         };
         if tank_skills || shield_repair || booster_effects {
@@ -2540,22 +2513,12 @@ impl RefineEvaluator {
                 .map(CalculatedResults::Navigation);
         }
         #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::EcmBurstGraph {
-            request,
-            is_cancelled,
-        } = request
-        {
-            return crate::refine_graph::measure_ecm_burst(&mut calculation, request, is_cancelled)
-                .map(CalculatedResults::EcmBurstGraph);
+        if let CalculationRequest::Burst = request {
+            return FittedBurst::measure(&mut calculation).map(CalculatedResults::Burst);
         }
         #[cfg(feature = "mcp-preview")]
-        if let CalculationRequest::EwarGraph {
-            request,
-            is_cancelled,
-        } = request
-        {
-            return crate::refine_graph::measure_ewar(&mut calculation, request, is_cancelled)
-                .map(CalculatedResults::EwarGraph);
+        if let CalculationRequest::Ewar(series) = request {
+            return FittedEwar::measure(&mut calculation, series).map(CalculatedResults::Ewar);
         }
         let mut missing_skills = BTreeMap::<TypeId, [u8; 2]>::new();
         if let ValResult::Failed(failure) = validation.skill_reqs {
