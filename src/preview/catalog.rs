@@ -291,7 +291,7 @@ pub enum InspectCatalogItem {
 }
 
 pub(super) struct BrowseIndex {
-    items: Vec<CatalogItem>,
+    names: Arc<CatalogNames>,
     raw_search: RawSearch,
     meta_levels: Box<[u8]>,
     ship_indices: Vec<usize>,
@@ -303,7 +303,6 @@ pub(super) struct BrowseIndex {
     category_names: BTreeMap<u32, String>,
     market_search: MarketSearch,
     market_icon_ids: Box<[u16]>,
-    translations: Arc<Translations>,
     variation_edges: Vec<(u32, u32)>,
     variation_groups: HashMap<u32, Vec<u32>>,
     implant_slots: HashMap<u32, i64>,
@@ -390,61 +389,127 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 const LANGUAGES: usize = 5;
+const NAMES_PER_ITEM: usize = LANGUAGES + 1;
 
-struct TranslatedItem {
-    id: TypeId,
-    skill: bool,
-    names: [(u32, u32); LANGUAGES],
+#[derive(Clone, Copy)]
+enum Translation {
+    Missing,
+    English,
+    Text { start: u32, len: u16 },
 }
 
-/// Browse, fitting and skill lookups share the same UTF-8 names. The
-/// reverse index stores only the position of each name in the catalog.
-#[derive(Default)]
-struct Translations {
+/// A catalog row owns its canonical name. Only different translations need
+/// string storage. The reverse index covers all six languages, including
+/// canonical names used for both EFT and skill imports.
+struct CatalogNames {
+    items: Box<[CatalogItem]>,
     text: Box<str>,
-    items: Box<[TranslatedItem]>,
+    translations: Box<[[Translation; LANGUAGES]]>,
     hasher: RandomState,
     by_name: hashbrown::HashTable<u32>,
 }
 
-impl Translations {
-    fn new(text: String, items: Vec<TranslatedItem>) -> Self {
-        let mut this = Self {
-            text: text.into_boxed_str(),
+impl CatalogNames {
+    fn new(
+        items: Vec<CatalogItem>,
+        text: String,
+        translations: Vec<[Translation; LANGUAGES]>,
+    ) -> Self {
+        let mut names = Self {
             items: items.into_boxed_slice(),
-            ..Self::default()
+            text: text.into_boxed_str(),
+            translations: translations.into_boxed_slice(),
+            hasher: RandomState::new(),
+            by_name: hashbrown::HashTable::new(),
         };
-        let count = u32::try_from(this.items.len() * LANGUAGES).expect("pinned catalog size");
+        let count = u32::try_from(names.items.len() * NAMES_PER_ITEM).expect("pinned catalog size");
         let mut by_name = hashbrown::HashTable::with_capacity(count as usize);
-        let hash = |i: &u32| this.hasher.hash_one(this.at(*i));
+        let hash = |i: &u32| {
+            names
+                .hasher
+                .hash_one(names.indexed(*i).expect("indexed name"))
+        };
         for i in 0..count {
-            if !this.at(i).is_empty() {
-                by_name.insert_unique(hash(&i), i, hash);
+            if let Some(name) = names.indexed(i) {
+                by_name.insert_unique(names.hasher.hash_one(name), i, hash);
             }
         }
-        this.by_name = by_name;
-        this
+        names.by_name = by_name;
+        names
     }
 
-    fn at(&self, i: u32) -> &str {
-        self.name(i as usize / LANGUAGES, i as usize % LANGUAGES)
-            .unwrap_or_default()
+    // Position zero within each row is canonical. Aliases of the English
+    // string already resolve to this row through the canonical position.
+    fn indexed(&self, position: u32) -> Option<&str> {
+        let row = position as usize / NAMES_PER_ITEM;
+        let slot = position as usize % NAMES_PER_ITEM;
+        if slot == 0 {
+            return Some(&self.items[row].name);
+        }
+        match self.translations[row][slot - 1] {
+            Translation::Text { len: 1.., .. } => self.translated(row, slot - 1),
+            _ => None,
+        }
     }
 
-    fn name(&self, index: usize, language: usize) -> Option<&str> {
-        let (start, end) = self.items[index].names[language];
-        (end != u32::MAX).then(|| &self.text[start as usize..end as usize])
+    fn translated(&self, row: usize, language: usize) -> Option<&str> {
+        match self.translations[row][language] {
+            Translation::Missing => None,
+            Translation::English => Some(&self.items[row].name),
+            Translation::Text { start, len } => {
+                Some(&self.text[start as usize..][..usize::from(len)])
+            }
+        }
     }
+}
 
-    fn lookup(&self, name: &str, skills_only: bool) -> Result<Option<TypeId>, Vec<TypeId>> {
-        let mut ids: Vec<_> = self
-            .by_name
-            .iter_hash(self.hasher.hash_one(name))
-            .filter(|&&i| self.at(i) == name)
-            .map(|&i| &self.items[i as usize / LANGUAGES])
-            .filter(|item| !skills_only || item.skill)
-            .map(|item| item.id)
+pub(super) struct NameIndex {
+    names: Arc<CatalogNames>,
+    skills_only: bool,
+}
+
+impl NameIndex {
+    #[cfg(test)]
+    pub(super) fn english_only(english: HashMap<Arc<str>, TypeId>) -> Self {
+        let rows = vec![[Translation::Missing; LANGUAGES]; english.len()];
+        let items = english
+            .into_iter()
+            .map(|(name, type_id)| CatalogItem {
+                type_id,
+                name,
+                group_id: 0,
+                category_id: 0,
+                published: true,
+                market_group_id: None,
+                meta_group_id: None,
+                variation_parent_type_id: None,
+            })
             .collect();
+        Self {
+            names: Arc::new(CatalogNames::new(items, String::new(), rows)),
+            skills_only: false,
+        }
+    }
+
+    pub(super) fn resolve(&self, name: &str) -> Result<Option<TypeId>, Vec<TypeId>> {
+        let names = &self.names;
+        let mut english: Option<TypeId> = None;
+        let mut ids = Vec::new();
+        for &position in names.by_name.iter_hash(names.hasher.hash_one(name)) {
+            let item = &names.items[position as usize / NAMES_PER_ITEM];
+            if self.skills_only && item.category_id != 16 || names.indexed(position) != Some(name) {
+                continue;
+            }
+            if (position as usize).is_multiple_of(NAMES_PER_ITEM) {
+                // Pyfa uses the first canonical row in type ID order.
+                english = Some(english.map_or(item.type_id, |id| id.min(item.type_id)));
+            } else {
+                ids.push(item.type_id);
+            }
+        }
+        if english.is_some() {
+            return Ok(english);
+        }
         ids.sort_unstable();
         ids.dedup();
         match ids.as_slice() {
@@ -452,30 +517,6 @@ impl Translations {
             [id] => Ok(Some(*id)),
             _ => Err(ids),
         }
-    }
-}
-
-#[derive(Default)]
-pub(super) struct NameIndex {
-    english: HashMap<Arc<str>, TypeId>,
-    translations: Arc<Translations>,
-    skills_only: bool,
-}
-
-impl NameIndex {
-    #[cfg(test)]
-    pub(super) fn english_only(english: HashMap<Arc<str>, TypeId>) -> Self {
-        Self {
-            english,
-            ..Self::default()
-        }
-    }
-
-    pub(super) fn resolve(&self, name: &str) -> Result<Option<TypeId>, Vec<TypeId>> {
-        if let Some(&id) = self.english.get(name) {
-            return Ok(Some(id));
-        }
-        self.translations.lookup(name, self.skills_only)
     }
 }
 
@@ -521,20 +562,25 @@ impl BrowseIndex {
             if let Some(text) = replacements.filter(|text| !text.is_empty()) {
                 replacement_rows.push((item.type_id, text));
             }
-            let mut ranges = [(0, u32::MAX); LANGUAGES];
-            for (language, range) in ranges.iter_mut().enumerate() {
-                if let Some(name) = row
+            let mut labels = [Translation::Missing; LANGUAGES];
+            for (language, label) in labels.iter_mut().enumerate() {
+                let Some(name) = row
                     .get_ref(8 + language)?
                     .as_str_or_null()
                     .map_err(rusqlite::Error::from)?
-                {
-                    let start = localized_text.len();
+                else {
+                    continue;
+                };
+                *label = if name == item.name.as_ref() {
+                    Translation::English
+                } else {
+                    let start = u32::try_from(localized_text.len())
+                        .map_err(|_| CatalogError::Capacity("localized names"))?;
+                    let len = u16::try_from(name.len())
+                        .map_err(|_| CatalogError::Capacity("localized name"))?;
                     localized_text.push_str(name);
-                    if localized_text.len() >= u32::MAX as usize {
-                        return Err(CatalogError::Capacity("localized names"));
-                    }
-                    *range = (start as u32, localized_text.len() as u32);
-                }
+                    Translation::Text { start, len }
+                };
             }
             if matches!(item.category_id, 18 | 20 | 87) {
                 variation_groups
@@ -548,11 +594,7 @@ impl BrowseIndex {
             if item.category_id == 16 {
                 skills_by_name.push(items.len());
             }
-            localized_names.push(TranslatedItem {
-                id: item.type_id,
-                skill: item.category_id == 16,
-                names: ranges,
-            });
+            localized_names.push(labels);
             items.push(item);
             icon_ids.push(icon_id.unwrap_or(0));
             if meta_level == Some(MISSING_META_LEVEL) {
@@ -615,7 +657,7 @@ impl BrowseIndex {
         Ok(Self {
             market_search: MarketSearch::new(&items),
             raw_search: RawSearch::new(items.iter().map(|item| item.name.as_ref())),
-            items,
+            names: Arc::new(CatalogNames::new(items, localized_text, localized_names)),
             meta_levels: meta_levels.into_boxed_slice(),
             ship_indices,
             skills_by_name: skills_by_name.into_boxed_slice(),
@@ -628,7 +670,6 @@ impl BrowseIndex {
                 .collect::<Result<_, _>>()?,
             market_icon_ids: icon_ids.into_boxed_slice(),
             replacements: ReplacementIndex::load(db, replacement_rows)?,
-            translations: Arc::new(Translations::new(localized_text, localized_names)),
             variation_edges,
             variation_groups,
             implant_slots,
@@ -643,20 +684,12 @@ impl BrowseIndex {
     }
 
     pub(super) fn skills_by_name(&self) -> impl Iterator<Item = &CatalogItem> {
-        self.skills_by_name.iter().map(|&i| &self.items[i])
+        self.skills_by_name.iter().map(|&i| &self.names.items[i])
     }
 
     pub(super) fn name_index(&self, skills_only: bool) -> NameIndex {
-        let mut english = HashMap::new();
-        for item in &self.items {
-            if !skills_only || item.category_id == 16 {
-                // Canonical English names follow Pyfa's first-row rule.
-                english.entry(item.name.clone()).or_insert(item.type_id);
-            }
-        }
         NameIndex {
-            english,
-            translations: self.translations.clone(),
+            names: self.names.clone(),
             skills_only,
         }
     }
@@ -704,12 +737,15 @@ impl BrowseIndex {
                     .filter(matches)
                     .take(100)
                     .copied()
-                    .filter(|&i| self.items[i].published && request.matches_filters(&self.items[i]))
+                    .filter(|&i| {
+                        self.names.items[i].published
+                            && request.matches_filters(&self.names.items[i])
+                    })
                     .collect();
                 visible.sort_unstable_by_key(|&i| self.localized_name(i, language));
                 return Ok(self.localized_page(
                     &request,
-                    visible.into_iter().map(|i| &self.items[i]),
+                    visible.into_iter().map(|i| &self.names.items[i]),
                     language,
                 ));
             }
@@ -719,22 +755,20 @@ impl BrowseIndex {
                 .iter()
                 .filter(matches)
                 .take(100)
-                .map(|&index| &self.items[index])
+                .map(|&index| &self.names.items[index])
                 .filter(|item| market_publication(item, false) && request.matches_filters(item));
             return Ok(self.localized_page(&request, visible, language));
         }
-        let names =
-            self.items
-                .iter()
-                .enumerate()
-                .map(|(index, item)| match language.translation_index() {
-                    None => Some(item.name.as_ref()),
-                    Some(lang) => self.translated_name(index, lang),
-                });
+        let names = self.names.items.iter().enumerate().map(|(index, item)| {
+            match language.translation_index() {
+                None => Some(item.name.as_ref()),
+                Some(lang) => self.translated_name(index, lang),
+            }
+        });
         let positions = self.raw_search.find(language, &request.text, names);
         let matches = positions
             .iter()
-            .map(|&index| &self.items[index])
+            .map(|&index| &self.names.items[index])
             .filter(|item| request.matches_filters(item));
         Ok(self.localized_page(&request, matches, language))
     }
@@ -771,7 +805,7 @@ impl BrowseIndex {
             &self.raw_search,
             |index| match translated {
                 Some(language) => self.translated_name(index, language),
-                None => Some(self.items[index].name.as_ref()),
+                None => Some(self.names.items[index].name.as_ref()),
             },
             cancellation,
         )
@@ -786,7 +820,7 @@ impl BrowseIndex {
     ) -> CatalogPage {
         let visible = matched
             .iter()
-            .map(|&index| &self.items[index])
+            .map(|&index| &self.names.items[index])
             .filter(|item| market_publication(item, false) && request.matches_filters(item));
         let mut page = self.localized_page(request, visible, language);
         page.jargon = request.profile.map(|profile| JargonSource {
@@ -814,7 +848,7 @@ impl BrowseIndex {
     }
 
     fn translated_name(&self, index: usize, language: usize) -> Option<&str> {
-        self.translations.name(index, language)
+        self.names.translated(index, language)
     }
 
     pub(super) fn translated_type_name(
@@ -824,6 +858,7 @@ impl BrowseIndex {
     ) -> Option<&str> {
         let language = language.translation_index()?;
         let index = self
+            .names
             .items
             .binary_search_by_key(&type_id, |item| item.type_id)
             .ok()?;
@@ -924,7 +959,7 @@ struct MarketShortcut<'a> {
 
 impl BrowseIndex {
     fn shortcut_key(&self, index: usize, meta_group_id: u32) -> MarketShortcut<'_> {
-        let item = &self.items[index];
+        let item = &self.names.items[index];
         let market = self.market_item(item);
         let parent = market
             .variation_parent_type_id
@@ -991,7 +1026,7 @@ impl BrowseIndex {
             let index = self
                 .index_of(type_id)
                 .expect("market members use verified catalog IDs");
-            let item = &self.items[index];
+            let item = &self.names.items[index];
             let meta_group_id = effective_meta_group(item).unwrap_or(0);
             if (request.fit_charges.is_some() && !item.published)
                 || !market_publication(item, request.debug)
@@ -1055,7 +1090,7 @@ impl BrowseIndex {
         columns: bool,
         language: GameDataLanguage,
     ) -> MarketMember {
-        let item = &self.items[index];
+        let item = &self.names.items[index];
         MarketMember {
             type_id: item.type_id,
             name: self.display_name(item, language),
@@ -1075,7 +1110,7 @@ impl BrowseIndex {
         language: GameDataLanguage,
     ) -> Option<MarketMember> {
         let index = self.index_of(id)?;
-        let meta = effective_meta_group(&self.items[index]).unwrap_or(0);
+        let meta = effective_meta_group(&self.names.items[index]).unwrap_or(0);
         Some(self.market_member(index, meta, columns, language))
     }
 
@@ -1088,10 +1123,11 @@ impl BrowseIndex {
         let fitted_sets = rig_ids
             .map(|ids| self.replacements.fitted_sets(ids))
             .transpose()?;
-        self.items
+        self.names
+            .items
             .binary_search_by_key(&type_id, |item| item.type_id)
             .map(|index| {
-                let item = &self.items[index];
+                let item = &self.names.items[index];
                 let mut names =
                     (0..5).map(|language| self.translated_name(index, language).map(Arc::from));
                 let localized_names = LocalizedNames {
@@ -1189,7 +1225,7 @@ impl BrowseIndex {
     }
 
     pub(super) fn item(&self, id: u32) -> Option<&CatalogItem> {
-        self.index_of(id).map(|i| &self.items[i])
+        self.index_of(id).map(|i| &self.names.items[i])
     }
 
     pub(super) fn implant_slot(&self, id: u32) -> Option<i64> {
@@ -1197,14 +1233,18 @@ impl BrowseIndex {
     }
 
     fn index_of(&self, id: u32) -> Option<usize> {
-        self.items
+        self.names
+            .items
             .binary_search_by_key(&id, |item| item.type_id)
             .ok()
     }
 
     pub(super) fn item_compare_identity(&self, id: u32) -> (&CatalogItem, u8) {
         let index = self.index_of(id).expect("verified variation family member");
-        (&self.items[index], self.meta_level(index).unwrap_or(0))
+        (
+            &self.names.items[index],
+            self.meta_level(index).unwrap_or(0),
+        )
     }
 
     fn meta_level(&self, index: usize) -> Option<u8> {
@@ -1221,7 +1261,7 @@ impl BrowseIndex {
         language
             .translation_index()
             .and_then(|language| self.translated_name(index, language))
-            .unwrap_or(self.items[index].name.as_ref())
+            .unwrap_or(self.names.items[index].name.as_ref())
     }
 
     pub(super) fn saved_search_ship(
@@ -1230,7 +1270,7 @@ impl BrowseIndex {
         language: GameDataLanguage,
     ) -> Option<(&str, Arc<str>, bool)> {
         let index = self.index_of(id)?;
-        let item = &self.items[index];
+        let item = &self.names.items[index];
         if !matches!(item.category_id, 6 | 65) {
             return None;
         }
@@ -1486,6 +1526,62 @@ mod tests {
     use std::{env, path::PathBuf};
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn all_catalog_names_follow_pyfa_english_precedence_and_skill_scope() {
+        let path = PathBuf::from(env::var_os("RUFA_EVE_DB").unwrap());
+        let db = crate::catalog::open_verified(&path).unwrap();
+        let catalog = BrowseIndex::load(&db).unwrap();
+        for skills in [false, true] {
+            let mut english = HashMap::new();
+            let mut all = HashMap::<String, Vec<TypeId>>::new();
+            let mut rows = db.prepare(
+                "SELECT typeID, typeName, typeName_fr, typeName_ja, typeName_ko, typeName_ru, typeName_zh
+                 FROM invtypes JOIN invgroups USING (groupID) WHERE typeName IS NOT NULL
+                 AND (NOT ? OR categoryID=16) ORDER BY typeID",
+            ).unwrap();
+            let mut rows = rows.query([skills]).unwrap();
+            while let Some(row) = rows.next().unwrap() {
+                let id = row.get::<_, TypeId>(0).unwrap();
+                english
+                    .entry(row.get::<_, String>(1).unwrap())
+                    .or_insert(id);
+                for col in 1..=6 {
+                    let Some(label) = row.get::<_, Option<String>>(col).unwrap() else {
+                        continue;
+                    };
+                    if col != 1 && label.is_empty() {
+                        continue;
+                    }
+                    let ids = all.entry(label).or_default();
+                    if ids.last() != Some(&id) {
+                        ids.push(id);
+                    }
+                }
+            }
+            let names = catalog.name_index(skills);
+            let mut ambiguous = 0;
+            for (name, ids) in all {
+                let expected = if let Some(id) = english.get(&name) {
+                    Ok(Some(*id))
+                } else if ids.len() == 1 {
+                    Ok(Some(ids[0]))
+                } else {
+                    ambiguous += 1;
+                    Err(ids)
+                };
+                assert_eq!(names.resolve(&name), expected, "{name:?}, skills={skills}");
+            }
+            if skills {
+                assert_eq!(names.resolve("采矿驳船操作"), Ok(Some(17940)));
+                assert_eq!(names.resolve("Kestrel"), Ok(None));
+            } else {
+                assert!(ambiguous > 500);
+                assert_eq!(names.resolve("采矿驳船操作"), Err(vec![17940, 57207]));
+            }
+        }
+    }
 
     // Guards the startup query with the same bundled SQLite and verified bytes as the server.
     #[test]

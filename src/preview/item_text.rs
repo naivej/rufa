@@ -8,7 +8,9 @@ use crate::{CatalogError, TypeId, catalog::VerifiedDb};
 use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
 use rusqlite::Connection;
 
-const MAX_BLOCK: usize = u16::MAX as usize;
+// Keep random inspection inexpensive. A single larger field still fits in
+// its own block, up to the u16 length limit.
+const TARGET_BLOCK: usize = 32 * 1024;
 
 #[derive(Clone, Copy)]
 struct Location {
@@ -23,6 +25,9 @@ type Translations = [Option<Location>; 6];
 struct TextBuilder {
     blocks: [Vec<Box<[u8]>>; 6],
     pending: [Vec<u8>; 6],
+    // Many adjacent variants have identical descriptions. Keep the most
+    // recent location of each byte length within the open language block.
+    recent: [Vec<Option<Location>>; 6],
 }
 
 struct Table {
@@ -91,7 +96,21 @@ impl TextBuilder {
             };
             let len =
                 u16::try_from(value.len()).map_err(|_| CatalogError::Capacity("item text"))?;
-            if self.pending[language].len() + value.len() > MAX_BLOCK {
+            let recent = &mut self.recent[language];
+            let size = value.len();
+            if recent.len() <= size {
+                recent.resize(size + 1, None);
+            }
+            if let Some(previous) = recent[size]
+                && usize::from(previous.block) == self.blocks[language].len()
+                && self.pending[language][usize::from(previous.start)..]
+                    .starts_with(value.as_bytes())
+            {
+                *location = Some(previous);
+                continue;
+            }
+            let used = self.pending[language].len();
+            if used > 0 && used + size > TARGET_BLOCK {
                 self.flush(language);
             }
             let buffer = &mut self.pending[language];
@@ -102,6 +121,7 @@ impl TextBuilder {
                 len,
             });
             buffer.extend_from_slice(value.as_bytes());
+            self.recent[language][size] = *location;
         }
         Ok(translations)
     }
@@ -134,7 +154,10 @@ impl Table {
         let mut rows = query.query(params)?;
         let mut entries = Vec::new();
         while let Some(row) = rows.next()? {
-            entries.push((row.get(0)?, builder.append(row)?));
+            let translations = builder.append(row)?;
+            if translations.iter().any(Option::is_some) {
+                entries.push((row.get(0)?, translations));
+            }
         }
         for language in 0..6 {
             if !builder.pending[language].is_empty() {
@@ -163,5 +186,51 @@ impl Table {
         let text = std::str::from_utf8(&bytes[start..start + usize::from(location.len)])
             .expect("catalog text validated on load");
         Some(Arc::from(text))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duplicate_descriptions_share_storage_but_equal_lengths_do_not_confuse_values() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch("CREATE TABLE strings (id INTEGER PRIMARY KEY, text TEXT)")
+            .unwrap();
+        let mut values = vec![None, Some(String::new())];
+        for len in [17, 400, 5_000, 30_000, 65_535] {
+            let a = "a".repeat(len);
+            let b = "b".repeat(len);
+            for text in [&a, &b, &a] {
+                values.extend((0..6).map(|_| Some(text.clone())));
+            }
+        }
+        for (i, value) in values.iter().enumerate() {
+            db.execute(
+                "INSERT INTO strings VALUES (?1,?2)",
+                rusqlite::params![i as u32, value],
+            )
+            .unwrap();
+        }
+        let table = Table::load(
+            &db,
+            "SELECT id, text, NULL, NULL, NULL, NULL, NULL FROM strings ORDER BY id",
+            [],
+        )
+        .unwrap();
+        for (id, value) in values.iter().enumerate().rev() {
+            assert_eq!(table.get(id as u32, 0).as_deref(), value.as_deref());
+            assert!(table.get(id as u32, 1).is_none());
+        }
+        // Each repeated 65535-byte value occupies one block.
+        assert_eq!(
+            table.blocks[0]
+                .iter()
+                .filter(|block| decompress_size_prepended(block).unwrap().len() == 65_535)
+                .count(),
+            3
+        );
+        assert_eq!(table.entries.len(), values.len() - 1);
     }
 }
