@@ -1,4 +1,5 @@
 mod graphs;
+mod reuse;
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -147,7 +148,10 @@ enum MetricKey {
     LocalStructureService,
     LocalOutgoingRepairs,
     LocalBaySurvival,
-    Capacitor([u8; 32]),
+    Capacitor {
+        setup: [u8; 32],
+        window: Option<reuse::Window>,
+    },
     Profiles(CombatProfileKey),
     ProfilesWithShipGeometry(CombatProfileKey),
     Graph([u8; 32]),
@@ -215,9 +219,19 @@ impl MetricKey {
             ComparisonRequest::RevisionIncomingTargeting {} => {
                 Self::OwnedIncomingTargeting(projections.expect("resolved targeting projections"))
             }
-            ComparisonRequest::Capacitor { .. } => {
-                Self::Capacitor(super::content_hash(request, "metrics.capacitor")?.into())
-            }
+            ComparisonRequest::Capacitor {
+                trace,
+                factor_reload,
+                spool,
+                projected_modules,
+            } => Self::Capacitor {
+                setup: super::content_hash(
+                    &(factor_reload, spool, projected_modules),
+                    "metrics.capacitor",
+                )?
+                .into(),
+                window: trace.map(reuse::Window::from),
+            },
             ComparisonRequest::Profiles {
                 profiles,
                 include_ship_geometry,
@@ -401,6 +415,13 @@ struct Pending {
     work: Job,
 }
 
+#[derive(Clone, Copy)]
+enum Policy {
+    Exact,
+    AllowSuperset,
+    FinishRunning,
+}
+
 struct State {
     // A job stays outstanding until removed from this queue or finished on a worker.
     // Running jobs that have lost their last waiter still count towards the bound.
@@ -458,10 +479,7 @@ impl Shared {
                 state.entries.remove(&key);
                 if let Some(result) = result {
                     if let Ok(value) = &result {
-                        state.cache.push_back((key, value.clone()));
-                        if state.cache.len() > MAX_CACHED_RESULTS {
-                            state.cache.pop_front();
-                        }
+                        state.remember(key, value.clone());
                     }
                     entry.result.send_replace(Some(result));
                 }
@@ -1482,43 +1500,32 @@ impl Scheduler {
             ComparisonRequest::Bombing(options) => Some(options.environment.clone()),
             _ => None,
         };
-        let compatible = matches!(
-            metric_key,
-            MetricKey::BoosterEffects {
-                include_fitted_boosters: false
-            }
-        )
-        .then_some(Key::Fit(
-            content_key,
-            pilot.key(),
-            MetricKey::BoosterEffects {
-                include_fitted_boosters: true,
-            },
-        ));
-        let fallback = compatible.map(|_| (fit.clone(), pilot.clone()));
+        let fallback = metric_key
+            .accepts_superset()
+            .then(|| (fit.clone(), pilot.clone(), metrics.clone()));
+        let policy = if fallback.is_some() {
+            Policy::AllowSuperset
+        } else {
+            Policy::Exact
+        };
         let work = self.shared.work.clone();
-        let (selected_key, result) = self
-            .schedule_with_policy(key, request, false, compatible, move |cancellation| {
+        let (selected, result) = self
+            .schedule_with_policy(key, request, policy, move |cancellation| {
                 work(&fit, pilot, metrics, owned_modules, cancellation).map(Product::Fit)
             })
             .await;
-        let result = if selected_key != key && result.is_err() && !request.is_cancelled() {
-            // A fitted attribute read can fail after computing the legacy metrics.
-            let (fit, pilot) = fallback.expect("ordinary booster request");
-            let work = self.shared.work.clone();
-            self.schedule(key, request, move |cancellation| {
-                work(
-                    &fit,
-                    pilot,
-                    ComparisonRequest::BoosterEffects,
-                    None,
-                    cancellation,
-                )
-                .map(Product::Fit)
-            })
-            .await?
-        } else {
-            result?
+        let result = match result {
+            Ok(Product::Fit(value)) if selected != key => return Ok(metric_key.project(&value)),
+            Err(_) if selected != key && !request.is_cancelled() => {
+                // A longer trace or optional fitted attributes can fail on their own.
+                let (fit, pilot, metrics) = fallback.expect("superset lookup");
+                let work = self.shared.work.clone();
+                self.schedule(key, request, move |cancellation| {
+                    work(&fit, pilot, metrics, owned_modules, cancellation).map(Product::Fit)
+                })
+                .await?
+            }
+            result => result?,
         };
         match result {
             Product::Fit(ref result)
@@ -1527,16 +1534,6 @@ impl Scheduler {
                 let table = fitted.table(environment.as_deref().expect("requested Bombing inputs"));
                 Ok(Arc::new(ComparisonMetrics::Bombing(Box::new(table))))
             }
-            Product::Fit(result) if selected_key != key => Ok(match result.as_ref() {
-                ComparisonMetrics::FittedBoosterEffects(value) => Arc::new(
-                    ComparisonMetrics::BoosterEffects(Box::new(value.metrics.clone())),
-                ),
-                ComparisonMetrics::FittedBoosterTurret(value) => {
-                    Arc::new(ComparisonMetrics::BoosterTurret(value.metrics.clone()))
-                }
-                // An ordinary fallback already has the requested shape.
-                _ => result,
-            }),
             Product::Fit(result) => Ok(result),
             _ => unreachable!("fit cache key returns fit metrics"),
         }
@@ -1751,7 +1748,7 @@ impl Scheduler {
         let key = Key::Fit(content_key, pilot.key(), MetricKey::Fitting);
         let work = self.shared.work.clone();
         match self
-            .schedule_with_policy(key, request, true, None, move |cancellation| {
+            .schedule_with_policy(key, request, Policy::FinishRunning, move |cancellation| {
                 work(&fit, pilot, ComparisonRequest::Fitting, None, cancellation).map(Product::Fit)
             })
             .await
@@ -1768,7 +1765,7 @@ impl Scheduler {
         request: &CancellationToken,
         work: impl FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send + 'static,
     ) -> Result<Product, Issue> {
-        self.schedule_with_policy(key, request, false, None, work)
+        self.schedule_with_policy(key, request, Policy::Exact, work)
             .await
             .1
     }
@@ -1777,8 +1774,7 @@ impl Scheduler {
         &self,
         key: Key,
         request: &CancellationToken,
-        finish_running: bool,
-        compatible: Option<Key>,
+        policy: Policy,
         work: impl FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send + 'static,
     ) -> (Key, Result<Product, Issue>) {
         if request.is_cancelled() {
@@ -1786,20 +1782,7 @@ impl Scheduler {
         }
         let (key, entry, mut receiver, start) = {
             let mut state = self.shared.state.lock().unwrap();
-            let cache_index = |key| state.cache.iter().position(|(cached, _)| *cached == key);
-            let exact = cache_index(key);
-            let (key, cached) = if exact.is_some() || state.entries.contains_key(&key) {
-                (key, exact)
-            } else if let Some(compatible) = compatible {
-                let cached = cache_index(compatible);
-                if cached.is_some() || state.entries.contains_key(&compatible) {
-                    (compatible, cached)
-                } else {
-                    (key, None)
-                }
-            } else {
-                (key, None)
-            };
+            let (key, cached) = state.lookup(key, matches!(policy, Policy::AllowSuperset));
             if let Some(index) = cached {
                 let item = state.cache.remove(index).unwrap();
                 let result = item.1.clone();
@@ -1855,7 +1838,7 @@ impl Scheduler {
             tokio::select! {
                 biased;
                 _ = request.cancelled(), if !wait_for_result => {
-                    if !finish_running {
+                    if !matches!(policy, Policy::FinishRunning) {
                         break Err(cancelled());
                     }
                     let started = entry.started.lock().unwrap();
@@ -3079,6 +3062,173 @@ mod tests {
                 assert_eq!(count.load(Ordering::SeqCst), 1);
             }
         });
+    }
+
+    fn capacitor_request(start: f64, cutoff: Option<f64>) -> ComparisonRequest {
+        ComparisonRequest::Capacitor {
+            factor_reload: false,
+            spool: None,
+            projected_modules: Vec::new(),
+            trace: cutoff.map(|through_s| CapacitorTrace {
+                starting_cap_gj: start,
+                through_s,
+            }),
+        }
+    }
+
+    fn trace_result(request: ComparisonRequest) -> Outcome {
+        let ComparisonRequest::Capacitor { trace, .. } = request else {
+            unreachable!()
+        };
+        if trace.is_some_and(|trace| !(0.0..=600.0).contains(&trace.through_s)) {
+            return Err(EvaluationError::new(
+                "resource_limit",
+                "metrics.trace.through_s",
+                "invalid cutoff",
+            ));
+        }
+        Ok(Arc::new(ComparisonMetrics::Capacitor(
+            crate::CapacitorEvaluation {
+                outcome: crate::CapacitorOutcome::Depletes { duration_s: 42.0 },
+                events: trace.map(|trace| {
+                    (0..=600)
+                        .map(f64::from)
+                        .take_while(|t| *t <= trace.through_s)
+                        .map(|t| (t, trace.starting_cap_gj + t))
+                        .collect()
+                }),
+                nosferatu: None,
+            },
+        )))
+    }
+
+    #[test]
+    fn shorter_capacitor_traces_are_inclusive_and_retain_only_the_longest_success_per_start() {
+        runtime().block_on(async {
+            let calls = Arc::new(AtomicUsize::new(0));
+            let counter = calls.clone();
+            let scheduler = Scheduler::with_work(move |_, _, metrics, _| {
+                counter.fetch_add(1, Ordering::SeqCst);
+                trace_result(metrics)
+            });
+            let token = CancellationToken::new();
+            let run = |metrics| {
+                scheduler.evaluate(
+                    fit(),
+                    [1; 32],
+                    ScheduledPilot::Preset(PilotPreset::All5),
+                    metrics,
+                    &token,
+                )
+            };
+            for start in [0., 99., 412.5] {
+                for end in [30., 90., 600.]
+                    .into_iter()
+                    .chain((0..600).rev().map(|i| f64::from(i) / 2.))
+                {
+                    let request = capacitor_request(start, Some(end));
+                    let expected = trace_result(request.clone()).unwrap();
+                    let actual = run(request).await.unwrap();
+                    let ComparisonMetrics::Capacitor(want) = expected.as_ref() else {
+                        unreachable!()
+                    };
+                    let ComparisonMetrics::Capacitor(got) = actual.as_ref() else {
+                        unreachable!()
+                    };
+                    assert_eq!(got.events, want.events);
+                }
+            }
+            let summary = run(capacitor_request(0., None)).await.unwrap();
+            assert!(
+                matches!(summary.as_ref(), ComparisonMetrics::Capacitor(c) if c.events.is_none())
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 9);
+            assert_eq!(scheduler.shared.state.lock().unwrap().cache.len(), 3);
+            for end in [-0.5, 600.0001] {
+                assert_eq!(
+                    run(capacitor_request(0., Some(end)))
+                        .await
+                        .unwrap_err()
+                        .code,
+                    "resource_limit"
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn shorter_capacitor_trace_joins_running_work_and_retries_if_only_the_longer_one_fails() {
+        for fail in [false, true] {
+            runtime().block_on(async {
+                let gate = TestGate(Arc::new((Mutex::new(false), Condvar::new())));
+                let barrier = gate.0.clone();
+                let calls = Arc::new(AtomicUsize::new(0));
+                let counter = calls.clone();
+                let scheduler = Arc::new(Scheduler::with_work(move |_, _, metrics, cancel| {
+                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        let _ready = barrier
+                            .1
+                            .wait_while(barrier.0.lock().unwrap(), |open| !*open)
+                            .unwrap();
+                        assert!(!cancel.is_cancelled());
+                        if fail {
+                            return Err(EvaluationError::new(
+                                "resource_limit",
+                                "metrics.trace",
+                                "too many events",
+                            ));
+                        }
+                    }
+                    trace_result(metrics)
+                }));
+                let spawn = |end, token| {
+                    let scheduler = scheduler.clone();
+                    tokio::spawn(async move {
+                        scheduler
+                            .evaluate(
+                                fit(),
+                                [1; 32],
+                                ScheduledPilot::Preset(PilotPreset::All5),
+                                capacitor_request(100., Some(end)),
+                                &token,
+                            )
+                            .await
+                    })
+                };
+                let cancel = CancellationToken::new();
+                let long = spawn(600., cancel.clone());
+                until(|| calls.load(Ordering::SeqCst) == 1).await;
+                let short = spawn(15., CancellationToken::new());
+                until(|| {
+                    scheduler
+                        .shared
+                        .state
+                        .lock()
+                        .unwrap()
+                        .entries
+                        .values()
+                        .any(|(_, n)| *n == 2)
+                        || calls.load(Ordering::SeqCst) > 1
+                })
+                .await;
+                assert_eq!(calls.load(Ordering::SeqCst), 1);
+                if !fail {
+                    cancel.cancel();
+                    until(|| long.is_finished()).await;
+                }
+                gate.open();
+                assert_eq!(
+                    long.await.unwrap().unwrap_err().code,
+                    if fail { "resource_limit" } else { "cancelled" }
+                );
+                let value = short.await.unwrap().unwrap();
+                let ComparisonMetrics::Capacitor(result) = value.as_ref() else {
+                    unreachable!()
+                };
+                assert_eq!(result.events.as_ref().unwrap().last(), Some(&(15., 115.)));
+                assert_eq!(calls.load(Ordering::SeqCst), 1 + usize::from(fail));
+            });
+        }
     }
 
     #[test]
