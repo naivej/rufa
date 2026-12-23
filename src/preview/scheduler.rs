@@ -2201,6 +2201,48 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn fleet_swap_shares_unchanged_ships_and_follows_transitive_links() {
+        use super::super::DeriveResult;
+        use serde_json::json;
+        runtime().block_on(async {
+            let cancel = CancellationToken::new();
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
+            let mut workspace = None;
+            let mut ids = Vec::new();
+            for state in ["active", "online"] {
+                let input = serde_json::from_value(json!({
+                    "operation":"register", "workspace":workspace, "title":state,
+                    "fit":{"ship_type_id":11985,"modules":[{"type_id":3608,"state":state},{"type_id":12102}]}
+                })).unwrap();
+                let DeriveResult::Register{ workspace: id, revision, .. } = preview.derive(input, &cancel).await.unwrap() else {panic!("registration")};
+                workspace = Some(id);
+                ids.push(revision.id);
+            }
+            let ships: Vec<_> = ["a","b","c","d","e","f"].into_iter()
+                .map(|name| json!({"id": name,"pilot":"all_5","revision":ids[0]})).collect();
+            let links: Vec<_> = [("a","b"),("b","c"),("d","b"),("e","f"),("f","e")].into_iter()
+                .map(|(a,b)| json!({"kind":"shield_repair","source":a,"recipient":b,"range_m":5000,"active":true})).collect();
+            let swap = json!({"ship_id":"a","revision":ids[1]});
+            let input = serde_json::from_value(json!({"workspace":workspace,"fleet":{
+                "ships":ships, "links":links, "swaps":[swap,swap]
+            }})).unwrap();
+            let result = preview.evaluate_fleet(input, &cancel).await.unwrap();
+            let variants = serde_json::to_value(&result.variants).unwrap();
+            assert_eq!(variants[1],variants[2]);
+            assert_ne!(variants[0]["ships"][1]["metrics"],variants[1]["ships"][1]["metrics"]);
+            let state = preview.scheduler.shared.state.lock().unwrap();
+            let measured: usize = state.cache.iter().filter_map(|(_, product)| match product {
+                Product::Fleet(metrics) => Some(metrics.len()), _ => None,
+            }).sum();
+            // Six control results plus a new A, B and C. D only sends
+            // repairs to B, and the independent E-F cycle is unaffected.
+            assert_eq!(measured, 9);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
     fn fighter_range_sweeps_reuse_the_carrier_and_recipient_but_not_a_different_pilot() {
         use super::super::EvaluateFits;
         use serde_json::json;

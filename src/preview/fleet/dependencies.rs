@@ -1,0 +1,173 @@
+//! Schedule together the ships affected by the same swaps. Keep every
+//! upstream projector in the native system, even if its own result is shared.
+
+use super::{
+    Arc, Fit, FleetMetrics, FleetScenario, Issue, Link, MAX_SHIPS, Preview, calculate, content_hash,
+};
+use serde::Serialize;
+use tokio_util::sync::CancellationToken;
+
+type Ships = u8;
+const _: () = assert!(MAX_SHIPS <= Ships::BITS as usize);
+
+fn contains(ships: Ships, index: usize) -> bool {
+    ships & (1 << index) != 0
+}
+
+impl FleetScenario {
+    pub(super) fn swap_targets(&self) -> Ships {
+        self.ships
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (index, ship)| {
+                if self.swaps.iter().any(|swap| swap.ship_id == ship.id) {
+                    mask | (1 << index)
+                } else {
+                    mask
+                }
+            })
+    }
+}
+
+impl Link {
+    fn endpoints(&self) -> (Option<usize>, usize) {
+        match *self {
+            Self::Web {
+                source, recipient, ..
+            }
+            | Self::Repair {
+                source, recipient, ..
+            }
+            | Self::Transfer {
+                source, recipient, ..
+            }
+            | Self::Neutralizer {
+                source, recipient, ..
+            }
+            | Self::Boost { source, recipient } => (Some(source), recipient),
+            Self::GenericBoost { recipient, .. } => (None, recipient),
+        }
+    }
+
+    fn applies_to(&self, inputs: Ships) -> bool {
+        contains(inputs, self.endpoints().1)
+            // An emitter also boosts itself, even when the explicit
+            // recipient is measured by another job.
+            || matches!(*self, Self::Boost{source,..} if contains(inputs,source))
+    }
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+pub(super) struct Group {
+    inputs: Ships,
+    outputs: Ships,
+}
+
+impl Group {
+    pub(super) fn includes(self, index: usize) -> bool {
+        contains(self.inputs, index)
+    }
+
+    pub(super) fn measures(self, index: usize) -> bool {
+        contains(self.outputs, index)
+    }
+}
+
+pub(super) fn groups(count: usize, links: &[Link], swaps: Ships) -> Vec<Group> {
+    if swaps == 0 {
+        let all = ((1u16 << count) - 1) as Ships;
+        return vec![Group {
+            inputs: all,
+            outputs: all,
+        }];
+    }
+    // Each ship starts with itself and inherits its sources' dependencies.
+    // Transitive closure over the six participants also handles cycles.
+    let mut inputs: [Ships; MAX_SHIPS] = std::array::from_fn(|i| 1 << i);
+    for link in links {
+        if let (Some(from), to) = link.endpoints() {
+            inputs[to] |= 1 << from;
+        }
+    }
+    for via in 0..count {
+        for i in 0..count {
+            if contains(inputs[i], via) {
+                inputs[i] |= inputs[via];
+            }
+        }
+    }
+    let mut groups = std::collections::BTreeMap::<Ships, Group>::new();
+    for (index, &dependencies) in inputs[..count].iter().enumerate() {
+        let group = groups.entry(dependencies & swaps).or_default();
+        group.inputs |= dependencies;
+        group.outputs |= 1 << index;
+    }
+    // Start the independent work first. The common group is shared by
+    // every variant through the same bounded scheduler as a full fleet.
+    groups.into_values().rev().collect()
+}
+
+#[derive(Clone, Copy, Serialize, Default)]
+pub(super) struct Options {
+    pub(super) web_speed: bool,
+    pub(super) capacitor_drain: bool,
+    pub(super) pyfa_repairs: bool,
+}
+
+pub(super) struct Projections {
+    pub(super) fits: Vec<Arc<Fit>>,
+    pub(super) keys: Vec<[u8; 32]>,
+    pub(super) levels: Vec<u8>,
+    pub(super) links: Vec<Link>,
+    pub(super) options: Options,
+}
+
+impl Projections {
+    pub(super) async fn evaluate(
+        self,
+        preview: &Preview,
+        swaps: Ships,
+        cancel: &CancellationToken,
+    ) -> Result<Arc<Vec<FleetMetrics>>, Issue> {
+        let count = self.fits.len();
+        let options = self.options;
+        let mut result = vec![None; count];
+        for group in groups(count, &self.links, swaps) {
+            let members: Vec<_> = (0..count)
+                .filter(|&i| group.includes(i))
+                .map(|i| (self.keys[i], self.levels[i]))
+                .collect();
+            let links: Vec<_> = self
+                .links
+                .iter()
+                .copied()
+                .filter(|l| l.applies_to(group.inputs))
+                .collect();
+            let key = content_hash(&(group, members, &links, options), "fleet")?.into();
+            let engine = Arc::clone(&preview.engine);
+            let fits = self.fits.clone();
+            let levels = self.levels.clone();
+            let metrics = preview
+                .scheduler
+                .evaluate_fleet(
+                    key,
+                    move |token| calculate(&engine, fits, levels, links, group, options, token),
+                    cancel,
+                )
+                .await?;
+            if metrics.len() == count {
+                return Ok(metrics);
+            }
+            let indices = (0..count).filter(|&i| group.measures(i));
+            for (index, row) in indices.zip(metrics.iter()) {
+                result[index] = Some(row.clone());
+            }
+        }
+        Ok(Arc::new(
+            result
+                .into_iter()
+                .map(|row| row.expect("measured fleet member"))
+                .collect(),
+        ))
+    }
+}

@@ -35,6 +35,7 @@ use crate::{
     refine_tank::{RepairLayer, effective_repair, hp_and_resonance},
 };
 
+mod dependencies;
 pub(super) mod fighters;
 pub(super) mod outgoing;
 pub(super) mod remote;
@@ -1419,6 +1420,7 @@ impl Preview {
             || revisions
                 .values()
                 .any(|(fit, _)| fit.as_ref().is_ok_and(|f| is_web_source(&f.fit)));
+        let swap_targets = fleet.swap_targets();
         let swaps = std::mem::take(&mut fleet.swaps);
         let evaluate_variant = async |swap: Option<FleetSwap>| {
             if cancellation.is_cancelled() {
@@ -1489,15 +1491,13 @@ impl Preview {
                     }
                     Links::Projections(links) => links,
                 };
-                let key = content_hash(&(&keys, &levels, &links, measure_web_speed, measure_capacitor_drain), "fleet")?.into();
-                let engine = Arc::clone(&self.engine);
-                self.scheduler
-                    .evaluate_fleet(
-                        key,
-                        move |cancel| calculate(&engine, fits, levels, links, measure_web_speed, measure_capacitor_drain, cancel),
-                        cancellation,
-                    )
-                    .await
+                let options = dependencies::Options {
+                    web_speed: measure_web_speed,
+                    capacitor_drain: measure_capacitor_drain,
+                    pyfa_repairs: fits.iter().any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS) || is_hull_repair_source(fit)),
+                };
+                dependencies::Projections { fits, keys, levels, links, options }
+                    .evaluate(self, swap_targets, cancellation).await
             }
             .await;
             if cancellation.is_cancelled() {
@@ -1777,6 +1777,16 @@ fn install_fleet(
     levels: &[u8],
     cancellation: &CancellationToken,
 ) -> Result<(SolOwned, Vec<InstalledFleetShip>), EvaluationError> {
+    install_selected(engine, fits, levels, cancellation, |_| true)
+}
+
+fn install_selected(
+    engine: &crate::RefineEvaluator,
+    fits: &[Arc<Fit>],
+    levels: &[u8],
+    cancellation: &CancellationToken,
+    include: impl Fn(usize) -> bool,
+) -> Result<(SolOwned, Vec<InstalledFleetShip>), EvaluationError> {
     let error =
         |field: String, detail: String| EvaluationError::new("refine_engine_error", field, detail);
     let check_cancel = || {
@@ -1794,6 +1804,9 @@ fn install_fleet(
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let mut ships = Vec::with_capacity(fits.len());
     for (index, (fit, &level)) in fits.iter().zip(levels).enumerate() {
+        if !include(index) {
+            continue;
+        }
         check_cancel()?;
         let field = || format!("fleet.ships[{index}]");
         let mut calc = sol.add_fit();
@@ -1887,8 +1900,8 @@ fn calculate(
     mut fits: Vec<Arc<Fit>>,
     mut levels: Vec<u8>,
     mut links: Vec<Link>,
-    measure_web_speed: bool,
-    measure_capacitor_drain: bool,
+    group: dependencies::Group,
+    options: dependencies::Options,
     cancellation: &CancellationToken,
 ) -> Result<Vec<FleetMetrics>, EvaluationError> {
     let error =
@@ -1929,13 +1942,18 @@ fn calculate(
             }
         }
     }
-    let (mut sol, ships) = install_fleet(engine, &fits, &levels, cancellation)?;
+    // Keep the original indices for issues, ordering and link endpoints.
+    // Repair copies are additional native ships, never result rows.
+    let include = |i| i >= participants || group.includes(i);
+    let (mut sol, installed) = install_selected(engine, &fits, &levels, cancellation, include)?;
+    let mut installed = installed.into_iter();
+    let ships: Vec<_> = (0..fits.len())
+        .map(|i| if include(i) { installed.next() } else { None })
+        .collect();
+    let ship = |i: usize| ships[i].as_ref().expect("included upstream ship");
     let fits = &fits[..participants];
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
     let mut generic_boosts = vec![None; fits.len()];
-    let pyfa_repairs = fits
-        .iter()
-        .any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS) || is_hull_repair_source(fit));
     for link in links {
         let (projector, recipient, range_m) = match link {
             Link::Repair {
@@ -1943,22 +1961,22 @@ fn calculate(
                 recipient,
                 range_m,
                 ..
-            } => (ships[source].repair, recipient, range_m),
+            } => (ship(source).repair, recipient, range_m),
             Link::Transfer {
                 source,
                 recipient,
                 range_m,
-            } => (ships[source].transfer, recipient, range_m),
+            } => (ship(source).transfer, recipient, range_m),
             Link::Web {
                 source,
                 recipient,
                 range_m,
-            } => (ships[source].web, recipient, range_m),
+            } => (ship(source).web, recipient, range_m),
             Link::Neutralizer {
                 source,
                 recipient,
                 range_m,
-            } => (ships[source].neutralizer, recipient, range_m),
+            } => (ship(source).neutralizer, recipient, range_m),
             Link::GenericBoost { recipient, score } => {
                 generic_boosts[recipient] = Some(score);
                 continue;
@@ -1973,7 +1991,7 @@ fn calculate(
             .get_module(&projector.expect("qualified projection source"))
             .expect("installed fleet module");
         let mut projection = module
-            .add_proj(&ships[recipient].ship)
+            .add_proj(&ship(recipient).ship)
             .map_err(|failure| error("fleet.links".into(), failure.to_string()))?;
         projection.set_range(PValue::from_f64_checked(range_m).expect("checked range"));
     }
@@ -1983,6 +2001,9 @@ fn calculate(
     // alone so those bursts cannot reach other recipients in the group.
     let mut groups = BTreeMap::<_, Vec<usize>>::new();
     for (index, (sources, generic)) in boost_sources.into_iter().zip(generic_boosts).enumerate() {
+        if !group.measures(index) {
+            continue;
+        }
         let isolated = (fits[index].ship_type_id == VULTURE
             && !sources.is_empty()
             && !sources.contains(&index))
@@ -2033,7 +2054,7 @@ fn calculate(
                 .collect();
             for index in members {
                 group
-                    .add_fit(&ships[index].fit)
+                    .add_fit(&ship(index).fit)
                     .map_err(|failure| error("fleet.links".into(), failure.to_string()))?;
             }
             if let Some(fit_id) = generic_source {
@@ -2047,12 +2068,12 @@ fn calculate(
             check_cancel()?;
             let options = ShipMeasurements {
                 moros: fits[index].ship_type_id == MOROS,
-                pyfa_repairs,
-                measure_web_speed,
-                measure_capacitor_drain,
+                pyfa_repairs: options.pyfa_repairs,
+                measure_web_speed: options.web_speed,
+                measure_capacitor_drain: options.capacitor_drain,
                 factor_reload: false,
             };
-            results[index] = Some(measure_ship(&mut sol, ships[index].fit, index, options)?);
+            results[index] = Some(measure_ship(&mut sol, ship(index).fit, index, options)?);
         }
         if let Some(group_id) = group_id {
             sol.get_fleet(&group_id).expect("installed fleet").remove();
@@ -2060,7 +2081,9 @@ fn calculate(
     }
     Ok(results
         .into_iter()
-        .map(|result| result.expect("measured fleet ship"))
+        .enumerate()
+        .filter(|(i, _)| group.measures(*i))
+        .map(|(_, result)| result.expect("measured fleet ship"))
         .collect())
 }
 
@@ -2366,8 +2389,8 @@ mod tests {
                 fits.to_vec(),
                 vec![5, 5, 5],
                 links.to_vec(),
-                false,
-                false,
+                dependencies::groups(fits.len(), links, 0)[0],
+                dependencies::Options::default(),
                 &cancel,
             )
             .unwrap();
