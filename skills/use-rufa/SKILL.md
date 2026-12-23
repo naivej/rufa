@@ -77,8 +77,8 @@ experiment separately. Preserve the original fit and its issues.
 
 ## Search jobs
 
-Check that `start_search` covers the intended choices and objective. For other
+Use `search_fits` when its choices and objective match the task. For other
 comparisons, evaluate explicit alternatives. Keep the control and pilot with
-the job. After cancellation, poll `get_job` until terminal because completion
-can race cancellation. Record actual coverage, failures and the best successful
-candidate before `release_job`. Limit any claim of optimality to that coverage.
+the job. After `cancel`, poll `get` until the job completes or stops. Record
+coverage, failures and the best successful candidate before `release`.
+Limit any claim of optimality to the successful comparisons.

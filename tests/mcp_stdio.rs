@@ -722,7 +722,6 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "browse_saved_fits",
                 "browse_saved_implant_sets",
                 "browse_ship_groups",
-                "cancel_job",
                 "capture_fit",
                 "derive_fit",
                 "describe_environment",
@@ -732,7 +731,6 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "export_fit",
                 "export_saved_html",
                 "export_saved_implant_sets",
-                "get_job",
                 "import_fit_files",
                 "import_skill_text",
                 "inspect_catalog_item",
@@ -740,10 +738,9 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "inspect_pyfa_preferences",
                 "inspect_saved_implant_set",
                 "plan_saved_fit_purchase",
-                "release_job",
                 "release_workspace",
                 "resolve_market_quotes",
-                "start_search",
+                "search_fits",
             ];
             expected.extend([
                 "copy_saved_fit",

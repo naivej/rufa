@@ -452,6 +452,16 @@ enum CaptureFitResponse {
     AttributeOverrides(Box<AttributeOverrideComparison>),
 }
 
+#[derive(Deserialize, JsonSchema)]
+#[serde(tag = "operation", rename_all = "snake_case")]
+#[schemars(extend("type" = "object"))]
+enum SearchAction {
+    Start(SearchRequest),
+    Get(SearchHandle),
+    Cancel(SearchHandle),
+    Release(SearchHandle),
+}
+
 #[derive(JsonSchema)]
 #[schemars(untagged)]
 enum EvaluateRequest {
@@ -1780,43 +1790,20 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
     }
 
     #[tool(
-        description = "Start a memory-only search over first-launcher charges 210 and 211 on a qualified Kestrel. Supply workspace, base, pilot, objective (thermal_dps, kinetic_dps, total_dps), and budget 1 or 2. Candidates run in that order and ties favor 210. One search runs at a time, with up to three queued and eight retained. The source and pilot are snapshotted before acceptance. Poll get_job, cancel with cancel_job, and release finished results with release_job. Job handles expire when the server process exits."
+        description = r#"Search a qualified Kestrel's first launcher with {"operation":"start","workspace":1,"base":2,"pilot":"all_5","objective":"total_dps","budget":2}. Snapshot the source and pilot. Try charge 210 then 211, favoring 210 on ties. Poll with {"operation":"get","job":"HANDLE"}. Use cancel to stop after the current candidate, then get until completed or cancelled. Coverage is partial unless both charges succeeded. Use release on a finished job to free its slot. One runs, three can queue, eight are retained. Handles expire at server exit."#
     )]
-    fn start_search(
+    fn search_fits(
         &self,
-        Parameters(request): Parameters<SearchRequest>,
+        Parameters(action): Parameters<SearchAction>,
     ) -> Result<Json<SearchStatus>, Json<Issue>> {
-        self.preview.start_search(request).map(Json).map_err(Json)
-    }
-
-    #[tool(
-        description = "Get progress and completed candidate scores for a search job in this server process. Coverage is partial unless both candidates succeeded."
-    )]
-    fn get_job(
-        &self,
-        Parameters(handle): Parameters<SearchHandle>,
-    ) -> Result<Json<SearchStatus>, Json<Issue>> {
-        self.preview.get_search(handle).map(Json).map_err(Json)
-    }
-
-    #[tool(
-        description = "Request cancellation of a search. The current candidate completes before the search stops. Poll get_job for its terminal state and retained partial results."
-    )]
-    fn cancel_job(
-        &self,
-        Parameters(handle): Parameters<SearchHandle>,
-    ) -> Result<Json<SearchStatus>, Json<Issue>> {
-        self.preview.cancel_search(handle).map(Json).map_err(Json)
-    }
-
-    #[tool(
-        description = "Release a completed or cancelled memory-only search and its results. Active jobs must be cancelled and allowed to stop first."
-    )]
-    fn release_job(
-        &self,
-        Parameters(handle): Parameters<SearchHandle>,
-    ) -> Result<Json<SearchStatus>, Json<Issue>> {
-        self.preview.release_search(handle).map(Json).map_err(Json)
+        match action {
+            SearchAction::Start(request) => self.preview.start_search(request),
+            SearchAction::Get(handle) => self.preview.get_search(handle),
+            SearchAction::Cancel(handle) => self.preview.cancel_search(handle),
+            SearchAction::Release(handle) => self.preview.release_search(handle),
+        }
+        .map(Json)
+        .map_err(Json)
     }
 
     #[tool(
@@ -1945,6 +1932,35 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    async fn call_tool(
+        &self,
+        mut request: rmcp::model::CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        // Existing clients can finish jobs with the old names. Route through
+        // the canonical input checks and never let an argument change actions.
+        let legacy = match request.name.as_ref() {
+            "start_search" => Some("start"),
+            "get_job" => Some("get"),
+            "cancel_job" => Some("cancel"),
+            "release_job" => Some("release"),
+            _ => None,
+        };
+        if let Some(action) = legacy {
+            let arguments = request.arguments.get_or_insert_default();
+            if arguments.contains_key("operation") {
+                return Err(rmcp::ErrorData::invalid_params(
+                    "Use search_fits to specify an operation.",
+                    None,
+                ));
+            }
+            arguments.insert("operation".into(), action.into());
+            request.name = "search_fits".into();
+        }
+        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
+        self.tool_router.call(call).await
+    }
+
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
         #[cfg(not(rufa_bundled_tools))]
         return self.tool_router.get(name).cloned();

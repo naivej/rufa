@@ -37,6 +37,7 @@ pub struct SearchRequest {
     pub pilot: PilotPreset,
     pub objective: SearchObjective,
     /// Number of candidates to evaluate, from 1 through 2, in order 210 then 211.
+    #[schemars(range(min = 1, max = 2))]
     pub budget: usize,
 }
 
