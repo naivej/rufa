@@ -2,8 +2,8 @@
 
 ## Game data and fitting text
 
-Reuse the same MCP entry for every language. Rufa 0.1.1 accepts mixed-language
-EFT and skill text automatically. Check the connected tool schemas for
+Reuse the same MCP entry for every language. Rufa accepts mixed-language EFT
+and skill text automatically. Check the connected tool schemas for
 `game_data_language` on lookups and exports. Pyfa's UI locale is separate.
 Tool instructions and diagnostics remain in English.
 
