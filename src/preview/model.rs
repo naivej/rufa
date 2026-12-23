@@ -939,6 +939,10 @@ impl ComparisonRequest {
 pub struct EvaluateLocalFits {
     #[schemars(length(min = 1, max = super::MAX_LOCAL_CANDIDATES))]
     pub candidates: Vec<LocalCandidate>,
+    /// For fitting, shield_repair or propulsion, return only these numeric columns and diagnostics.
+    /// Values follow column order. Damage is total, free resources are capacity minus used, null means unavailable.
+    #[schemars(length(min = 1), extend("uniqueItems" = true))]
+    pub columns: Option<Vec<LocalColumn>>,
     /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting, structure service, outgoing repairs or bay survival for qualified hulls.
     #[serde(default)]
     pub metrics: LocalFitMetrics,
@@ -947,6 +951,22 @@ pub struct EvaluateLocalFits {
     pub factor_reload: bool,
     /// For Vedmak fitting or outgoing_repairs use unforced spool_scale 0, 0.5 or 1. Vedmak also accepts cycles 2. Omit for full spool.
     pub spool: Option<Spool>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, JsonSchema, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LocalColumn {
+    PaperDps,
+    PaperVolleyHp,
+    CpuFreeTf,
+    PowergridFreeMw,
+    CalibrationFree,
+    DroneBayFreeM3,
+    CargoFreeM3,
+    MaxSpeedMPerS,
+    EffectiveShieldRepairHpPerS,
+    EffectiveSustainedShieldRepairHpPerS,
+    EffectiveArmorRepairHpPerS,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
@@ -1077,6 +1097,8 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
     pub implementation: Implementation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub columns: Option<Vec<LocalColumn>>,
     /// Comparison defaults. Activation and targeting report effective security. Rupture fitting and bay_survival report incoming damage weights per candidate. Cyclone shield repair echoes explicit incoming damage weights.
     pub settings: Settings,
     pub variants: Vec<LocalVariant>,
@@ -1120,6 +1142,12 @@ pub enum LocalVariant {
 #[serde(untagged)]
 pub enum LocalMetrics {
     Fitting(Box<Evaluation>),
+    Columns {
+        /// Same order as columns. Null means unavailable.
+        values: Vec<Option<f64>>,
+        missing_skills: BTreeMap<TypeId, [u8; 2]>,
+        fitting_issues: Vec<String>,
+    },
     Mining(crate::refine_procurer::MiningMetrics),
     Activation(crate::refine_activation::ActivationMetrics),
     Targeting {

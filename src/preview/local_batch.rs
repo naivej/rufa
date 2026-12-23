@@ -3,15 +3,45 @@
 
 use super::{
     ComparisonMetrics, EvaluateLocalFits, Fit, Implementation, Issue, LOCAL_SETTINGS,
-    LocalCandidate, LocalEvaluationResult, LocalFitMetrics, LocalMetrics, LocalRevisionReference,
-    LocalVariant, MAX_LOCAL_CANDIDATES, ModuleState, Preview, ReactiveArmorPattern, Settings,
-    StructureSecurity, SystemSecuritySelection, Workspaces, check_bay_survival, check_length,
-    content_hash, drone_stacks, fighter_light_slots_issue, fitting_metrics, implementation,
-    mutated_drone, mutation_clamp_issue, pilot_security, powergrid_limits,
-    reactive_armor_pattern_scope, refine_data, refine_fighters, scheduler,
+    LocalCandidate, LocalColumn, LocalEvaluationResult, LocalFitMetrics, LocalMetrics,
+    LocalRevisionReference, LocalVariant, MAX_LOCAL_CANDIDATES, ModuleState, Preview,
+    ReactiveArmorPattern, Settings, StructureSecurity, SystemSecuritySelection, Workspaces,
+    check_bay_survival, check_length, content_hash, drone_stacks, fighter_light_slots_issue,
+    fitting_metrics, implementation, mutated_drone, mutation_clamp_issue, pilot_security,
+    powergrid_limits, reactive_armor_pattern_scope, refine_data, refine_fighters, scheduler,
 };
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
+
+impl LocalColumn {
+    fn value(self, fit: &crate::Evaluation) -> Option<f64> {
+        use crate::Resource;
+        let free = |resource| {
+            fit.resources
+                .get(&resource)
+                .map(|[used, total]| total - used)
+        };
+        match self {
+            Self::PaperDps => Some(fit.paper_dps.total),
+            Self::PaperVolleyHp => Some(fit.paper_volley_hp.total),
+            Self::CpuFreeTf => free(Resource::CpuTf),
+            Self::PowergridFreeMw => free(Resource::PowergridMw),
+            Self::CalibrationFree => free(Resource::Calibration),
+            Self::DroneBayFreeM3 => free(Resource::DroneBayM3),
+            Self::CargoFreeM3 => free(Resource::CargoM3),
+            Self::MaxSpeedMPerS => fit
+                .propulsion
+                .as_ref()
+                .map(|p| p.max_speed_m_per_s)
+                .or_else(|| fit.travel.as_ref().map(|t| t.max_speed_m_per_s)),
+            Self::EffectiveShieldRepairHpPerS => fit.effective_shield_repair_hp_per_s,
+            Self::EffectiveSustainedShieldRepairHpPerS => {
+                fit.effective_sustained_shield_repair_hp_per_s
+            }
+            Self::EffectiveArmorRepairHpPerS => fit.effective_armor_repair_hp_per_s,
+        }
+    }
+}
 
 struct FitInput {
     fit: Arc<Fit>,
@@ -110,6 +140,41 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<LocalEvaluationResult, Issue> {
         check_length("candidates", request.candidates.len(), MAX_LOCAL_CANDIDATES)?;
+        if let Some(columns) = &request.columns {
+            if columns.is_empty() {
+                return Err(Issue::new(
+                    "invalid_count",
+                    "columns",
+                    "Select at least one column or omit columns for full metrics.",
+                    false,
+                ));
+            }
+            if !matches!(
+                request.metrics,
+                LocalFitMetrics::Fitting
+                    | LocalFitMetrics::ShieldRepair
+                    | LocalFitMetrics::Propulsion
+            ) {
+                return Err(Issue::new(
+                    "unsupported_columns",
+                    "columns",
+                    "Use columns with fitting, shield_repair or propulsion.",
+                    false,
+                ));
+            }
+            if columns
+                .iter()
+                .enumerate()
+                .any(|(i, c)| columns[..i].contains(c))
+            {
+                return Err(Issue::new(
+                    "duplicate_column",
+                    "columns",
+                    "Request each column at most once.",
+                    false,
+                ));
+            }
+        }
         let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
         let settings = Settings {
             security: if targeting {
@@ -145,7 +210,14 @@ impl Preview {
             .into_iter()
             .enumerate()
             .map(|(index, candidate)| {
-                self.local_candidate(index, candidate, request.metrics, settings, cancellation)
+                self.local_candidate(
+                    index,
+                    candidate,
+                    request.metrics,
+                    settings,
+                    request.columns.as_deref(),
+                    cancellation,
+                )
             });
         let variants = self.ordered_variants(pending).await?;
         Ok(LocalEvaluationResult {
@@ -155,6 +227,7 @@ impl Preview {
                 ..implementation()
             },
             settings,
+            columns: request.columns,
             variants,
         })
     }
@@ -165,6 +238,7 @@ impl Preview {
         candidate: Candidate,
         metrics: LocalFitMetrics,
         settings: Settings,
+        columns: Option<&[LocalColumn]>,
         cancellation: &CancellationToken,
     ) -> Result<LocalVariant, Issue> {
         check_batch(cancellation)?;
@@ -433,10 +507,17 @@ impl Preview {
                         .chain(powergrid_limits::diagnostic(&fit, metrics))
                         .chain(mutation_clips)
                         .collect();
-                        (
-                            LocalMetrics::Fitting(Box::new(metrics.clone())),
-                            diagnostics,
-                        )
+                        // Project after validation and calculation. A later full request can
+                        // reuse the same result, including data omitted from this response.
+                        let view = match columns {
+                            Some(columns) => LocalMetrics::Columns {
+                                values: columns.iter().map(|c| c.value(metrics)).collect(),
+                                missing_skills: metrics.missing_skills.clone(),
+                                fitting_issues: metrics.fitting_issues.clone(),
+                            },
+                            None => LocalMetrics::Fitting(Box::new(metrics.clone())),
+                        };
+                        (view, diagnostics)
                     }
                 };
                 fitting_diagnostics.extend(roll_diagnostics);
@@ -445,11 +526,11 @@ impl Preview {
                     pilot,
                     source,
                     pilot_security,
-                    incoming_damage_weights: match &metrics {
-                        LocalMetrics::Fitting(metrics) if metrics.armor_resonance.is_some() => {
+                    incoming_damage_weights: match result.as_ref() {
+                        ComparisonMetrics::Fitting(fit) if fit.armor_resonance.is_some() => {
                             Some(damage_pattern)
                         }
-                        LocalMetrics::BaySurvival(_) => Some(damage_pattern),
+                        ComparisonMetrics::BaySurvival(_) => Some(damage_pattern),
                         _ if cyclone_repair => incoming_damage_weights,
                         _ => None,
                     },

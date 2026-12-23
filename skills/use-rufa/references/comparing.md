@@ -28,6 +28,13 @@ Clients that read `structuredContent` can include
 This skips the duplicate text on success. Omit it for text-only clients.
 Read failures in each variant even when the call succeeds.
 
+For a shortlist, add `"columns":["paper_dps","powergrid_free_mw","cpu_free_tf"]`
+to `evaluate_local_fits` with fitting, shield repair or propulsion metrics.
+Read `metrics.values` in the returned `columns` order. Damage is the total,
+free resources are capacity minus used, and a negative margin means a shortage.
+Treat `null` as unavailable. Check `missing_skills`, `fitting_issues` and
+per-row diagnostics before ranking. Omit `columns` to inspect a finalist in full.
+
 ## Catalog, market and attribute overrides
 
 Keep filters fixed across pages. Follow a non-null cursor even through empty

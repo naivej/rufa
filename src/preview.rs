@@ -189,8 +189,8 @@ pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
     ComparisonSettings, DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits,
     EvaluationResult, ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
-    LocalEvaluationResult, LocalFitMetrics, LocalMetrics, MutationClamp, ProfileAccess,
-    ProjectedTargetingModule, ReactiveArmorPattern, ReleaseResult, ReleaseWorkspace,
+    LocalColumn, LocalEvaluationResult, LocalFitMetrics, LocalMetrics, MutationClamp,
+    ProfileAccess, ProjectedTargetingModule, ReactiveArmorPattern, ReleaseResult, ReleaseWorkspace,
     SavedFitRestrictionInspection,
 };
 pub use offline_mcp::{
