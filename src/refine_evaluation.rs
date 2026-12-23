@@ -33,6 +33,7 @@ use crate::{
 use crate::refine_graph::{EwarGraphSeries, FittedBurst, FittedEwar, Navigation, NavigationKind};
 
 mod recent;
+mod refit;
 
 #[derive(Clone, Copy)]
 enum CalculationRequest<'a> {
@@ -151,6 +152,7 @@ impl CalculatedResults {
 /// Open once for a verified game database. Each evaluation uses independent fit and pilot state.
 pub struct RefineEvaluator {
     recent: recent::Recent,
+    refits: refit::Pool,
     source: refine_data::FittingSource,
     #[cfg(feature = "mcp-preview")]
     override_sources: Option<refine_data::OverrideSources>,
@@ -308,6 +310,7 @@ impl RefineEvaluator {
     pub(crate) fn from_prepared(prepared: refine_data::PreparedLocal) -> Self {
         Self {
             recent: recent::Recent::default(),
+            refits: refit::Pool::default(),
             source: prepared.source,
             #[cfg(feature = "mcp-preview")]
             override_sources: prepared.override_sources,
@@ -397,6 +400,7 @@ impl RefineEvaluator {
         };
         Ok(Self {
             recent: recent::Recent::default(),
+            refits: refit::Pool::default(),
             source,
             #[cfg(feature = "mcp-preview")]
             override_sources,
@@ -1997,10 +2001,41 @@ impl RefineEvaluator {
             Some(types) => types.cargo_used(&fit.cargo)?,
             None => 0.0,
         };
-        let mut sol = if self.catalog_profile || fighter_reload || rack_heat {
-            source.compatible()
-        } else {
-            source.fitting()
+        // Only ordinary, single-ship settings on this evaluator's original
+        // data can reuse the ship. All special setup stays on the fresh path.
+        let layout = (!self.catalog_profile
+            && std::ptr::eq(source, &self.source)
+            && (matches!(request, CalculationRequest::Fitting(None))
+                || shield_repair
+                || propulsion)
+            && !vedmak_fitting
+            && !rupture_armor
+            && !golem
+            && !breacher
+            && !tengu_assembly
+            && helios_slots.is_none()
+            && pacifier_security.is_none()
+            && scenario.target_hp.is_none())
+        .then_some(refit::Layout {
+            fit,
+            pilot: &scenario.pilot,
+            skills: selected_skills,
+            extra: &extra_skills,
+            local: self.local,
+            rocket_family,
+        })
+        .filter(refit::Layout::ordinary);
+        let (mut sol, mut previous) = match layout.as_ref().and_then(|plan| self.refits.take(plan))
+        {
+            Some((sol, installed)) => (sol, Some(installed)),
+            None => (
+                Box::new(if self.catalog_profile || fighter_reload || rack_heat {
+                    source.compatible()
+                } else {
+                    source.fitting()
+                }),
+                None,
+            ),
         };
         sol.set_sec_zone(match (request, scenario.system_security) {
             #[cfg(feature = "mcp-preview")]
@@ -2027,11 +2062,18 @@ impl RefineEvaluator {
             .target_hp
             .map(|hp| refine_breacher::add_target(&mut sol, hp))
             .transpose()?;
-        let mut calculation = sol.add_fit();
-        if let Some(security) = pacifier_security {
-            calculation.set_sec_status(security);
-        }
-        calculation.set_ship(item_id(fit.ship_type_id), None, None);
+        let mut calculation = if let Some(last) = &previous {
+            sol.get_fit(&last.fit_id)
+                .map_err(|e| engine_error("fit", e))?
+        } else {
+            let mut calculation = sol.add_fit();
+            if let Some(security) = pacifier_security {
+                calculation.set_sec_status(security);
+            }
+            calculation.set_ship(item_id(fit.ship_type_id), None, None);
+            calculation
+        };
+        let calculation_id = calculation.get_fit_id();
         if let CalculationRequest::Fitting(Some(profile)) = request {
             calculation.set_reactive_incoming_dps(Some(profile));
         }
@@ -2043,16 +2085,23 @@ impl RefineEvaluator {
         let mut missing_stowed_fighter = false;
         let mut empty_fighter_error = None;
         if self.local {
-            calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
+            if previous.is_none() {
+                calculation.set_character(item_id(refine_data::LOCAL_CHARACTER));
+            }
             if (self.catalog_profile || tactical_mode)
                 && let Some(mode) = fit.mode_type_id.or_else(|| hull_modes.first().copied())
             {
                 calculation.set_stance(item_id(mode));
             }
-            for implant in &fit.implants {
-                calculation
-                    .add_implant(item_id(implant.type_id))
-                    .set_state(implant.active.unwrap_or(true));
+            if previous
+                .as_ref()
+                .is_none_or(|last| last.refresh_implants(&mut calculation, &fit.implants))
+            {
+                for implant in &fit.implants {
+                    calculation
+                        .add_implant(item_id(implant.type_id))
+                        .set_state(implant.active.unwrap_or(true));
+                }
             }
             for (index, stack) in fit.fighters.iter().enumerate() {
                 if qualified_fighter {
@@ -2085,33 +2134,28 @@ impl RefineEvaluator {
                     .set_count_override(Some(count));
             }
         }
-        let skills = selected_skills
-            .iter()
-            .copied()
-            .chain(
-                extra_skills
-                    .into_iter()
-                    .filter(|id| selected_skills.binary_search(id).is_err()),
-            )
-            .map(|id| {
-                let level = match scenario.pilot.skill_levels.get(&id) {
-                    Some(&level) => {
-                        SkillLevel::from_i32_checked(i32::from(level)).map_err(|error| {
-                            EvaluationError::new(
-                                "invalid_skill_level",
-                                format!("scenario.pilot.skill_levels.{id}"),
-                                error.to_string(),
-                            )
-                        })?
-                    }
-                    None => default_level,
-                };
-                calculation
-                    .add_skill(item_id(id), level)
-                    .map(|skill| skill.get_item_id())
-                    .map_err(|error| engine_error("scenario.pilot", error))
-            })
-            .collect::<Result<HashSet<_>, _>>()?;
+        let skills = if let Some(last) = &mut previous {
+            last.update_pilot(&mut calculation, &scenario.pilot, default_level)?;
+            std::mem::take(&mut last.skills)
+        } else {
+            selected_skills
+                .iter()
+                .copied()
+                .chain(
+                    extra_skills
+                        .iter()
+                        .copied()
+                        .filter(|id| selected_skills.binary_search(id).is_err()),
+                )
+                .map(|id| {
+                    let level = skill_level(&scenario.pilot, id, default_level)?;
+                    calculation
+                        .add_skill(item_id(id), level)
+                        .map(|skill| skill.get_item_id())
+                        .map_err(|error| engine_error("scenario.pilot", error))
+                })
+                .collect::<Result<HashSet<_>, _>>()?
+        };
 
         let mut occupied = BTreeSet::new();
         let mut modules = Vec::with_capacity(fit.modules.len());
@@ -2132,7 +2176,22 @@ impl RefineEvaluator {
                 continue;
             }
             let slotted;
-            let module = if let Some(slots) = helios_slots
+            let module = if let Some(last) = &previous {
+                let installed = &last.resolved[index];
+                if last.unchanged(index, module) {
+                    occupied.insert((installed.slot, installed.slot_index.expect("ordinary rack")));
+                    modules.push(installed.clone());
+                    module_ids.push(last.module_ids[index]);
+                    continue;
+                }
+                // Re-run admission and let Refine replace just this position,
+                // including a charge or state change in an implicit slot.
+                slotted = Module {
+                    slot_index: installed.slot_index,
+                    ..module.clone()
+                };
+                &slotted
+            } else if let Some(slots) = helios_slots
                 && module.slot_index.is_none()
             {
                 slotted = Module {
@@ -2735,6 +2794,17 @@ impl RefineEvaluator {
         } else {
             Vec::new()
         };
+        if let Some(layout) = layout {
+            let uses = previous.map_or(1, |last| last.uses + 1);
+            self.refits.keep(
+                layout,
+                sol,
+                calculation_id,
+                skills,
+                (&modules, module_ids),
+                uses,
+            );
+        }
         Ok(CalculatedResults::Fitting(
             Box::new(Evaluation {
                 resources,
@@ -3450,6 +3520,23 @@ fn add_module_admitted(
         },
         id,
     ))
+}
+
+fn skill_level(
+    pilot: &crate::Pilot,
+    id: TypeId,
+    default: SkillLevel,
+) -> Result<SkillLevel, EvaluationError> {
+    Ok(match pilot.skill_levels.get(&id) {
+        Some(&level) => SkillLevel::from_i32_checked(i32::from(level)).map_err(|error| {
+            EvaluationError::new(
+                "invalid_skill_level",
+                format!("scenario.pilot.skill_levels.{id}"),
+                error.to_string(),
+            )
+        })?,
+        None => default,
+    })
 }
 
 fn from_item_id(id: ItemTypeId) -> Result<TypeId, EvaluationError> {

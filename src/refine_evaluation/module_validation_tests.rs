@@ -13,6 +13,66 @@ use crate::{EvaluationEngine, Fit, Scenario};
 use super::{RefineEvaluator, item_id};
 
 #[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn repeated_refits_keep_their_own_charge_state_and_pilot_without_rebuilding_the_ship() {
+    let db = env::var_os("RUFA_EVE_DB").unwrap();
+    let evaluator = RefineEvaluator::open_local(&db).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(json!({
+        "pilot": {"default_skill_level": 5, "skill_levels": {}},
+        "factor_reload": false, "damage_pattern": [25, 25, 25, 25],
+        "implant_source": "fit", "spool": {"kind":"spool_scale", "amount":1},
+        "system_security": "hisec"
+    }))
+    .unwrap();
+    let mut fit: Fit = serde_json::from_value(json!({"ship_type_id":602,"modules":[
+        {"type_id":499,"slot_index":3,"charge_type_id":210},
+        {"type_id":499,"slot_index":0,"charge_type_id":210},
+        {"type_id":377}
+    ]}))
+    .unwrap();
+    // More unique edits than the result cache. Revisit in a different order.
+    let mut references = Vec::new();
+    for i in 0..32 {
+        fit.modules[0].charge_type_id = Some(210 + i % 4);
+        fit.modules[1].state = Some(if i & 4 == 0 {
+            crate::ModuleState::Active
+        } else {
+            crate::ModuleState::Offline
+        });
+        fit.modules[2].type_id = if i & 8 == 0 { 377 } else { 399 };
+        scenario.pilot.default_skill_level = if i & 16 == 0 { 5 } else { 0 };
+        let actual = evaluator.evaluate(&fit, &scenario).unwrap();
+        if i % 7 == 0 {
+            let cold = RefineEvaluator::open_local(&db).unwrap();
+            let expected = cold.evaluate(&fit, &scenario).unwrap();
+            assert_eq!(
+                serde_json::to_value(&actual).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
+        }
+        references.push((
+            fit.clone(),
+            scenario.clone(),
+            serde_json::to_value(actual).unwrap(),
+        ));
+    }
+    for offset in [3, 11, 0] {
+        for i in 0..references.len() {
+            let (fit, scenario, expected) = &references[(i + offset) % references.len()];
+            let actual = evaluator.evaluate(fit, scenario).unwrap();
+            assert_eq!(&serde_json::to_value(actual).unwrap(), expected);
+        }
+    }
+    assert_eq!(
+        evaluator
+            .source
+            .systems
+            .load(std::sync::atomic::Ordering::Relaxed),
+        1
+    );
+}
+
+#[test]
 fn eft_shield_rig_tank_support_keeps_other_rigs_outside_scope() {
     let scenario = serde_json::from_value(json!({
         "pilot": {"default_skill_level": 5, "skill_levels": {}},
