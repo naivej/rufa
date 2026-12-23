@@ -2,20 +2,36 @@
 
 ## 0.1.2
 
+### Features
+
+- Compare up to 128 candidates in one `evaluate_local_fits` call. Set `pilot` once for the batch and supply a complete replacement on any candidate that needs a different pilot.
+- Select numeric `columns` for fitting, shield repair or propulsion. Each result keeps its fitting issues and missing skills. Omit `columns` for full metrics.
+
+### Breaking changes
+
+- Read successful MCP results from `structuredContent`. The server sends an empty `content` list on success. Tools still report failures in text and return structured details for execution errors.
+- Use `search_fits` with `operation` set to `start`, `get`, `cancel` or `release`. This replaces `start_search`, `get_job`, `cancel_job` and `release_job`.
+- Put graph and combat profile options directly beside `kind` in `evaluate_fits.metrics`. For example, use `{"kind":"lock_graph","signatures_m":[25,40]}`. The request echo and error paths follow this shape.
+
 ### Improvements
 
 - Reduce startup time and memory use by reading verified game database blocks on demand.
+- Build catalog indexes on first use, expand translated names by language and prepare advanced hull data only when requested.
+- Reuse a fitted ship across compatible module, ammunition, implant and pilot changes. Recheck fitting rules after each change.
+- Use up to four evaluation workers based on available CPUs. Keep results in input order even when a later fit finishes first.
 - Reuse compatible calculations across pilots, fit comparisons and graph samples.
-- Reuse fitted ships across fighter attacks and range graphs. Evaluate independent fleet swaps in parallel and return results in the requested order.
+- Reuse fitted ships across fighter attacks and range graphs. For fleet swaps, follow outgoing effects to recalculate affected ships and reuse unchanged results.
+- Shorten tool descriptions and show only the diagnostic fields that apply to each workflow.
 - Speed up searches for saved fits with specific modules on profiles without a module index.
 
 ### Fixes
 
+- Publish object schemas for tool results and advertise the same batch limits that calls enforce.
 - Measure saved fit titles and notes in UTF-8 bytes across browser views and desktop refreshes. This keeps valid titles visible on UTF-16 profiles and consistently rejects text over the limit.
 
 ### Packaging
 
-- Ship smaller native binaries with prebuilt tool definitions.
+- Ship smaller native binaries with prebuilt tool definitions and full link-time optimization.
 - Compress the offline source download as `.tar.xz`. Platform downloads keep their existing filenames.
 - Move the Chinese Kestrel example to the test fixtures and omit it from binary downloads.
 

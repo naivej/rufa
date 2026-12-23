@@ -72,9 +72,10 @@ def check_profiles():
 
 
 def build():
-    # Optimize across Rufa modules only for distribution. Leave regular Cargo
-    # builds parallel, and keep Refine's own release settings independent.
-    release = ("--release", "--config", "profile.release.package.rufa.codegen-units=1")
+    # Optimize across crate boundaries for the two distribution artifacts.
+    # Leave normal development, test and Cargo release builds parallel.
+    release = ("--release", "--config", "profile.release.package.rufa.codegen-units=1",
+               "--config", 'profile.release.lto="fat"')
     # Generate from this checkout and target in a fresh private directory.
     # Only this bin build sees the cfg. Tests and normal Cargo builds continue
     # to derive their own schemas, and the package needs no extra files.
