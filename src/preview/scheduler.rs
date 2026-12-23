@@ -23,7 +23,8 @@ use crate::{EvaluationError, Fit, RefineEvaluator, Scenario};
 
 // These bounds include work that has lost all waiters but is still running.
 pub(super) const MAX_EVALUATIONS: usize = 32;
-pub(super) const MAX_WORKERS: usize = 2;
+#[cfg(test)]
+const TEST_WORKERS: usize = 2;
 pub(super) const MAX_CACHED_RESULTS: usize = 64;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
@@ -486,8 +487,7 @@ struct Shared {
 }
 
 impl Shared {
-    // Keep at most two workers. Each takes the next job as soon as it is
-    // free. Releasing a worker and observing an empty queue must be atomic
+    // Releasing a worker and observing an empty queue must be atomic
     // with respect to enqueue, so a new request can never miss its worker.
     fn drain(&self) {
         loop {
@@ -536,6 +536,7 @@ impl Shared {
 }
 
 pub(super) struct Scheduler {
+    pub(super) worker_limit: usize,
     shared: Arc<Shared>,
     preparation: Option<std::thread::JoinHandle<()>>,
 }
@@ -563,7 +564,13 @@ impl Scheduler {
         let t2_missile = RetryInit::new();
         let graph_engines = engines.clone();
         let preparation = engines.clone();
+        // A mixed batch saturated at four workers. More parallel systems
+        // increased peak memory without improving throughput.
+        let worker_limit = std::thread::available_parallelism()
+            .map_or(1, usize::from)
+            .min(4);
         let mut scheduler = Self::with_work_and_graphs(
+            worker_limit,
             move |fit, pilot, metrics, owned_modules, cancellation| {
                 let local_evaluator = || engines.local();
                 if matches!(metrics, ComparisonRequest::RackHeat {}) {
@@ -1282,6 +1289,7 @@ impl Scheduler {
         + 'static,
     ) -> Self {
         Self::with_work_and_graphs(
+            TEST_WORKERS,
             move |fit, pilot, metrics, _, cancel| {
                 work(fit, pilot, metrics, cancel).map(Product::Fit)
             },
@@ -1296,6 +1304,7 @@ impl Scheduler {
     }
 
     fn with_work_and_graphs(
+        worker_limit: usize,
         work: impl Fn(
             &Fit,
             ScheduledPilot,
@@ -1317,6 +1326,7 @@ impl Scheduler {
         + 'static,
     ) -> Self {
         Self {
+            worker_limit,
             preparation: None,
             shared: Arc::new(Shared {
                 state: Mutex::new(State {
@@ -1826,7 +1836,7 @@ impl Scheduler {
                     entry: entry.clone(),
                     work: Box::new(work),
                 });
-                let start = state.workers < MAX_WORKERS;
+                let start = state.workers < self.worker_limit;
                 if start {
                     state.workers += 1;
                 }
@@ -2012,12 +2022,12 @@ mod tests {
             let cancel = CancellationToken::new();
             let token = cancel.clone();
             let work = tokio::spawn(async move { preview.evaluate_local(input, &token).await });
-            until(|| calls.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            until(|| calls.load(Ordering::SeqCst) == TEST_WORKERS).await;
             cancel.cancel();
             let error = work.await.unwrap().unwrap_err();
             assert_eq!(error.code, "cancelled");
             gate.open();
-            assert_eq!(calls.load(Ordering::SeqCst), MAX_WORKERS);
+            assert_eq!(calls.load(Ordering::SeqCst), TEST_WORKERS);
         });
     }
 
@@ -2042,7 +2052,12 @@ mod tests {
                 counter.fetch_add(1, Ordering::SeqCst);
                 Ok(result())
             });
-            let candidates = [602, 587, 603, 629, 621, 620, 623, 622].map(|ship| {
+            // The blocked row must not keep later windows from being submitted.
+            let candidates = [
+                602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698, 3514,
+                12733,
+            ]
+            .map(|ship| {
                 serde_json::json!({
                     "fit": {"ship_type_id": ship, "modules": []},
                     "pilot": {"default_skill_level": 5, "skill_levels": {}}
@@ -2106,7 +2121,7 @@ mod tests {
                 metrics: ComparisonRequest::Fitting,
             };
             let work = tokio::spawn(async move { preview.evaluate(request, &token).await });
-            until(|| calls.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            until(|| calls.load(Ordering::SeqCst) == TEST_WORKERS).await;
             gate.open();
             let result = serde_json::to_value(work.await.unwrap().unwrap()).unwrap();
             let rows = result["variants"].as_array().unwrap();
@@ -2135,6 +2150,7 @@ mod tests {
         let calls = work.clone();
         let setups = work.clone();
         preview.scheduler = Scheduler::with_work_and_graphs(
+            TEST_WORKERS,
             move |fit, pilot, metrics, projections, cancel| {
                 calls.fetch_add(1, Ordering::SeqCst);
                 normal(fit, pilot, metrics, projections, cancel)
@@ -2271,6 +2287,7 @@ mod tests {
             let calls = count.clone();
             let waiting = gate.0.clone();
             preview.scheduler = Scheduler::with_work_and_graphs(
+                TEST_WORKERS,
                 |_, _, _, _, _| panic!("unexpected full calculation"),
                 move |_, _, _, _| {
                     calls.fetch_add(1, Ordering::SeqCst);
@@ -2284,11 +2301,11 @@ mod tests {
             );
             let token = cancel.clone();
             let work = tokio::spawn(async move { preview.evaluate_fleet(request, &token).await });
-            until(|| count.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            until(|| count.load(Ordering::SeqCst) == TEST_WORKERS).await;
             cancel.cancel();
             assert_eq!(work.await.unwrap().unwrap_err().code, "cancelled");
             gate.open();
-            assert_eq!(count.load(Ordering::SeqCst), MAX_WORKERS);
+            assert_eq!(count.load(Ordering::SeqCst), TEST_WORKERS);
         });
     }
 
@@ -2525,6 +2542,7 @@ mod tests {
             let attempts = Arc::new(AtomicUsize::new(0));
             let calls = attempts.clone();
             preview.scheduler = Scheduler::with_work_and_graphs(
+                TEST_WORKERS,
                 |_, _, _, _, _| panic!("unexpected full calculation"),
                 move |fit, pilot, setup, cancel| {
                     let prepared = prepare(fit, pilot, setup, cancel)?;
@@ -2658,6 +2676,7 @@ mod tests {
             let count = Arc::new(AtomicUsize::new(0));
             let calls = count.clone();
             let scheduler = Scheduler::with_work_and_graphs(
+                TEST_WORKERS,
                 |_, _, _, _, _| panic!("this graph has a separate sampling step"),
                 move |_, _, _, _| {
                     calls.fetch_add(1, Ordering::SeqCst);
@@ -2811,7 +2830,7 @@ mod tests {
     fn cancelling_search_waiting_for_a_worker_never_starts_its_candidate() {
         runtime().block_on(async {
             let (scheduler, calls, gate) = blocked_scheduler();
-            let workers = (0..MAX_WORKERS)
+            let workers = (0..TEST_WORKERS)
                 .map(|slot| {
                     let scheduler = scheduler.clone();
                     tokio::spawn(async move {
@@ -2828,7 +2847,7 @@ mod tests {
                     })
                 })
                 .collect::<Vec<_>>();
-            until(|| calls.load(Ordering::SeqCst) == MAX_WORKERS).await;
+            until(|| calls.load(Ordering::SeqCst) == TEST_WORKERS).await;
             let cancel = CancellationToken::new();
             let candidate_scheduler = scheduler.clone();
             let candidate_cancel = cancel.clone();
@@ -2845,7 +2864,7 @@ mod tests {
                     .unwrap()
                     .code
             });
-            until(|| scheduler.shared.state.lock().unwrap().outstanding == MAX_WORKERS + 1).await;
+            until(|| scheduler.shared.state.lock().unwrap().outstanding == TEST_WORKERS + 1).await;
             cancel.cancel();
             let outcome = tokio::time::timeout(std::time::Duration::from_secs(10), candidate).await;
             gate.open();
@@ -2854,7 +2873,7 @@ mod tests {
                 worker.await.unwrap();
             }
             until(|| scheduler.shared.state.lock().unwrap().outstanding == 0).await;
-            assert_eq!(calls.load(Ordering::SeqCst), MAX_WORKERS);
+            assert_eq!(calls.load(Ordering::SeqCst), TEST_WORKERS);
         });
     }
 
@@ -3016,7 +3035,7 @@ mod tests {
             let attempts = Arc::new(AtomicUsize::new(0));
             let count = attempts.clone();
             let scheduler = Arc::new(Scheduler::with_work(move |_, _, _, _| {
-                if count.fetch_add(1, Ordering::SeqCst) < MAX_WORKERS {
+                if count.fetch_add(1, Ordering::SeqCst) < TEST_WORKERS {
                     panic!("simulated evaluator panic");
                 }
                 Ok(result())
@@ -3029,7 +3048,7 @@ mod tests {
                     CancellationToken::new(),
                 )
             };
-            for _ in 0..MAX_WORKERS {
+            for _ in 0..TEST_WORKERS {
                 let issue = try_fit().await.unwrap().unwrap_err();
                 assert_eq!(issue.code, "evaluation_failed");
             }
@@ -3038,7 +3057,7 @@ mod tests {
             assert!(Arc::ptr_eq(&first, &next));
             until(|| scheduler.shared.state.lock().unwrap().workers == 0).await;
             assert_eq!(scheduler.shared.state.lock().unwrap().outstanding, 0);
-            assert_eq!(attempts.load(Ordering::SeqCst), MAX_WORKERS + 1);
+            assert_eq!(attempts.load(Ordering::SeqCst), TEST_WORKERS + 1);
         });
     }
 
@@ -3119,6 +3138,7 @@ mod tests {
             let work_gate = gate_state.clone();
             let gate = TestGate(gate_state);
             let scheduler = Arc::new(Scheduler::with_work_and_graphs(
+                TEST_WORKERS,
                 |_, _, _, _, _| Ok(Product::Fit(result())),
                 move |_, _, _, _| {
                     work_count.fetch_add(1, Ordering::SeqCst);
@@ -3242,6 +3262,7 @@ mod tests {
             let worker_gate = gate_state.clone();
             let gate = TestGate(gate_state);
             let scheduler = Arc::new(Scheduler::with_work_and_graphs(
+                TEST_WORKERS,
                 |_, _, _, _, _| Ok(Product::Fit(result())),
                 move |_, _, _, cancel| {
                     worker_count.fetch_add(1, Ordering::SeqCst);
@@ -3372,7 +3393,7 @@ mod tests {
                     .await
                     .is_err()
             );
-            assert!(count.load(Ordering::SeqCst) <= MAX_WORKERS);
+            assert!(count.load(Ordering::SeqCst) <= TEST_WORKERS);
             tokens[MAX_EVALUATIONS - 1].cancel();
             assert!(tasks.pop().unwrap().await.unwrap().is_err());
             until(|| scheduler.shared.state.lock().unwrap().outstanding == MAX_EVALUATIONS - 1)
@@ -3489,6 +3510,7 @@ mod tests {
                 let count = Arc::new(AtomicUsize::new(0));
                 let work_count = count.clone();
                 let scheduler = Scheduler::with_work_and_graphs(
+                    TEST_WORKERS,
                     |_, _, _, _, _| panic!("expected fitted mobility inputs"),
                     move |_, _, _, _| {
                         work_count.fetch_add(1, Ordering::SeqCst);

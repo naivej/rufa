@@ -241,7 +241,7 @@ pub use saved_browser::{
     SavedFitPage, SavedFitTimeSource, SavedGenericLink,
 };
 pub use saved_fit_search::{SavedFitMatch, SavedFitSearch, SearchSavedFits};
-use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, MAX_WORKERS, ScheduledPilot, Scheduler};
+use scheduler::{MAX_CACHED_RESULTS, MAX_EVALUATIONS, ScheduledPilot, Scheduler};
 pub use search::{SearchHandle, SearchObjective, SearchRequest, SearchStatus};
 pub use ship_groups::{
     BrowseShipGroups, ShipBrowserUiLocale, ShipGroupHull, ShipGroupPage, ShipGroupSummary, ShipRace,
@@ -823,7 +823,7 @@ impl Preview {
                 revisions_per_comparison: MAX_VARIANTS,
                 comparisons_in_progress: MAX_COMPARISONS,
                 evaluations_in_progress: MAX_EVALUATIONS,
-                evaluation_workers: MAX_WORKERS,
+                evaluation_workers: self.scheduler.worker_limit,
                 cached_evaluations: MAX_CACHED_RESULTS,
                 cached_imports: MAX_CACHED_IMPORTS,
                 profiles: MAX_PROFILES,

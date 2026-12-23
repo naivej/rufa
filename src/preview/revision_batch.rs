@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use futures_util::{StreamExt, TryStreamExt, stream};
+use futures_util::{TryStreamExt, stream::FuturesUnordered};
 use tokio_util::sync::CancellationToken;
 
 use super::{
@@ -19,9 +19,9 @@ struct Comparison<'a> {
 }
 
 impl Preview {
-    /// Feed both workers from a single comparison. With competing calls,
-    /// take only one slot per new comparison in the shared queue. Buffered
-    /// futures return in input order and all detach together on cancellation.
+    /// A single call can fill the workers. Competing calls enter one row at
+    /// a time so they share the bounded queue. Refill on *any* completion,
+    /// even when the first input is slow. Cancellation drops all waiters.
     pub(super) async fn ordered_variants<T, F: Future<Output = Result<T, Issue>>>(
         &self,
         pending: impl Iterator<Item = F>,
@@ -31,7 +31,28 @@ impl Preview {
         } else {
             1
         };
-        stream::iter(pending).buffered(window).try_collect().await
+        let mut results = Vec::with_capacity(pending.size_hint().0);
+        async fn indexed<T>(
+            (i, future): (usize, impl Future<Output = Result<T, Issue>>),
+        ) -> Result<(usize, T), Issue> {
+            future.await.map(|row| (i, row))
+        }
+        let mut jobs = pending.enumerate();
+        let mut ready = FuturesUnordered::new();
+        for job in jobs.by_ref().take(window) {
+            ready.push(indexed(job));
+        }
+        while let Some((i, row)) = ready.try_next().await? {
+            results.resize_with(results.len().max(i + 1), || None);
+            results[i] = Some(row);
+            if let Some(job) = jobs.next() {
+                ready.push(indexed(job));
+            }
+        }
+        Ok(results
+            .into_iter()
+            .map(|row| row.expect("every row completed"))
+            .collect())
     }
 
     pub(super) async fn compare_revisions(

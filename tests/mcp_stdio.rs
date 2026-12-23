@@ -397,6 +397,11 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     assert_eq!(local["resource_fields"].as_array().unwrap().len(), 19);
     assert_eq!(local["candidates_per_call"], 128);
     assert_eq!(local["modules_per_fit"], 64);
+    let limits = &result["structuredContent"]["limits"];
+    let workers = limits["evaluation_workers"].as_u64().unwrap() as usize;
+    let available = std::thread::available_parallelism().map_or(1, usize::from);
+    assert_eq!(workers, available.min(4));
+    assert_eq!(limits["evaluations_in_progress"], 32);
     assert_eq!(
         serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
         result["structuredContent"]
