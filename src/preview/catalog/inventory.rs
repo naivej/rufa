@@ -3,8 +3,8 @@
 
 use super::{
     ADDITION_SLOT_QUERY, BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, LANGUAGES, MARKET,
-    MISSING_META_LEVEL, MarketSearch, MarketTree, RawSearch, ReplacementIndex, ShipGroups,
-    SkillEdges, Translation, effective_group, market_publication,
+    MISSING_META_LEVEL, MarketTree, ReplacementIndex, ShipGroups, SkillEdges, Translation,
+    effective_group, market_publication,
 };
 use crate::preview::{
     item_text::{ItemText, Table, TextBuilder},
@@ -298,8 +298,8 @@ impl Inventory {
             tables.races,
         )?;
         let browse = BrowseIndex {
-            market_search: MarketSearch::new(&items),
-            raw_search: RawSearch::new(items.iter().map(|item| item.name.as_ref())),
+            market_search: Default::default(),
+            raw_search: Default::default(),
             names: Arc::new(CatalogNames::new(items, localized_text, localized_names)),
             meta_levels: meta_levels.into_boxed_slice(),
             ship_indices,

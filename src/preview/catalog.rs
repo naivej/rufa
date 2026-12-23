@@ -3,7 +3,7 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BinaryHeap, HashMap},
     hash::{BuildHasher, RandomState},
-    sync::{Arc, LazyLock},
+    sync::{Arc, LazyLock, OnceLock},
 };
 
 use super::market_jargon::{Dictionary, JargonSource};
@@ -291,7 +291,7 @@ pub enum InspectCatalogItem {
 
 pub(super) struct BrowseIndex {
     names: Arc<CatalogNames>,
-    raw_search: RawSearch,
+    raw_search: OnceLock<RawSearch>,
     meta_levels: Box<[u8]>,
     ship_indices: Vec<usize>,
     skills_by_name: Box<[usize]>,
@@ -300,7 +300,7 @@ pub(super) struct BrowseIndex {
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,
     category_names: BTreeMap<u32, String>,
-    market_search: MarketSearch,
+    market_search: OnceLock<MarketSearch>,
     market_icon_ids: Box<[u16]>,
     variation_edges: Vec<(u32, u32)>,
     variation_groups: HashMap<u32, Vec<u32>>,
@@ -398,14 +398,15 @@ enum Translation {
 }
 
 /// A catalog row owns its canonical name. Only different translations need
-/// string storage. The reverse index covers all six languages, including
-/// canonical names used for both EFT and skill imports.
+/// string storage. English takes precedence in both EFT and skill imports,
+/// so an English match needs neither the translations nor their reverse index.
 struct CatalogNames {
     items: Box<[CatalogItem]>,
     text: Box<str>,
     translations: Box<[[Translation; LANGUAGES]]>,
     hasher: RandomState,
-    by_name: hashbrown::HashTable<u32>,
+    english: OnceLock<hashbrown::HashTable<u32>>,
+    aliases: OnceLock<hashbrown::HashTable<u32>>,
 }
 
 impl CatalogNames {
@@ -414,27 +415,40 @@ impl CatalogNames {
         text: String,
         translations: Vec<[Translation; LANGUAGES]>,
     ) -> Self {
-        let mut names = Self {
+        Self {
             items: items.into_boxed_slice(),
             text: text.into_boxed_str(),
             translations: translations.into_boxed_slice(),
             hasher: RandomState::new(),
-            by_name: hashbrown::HashTable::new(),
+            english: OnceLock::new(),
+            aliases: OnceLock::new(),
+        }
+    }
+
+    fn build_index(&self, english: bool) -> hashbrown::HashTable<u32> {
+        let count = u32::try_from(self.items.len() * NAMES_PER_ITEM).expect("pinned catalog size");
+        let capacity = if english {
+            self.items.len()
+        } else {
+            self.translations
+                .iter()
+                .flatten()
+                .filter(|t| matches!(t, Translation::Text { len: 1.., .. }))
+                .count()
         };
-        let count = u32::try_from(names.items.len() * NAMES_PER_ITEM).expect("pinned catalog size");
-        let mut by_name = hashbrown::HashTable::with_capacity(count as usize);
+        let mut by_name = hashbrown::HashTable::with_capacity(capacity);
         let hash = |i: &u32| {
-            names
-                .hasher
-                .hash_one(names.indexed(*i).expect("indexed name"))
+            self.hasher
+                .hash_one(self.indexed(*i).expect("indexed name"))
         };
         for i in 0..count {
-            if let Some(name) = names.indexed(i) {
-                by_name.insert_unique(names.hasher.hash_one(name), i, hash);
+            if (i as usize).is_multiple_of(NAMES_PER_ITEM) == english
+                && let Some(name) = self.indexed(i)
+            {
+                by_name.insert_unique(self.hasher.hash_one(name), i, hash);
             }
         }
-        names.by_name = by_name;
-        names
+        by_name
     }
 
     // Position zero within each row is canonical. Aliases of the English
@@ -492,23 +506,19 @@ impl NameIndex {
 
     pub(super) fn resolve(&self, name: &str) -> Result<Option<TypeId>, Vec<TypeId>> {
         let names = &self.names;
-        let mut english: Option<TypeId> = None;
-        let mut ids = Vec::new();
-        for &position in names.by_name.iter_hash(names.hasher.hash_one(name)) {
+        let hash = names.hasher.hash_one(name);
+        let matches = |&position: &u32| {
             let item = &names.items[position as usize / NAMES_PER_ITEM];
-            if self.skills_only && item.category_id != 16 || names.indexed(position) != Some(name) {
-                continue;
-            }
-            if (position as usize).is_multiple_of(NAMES_PER_ITEM) {
-                // Pyfa uses the first canonical row in type ID order.
-                english = Some(english.map_or(item.type_id, |id| id.min(item.type_id)));
-            } else {
-                ids.push(item.type_id);
-            }
+            ((!self.skills_only || item.category_id == 16) && names.indexed(position) == Some(name))
+                .then_some(item.type_id)
+        };
+        // Pyfa uses the first canonical row in type ID order.
+        let english = names.english.get_or_init(|| names.build_index(true));
+        if let Some(id) = english.iter_hash(hash).filter_map(matches).min() {
+            return Ok(Some(id));
         }
-        if english.is_some() {
-            return Ok(english);
-        }
+        let aliases = names.aliases.get_or_init(|| names.build_index(false));
+        let mut ids: Vec<_> = aliases.iter_hash(hash).filter_map(matches).collect();
         ids.sort_unstable();
         ids.dedup();
         match ids.as_slice() {
@@ -538,6 +548,16 @@ impl BrowseIndex {
         self.skills_by_name.iter().map(|&i| &self.names.items[i])
     }
 
+    fn raw_search(&self) -> &RawSearch {
+        self.raw_search
+            .get_or_init(|| RawSearch::new(self.names.items.iter().map(|item| item.name.as_ref())))
+    }
+
+    fn market_search(&self) -> &MarketSearch {
+        self.market_search
+            .get_or_init(|| MarketSearch::new(&self.names.items))
+    }
+
     pub(super) fn name_index(&self, skills_only: bool) -> NameIndex {
         NameIndex {
             names: self.names.clone(),
@@ -553,7 +573,7 @@ impl BrowseIndex {
         let language = request.game_data_language.unwrap_or_default();
         if request.view == CatalogView::Market {
             let matches =
-                self.market_search
+                self.market_search()
                     .read(&request.text, language, jargon, |cancellation| {
                         self.scan_market(&request.text, language, jargon, cancellation)
                     })?;
@@ -564,7 +584,7 @@ impl BrowseIndex {
             let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
             let matches = |&&index: &&usize| {
                 let name = match language.translation_index() {
-                    None => Cow::Borrowed(self.raw_search.english(index)),
+                    None => Cow::Borrowed(self.raw_search().english(index)),
                     Some(language) => {
                         let Some(name) = self.translated_name(index, language) else {
                             return false;
@@ -616,7 +636,7 @@ impl BrowseIndex {
                 Some(lang) => self.translated_name(index, lang),
             }
         });
-        let positions = self.raw_search.find(language, &request.text, names);
+        let positions = self.raw_search().find(language, &request.text, names);
         let matches = positions
             .iter()
             .map(|&index| &self.names.items[index])
@@ -635,7 +655,7 @@ impl BrowseIndex {
     ) -> Result<CatalogPage, Issue> {
         let language = request.game_data_language.unwrap_or_default();
         let indices = self
-            .market_search
+            .market_search()
             .read_async(&request.text, language, jargon, cancellation, scan)
             .await?;
         Ok(self.market_page(request, &indices, language, jargon))
@@ -649,11 +669,11 @@ impl BrowseIndex {
         cancellation: &CancellationToken,
     ) -> Result<Arc<[usize]>, Issue> {
         let translated = language.translation_index();
-        self.market_search.scan(
+        self.market_search().scan(
             language,
             text,
             jargon,
-            &self.raw_search,
+            self.raw_search(),
             |index| match translated {
                 Some(language) => self.translated_name(index, language),
                 None => Some(self.names.items[index].name.as_ref()),
@@ -1377,6 +1397,23 @@ mod tests {
     use std::{env, path::PathBuf};
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn fitting_only_session_does_not_allocate_name_and_search_indexes() {
+        let path = PathBuf::from(env::var_os("RUFA_EVE_DB").unwrap());
+        let catalog = super::super::Preview::open(&path).unwrap().browse_index;
+        assert!(catalog.names.english.get().is_none());
+        assert!(catalog.names.aliases.get().is_none());
+        assert!(catalog.raw_search.get().is_none());
+        assert!(catalog.market_search.get().is_none());
+        let index = catalog.name_index(false);
+        assert_eq!(index.resolve("Kestrel"), Ok(Some(602)));
+        assert!(catalog.names.aliases.get().is_none());
+        assert_eq!(index.resolve("采矿驳船操作"), Err(vec![17940, 57207]));
+        assert!(catalog.raw_search.get().is_none());
+        assert!(catalog.market_search.get().is_none());
+    }
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
