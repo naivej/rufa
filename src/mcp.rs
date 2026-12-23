@@ -3,7 +3,7 @@ use std::{ffi::OsString, path::PathBuf, sync::Arc};
 use rmcp::{
     Json, RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{ProgressNotificationParam, ServerCapabilities, ServerConfig},
+    model::{CallToolResult, ProgressNotificationParam, ServerCapabilities, ServerConfig},
     service::RequestContext,
     tool, tool_handler, tool_router,
     transport::{async_rw::AsyncRwTransport, stdio},
@@ -267,6 +267,38 @@ fn object_schema<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
     let mut schema = (*rmcp::handler::server::common::schema_for_type::<T>()).clone();
     schema.insert("type".into(), "object".into());
     Arc::new(schema)
+}
+
+// Keep rmcp's JSON text fallback unless a structured client opts out for
+// this one comparison. Do not format a second copy just to discard it.
+// Whole-call errors always retain their text for generic MCP error handlers.
+fn comparison_reply(
+    context: &RequestContext<RoleServer>,
+    result: Result<impl Serialize, Issue>,
+) -> Result<CallToolResult, rmcp::ErrorData> {
+    let encode_error = |error: serde_json::Error| {
+        rmcp::ErrorData::internal_error(format!("Failed to serialize comparison: {error}"), None)
+    };
+    let value = match result {
+        Ok(data) => serde_json::to_value(data).map_err(encode_error)?,
+        Err(issue) => {
+            return Ok(CallToolResult::structured_error(
+                serde_json::to_value(issue).map_err(encode_error)?,
+            ));
+        }
+    };
+    if context
+        .meta
+        .get("rufa/structuredOnly")
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        let mut reply = CallToolResult::success(Vec::new());
+        reply.structured_content = Some(value);
+        Ok(reply)
+    } else {
+        Ok(CallToolResult::structured(value))
+    }
 }
 
 #[derive(Deserialize)]
@@ -1821,8 +1853,8 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
         &self,
         Parameters(request): Parameters<EvaluateRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EvaluateResponse>, Json<Issue>> {
-        match request {
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let result = match request {
             EvaluateRequest::Fleet(request) => self
                 .preview
                 .evaluate_fleet(request, &context.ct)
@@ -1843,12 +1875,12 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
                 .evaluate(request, &context.ct)
                 .await
                 .map(EvaluateResponse::Fitting),
-        }
-        .map(Json)
-        .map_err(Json)
+        };
+        comparison_reply(&context, result)
     }
 
     #[tool(
+        output_schema = rmcp::handler::server::tool::schema_for_output::<LocalEvaluationResult>(),
         description = r#"Compare up to 128 inline fits or revision references with explicit pilots. Keep the entire JSON request below 256 KiB. Split larger inputs into independent batches. For two Rifter revisions use {"candidates":[{"workspace":1,"revision":1,"pilot":{"default_skill_level":5,"skill_levels":{}}},{"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}]}. Results preserve order and reference identity. Failed candidates include a field and cause, including unknown_type_id for missing Kestrel module IDs and expected_ship for non-ship hull IDs. See describe_environment.local_fitting for qualified fits and sparse-rack positions. Set metrics=tactical_mode for a bare All 5 Confessor (34317) to report the effective stance ID, fitted signature radius in m and armor resonance as damage fractions. Set metrics=propulsion for a qualified Kestrel with an active 1MN Afterburner I and online Improved Cloaking Device II. Register the typed fit once or supply it inline. Pass each complete pilot returned by inspect_pyfa_character to compare effective clone skills, native missing skills, ship max speed in m/s and afterburner cycle in ms. Set metrics=shield_repair to include effective local shield repair for qualified All 5 Kestrels with one Small Shield Booster I. Compare an implant-free fit to inline fits or registered revisions with enabled or disabled High-, Mid- or Low-grade Crystals, one per slot. For the qualified All 5 Golem, compare Bastion Module I online and active with metrics=shield_repair for reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. See describe_environment.local_fitting for the full loadout. Use metrics=shield_repair for an inline All 5 Cyclone (16231) with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. Use active, online or offline. Omit incoming_damage_weights for uniform damage or pass finite nonnegative weights in EM, thermal, kinetic and explosive order with at least one positive value. For pure EM use [100,0,0,0]. Read shield_repair_hp_per_s and sustained_shield_repair_hp_per_s for reinforced and sustained HP/s. effective_shield_repair_hp_per_s and effective_sustained_shield_repair_hp_per_s report the corresponding EHP/s. shield_recharge_hp_per_s and shield_recharge_ehp_per_s report peak passive recharge. Set factor_reload=true to include reload in sustained repair. The default is false. Online and offline return zero active repair and include passive recharge. Use metrics=mining to compare the qualified inline or registered All 5 Procurer fits. See describe_environment.local_fitting for the two configurations and drone stack behavior. Set factor_reload=true to compare qualified Thanatos paper DPS with reload. For an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084), use the default fitting metrics with reload off. Load SCARAB Breacher Pod S (85088) or leave the launcher unloaded. Add target_hp from 0 to 100000 to each inline or revision candidate, or omit it for the stock unbounded target. Compare paper_dps.pure and paper_volley_hp.pure. breacher.launcher_paper_dps reports the launcher's raw value. For All 5 Helios travel fits the default fitting result includes travel with maximum speed in m/s, targeting range in m, scan resolution in mm, fitted warp scramble status, bubble immunity and the release limit for the fitted Hobgoblin I when present. Use the drone bandwidth resource pair for active usage and available capacity; fitting_diagnostics gives the affected stack when it is over capacity. For a Bifrost with an active Micro Jump Field Generator use {"metrics":"activation","candidates":[{"fit":{"ship_type_id":37480,"modules":[{"type_id":37479,"state":"active"}]},"system_security":"nullsec","pilot":{"default_skill_level":5,"skill_levels":{}}}]}. For an Orca (28606) use one Large Industrial Core I (58945). Supply either module on a Kestrel (602) as a wrong-hull control. Use hisec or nullsec per candidate or omit system_security for the hisec default. The result includes each candidate's effective security and fitted state, hull fit and security activation restriction alongside cycle, fuel and ship attributes. Use metrics=targeting with an All 5 Astrahus (35832) and one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Compare inline or registered candidates. Omit system_security to inherit the revision setting or use unset for an inline fit. Explicit null overrides to unset, which uses nullsec. The targeting result reports selected and effective security, fitted range in meters and scan resolution in millimeters. Use evaluate_fits for captured contexts.
 Compare Pacifier shield repair with {"metrics":"shield_repair","candidates":[{"fit":{"ship_type_id":44993,"modules":[{"type_id":399}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"pilot_security":{"character":4.25}},{"fit":{"ship_type_id":44993,"modules":[{"type_id":399}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"pilot_security":{"character":4.25,"override":0}}]}. Use one active Small Shield Booster I in medium slot 0. Omit pilot_security for the All 5 character's status of 5. For a saved pilot with All 5 skills, copy security_status.effective_value from inspect_pyfa_character into character. Omit override to use the revision's choice or inherit inline. Null forces inheritance, zero is explicit. Values range from -10 to 5. Compare pilot_security.checked, effective and metrics.effective_shield_repair_hp_per_s.
 
@@ -1871,12 +1903,9 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
         &self,
         Parameters(request): Parameters<EvaluateLocalFits>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<LocalEvaluationResult>, Json<Issue>> {
-        self.preview
-            .evaluate_local(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(Json)
+    ) -> Result<CallToolResult, rmcp::ErrorData> {
+        let result = self.preview.evaluate_local(request, &context.ct).await;
+        comparison_reply(&context, result)
     }
 
     #[tool(
@@ -1914,7 +1943,7 @@ impl ServerHandler for Server {
 
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Clients reading structuredContent may set _meta.rufa/structuredOnly to true on evaluate_fits and evaluate_local_fits calls to omit duplicate success text. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 

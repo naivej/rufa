@@ -22,6 +22,12 @@ only the corrected candidates. When the client supports concurrent requests,
 start with two independent batches in flight and respect the limits in
 `describe_environment`.
 
+Clients that read `structuredContent` can include
+`"_meta":{"rufa/structuredOnly":true}` beside `arguments` in the
+`tools/call` parameters for `evaluate_local_fits` and `evaluate_fits`.
+This skips the duplicate text on success. Omit it for text-only clients.
+Read failures in each variant even when the call succeeds.
+
 ## Catalog, market and attribute overrides
 
 Keep filters fixed across pages. Follow a non-null cursor even through empty
