@@ -60,13 +60,56 @@ impl Reference {
     }
 }
 
+// Keep each language independently accessible after closing the verified
+// database. LazyLock drops the compressed bytes once a block is expanded.
+// A row keeps a stable address even if several readers inspect it at once.
+type NameText = std::sync::LazyLock<Box<str>, Box<dyn FnOnce() -> Box<str> + Send + Sync>>;
+pub(super) type NameBlock = [NameText; LANGUAGES];
+
+#[derive(Default)]
+struct NameBuilder {
+    blocks: Vec<NameBlock>,
+    pending: [String; LANGUAGES],
+}
+
+impl NameBuilder {
+    fn append(&mut self, language: usize, name: &str) -> Result<Translation, CatalogError> {
+        let len =
+            u16::try_from(name.len()).map_err(|_| CatalogError::Capacity("localized name"))?;
+        if self.pending[language].len() + name.len() > usize::from(u16::MAX) {
+            self.flush();
+        }
+        let block = u16::try_from(self.blocks.len())
+            .map_err(|_| CatalogError::Capacity("localized name blocks"))?;
+        let text = &mut self.pending[language];
+        let start = text.len() as u16;
+        text.push_str(name);
+        Ok(Translation::Text { block, start, len })
+    }
+
+    fn flush(&mut self) {
+        use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
+        self.blocks.push(std::array::from_fn(|i| {
+            let text = &mut self.pending[i];
+            let packed = compress_prepend_size(text.as_bytes()).into_boxed_slice();
+            text.clear();
+            NameText::new(Box::new(move || {
+                let bytes = decompress_size_prepended(&packed).expect("snapshot names");
+                String::from_utf8(bytes)
+                    .expect("UTF-8 snapshot names")
+                    .into_boxed_str()
+            }))
+        }));
+    }
+}
+
 struct Types {
     inventory: Vec<InventoryType>,
     items: Vec<CatalogItem>,
     meta_levels: Vec<u8>,
     icon_ids: Vec<u16>,
     localized_names: Vec<[Translation; LANGUAGES]>,
-    localized_text: String,
+    localized_text: Vec<NameBlock>,
     replacements: Vec<(u32, String)>,
     skills: SkillEdges,
     descriptions: Table,
@@ -90,7 +133,7 @@ impl Types {
         let mut skills = SkillEdges::default();
         let mut inventory = Vec::new();
         let mut localized_names = Vec::new();
-        let mut localized_text = String::new();
+        let mut names = NameBuilder::default();
         let mut replacement_rows = Vec::new();
         while let Some(row) = rows.next()? {
             let kind = InventoryType::read(row)?;
@@ -132,12 +175,7 @@ impl Types {
                 *label = if name == item.name.as_ref() {
                     Translation::English
                 } else {
-                    let start = u32::try_from(localized_text.len())
-                        .map_err(|_| CatalogError::Capacity("localized names"))?;
-                    let len = u16::try_from(name.len())
-                        .map_err(|_| CatalogError::Capacity("localized name"))?;
-                    localized_text.push_str(name);
-                    Translation::Text { start, len }
+                    names.append(language, name)?
                 };
             }
             localized_names.push(labels);
@@ -150,13 +188,14 @@ impl Types {
             }
             meta_levels.push(meta_level.unwrap_or(MISSING_META_LEVEL));
         }
+        names.flush();
         Ok(Self {
             inventory,
             items,
             meta_levels,
             icon_ids,
             localized_names,
-            localized_text,
+            localized_text: names.blocks,
             replacements: replacement_rows,
             skills,
             descriptions: descriptions.finish(),
@@ -213,31 +252,30 @@ impl Inventory {
         tables: Reference,
     ) -> Result<CatalogIndexes, CatalogError> {
         let count = self.0.iter().map(|part| part.items.len()).sum();
-        let bytes = self
+        let blocks = self
             .0
             .iter()
             .map(|part| part.localized_text.len())
             .sum::<usize>();
-        u32::try_from(bytes).map_err(|_| CatalogError::Capacity("localized names"))?;
+        u16::try_from(blocks).map_err(|_| CatalogError::Capacity("localized name blocks"))?;
         let mut items = Vec::with_capacity(count);
         let mut meta_levels = Vec::with_capacity(count);
         let mut icon_ids = Vec::with_capacity(count);
         let mut localized_names = Vec::with_capacity(count);
-        let mut localized_text = String::with_capacity(bytes);
+        let mut localized_text = Vec::with_capacity(blocks);
         let mut replacement_rows = Vec::new();
         let mut skills = SkillEdges::default();
         let mut descriptions = Vec::new();
         for mut part in self.0 {
-            // Translations use byte positions within each reader's compact
-            // string. The combined size was checked before moving the rows.
-            let base = localized_text.len() as u32;
+            // Rebase each reader's block IDs without copying any text.
+            let base = localized_text.len() as u16;
             for label in part.localized_names.iter_mut().flatten() {
-                if let Translation::Text { start, .. } = label {
-                    *start += base;
+                if let Translation::Text { block, .. } = label {
+                    *block += base;
                 }
             }
             localized_names.extend(part.localized_names);
-            localized_text.push_str(&part.localized_text);
+            localized_text.extend(part.localized_text);
             items.extend(part.items);
             meta_levels.extend(part.meta_levels);
             icon_ids.extend(part.icon_ids);

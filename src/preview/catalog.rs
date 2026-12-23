@@ -394,7 +394,7 @@ const NAMES_PER_ITEM: usize = LANGUAGES + 1;
 enum Translation {
     Missing,
     English,
-    Text { start: u32, len: u16 },
+    Text { block: u16, start: u16, len: u16 },
 }
 
 /// A catalog row owns its canonical name. Only different translations need
@@ -402,7 +402,7 @@ enum Translation {
 /// so an English match needs neither the translations nor their reverse index.
 struct CatalogNames {
     items: Box<[CatalogItem]>,
-    text: Box<str>,
+    text: Box<[inventory::NameBlock]>,
     translations: Box<[[Translation; LANGUAGES]]>,
     hasher: RandomState,
     english: OnceLock<hashbrown::HashTable<u32>>,
@@ -410,14 +410,24 @@ struct CatalogNames {
 }
 
 impl CatalogNames {
+    #[cfg(test)]
+    fn expanded_bytes(&self) -> usize {
+        self.text
+            .iter()
+            .flatten()
+            .filter_map(LazyLock::get)
+            .map(|text| text.len())
+            .sum()
+    }
+
     fn new(
         items: Vec<CatalogItem>,
-        text: String,
+        text: Vec<inventory::NameBlock>,
         translations: Vec<[Translation; LANGUAGES]>,
     ) -> Self {
         Self {
             items: items.into_boxed_slice(),
-            text: text.into_boxed_str(),
+            text: text.into_boxed_slice(),
             translations: translations.into_boxed_slice(),
             hasher: RandomState::new(),
             english: OnceLock::new(),
@@ -469,8 +479,9 @@ impl CatalogNames {
         match self.translations[row][language] {
             Translation::Missing => None,
             Translation::English => Some(&self.items[row].name),
-            Translation::Text { start, len } => {
-                Some(&self.text[start as usize..][..usize::from(len)])
+            Translation::Text { block, start, len } => {
+                let text = &self.text[usize::from(block)][language];
+                Some(&text[usize::from(start)..][..usize::from(len)])
             }
         }
     }
@@ -499,7 +510,7 @@ impl NameIndex {
             })
             .collect();
         Self {
-            names: Arc::new(CatalogNames::new(items, String::new(), rows)),
+            names: Arc::new(CatalogNames::new(items, Vec::new(), rows)),
             skills_only: false,
         }
     }
@@ -1397,6 +1408,25 @@ mod tests {
     use std::{env, path::PathBuf};
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn inspecting_one_translation_only_expands_its_own_language_block() {
+        let path = PathBuf::from(env::var_os("RUFA_EVE_DB").unwrap());
+        let catalog = super::super::Preview::open(&path).unwrap().browse_index;
+        assert_eq!(catalog.name_index(false).resolve("Kestrel"), Ok(Some(602)));
+        assert_eq!(catalog.names.expanded_bytes(), 0);
+        for id in [499, 602, 2331, 23059, 34317, 499] {
+            let before = catalog.names.expanded_bytes();
+            let language = GameDataLanguage::Zh;
+            let actual = catalog.translated_type_name(id, language).unwrap();
+            let after = catalog.names.expanded_bytes();
+            assert!(after - before <= 64 * 1024);
+            assert_eq!(catalog.translated_type_name(id, language), Some(actual));
+            assert_eq!(catalog.names.expanded_bytes(), after);
+        }
+        assert!(catalog.names.expanded_bytes() > 0);
+    }
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
