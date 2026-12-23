@@ -56,11 +56,14 @@ pub struct EvaluateFleet {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FleetScenario {
+    #[schemars(length(min = 1, max = MAX_SHIPS))]
     pub ships: Vec<FleetShip>,
     #[serde(default)]
+    #[schemars(length(max = MAX_LINKS))]
     pub links: Vec<FleetLink>,
     /// Each swap changes one fit revision in the base scenario.
     #[serde(default)]
+    #[schemars(length(max = MAX_SWAPS))]
     pub swaps: Vec<FleetSwap>,
 }
 

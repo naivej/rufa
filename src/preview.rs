@@ -262,6 +262,7 @@ const CORE_SCANNER_PROBE_I: crate::TypeId = 30013;
 const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
+const PILOTS: [PilotPreset; 3] = [PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured];
 const MAX_LOCAL_CANDIDATES: usize = 128;
 const MAX_COMPARISONS: usize = 16;
 const REFINE_REVISION: &str = "489604fedc820e5739456716ce0def318a1eb8c9";
@@ -691,7 +692,7 @@ impl Preview {
                 .collect(),
             metrics: RefineEvaluator::METRIC_FIELDS,
             resource_fields: RefineEvaluator::RESOURCE_FIELDS,
-            pilots: [PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured],
+            pilots: PILOTS,
             settings: SETTINGS,
             capacitor: CapacitorEnvironment {
                 tool: "evaluate_fits",
@@ -3172,7 +3173,7 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<EvaluationResult, Issue> {
         check_length("revisions", request.revisions.len(), MAX_VARIANTS)?;
-        check_length("pilots", request.pilots.len(), 3)?;
+        check_length("pilots", request.pilots.len(), PILOTS.len())?;
         if let ComparisonRequest::Capacitor {
             projected_modules, ..
         } = &request.metrics

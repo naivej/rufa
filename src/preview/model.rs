@@ -151,6 +151,7 @@ pub enum DeriveFit {
         /// EFT Config hull. Defaults to Kestrel. Use 11172 for Helios.
         ship_type_id: Option<TypeId>,
         /// Raw fit text for each fit, in input order.
+        #[schemars(length(min = 1, max = super::MAX_IMPORTS))]
         inputs: Vec<String>,
     },
     /// Store a qualified typed fit as an immutable revision.
@@ -298,7 +299,7 @@ pub struct ExportedFitFile {
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged)]
 pub enum FitEdits {
-    Typed(Vec<FitEdit>),
+    Typed(#[schemars(length(min = 1, max = super::MAX_EDITS))] Vec<FitEdit>),
     Cargo(CargoText),
     Bay(BayText),
     FittedModule(FittedModuleText),
@@ -807,7 +808,9 @@ impl FitEdit {
 #[serde(deny_unknown_fields)]
 pub struct EvaluateFits {
     pub workspace: u64,
+    #[schemars(length(min = 1, max = super::MAX_VARIANTS))]
     pub revisions: Vec<u64>,
+    #[schemars(length(min = 1, max = super::PILOTS.len()))]
     pub pilots: Vec<PilotPreset>,
     #[serde(default)]
     pub metrics: ComparisonRequest,
