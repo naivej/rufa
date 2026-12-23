@@ -41,7 +41,6 @@ impl Layout<'_> {
             && fit.boosters.is_empty()
             && fit.mode_type_id.is_none()
             && fit.implants.len() <= 16
-            && self.pilot.skill_levels.len() <= 128
             && fit.modules.iter().all(|m| {
                 m.range_m.is_none()
                     && m.spool.is_none()
@@ -54,16 +53,20 @@ impl Layout<'_> {
 pub(super) struct Installed {
     pub fit_id: FitId,
     pub skills: HashSet<ItemId>,
-    pub module_ids: Vec<ItemId>,
-    pub resolved: Vec<ResolvedModule>,
+    pub modules: Vec<InstalledModule>,
     pub uses: usize,
     hull: TypeId,
     rocket_family: bool,
     selected: Vec<TypeId>,
     extra: BTreeSet<TypeId>,
-    pilot: Pilot,
+    preset: Option<u8>,
     implants: Vec<FitImplant>,
-    modules: Vec<Module>,
+}
+
+pub(super) struct InstalledModule {
+    pub requested: Module,
+    pub resolved: ResolvedModule,
+    pub id: ItemId,
 }
 
 impl Installed {
@@ -77,12 +80,11 @@ impl Installed {
                 .modules
                 .iter()
                 .zip(&layout.fit.modules)
-                .zip(&self.resolved)
-                .all(|((old, new), installed)| {
-                    old.slot_index == new.slot_index
-                        && (old.type_id == new.type_id
+                .all(|(old, new)| {
+                    old.requested.slot_index == new.slot_index
+                        && (old.requested.type_id == new.type_id
                             || refine_data::find_module(new.type_id, layout.local).is_some_and(
-                                |spec| refine_data::slot_for_rack(spec.rack) == installed.slot,
+                                |spec| refine_data::slot_for_rack(spec.rack) == old.resolved.slot,
                             ))
                 })
     }
@@ -93,13 +95,16 @@ impl Installed {
         pilot: &Pilot,
         default: SkillLevel,
     ) -> Result<(), EvaluationError> {
-        if self.pilot != *pilot {
-            let mut skills = fit.iter_skills();
-            while let Some(mut skill) = skills.next() {
-                let level = skill_level(pilot, from_item_id(skill.get_type_id())?, default)?;
-                if skill.get_level() != level {
-                    skill.set_level(level);
-                }
+        if pilot.skill_levels.is_empty() && self.preset == Some(pilot.default_skill_level) {
+            return Ok(());
+        }
+        // The system already holds the previous levels. Visit only the skills
+        // selected for this ship, even when a saved character supplies them all.
+        let mut skills = fit.iter_skills();
+        while let Some(mut skill) = skills.next() {
+            let level = skill_level(pilot, from_item_id(skill.get_type_id())?, default)?;
+            if skill.get_level() != level {
+                skill.set_level(level);
             }
         }
         Ok(())
@@ -114,10 +119,6 @@ impl Installed {
             implant.remove();
         }
         true
-    }
-
-    pub fn unchanged(&self, index: usize, module: &Module) -> bool {
-        self.modules[index] == *module
     }
 }
 
@@ -142,19 +143,34 @@ impl Pool {
         if uses >= MAX_USES {
             return;
         }
+        let (resolved, ids) = modules;
+        let modules = layout
+            .fit
+            .modules
+            .iter()
+            .zip(resolved)
+            .zip(ids)
+            .map(|((requested, resolved), id)| InstalledModule {
+                requested: requested.clone(),
+                resolved: resolved.clone(),
+                id,
+            })
+            .collect();
         let state = Installed {
             fit_id,
             skills,
-            resolved: modules.0.to_owned(),
-            module_ids: modules.1,
+            modules,
             uses,
             hull: layout.fit.ship_type_id,
             rocket_family: layout.rocket_family,
             selected: layout.skills.to_owned(),
             extra: layout.extra.clone(),
-            pilot: layout.pilot.clone(),
+            preset: layout
+                .pilot
+                .skill_levels
+                .is_empty()
+                .then_some(layout.pilot.default_skill_level),
             implants: layout.fit.implants.clone(),
-            modules: layout.fit.modules.clone(),
         };
         let mut ready = self.0.lock().unwrap();
         let retired = (ready.len() == MAX_READY).then(|| ready.pop_back());

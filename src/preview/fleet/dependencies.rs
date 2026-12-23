@@ -7,15 +7,15 @@ use super::{
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-type Ships = u8;
-const _: () = assert!(MAX_SHIPS <= Ships::BITS as usize);
+type ShipMask = u8;
+const _: () = assert!(MAX_SHIPS <= ShipMask::BITS as usize);
 
-fn contains(ships: Ships, index: usize) -> bool {
+fn contains(ships: ShipMask, index: usize) -> bool {
     ships & (1 << index) != 0
 }
 
 impl FleetScenario {
-    pub(super) fn swap_targets(&self) -> Ships {
+    pub(super) fn swap_targets(&self) -> ShipMask {
         self.ships
             .iter()
             .enumerate()
@@ -49,7 +49,7 @@ impl Link {
         }
     }
 
-    fn applies_to(&self, inputs: Ships) -> bool {
+    fn applies_to(&self, inputs: ShipMask) -> bool {
         contains(inputs, self.endpoints().1)
             // An emitter also boosts itself, even when the explicit
             // recipient is measured by another job.
@@ -59,8 +59,8 @@ impl Link {
 
 #[derive(Clone, Copy, Default, Serialize)]
 pub(super) struct Group {
-    inputs: Ships,
-    outputs: Ships,
+    inputs: ShipMask,
+    outputs: ShipMask,
 }
 
 impl Group {
@@ -73,9 +73,9 @@ impl Group {
     }
 }
 
-pub(super) fn groups(count: usize, links: &[Link], swaps: Ships) -> Vec<Group> {
+pub(super) fn groups(count: usize, links: &[Link], swaps: ShipMask) -> Vec<Group> {
     if swaps == 0 {
-        let all = ((1u16 << count) - 1) as Ships;
+        let all = ((1u16 << count) - 1) as ShipMask;
         return vec![Group {
             inputs: all,
             outputs: all,
@@ -83,7 +83,7 @@ pub(super) fn groups(count: usize, links: &[Link], swaps: Ships) -> Vec<Group> {
     }
     // Each ship starts with itself and inherits its sources' dependencies.
     // Transitive closure over the six participants also handles cycles.
-    let mut inputs: [Ships; MAX_SHIPS] = std::array::from_fn(|i| 1 << i);
+    let mut inputs: [ShipMask; MAX_SHIPS] = std::array::from_fn(|i| 1 << i);
     for link in links {
         if let (Some(from), to) = link.endpoints() {
             inputs[to] |= 1 << from;
@@ -96,7 +96,7 @@ pub(super) fn groups(count: usize, links: &[Link], swaps: Ships) -> Vec<Group> {
             }
         }
     }
-    let mut groups = std::collections::BTreeMap::<Ships, Group>::new();
+    let mut groups = std::collections::BTreeMap::<ShipMask, Group>::new();
     for (index, &dependencies) in inputs[..count].iter().enumerate() {
         let group = groups.entry(dependencies & swaps).or_default();
         group.inputs |= dependencies;
@@ -126,7 +126,7 @@ impl Projections {
     pub(super) async fn evaluate(
         self,
         preview: &Preview,
-        swaps: Ships,
+        swaps: ShipMask,
         cancel: &CancellationToken,
     ) -> Result<Arc<Vec<FleetMetrics>>, Issue> {
         let count = self.fits.len();

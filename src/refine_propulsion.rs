@@ -96,9 +96,21 @@ mod tests {
     #[ignore = "requires the pinned Pyfa eve.db"]
     fn saved_rogue_navigation_matches_pyfa_speed_state_and_skill_requirements() {
         let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
-        let evaluator = RefineEvaluator::open_local(db).unwrap();
+        let db = std::path::PathBuf::from(db);
+        let evaluator = RefineEvaluator::open_local(&db).unwrap();
+        let skills = crate::catalog::open_verified(&db)
+            .unwrap()
+            .prepare(
+                "SELECT typeID FROM invtypes JOIN invgroups USING(groupID) WHERE categoryID=16",
+            )
+            .unwrap()
+            .query_map([], |row| row.get::<_, u32>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert!(skills.len() > 128);
         let mut scenario: Scenario = serde_json::from_value(serde_json::json!({
-            "pilot": {"default_skill_level": 5, "skill_levels": {"3411": 1}},
+            "pilot": {"default_skill_level": 5, "skill_levels": {}},
             "factor_reload": false,
             "damage_pattern": [25, 25, 25, 25],
             "implant_source": "fit",
@@ -114,33 +126,44 @@ mod tests {
             ],
         }))
         .unwrap();
-        for (active, speed) in [
-            (true, 977.802_570_908_245_7),
-            (false, 949.322_884_376_937_4),
-        ] {
-            fit.implants = vec![FitImplant {
-                type_id: ROGUE_NAVIGATION,
-                active: Some(active),
-            }];
-            let result = evaluator
-                .evaluate_propulsion(&fit, &scenario, true)
-                .unwrap();
-            let metrics = result.propulsion.unwrap();
-            assert!(
-                (metrics.max_speed_m_per_s - speed).abs() < 1e-8,
-                "{metrics:?}"
-            );
-            assert_eq!(metrics.modules[0].cycle_ms, 7500.0);
-            assert_eq!(result.missing_skills, [(3411, [1, 2])].into());
+        // Cross full pilots, presets and implant states. Clearing the pilot must
+        // undo the previous pilot's Cybernetics restriction on the same ship.
+        for size in [skills.len(), 0, 129, 127, 128, 1, skills.len()] {
+            scenario.pilot.skill_levels = skills
+                .iter()
+                .copied()
+                .filter(|&id| id != 3411)
+                .take(size.saturating_sub(1))
+                .map(|id| (id, 5))
+                .collect();
+            if size > 0 {
+                scenario.pilot.skill_levels.insert(3411, 1);
+            }
+            for (active, speed) in [
+                (true, 977.802_570_908_245_7),
+                (false, 949.322_884_376_937_4),
+            ] {
+                fit.implants = vec![FitImplant {
+                    type_id: ROGUE_NAVIGATION,
+                    active: Some(active),
+                }];
+                let result = evaluator
+                    .evaluate_propulsion(&fit, &scenario, true)
+                    .unwrap();
+                let metrics = result.propulsion.unwrap();
+                assert!(
+                    (metrics.max_speed_m_per_s - speed).abs() < 1e-8,
+                    "{metrics:?}"
+                );
+                assert_eq!(metrics.modules[0].cycle_ms, 7500.0);
+                if size == 0 {
+                    assert!(result.missing_skills.is_empty());
+                } else {
+                    assert_eq!(result.missing_skills, [(3411, [1, 2])].into());
+                }
+            }
         }
-        scenario.pilot.skill_levels.clear();
-        assert!(
-            evaluator
-                .evaluate_propulsion(&fit, &scenario, true)
-                .unwrap()
-                .missing_skills
-                .is_empty()
-        );
+        assert_eq!(evaluator.systems_built(), 1);
         assert!(
             evaluator
                 .evaluate_propulsion(&fit, &scenario, false)

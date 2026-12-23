@@ -63,13 +63,7 @@ fn repeated_refits_keep_their_own_charge_state_and_pilot_without_rebuilding_the_
             assert_eq!(&serde_json::to_value(actual).unwrap(), expected);
         }
     }
-    assert_eq!(
-        evaluator
-            .source
-            .systems
-            .load(std::sync::atomic::Ordering::Relaxed),
-        1
-    );
+    assert_eq!(evaluator.systems_built(), 1);
 }
 
 #[test]

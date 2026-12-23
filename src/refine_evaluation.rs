@@ -178,6 +178,13 @@ pub struct RefineEvaluator {
 }
 
 impl RefineEvaluator {
+    #[cfg(test)]
+    pub(crate) fn systems_built(&self) -> usize {
+        self.source
+            .systems
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     #[cfg(feature = "mcp-preview")]
     pub(crate) fn evaluate_activation(
         &self,
@@ -2174,17 +2181,18 @@ impl RefineEvaluator {
             }
             let slotted;
             let module = if let Some(last) = &previous {
-                let installed = &last.resolved[index];
-                if last.unchanged(index, module) {
-                    occupied.insert((installed.slot, installed.slot_index.expect("ordinary rack")));
-                    modules.push(installed.clone());
-                    module_ids.push(last.module_ids[index]);
+                let installed = &last.modules[index];
+                let resolved = &installed.resolved;
+                if installed.requested == *module {
+                    occupied.insert((resolved.slot, resolved.slot_index.expect("ordinary rack")));
+                    modules.push(resolved.clone());
+                    module_ids.push(installed.id);
                     continue;
                 }
                 // Re-run admission and let Refine replace just this position,
                 // including a charge or state change in an implicit slot.
                 slotted = Module {
-                    slot_index: installed.slot_index,
+                    slot_index: resolved.slot_index,
                     ..module.clone()
                 };
                 &slotted
