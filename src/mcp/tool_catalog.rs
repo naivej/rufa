@@ -20,6 +20,48 @@ use {
     std::sync::{Arc, Mutex, OnceLock},
 };
 
+// Issue is shared by many workflows. Its optional domain details have
+// separate producers. Only publish the details each operation can return.
+// Run once when building the catalog, including for the release packer.
+#[cfg(any(test, not(rufa_bundled_tools)))]
+pub(super) fn publish(router: &mut super::ToolRouter<super::Server>) {
+    for route in router.map.values_mut() {
+        let tool = &mut route.attr;
+        let Some(output) = &mut tool.output_schema else {
+            continue;
+        };
+        if output.get("$defs").and_then(|d| d.get("Issue")).is_none() {
+            continue;
+        }
+        let Some(definitions) = std::sync::Arc::make_mut(output)
+            .get_mut("$defs")
+            .and_then(serde_json::Value::as_object_mut)
+        else {
+            continue;
+        };
+        let fit = matches!(
+            tool.name.as_ref(),
+            "derive_fit" | "import_fit_files" | "evaluate_local_fits"
+        );
+        let save = matches!(tool.name.as_ref(), "save_fit" | "recover_save_receipt");
+        for (field, definition, applicable) in [
+            ("conflict", "ReplacementConflict", save),
+            ("mutation_clamp", "MutationClamp", fit),
+            ("fitting_limit", "FittingLimit", fit),
+        ] {
+            if !applicable
+                && let Some(properties) = definitions
+                    .get_mut("Issue")
+                    .and_then(|issue| issue.get_mut("properties"))
+                    .and_then(serde_json::Value::as_object_mut)
+                && properties.remove(field).is_some()
+            {
+                definitions.remove(definition);
+            }
+        }
+    }
+}
+
 // Parsing the shared schemas creates a large JSON tree. A discovery burst
 // shares one decode. Dispatch releases it, leaving the compressed definitions
 // and handlers. Readers still serializing their responses keep their own Arcs.
@@ -146,7 +188,8 @@ fn round_trip_tool_definitions() {
         ("remembered_esi_router", Server::remembered_esi_router()),
     ];
     let mut all = Vec::new();
-    for (name, group) in groups {
+    for (name, mut group) in groups {
+        publish(&mut group);
         let tools = group.list_all();
         assert!(!tools.is_empty());
 

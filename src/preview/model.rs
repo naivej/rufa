@@ -1504,6 +1504,7 @@ pub struct SupportedModule {
 
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case")]
+#[schemars(extend("type" = "object"))]
 pub enum DeriveResult {
     Import {
         workspace: u64,

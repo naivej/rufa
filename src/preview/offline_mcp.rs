@@ -84,6 +84,7 @@ pub type DeleteSavedFit = CopySavedFit;
 
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+#[schemars(extend("type" = "object"))]
 pub enum RenameSavedFitResult {
     Unchanged {
         saved_fit_id: u64,
@@ -96,6 +97,7 @@ pub enum RenameSavedFitResult {
 
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
+#[schemars(extend("type" = "object"))]
 pub enum EditSavedFitNotesResult {
     Unchanged {
         saved_fit_id: u64,
