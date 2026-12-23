@@ -402,10 +402,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     let available = std::thread::available_parallelism().map_or(1, usize::from);
     assert_eq!(workers, available.min(4));
     assert_eq!(limits["evaluations_in_progress"], 32);
-    assert_eq!(
-        serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),
-        result["structuredContent"]
-    );
+    assert_eq!(result["content"], json!([]));
     send(
         &mut input,
         json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"release_workspace","arguments":{"workspace":999}}}),
@@ -988,10 +985,14 @@ fn stdio_localized_game_data_and_english_tools() {
     let mut call = |name: &str, arguments: Value, error: bool| {
         let result = request("tools/call", json!({"name":name, "arguments":arguments}));
         assert_eq!(result["isError"], error, "{name}: {result}");
-        let value: Value =
-            serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(value, result["structuredContent"]);
-        value
+        if error {
+            let text: Value =
+                serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+            assert_eq!(text, result["structuredContent"]);
+        } else {
+            assert_eq!(result["content"], json!([]));
+        }
+        result["structuredContent"].clone()
     };
     let env = call("describe_environment", json!({}), false);
     assert_eq!(env["local_fitting"]["tool"], "evaluate_local_fits");

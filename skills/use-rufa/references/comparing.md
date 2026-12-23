@@ -22,11 +22,8 @@ only the corrected candidates. When the client supports concurrent requests,
 start with two independent batches in flight and respect the limits in
 `describe_environment`.
 
-Clients that read `structuredContent` can include
-`"_meta":{"rufa/structuredOnly":true}` beside `arguments` in the
-`tools/call` parameters for `evaluate_local_fits` and `evaluate_fits`.
-This skips the duplicate text on success. Omit it for text-only clients.
-Read failures in each variant even when the call succeeds.
+Read each call’s `structuredContent`. Check failures in individual variants
+even when the call succeeds.
 
 For a shortlist, add `"columns":["paper_dps","powergrid_free_mw","cpu_free_tf"]`
 to `evaluate_local_fits` with fitting, shield repair or propulsion metrics.

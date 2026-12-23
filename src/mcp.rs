@@ -1,9 +1,12 @@
 use std::{ffi::OsString, path::PathBuf, sync::Arc};
 
 use rmcp::{
-    Json, RoleServer, ServerHandler, ServiceExt,
+    RoleServer, ServerHandler, ServiceExt,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{CallToolResult, ProgressNotificationParam, ServerCapabilities, ServerConfig},
+    model::{
+        CallToolResponse, CallToolResult, ProgressNotificationParam, ServerCapabilities,
+        ServerConfig,
+    },
     service::RequestContext,
     tool, tool_handler, tool_router,
     transport::{async_rw::AsyncRwTransport, stdio},
@@ -247,11 +250,11 @@ struct Server {
 }
 
 impl Server {
-    fn esi(&self) -> Result<&esi::Esi, Json<Issue>> {
+    fn esi(&self) -> Result<&esi::Esi, rmcp::Json<Issue>> {
         match &self.esi {
             Some(Ok(esi)) => Ok(esi),
-            Some(Err(issue)) => Err(Json(issue.clone())),
-            None => Err(Json(Issue::new(
+            Some(Err(issue)) => Err(rmcp::Json(issue.clone())),
+            None => Err(rmcp::Json(Issue::new(
                 "esi_unconfigured",
                 "connection",
                 "An operator must configure Rufa’s EVE registration at startup.",
@@ -278,35 +281,23 @@ fn object_output<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
     schema
 }
 
-// Keep rmcp's JSON text fallback unless a structured client opts out for
-// this one comparison. Do not format a second copy just to discard it.
-// Whole-call errors always retain their text for generic MCP error handlers.
-fn comparison_reply(
-    context: &RequestContext<RoleServer>,
-    result: Result<impl Serialize, Issue>,
-) -> Result<CallToolResult, rmcp::ErrorData> {
-    let encode_error = |error: serde_json::Error| {
-        rmcp::ErrorData::internal_error(format!("Failed to serialize comparison: {error}"), None)
-    };
-    let value = match result {
-        Ok(data) => serde_json::to_value(data).map_err(encode_error)?,
-        Err(issue) => {
-            return Ok(CallToolResult::structured_error(
-                serde_json::to_value(issue).map_err(encode_error)?,
-            ));
-        }
-    };
-    if context
-        .meta
-        .get("rufa/structuredOnly")
-        .and_then(serde_json::Value::as_bool)
-        == Some(true)
-    {
+// rmcp derives the output schema from Json<T>. Send the structured success
+// once. Errors use rmcp's Json wrapper to include a text diagnostic as well.
+struct Json<T>(T);
+
+impl<T: Serialize + JsonSchema + 'static> rmcp::handler::server::tool::IntoCallToolResult
+    for Json<T>
+{
+    fn into_call_tool_result(self) -> Result<CallToolResponse, rmcp::ErrorData> {
+        let value = serde_json::to_value(self.0).map_err(|error| {
+            rmcp::ErrorData::internal_error(
+                format!("Failed to serialize tool result: {error}"),
+                None,
+            )
+        })?;
         let mut reply = CallToolResult::success(Vec::new());
         reply.structured_content = Some(value);
-        Ok(reply)
-    } else {
-        Ok(CallToolResult::structured(value))
+        Ok(reply.into())
     }
 }
 
@@ -401,8 +392,8 @@ enum SavedFitsView {
     },
 }
 
-fn profile_reader_stopped(_: tokio::task::JoinError) -> Json<Issue> {
-    Json(Issue::new(
+fn profile_reader_stopped(_: tokio::task::JoinError) -> rmcp::Json<Issue> {
+    rmcp::Json(Issue::new(
         "read_failed",
         "profile",
         "The profile reader stopped.",
@@ -501,15 +492,15 @@ impl Server {
     #[tool(
         description = "Resume this slot's remembered EVE account without a browser. A ready startup check supplies the fresh read-only connection without another refresh. Wait while checking. If temporarily unavailable, retry later. If sign-in is required, ask the player to connect again."
     )]
-    async fn resume_esi_connection(&self) -> Result<Json<esi::AttemptStatus>, Json<Issue>> {
-        self.esi()?.resume().await.map(Json).map_err(Json)
+    async fn resume_esi_connection(&self) -> Result<Json<esi::AttemptStatus>, rmcp::Json<Issue>> {
+        self.esi()?.resume().await.map(Json).map_err(rmcp::Json)
     }
 
     #[tool(
         description = "With the player's approval, forget this OS user's selected EVE account, stop its startup check and disconnect its active handle. The player can revoke application consent separately through EVE Online."
     )]
-    async fn forget_esi_connection(&self) -> Result<Json<esi::ForgetResult>, Json<Issue>> {
-        self.esi()?.forget().await.map(Json).map_err(Json)
+    async fn forget_esi_connection(&self) -> Result<Json<esi::ForgetResult>, rmcp::Json<Issue>> {
+        self.esi()?.forget().await.map(Json).map_err(rmcp::Json)
     }
 }
 
@@ -541,8 +532,8 @@ impl Server {
     #[tool(
         description = "Start a five-minute EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa, choose access and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The default request reads skills and saved fittings. If remember_grant is true, tell the player that continuing saves read-only access for this OS user. If the operator enables fitting changes, the player can choose that additional access on the local page."
     )]
-    fn begin_esi_connection(&self) -> Result<Json<esi::BeginResult>, Json<Issue>> {
-        self.esi()?.begin().map(Json).map_err(Json)
+    fn begin_esi_connection(&self) -> Result<Json<esi::BeginResult>, rmcp::Json<Issue>> {
+        self.esi()?.begin().map(Json).map_err(rmcp::Json)
     }
 
     #[tool(
@@ -553,8 +544,8 @@ impl Server {
     fn get_esi_connection(
         &self,
         Parameters(request): Parameters<esi::ConnectionQuery>,
-    ) -> Result<Json<esi::ConnectionResult>, Json<Issue>> {
-        self.esi()?.query(request).map(Json).map_err(Json)
+    ) -> Result<Json<esi::ConnectionResult>, rmcp::Json<Issue>> {
+        self.esi()?.query(request).map(Json).map_err(rmcp::Json)
     }
 
     #[tool(
@@ -563,11 +554,11 @@ impl Server {
     fn cancel_esi_connection(
         &self,
         Parameters(request): Parameters<esi::AttemptRequest>,
-    ) -> Result<Json<esi::AttemptStatus>, Json<Issue>> {
+    ) -> Result<Json<esi::AttemptStatus>, rmcp::Json<Issue>> {
         self.esi()?
             .status(&request.attempt, true)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -576,8 +567,12 @@ impl Server {
     async fn read_esi_character(
         &self,
         Parameters(request): Parameters<esi::ReadRequest>,
-    ) -> Result<Json<esi::ReadResult>, Json<Issue>> {
-        self.esi()?.read(request).await.map(Json).map_err(Json)
+    ) -> Result<Json<esi::ReadResult>, rmcp::Json<Issue>> {
+        self.esi()?
+            .read(request)
+            .await
+            .map(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -589,12 +584,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<esi::FittingAction>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<esi::FittingOutcome>, Json<Issue>> {
+    ) -> Result<Json<esi::FittingOutcome>, rmcp::Json<Issue>> {
         self.esi()?
             .manage_fittings(&self.preview, request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -603,12 +598,12 @@ impl Server {
     async fn release_esi_connection(
         &self,
         Parameters(request): Parameters<esi::ConnectionRequest>,
-    ) -> Result<Json<esi::ReleaseResult>, Json<Issue>> {
+    ) -> Result<Json<esi::ReleaseResult>, rmcp::Json<Issue>> {
         self.esi()?
             .release(&request.connection)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 }
 
@@ -622,12 +617,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<esi::RefreshRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<rufa::preview::RefreshedCharacter>, Json<Issue>> {
+    ) -> Result<Json<rufa::preview::RefreshedCharacter>, rmcp::Json<Issue>> {
         self.esi()?
             .refresh_character(&self.preview, request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 }
 
@@ -640,12 +635,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<ResolveMarketQuotes>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<market::MarketQuotes>, Json<Issue>> {
+    ) -> Result<Json<market::MarketQuotes>, rmcp::Json<Issue>> {
         self.market
             .resolve(self.preview.clone(), request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 }
 
@@ -658,12 +653,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<ImportCombatProfiles>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<ImportedCombatProfiles>, Json<Issue>> {
+    ) -> Result<Json<ImportedCombatProfiles>, rmcp::Json<Issue>> {
         self.preview
             .import_combat_profiles(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -673,12 +668,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<EditAttributeOverrides>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<AttributeOverrideResult>, Json<Issue>> {
+    ) -> Result<Json<AttributeOverrideResult>, rmcp::Json<Issue>> {
         self.preview
             .edit_attribute_overrides(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -688,12 +683,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<EditCombatProfiles>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CombatProfileEditResult>, Json<Issue>> {
+    ) -> Result<Json<CombatProfileEditResult>, rmcp::Json<Issue>> {
         self.preview
             .edit_combat_profiles(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -703,12 +698,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<EditSavedCharacterSkills>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedCharacterSkills>, Json<Issue>> {
+    ) -> Result<Json<EditedCharacterSkills>, rmcp::Json<Issue>> {
         self.preview
             .edit_saved_character_skills(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -718,12 +713,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<EditSavedCharacterRoster>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedCharacterRoster>, Json<Issue>> {
+    ) -> Result<Json<EditedCharacterRoster>, rmcp::Json<Issue>> {
         self.preview
             .edit_saved_character_roster(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -733,12 +728,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<ImportSavedImplantSets>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<ImportedSavedImplantSets>, Json<Issue>> {
+    ) -> Result<Json<ImportedSavedImplantSets>, rmcp::Json<Issue>> {
         self.preview
             .import_saved_implant_sets(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -748,12 +743,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<EditSavedImplantSet>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedSavedImplantSet>, Json<Issue>> {
+    ) -> Result<Json<EditedSavedImplantSet>, rmcp::Json<Issue>> {
         self.preview
             .edit_saved_implant_set(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -763,12 +758,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<CopySavedFit>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult>, Json<Issue>> {
+    ) -> Result<Json<SaveResult>, rmcp::Json<Issue>> {
         self.preview
             .copy_saved_fit(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -778,12 +773,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<DeleteSavedFit>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult>, Json<Issue>> {
+    ) -> Result<Json<SaveResult>, rmcp::Json<Issue>> {
         self.preview
             .delete_saved_fit(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -793,12 +788,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<rufa::preview::RenameSavedFit>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<rufa::preview::RenameSavedFitResult>, Json<Issue>> {
+    ) -> Result<Json<rufa::preview::RenameSavedFitResult>, rmcp::Json<Issue>> {
         self.preview
             .rename_saved_fit(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -808,12 +803,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<rufa::preview::EditSavedFitNotes>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<rufa::preview::EditSavedFitNotesResult>, Json<Issue>> {
+    ) -> Result<Json<rufa::preview::EditSavedFitNotesResult>, rmcp::Json<Issue>> {
         self.preview
             .edit_saved_fit_notes(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -823,12 +818,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<rufa::preview::SelectSavedFitCombatProfiles>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<rufa::preview::SelectSavedFitCombatProfilesResult>, Json<Issue>> {
+    ) -> Result<Json<rufa::preview::SelectSavedFitCombatProfilesResult>, rmcp::Json<Issue>> {
         self.preview
             .select_saved_fit_combat_profiles(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -838,12 +833,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<rufa::preview::SelectSavedFitPilot>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<rufa::preview::SelectSavedFitPilotResult>, Json<Issue>> {
+    ) -> Result<Json<rufa::preview::SelectSavedFitPilotResult>, rmcp::Json<Issue>> {
         self.preview
             .select_saved_fit_pilot(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -853,7 +848,7 @@ impl Server {
         &self,
         Parameters(request): Parameters<SaveFitRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, Json<Issue>> {
+    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, rmcp::Json<Issue>> {
         if let Some(desktop) = &self.live {
             return match request {
                 SaveFitRequest::Captured(request) => desktop
@@ -868,7 +863,7 @@ impl Server {
                 )),
             }
             .map(Json)
-            .map_err(Json);
+            .map_err(rmcp::Json);
         }
         match request {
             SaveFitRequest::Captured(request) => {
@@ -881,7 +876,7 @@ impl Server {
                 .map(|result| result.map_receipt(Into::into)),
         }
         .map(Json)
-        .map_err(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -891,19 +886,19 @@ impl Server {
         &self,
         Parameters(request): Parameters<RecoverSaveReceipt>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, Json<Issue>> {
+    ) -> Result<Json<SaveResult<rufa::preview::ScopedSaveReceipt>>, rmcp::Json<Issue>> {
         if let Some(desktop) = &self.live {
             return desktop
                 .recover(&self.preview, request, &context.ct)
                 .await
                 .map(Json)
-                .map_err(Json);
+                .map_err(rmcp::Json);
         }
         self.preview
             .recover_save_receipt_scoped(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -913,9 +908,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<RecoverDeletedFit>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SaveResult>, Json<Issue>> {
+    ) -> Result<Json<SaveResult>, rmcp::Json<Issue>> {
         if self.live.is_some() {
-            return Err(Json(Issue::new(
+            return Err(rmcp::Json(Issue::new(
                 "profile_busy",
                 "profile",
                 "Selective recovery requires the managed desktop to be closed and the offline profile registered.",
@@ -926,7 +921,7 @@ impl Server {
             .recover_deleted_fit(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -936,12 +931,12 @@ impl Server {
         &self,
         Parameters(request): Parameters<ClearPriceCache>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<PriceCacheClear>, Json<Issue>> {
+    ) -> Result<Json<PriceCacheClear>, rmcp::Json<Issue>> {
         self.preview
             .clear_price_cache(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 }
 
@@ -954,9 +949,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<InspectLiveTabsRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<LiveTabs>, Json<Issue>> {
+    ) -> Result<Json<LiveTabs>, rmcp::Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
-            Json(Issue::new(
+            rmcp::Json(Issue::new(
                 "desktop_unavailable",
                 "profile",
                 "Start MCP with the cooperating desktop registration.",
@@ -972,7 +967,7 @@ impl Server {
             )
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -982,9 +977,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<SelectLiveFit>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SelectedLiveFit>, Json<Issue>> {
+    ) -> Result<Json<SelectedLiveFit>, rmcp::Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
-            Json(Issue::new(
+            rmcp::Json(Issue::new(
                 "desktop_unavailable",
                 "profile",
                 "Start MCP with the cooperating desktop registration.",
@@ -995,7 +990,7 @@ impl Server {
             .select_fit(&self.preview, request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1005,9 +1000,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<ManageLiveLogging>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<LiveLogging>, Json<Issue>> {
+    ) -> Result<Json<LiveLogging>, rmcp::Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
-            Json(Issue::new(
+            rmcp::Json(Issue::new(
                 "desktop_unavailable",
                 "profile",
                 "Start MCP with the cooperating desktop registration.",
@@ -1018,7 +1013,7 @@ impl Server {
             .manage_logging(&self.preview, request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1028,9 +1023,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<InspectLiveHistoryRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<LiveHistory>, Json<Issue>> {
+    ) -> Result<Json<LiveHistory>, rmcp::Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
-            Json(Issue::new(
+            rmcp::Json(Issue::new(
                 "desktop_unavailable",
                 "profile",
                 "Start MCP with the cooperating desktop registration.",
@@ -1049,7 +1044,7 @@ impl Server {
             )
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1059,9 +1054,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<StepLiveHistory>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SteppedLiveHistory>, Json<Issue>> {
+    ) -> Result<Json<SteppedLiveHistory>, rmcp::Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
-            Json(Issue::new(
+            rmcp::Json(Issue::new(
                 "desktop_unavailable",
                 "profile",
                 "Start MCP with the cooperating desktop registration.",
@@ -1072,7 +1067,7 @@ impl Server {
             .step_history(&self.preview, request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1082,9 +1077,9 @@ impl Server {
         &self,
         Parameters(request): Parameters<CaptureLiveFitRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CaptureResult>, Json<Issue>> {
+    ) -> Result<Json<CaptureResult>, rmcp::Json<Issue>> {
         let desktop = self.live.as_ref().ok_or_else(|| {
-            Json(Issue::new(
+            rmcp::Json(Issue::new(
                 "desktop_unavailable",
                 "profile",
                 "Start MCP with the cooperating desktop registration.",
@@ -1105,7 +1100,7 @@ impl Server {
                 .capture_fit(&self.preview, capture, &context.ct)
                 .await
         };
-        result.map(Json).map_err(Json)
+        result.map(Json).map_err(rmcp::Json)
     }
 }
 
@@ -1117,11 +1112,11 @@ impl Server {
     fn browse_recent_market_items(
         &self,
         Parameters(request): Parameters<rufa::preview::BrowseRecentMarketItems>,
-    ) -> Result<Json<rufa::preview::RecentMarketItems>, Json<Issue>> {
+    ) -> Result<Json<rufa::preview::RecentMarketItems>, rmcp::Json<Issue>> {
         self.preview
             .browse_recent_market_items(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1134,7 +1129,7 @@ Optional category_id, group_id and published filters select raw fields within th
         &self,
         Parameters(request): Parameters<BrowseCatalog>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CatalogPage>, Json<Issue>> {
+    ) -> Result<Json<CatalogPage>, rmcp::Json<Issue>> {
         let result = if request.view == CatalogView::Market {
             self.preview
                 .search_market_catalog(request, context.ct)
@@ -1142,7 +1137,7 @@ Optional category_id, group_id and published filters select raw fields within th
         } else {
             self.preview.browse_catalog(request)
         };
-        result.map(Json).map_err(Json)
+        result.map(Json).map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1152,12 +1147,12 @@ Optional category_id, group_id and published filters select raw fields within th
         &self,
         Parameters(request): Parameters<BrowseShipGroups>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<ShipGroupPage>, Json<Issue>> {
+    ) -> Result<Json<ShipGroupPage>, rmcp::Json<Issue>> {
         self.preview
             .browse_ship_groups(request, context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1166,11 +1161,11 @@ Optional category_id, group_id and published filters select raw fields within th
     fn browse_combat_profiles(
         &self,
         Parameters(request): Parameters<BrowseCombatProfiles>,
-    ) -> Result<Json<CombatProfilePage>, Json<Issue>> {
+    ) -> Result<Json<CombatProfilePage>, rmcp::Json<Issue>> {
         self.preview
             .browse_combat_profiles(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1180,12 +1175,12 @@ Optional category_id, group_id and published filters select raw fields within th
         &self,
         Parameters(request): Parameters<ExportCombatProfiles>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<ExportedCombatProfiles>, Json<Issue>> {
+    ) -> Result<Json<ExportedCombatProfiles>, rmcp::Json<Issue>> {
         self.preview
             .export_combat_profiles(request, context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1194,11 +1189,11 @@ Optional category_id, group_id and published filters select raw fields within th
     fn browse_builtin_implant_sets(
         &self,
         Parameters(request): Parameters<BrowseBuiltinImplantSets>,
-    ) -> Result<Json<BuiltinImplantSets>, Json<Issue>> {
+    ) -> Result<Json<BuiltinImplantSets>, rmcp::Json<Issue>> {
         self.preview
             .browse_builtin_implant_sets(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1207,11 +1202,11 @@ Optional category_id, group_id and published filters select raw fields within th
     fn browse_saved_implant_sets(
         &self,
         Parameters(request): Parameters<BrowseSavedImplantSets>,
-    ) -> Result<Json<SavedImplantSetPage>, Json<Issue>> {
+    ) -> Result<Json<SavedImplantSetPage>, rmcp::Json<Issue>> {
         self.preview
             .browse_saved_implant_sets(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1220,11 +1215,11 @@ Optional category_id, group_id and published filters select raw fields within th
     fn inspect_saved_implant_set(
         &self,
         Parameters(request): Parameters<InspectSavedImplantSet>,
-    ) -> Result<Json<SavedImplantSetDetail>, Json<Issue>> {
+    ) -> Result<Json<SavedImplantSetDetail>, rmcp::Json<Issue>> {
         self.preview
             .inspect_saved_implant_set(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1234,12 +1229,12 @@ Optional category_id, group_id and published filters select raw fields within th
         &self,
         Parameters(request): Parameters<ExportSavedImplantSets>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<ExportedSavedImplantSets>, Json<Issue>> {
+    ) -> Result<Json<ExportedSavedImplantSets>, rmcp::Json<Issue>> {
         self.preview
             .export_saved_implant_sets(request, context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1248,11 +1243,11 @@ Optional category_id, group_id and published filters select raw fields within th
     fn browse_market_groups(
         &self,
         Parameters(request): Parameters<BrowseMarketGroups>,
-    ) -> Result<Json<MarketGroupPage>, Json<Issue>> {
+    ) -> Result<Json<MarketGroupPage>, rmcp::Json<Issue>> {
         self.preview
             .browse_market_groups(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1262,7 +1257,7 @@ Optional category_id, group_id and published filters select raw fields within th
         &self,
         Parameters(request): Parameters<BrowseMarketItems>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<MarketItemPage>, Json<Issue>> {
+    ) -> Result<Json<MarketItemPage>, rmcp::Json<Issue>> {
         if request.attribute_overrides.is_some() {
             let preview = Arc::clone(&self.preview);
             return tokio::task::spawn_blocking(move || {
@@ -1271,12 +1266,12 @@ Optional category_id, group_id and published filters select raw fields within th
             .await
             .map_err(profile_reader_stopped)?
             .map(Json)
-            .map_err(Json);
+            .map_err(rmcp::Json);
         }
         self.preview
             .browse_market_items(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1287,12 +1282,12 @@ Optional category_id, group_id and published filters select raw fields within th
         &self,
         Parameters(request): Parameters<InspectCatalogItem>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CatalogItemDetails>, Json<Issue>> {
+    ) -> Result<Json<CatalogItemDetails>, rmcp::Json<Issue>> {
         self.preview
             .inspect_catalog_item(request, context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1308,12 +1303,12 @@ Optional category_id, group_id and published filters select raw fields within th
     fn attach_profile(
         &self,
         Parameters(request): Parameters<AttachProfile>,
-    ) -> Result<Json<AttachProfileResponse>, Json<Issue>> {
+    ) -> Result<Json<AttachProfileResponse>, rmcp::Json<Issue>> {
         if let Some(desktop) = &self.live {
             let mut result = AttachProfileResponse::from(
                 desktop
                     .attach_profile(&self.preview, request)
-                    .map_err(Json)?,
+                    .map_err(rmcp::Json)?,
             );
             if matches!(result.access.access, ProfileAccess::ManagedLive { .. }) {
                 result.access.live_crystal_implant_capture =
@@ -1343,7 +1338,7 @@ Optional category_id, group_id and published filters select raw fields within th
         self.preview
             .attach_profile(request)
             .map(|result| Json(result.into()))
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1358,7 +1353,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         &self,
         Parameters(request): Parameters<SavedFitsRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SavedFitsResponse>, Json<Issue>> {
+    ) -> Result<Json<SavedFitsResponse>, rmcp::Json<Issue>> {
         match request {
             SavedFitsRequest::View(SavedFitsView::AddFits(request)) => {
                 let preview = Arc::clone(&self.preview);
@@ -1411,7 +1406,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
             }
         }
         .map(Json)
-        .map_err(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1420,11 +1415,11 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     fn browse_saved_characters(
         &self,
         Parameters(request): Parameters<BrowseSavedCharacters>,
-    ) -> Result<Json<SavedCharacterPage>, Json<Issue>> {
+    ) -> Result<Json<SavedCharacterPage>, rmcp::Json<Issue>> {
         self.preview
             .browse_saved_characters(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1435,7 +1430,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         &self,
         Parameters(request): Parameters<CharacterInspectionRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CharacterInspectionResponse>, Json<Issue>> {
+    ) -> Result<Json<CharacterInspectionResponse>, rmcp::Json<Issue>> {
         let result = if request.include_security_status
             || request.include_selection_revision
             || request.include_esi_links
@@ -1452,7 +1447,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
             })
             .await
             .map_err(|_| {
-                Json(Issue::new(
+                rmcp::Json(Issue::new(
                     "read_failed",
                     "profile",
                     "The character reader stopped.",
@@ -1471,7 +1466,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                     security_status,
                 })
             })
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1480,7 +1475,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     fn inspect_pyfa_preferences(
         &self,
         Parameters(request): Parameters<InspectPyfaPreferencesRequest>,
-    ) -> Result<Json<PyfaPreferencesResponse>, Json<Issue>> {
+    ) -> Result<Json<PyfaPreferencesResponse>, rmcp::Json<Issue>> {
         let (snapshot, application_profile_options) = self
             .preview
             .inspect_pyfa_preference_groups(
@@ -1498,12 +1493,12 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                     application_profile: request.include_application_profile_options,
                 },
             )
-            .map_err(Json)?;
+            .map_err(rmcp::Json)?;
         let new_fit_defaults = request
             .include_new_fit_defaults
             .then(|| self.preview.new_fit_defaults_for_mcp(&snapshot.preferences))
             .transpose()
-            .map_err(Json)?;
+            .map_err(rmcp::Json)?;
         Ok(Json(PyfaPreferencesResponse {
             preferences: snapshot.preferences,
             network_access: snapshot.network_access,
@@ -1524,7 +1519,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         &self,
         Parameters(request): Parameters<CaptureFitRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CaptureFitResponse>, Json<Issue>> {
+    ) -> Result<Json<CaptureFitResponse>, rmcp::Json<Issue>> {
         if request.compare_attribute_overrides {
             if request.workspace.is_some()
                 || request.inspect_restrictions
@@ -1532,7 +1527,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 || request.crystal_implants
                 || request.propulsion
             {
-                return Err(Json(Issue::new(
+                return Err(rmcp::Json(Issue::new(
                     "unsupported_capture_scope",
                     "compare_attribute_overrides",
                     "Compare with profile, fit_id and compare_attribute_overrides=true only. This action creates no revision.",
@@ -1544,7 +1539,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 .compare_attribute_overrides(request.profile, request.fit_id, &context.ct)
                 .await
                 .map(|result| Json(CaptureFitResponse::AttributeOverrides(Box::new(result))))
-                .map_err(Json);
+                .map_err(rmcp::Json);
         }
         if request.inspect_restrictions {
             if request.workspace.is_some()
@@ -1552,7 +1547,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 || request.crystal_implants
                 || request.propulsion
             {
-                return Err(Json(Issue::new(
+                return Err(rmcp::Json(Issue::new(
                     "unsupported_capture_scope",
                     "inspect_restrictions",
                     "Inspect with profile, fit_id and inspect_restrictions=true.",
@@ -1565,7 +1560,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
             })
             .await
             .map_err(|_| {
-                Json(Issue::new(
+                rmcp::Json(Issue::new(
                     "read_failed",
                     "profile",
                     "The fit reader stopped.",
@@ -1573,11 +1568,11 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 ))
             })?
             .map(|result| Json(CaptureFitResponse::Restrictions(result)))
-            .map_err(Json);
+            .map_err(rmcp::Json);
         }
         let captured = if request.propulsion {
             if request.crystal_implants || request.combat_profiles {
-                return Err(Json(Issue::new(
+                return Err(rmcp::Json(Issue::new(
                     "unsupported_capture_scope",
                     "propulsion",
                     "Capture the propulsion Kestrel with propulsion=true and the default combat profiles.",
@@ -1603,7 +1598,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         };
         captured
             .map(|result| Json(CaptureFitResponse::Capture(Box::new(result))))
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1673,12 +1668,12 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
         &self,
         Parameters(request): Parameters<DeriveFit>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<DeriveResult>, Json<Issue>> {
+    ) -> Result<Json<DeriveResult>, rmcp::Json<Issue>> {
         let result = self
             .preview
             .derive_with_lookup(request, &context.ct, |key| self.dynamic_items.lookup(key))
             .await;
-        result.map(Json).map_err(Json)
+        result.map(Json).map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1688,7 +1683,7 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
         &self,
         Parameters(request): Parameters<ImportFitFiles>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<FitFilesImport>, Json<Issue>> {
+    ) -> Result<Json<FitFilesImport>, rmcp::Json<Issue>> {
         let progress_token = context.meta.get_progress_token();
         self.preview
             .import_fit_files(request, &context.ct, |completed, total| {
@@ -1708,7 +1703,7 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
             })
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1718,12 +1713,12 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
         &self,
         Parameters(request): Parameters<BackupSavedFits>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SavedFitsBackup>, Json<Issue>> {
+    ) -> Result<Json<SavedFitsBackup>, rmcp::Json<Issue>> {
         self.preview
             .backup_saved_fits(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1733,7 +1728,7 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
         &self,
         Parameters(request): Parameters<ExportFitRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<ExportResult>, Json<Issue>> {
+    ) -> Result<Json<ExportResult>, rmcp::Json<Issue>> {
         self.preview
             .export_fit_with_global_pattern(
                 request.fit,
@@ -1742,7 +1737,7 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
             )
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1752,12 +1747,12 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
         &self,
         Parameters(request): Parameters<ExportSavedHtml>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SavedHtmlReport>, Json<Issue>> {
+    ) -> Result<Json<SavedHtmlReport>, rmcp::Json<Issue>> {
         self.preview
             .export_saved_html(request, &context.ct)
             .await
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1768,11 +1763,11 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
     fn estimate_fit_price(
         &self,
         Parameters(request): Parameters<EstimateFitPrice>,
-    ) -> Result<Json<PriceEstimate>, Json<Issue>> {
+    ) -> Result<Json<PriceEstimate>, rmcp::Json<Issue>> {
         self.preview
             .estimate_fit_price(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1782,11 +1777,11 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
     fn plan_saved_fit_purchase(
         &self,
         Parameters(request): Parameters<PlanSavedFitPurchase>,
-    ) -> Result<Json<SavedFitPurchase>, Json<Issue>> {
+    ) -> Result<Json<SavedFitPurchase>, rmcp::Json<Issue>> {
         self.preview
             .plan_saved_fit_purchase(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1795,7 +1790,7 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
     fn search_fits(
         &self,
         Parameters(action): Parameters<SearchAction>,
-    ) -> Result<Json<SearchStatus>, Json<Issue>> {
+    ) -> Result<Json<SearchStatus>, rmcp::Json<Issue>> {
         match action {
             SearchAction::Start(request) => self.preview.start_search(request),
             SearchAction::Get(handle) => self.preview.get_search(handle),
@@ -1803,7 +1798,7 @@ For a typed bare Confessor (34317), use edits=[{"edit":"set_tactical_mode","mode
             SearchAction::Release(handle) => self.preview.release_search(handle),
         }
         .map(Json)
-        .map_err(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1851,7 +1846,7 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
         &self,
         Parameters(request): Parameters<EvaluateRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
+    ) -> Result<Json<EvaluateResponse>, rmcp::Json<Issue>> {
         let result = match request {
             EvaluateRequest::Fleet(request) => self
                 .preview
@@ -1874,11 +1869,10 @@ For Remote Repairs by range use {"workspace":1,"remote_repair_graph":{"revision"
                 .await
                 .map(EvaluateResponse::Fitting),
         };
-        comparison_reply(&context, result)
+        result.map(Json).map_err(rmcp::Json)
     }
 
     #[tool(
-        output_schema = rmcp::handler::server::tool::schema_for_output::<LocalEvaluationResult>(),
         description = r#"Compare up to 128 inline fits or revision references with explicit pilots. Keep the entire JSON request below 256 KiB. Split larger inputs into independent batches. For a shortlist, add "columns":["paper_dps","powergrid_free_mw","cpu_free_tf"] and read metrics.values in that order. Keep rows with fitting issues or missing skills distinct. Null means unavailable. Omit columns for full metrics. For two Rifter revisions use {"candidates":[{"workspace":1,"revision":1,"pilot":{"default_skill_level":5,"skill_levels":{}}},{"workspace":1,"revision":2,"pilot":{"default_skill_level":5,"skill_levels":{}}}]}. Results preserve order and reference identity. Failed candidates include a field and cause, including unknown_type_id for missing Kestrel module IDs and expected_ship for non-ship hull IDs. See describe_environment.local_fitting for qualified fits and sparse-rack positions. Set metrics=tactical_mode for a bare All 5 Confessor (34317) to report the effective stance ID, fitted signature radius in m and armor resonance as damage fractions. Set metrics=propulsion for a qualified Kestrel with an active 1MN Afterburner I and online Improved Cloaking Device II. Register the typed fit once or supply it inline. Pass each complete pilot returned by inspect_pyfa_character to compare effective clone skills, native missing skills, ship max speed in m/s and afterburner cycle in ms. Set metrics=shield_repair to include effective local shield repair for qualified All 5 Kestrels with one Small Shield Booster I. Compare an implant-free fit to inline fits or registered revisions with enabled or disabled High-, Mid- or Low-grade Crystals, one per slot. For the qualified All 5 Golem, compare Bastion Module I online and active with metrics=shield_repair for reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. See describe_environment.local_fitting for the full loadout. Use metrics=shield_repair for an inline All 5 Cyclone (16231) with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. Use active, online or offline. Omit incoming_damage_weights for uniform damage or pass finite nonnegative weights in EM, thermal, kinetic and explosive order with at least one positive value. For pure EM use [100,0,0,0]. Read shield_repair_hp_per_s and sustained_shield_repair_hp_per_s for reinforced and sustained HP/s. effective_shield_repair_hp_per_s and effective_sustained_shield_repair_hp_per_s report the corresponding EHP/s. shield_recharge_hp_per_s and shield_recharge_ehp_per_s report peak passive recharge. Set factor_reload=true to include reload in sustained repair. The default is false. Online and offline return zero active repair and include passive recharge. Use metrics=mining to compare the qualified inline or registered All 5 Procurer fits. See describe_environment.local_fitting for the two configurations and drone stack behavior. Set factor_reload=true to compare qualified Thanatos paper DPS with reload. For an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084), use the default fitting metrics with reload off. Load SCARAB Breacher Pod S (85088) or leave the launcher unloaded. Add target_hp from 0 to 100000 to each inline or revision candidate, or omit it for the stock unbounded target. Compare paper_dps.pure and paper_volley_hp.pure. breacher.launcher_paper_dps reports the launcher's raw value. For All 5 Helios travel fits the default fitting result includes travel with maximum speed in m/s, targeting range in m, scan resolution in mm, fitted warp scramble status, bubble immunity and the release limit for the fitted Hobgoblin I when present. Use the drone bandwidth resource pair for active usage and available capacity; fitting_diagnostics gives the affected stack when it is over capacity. For a Bifrost with an active Micro Jump Field Generator use {"metrics":"activation","candidates":[{"fit":{"ship_type_id":37480,"modules":[{"type_id":37479,"state":"active"}]},"system_security":"nullsec","pilot":{"default_skill_level":5,"skill_levels":{}}}]}. For an Orca (28606) use one Large Industrial Core I (58945). Supply either module on a Kestrel (602) as a wrong-hull control. Use hisec or nullsec per candidate or omit system_security for the hisec default. The result includes each candidate's effective security and fitted state, hull fit and security activation restriction alongside cycle, fuel and ship attributes. Use metrics=targeting with an All 5 Astrahus (35832) and one online Standup M-Set Enhanced Targeting System I (37234) in rig slot zero. Compare inline or registered candidates. Omit system_security to inherit the revision setting or use unset for an inline fit. Explicit null overrides to unset, which uses nullsec. The targeting result reports selected and effective security, fitted range in meters and scan resolution in millimeters. Use evaluate_fits for captured contexts.
 Compare Pacifier shield repair with {"metrics":"shield_repair","candidates":[{"fit":{"ship_type_id":44993,"modules":[{"type_id":399}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"pilot_security":{"character":4.25}},{"fit":{"ship_type_id":44993,"modules":[{"type_id":399}]},"pilot":{"default_skill_level":5,"skill_levels":{}},"pilot_security":{"character":4.25,"override":0}}]}. Use one active Small Shield Booster I in medium slot 0. Omit pilot_security for the All 5 character's status of 5. For a saved pilot with All 5 skills, copy security_status.effective_value from inspect_pyfa_character into character. Omit override to use the revision's choice or inherit inline. Null forces inheritance, zero is explicit. Values range from -10 to 5. Compare pilot_security.checked, effective and metrics.effective_shield_repair_hp_per_s.
 
@@ -1901,9 +1895,12 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
         &self,
         Parameters(request): Parameters<EvaluateLocalFits>,
         context: RequestContext<RoleServer>,
-    ) -> Result<CallToolResult, rmcp::ErrorData> {
-        let result = self.preview.evaluate_local(request, &context.ct).await;
-        comparison_reply(&context, result)
+    ) -> Result<Json<LocalEvaluationResult>, rmcp::Json<Issue>> {
+        self.preview
+            .evaluate_local(request, &context.ct)
+            .await
+            .map(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1912,11 +1909,11 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
     fn import_skill_text(
         &self,
         Parameters(request): Parameters<ImportSkillText>,
-    ) -> Result<Json<ImportedSkillText>, Json<Issue>> {
+    ) -> Result<Json<ImportedSkillText>, rmcp::Json<Issue>> {
         self.preview
             .import_skill_text(request)
             .map(Json)
-            .map_err(Json)
+            .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1925,42 +1922,13 @@ Use [25,25,25,25] or omit incoming_damage_weights for uniform damage. The result
     fn release_workspace(
         &self,
         Parameters(request): Parameters<ReleaseWorkspace>,
-    ) -> Result<Json<ReleaseResult>, Json<Issue>> {
-        self.preview.release(request).map(Json).map_err(Json)
+    ) -> Result<Json<ReleaseResult>, rmcp::Json<Issue>> {
+        self.preview.release(request).map(Json).map_err(rmcp::Json)
     }
 }
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
-    async fn call_tool(
-        &self,
-        mut request: rmcp::model::CallToolRequestParams,
-        context: RequestContext<RoleServer>,
-    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
-        // Existing clients can finish jobs with the old names. Route through
-        // the canonical input checks and never let an argument change actions.
-        let legacy = match request.name.as_ref() {
-            "start_search" => Some("start"),
-            "get_job" => Some("get"),
-            "cancel_job" => Some("cancel"),
-            "release_job" => Some("release"),
-            _ => None,
-        };
-        if let Some(action) = legacy {
-            let arguments = request.arguments.get_or_insert_default();
-            if arguments.contains_key("operation") {
-                return Err(rmcp::ErrorData::invalid_params(
-                    "Use search_fits to specify an operation.",
-                    None,
-                ));
-            }
-            arguments.insert("operation".into(), action.into());
-            request.name = "search_fits".into();
-        }
-        let call = rmcp::handler::server::tool::ToolCallContext::new(self, request, context);
-        self.tool_router.call(call).await
-    }
-
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
         #[cfg(not(rufa_bundled_tools))]
         return self.tool_router.get(name).cloned();
@@ -1970,7 +1938,7 @@ impl ServerHandler for Server {
 
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Clients reading structuredContent may set the rufa/structuredOnly flag to true in tools/call _meta on evaluate_fits and evaluate_local_fits to omit duplicate success text. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions("Call describe_environment for supported coverage. Read results from structuredContent. Successful calls have an empty content list. Tool errors also include text. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 
