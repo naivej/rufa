@@ -4,7 +4,7 @@
 use super::{
     ComparisonMetrics, EvaluateLocalFits, Fit, Implementation, Issue, LOCAL_SETTINGS,
     LocalCandidate, LocalEvaluationResult, LocalFitMetrics, LocalMetrics, LocalRevisionReference,
-    LocalVariant, MAX_VARIANTS, ModuleState, Preview, ReactiveArmorPattern, Settings,
+    LocalVariant, MAX_LOCAL_CANDIDATES, ModuleState, Preview, ReactiveArmorPattern, Settings,
     StructureSecurity, SystemSecuritySelection, Workspaces, check_bay_survival, check_length,
     content_hash, drone_stacks, fighter_light_slots_issue, fitting_metrics, implementation,
     mutated_drone, mutation_clamp_issue, pilot_security, powergrid_limits,
@@ -109,7 +109,7 @@ impl Preview {
         request: EvaluateLocalFits,
         cancellation: &CancellationToken,
     ) -> Result<LocalEvaluationResult, Issue> {
-        check_length("candidates", request.candidates.len(), MAX_VARIANTS)?;
+        check_length("candidates", request.candidates.len(), MAX_LOCAL_CANDIDATES)?;
         let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
         let settings = Settings {
             security: if targeting {

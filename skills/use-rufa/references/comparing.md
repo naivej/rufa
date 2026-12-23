@@ -14,6 +14,14 @@ Separate a fit the player can fly now from one that needs training, implants
 or a different budget. Show the deciding trade-off and the exact changes
 needed to reproduce it. If a requested metric is unavailable, say so.
 
+For independent local comparisons, send up to 128 candidates per
+`evaluate_local_fits` call. Keep the complete JSON request below 256 KiB
+and split large fits into smaller batches. Match each result to its input by
+the zero-based `index`. Keep successful rows when a neighbor fails and retry
+only the corrected candidates. When the client supports concurrent requests,
+start with two independent batches in flight and respect the limits in
+`describe_environment`.
+
 ## Catalog, market and attribute overrides
 
 Keep filters fixed across pages. Follow a non-null cursor even through empty

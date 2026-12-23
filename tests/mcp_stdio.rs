@@ -395,7 +395,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     assert_eq!(local["settings"]["implant_source"], "fit");
     assert_eq!(local["metrics"].as_array().unwrap().len(), 6);
     assert_eq!(local["resource_fields"].as_array().unwrap().len(), 19);
-    assert_eq!(local["candidates_per_call"], 8);
+    assert_eq!(local["candidates_per_call"], 128);
     assert_eq!(local["modules_per_fit"], 64);
     assert_eq!(
         serde_json::from_str::<Value>(result["content"][0]["text"].as_str().unwrap()).unwrap(),

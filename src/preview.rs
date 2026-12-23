@@ -262,6 +262,7 @@ const CORE_SCANNER_PROBE_I: crate::TypeId = 30013;
 const AFTERBURNER_I: crate::TypeId = 439;
 const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
+const MAX_LOCAL_CANDIDATES: usize = 128;
 const MAX_COMPARISONS: usize = 16;
 const REFINE_REVISION: &str = "489604fedc820e5739456716ce0def318a1eb8c9";
 const CAPACITOR_EXAMPLE_EFT: &str = "[Kestrel, Four missiles with active tank]\n\n\
@@ -805,7 +806,7 @@ impl Preview {
                     "f_heavy_slots",
                 ],
                 settings: LOCAL_SETTINGS,
-                candidates_per_call: MAX_VARIANTS,
+                candidates_per_call: MAX_LOCAL_CANDIDATES,
                 modules_per_fit: 64,
             },
             limits: Limits {

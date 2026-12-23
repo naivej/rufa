@@ -937,6 +937,7 @@ impl ComparisonRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
+    #[schemars(length(min = 1, max = super::MAX_LOCAL_CANDIDATES))]
     pub candidates: Vec<LocalCandidate>,
     /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting, structure service, outgoing repairs or bay survival for qualified hulls.
     #[serde(default)]
