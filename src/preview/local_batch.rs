@@ -51,6 +51,19 @@ struct FitInput {
     reactive_armor_pattern: Option<ReactiveArmorPattern>,
 }
 
+impl FitInput {
+    fn pinned(r: &super::Revision) -> Result<Self, Issue> {
+        r.check_local_source()?;
+        Ok(Self {
+            fit: Arc::clone(&r.fit),
+            known_hash: Some(r.content_hash),
+            stored_security: r.system_security,
+            stored_pilot_security: r.pilot_security,
+            reactive_armor_pattern: r.reactive_armor_pattern,
+        })
+    }
+}
+
 struct Batch<'a> {
     pilot: Option<&'a crate::Pilot>,
     settings: Settings,
@@ -115,16 +128,7 @@ impl Candidate {
                 }),
                 input: workspaces
                     .revision(workspace, revision, "revision")
-                    .and_then(|r| {
-                        r.check_local_source()?;
-                        Ok(FitInput {
-                            fit: Arc::clone(&r.fit),
-                            known_hash: Some(r.content_hash),
-                            stored_security: r.system_security,
-                            stored_pilot_security: r.pilot_security,
-                            reactive_armor_pattern: r.reactive_armor_pattern,
-                        })
-                    }),
+                    .and_then(|r| FitInput::pinned(&r)),
             },
         }
     }
@@ -142,7 +146,53 @@ fn check_batch(cancellation: &CancellationToken) -> Result<(), Issue> {
     Ok(())
 }
 
+pub(super) struct PresetFitting {
+    pub(super) metrics: Arc<ComparisonMetrics>,
+    pub(super) fitting_diagnostics: Vec<Issue>,
+    pub(super) reactive_armor_pattern: Option<ReactiveArmorPattern>,
+}
+
 impl Preview {
+    // Reuse candidate validation and diagnostics without looking up a revision again.
+    pub(super) async fn local_preset(
+        &self,
+        input: &super::Revision,
+        pilot: crate::Pilot,
+        cancel: &CancellationToken,
+    ) -> Result<PresetFitting, Issue> {
+        let batch = Batch {
+            pilot: Some(&pilot),
+            settings: LOCAL_SETTINGS,
+            metrics: LocalFitMetrics::Fitting,
+            columns: None,
+            scheduled: OnceLock::new(),
+            unknown_skill: OnceLock::new(),
+        };
+        let candidate = Candidate {
+            pilot: None,
+            target_hp: None,
+            system_security: None,
+            pilot_security: None,
+            incoming_damage_weights: None,
+            source: None,
+            input: FitInput::pinned(input),
+        };
+        match self.local_candidate(0, candidate, &batch, cancel).await? {
+            LocalVariant::Complete {
+                metrics: LocalMetrics::Fitting(fit),
+                fitting_diagnostics,
+                reactive_armor_pattern,
+                ..
+            } => Ok(PresetFitting {
+                metrics: Arc::new(ComparisonMetrics::Fitting(*fit)),
+                fitting_diagnostics,
+                reactive_armor_pattern,
+            }),
+            LocalVariant::Failed { issue, .. } => Err(issue),
+            _ => unreachable!("a fitting request without columns returns full metrics"),
+        }
+    }
+
     pub async fn evaluate_local(
         &self,
         request: EvaluateLocalFits,
@@ -192,7 +242,7 @@ impl Preview {
             return Err(Issue::new(
                 "invalid_count",
                 "pilot.skill_levels",
-                "The shared pilot has more skill entries than the game catalog. Use the pilot from inspect_pyfa_character.",
+                "The shared pilot has more skill entries than the game catalog. Use the pilot from read_pyfa_characters.",
                 false,
             ));
         }

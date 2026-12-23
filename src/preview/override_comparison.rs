@@ -75,7 +75,7 @@ impl Preview {
                         "unsupported_attribute_override",
                         "attribute_overrides",
                         format!(
-                            "Cannot compare saved attribute {attribute_id} on type {type_id}. Inspect the committed rows with browse_market_items. This comparison covers launcher CPU and power, 1MN Afterburner I CPU, 1MN Afterburner II power and Scourge Light Missile kinetic damage."
+                            "Cannot compare saved attribute {attribute_id} on type {type_id}. Inspect the committed rows with read_attribute_overrides. This comparison covers launcher CPU and power, 1MN Afterburner I CPU, 1MN Afterburner II power and Scourge Light Missile kinetic damage."
                         ),
                         false,
                     ));

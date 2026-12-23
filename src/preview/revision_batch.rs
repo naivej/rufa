@@ -55,6 +55,22 @@ impl Preview {
             .collect())
     }
 
+    pub(super) async fn measure(
+        &self,
+        input: &Revision,
+        pilot: PilotPreset,
+        metrics: &ComparisonRequest,
+        cancel: &CancellationToken,
+    ) -> Result<Variant, Issue> {
+        let comparison = Comparison {
+            preview: self,
+            metrics,
+            fighter_target: None,
+            cancel,
+        };
+        comparison.evaluate(input, 0, pilot).await
+    }
+
     pub(super) async fn compare_revisions(
         &self,
         request: &EvaluateFits,
@@ -124,14 +140,40 @@ impl Comparison<'_> {
     ) -> Result<Variant, Issue> {
         use ComparisonRequest as Request;
 
-        if (input.is_typed_thanatos() || !input.fit.fighters.is_empty())
+        let fighters = input.is_typed_thanatos() || !input.fit.fighters.is_empty();
+        if fighters && matches!(self.metrics, Request::Fitting) {
+            let settings = super::LOCAL_SETTINGS;
+            let scenario = pilot.known_scenario(settings).ok_or_else(|| {
+                Issue::new(
+                    "missing_captured_pilot",
+                    "pilots",
+                    "Select a captured fit revision to use its pilot.",
+                    false,
+                )
+            })?;
+            let fit = self
+                .preview
+                .local_preset(input, scenario.pilot, self.cancel)
+                .await?;
+            return Ok(Variant::Complete {
+                revision,
+                pilot,
+                metrics: fit.metrics,
+                fitting_diagnostics: fit.fitting_diagnostics,
+                settings: Some(settings),
+                saved_pilot_revision: None,
+                profiles: None,
+                pilot_security: None,
+            });
+        }
+        if fighters
             && !(input.is_typed_thanatos()
                 && matches!(self.metrics, Request::FighterRangeGraph(..)))
         {
             return Err(Issue::new(
                 "unsupported_fighter_comparison",
                 "revision",
-                "Use evaluate_local_fits with an explicit All 5 pilot for fitting comparisons of this revision.",
+                "Choose fitting with an All 5 pilot for this revision.",
                 false,
             ));
         }
@@ -209,6 +251,7 @@ impl Comparison<'_> {
             revision,
             pilot,
             metrics,
+            fitting_diagnostics: Vec::new(),
             pilot_security: input.pacifier_status(),
             settings,
             saved_pilot_revision,

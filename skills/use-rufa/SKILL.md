@@ -41,7 +41,8 @@ For unfamiliar fitting terms or shorthand, see the
 [EVE fitting glossary](references/glossary.md).
 
 Use the connected server's tool descriptions and schemas for arguments and
-examples. Check `describe_environment` for the data build, settings and limits.
+examples. Check `describe_environment` when the data build, settings or limits
+are uncertain. Reuse known coverage in the same session.
 The top-level `supported_hull` describes the Kestrel preview. For other fits,
 match the **whole loadout, pilot and metric** to the relevant `local_fitting`,
 `capacitor`, `graphs` or `fleet` section. Check support for import, evaluation,
@@ -53,7 +54,36 @@ assumptions that affect the choice, especially when using a preset pilot.
 If coverage falls short, identify the unsupported part and label any simplified
 experiment separately. Preserve the original fit and its issues.
 
+## Analyze before keeping edits
+
+Use `evaluate_fits` once per decision. For an EFT, send
+`{"sources":[{"eft":"<EFT>"}],"pilots":["all_5"],"views":["fitting","capacitor","fitted_ammunition"]}`
+with the actual text and requested pilot. Omit `views` for full fitting.
+Add sources and pilots to compare every pairing.
+
+- For a saved or live snapshot, substitute its IDs in
+  `{"sources":[{"workspace":1,"revision":2}],"pilots":["captured"]}`.
+  For DPS alone add `"views":[{"kind":"fitting","fields":["paper_dps"]}]`.
+- For assigned skills, send each fit and pilot together in one call.
+  `{"candidates":[{"fit":{"ship_type_id":602},"pilot":{"default_skill_level":5,"skill_levels":{}}},{"fit":{"ship_type_id":602},"pilot":{"default_skill_level":0,"skill_levels":{}}}],"columns":["cpu_free_tf"]}`
+  returns two rows in order. Check both rows and their diagnostics.
+
+Include known alternatives as independent `branches`. When the first reply
+reveals a new question, request only the missing comparison. Match `cells`
+to `fits` and `views` by ID. Check `source_revision` for stored inputs.
+Account for omissions, failures and skipped
+cells. Keep successful measurements. Report unsupported cells without
+repeating the same inputs. Stop when the evidence answers the question.
+
+Use `views` only with `sources`. For graphs or other single metrics use
+`workspace`, `revisions` as integer IDs, `pilots` and `metrics`. For
+interacting ships use `fleet`.
+See [Comparing fits](references/comparing.md) for examples and limits.
+
 ## Keep a reproducible comparison
+
+Use `derive_fit` when the player needs a reusable revision or export.
+Replay the selected temporary edits on the same parent and check the result.
 
 1. Keep related revisions in one workspace. Reuse the workspace returned by the
    first import or capture. Track each revision by workspace and revision ID,
@@ -65,7 +95,7 @@ experiment separately. Preserve the original fit and its issues.
    a specific violation, then limit the exception to that batch and report the
    warning. Pyfa's own restrictions still apply.
 3. Compare captured contexts with `evaluate_fits` and `captured` pilots. Use
-   `evaluate_local_fits` for supported local fits with explicit pilots. Check
+   `candidates` for supported local fits with explicit pilots. Check
    each result's effective settings and issues. A different pilot, reload choice
    or implant source can explain an apparent improvement.
 4. Report the changes from the control, measured differences with units, key

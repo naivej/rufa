@@ -53,7 +53,7 @@ fn limit() -> Issue {
     Issue::new(
         "resource_limit",
         "profile",
-        "The complete combat profile text exceeds 64 KiB. Use browse_combat_profiles to read pages.",
+        "The complete combat profile text exceeds 64 KiB. Use read_combat_profiles to read pages.",
         false,
     )
 }

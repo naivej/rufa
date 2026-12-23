@@ -411,7 +411,7 @@ pub(super) fn plan_edit(
         params![id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     ).optional().map_err(db_error)?.ok_or_else(|| {
-        Issue::new("character_not_found", "character_id", "The character is absent. Use browse_saved_characters to select a saved ID.", false)
+        Issue::new("character_not_found", "character_id", "The character is absent. Use read_pyfa_characters to select a saved ID.", false)
     })?;
     let alpha = alpha.filter(|&clone| clone != 0);
     let caps = alpha.and_then(|clone| index.alpha_clone(clone));

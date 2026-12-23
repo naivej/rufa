@@ -72,14 +72,14 @@ another Critical record.
 | `attach_profile` | `profile` and `access.profile_generation` → managed and live calls as `profile` and `profile_generation` |
 | `edit_attribute_overrides` preview | `override_revision` → `expected_override_revision` on commit |
 | `clear_price_cache` preview | `cache_revision` → `expected_cache_revision` on commit |
-| `edit_saved_character_skills` or `refresh_saved_character` preview | `character_revision` → `expected_character_revision` on commit |
-| `edit_saved_character_roster` preview | `roster_revision` → `expected_roster_revision` on commit |
-| `import_saved_implant_sets`, `edit_saved_implant_set`, `import_combat_profiles` or `edit_combat_profiles` preview | `library_revision` → `expected_library_revision` on commit |
+| `edit_saved_character` with `changes` or `refresh_saved_character` preview | `character_revision` → `expected_character_revision` on commit |
+| `edit_saved_character` with `edit` | `roster_revision` → `expected_roster_revision` on commit |
+| `edit_saved_implant_sets` or `edit_combat_profiles` with `edit` or clipboard `text` | `library_revision` → `expected_library_revision` on commit |
 | `capture_fit` | `saved_fit_revision` → `expected_source_revision` for copies, changes and deletion |
 | `capture_fit` or new-fit defaults | `pilot_revision` → `expected_pilot_revision` for saves and fit changes |
 | `inspect_pyfa_preferences` new-fit defaults | `settings_revision` → `expected_settings_revision` for `save_fit` with `create_new` |
-| `inspect_pyfa_character` | `selection_revision` → `expected_selection_revision` for `select_saved_fit_pilot` |
-| `browse_combat_profiles` | `values` → `expected_values` for `select_saved_fit_combat_profiles` |
+| `read_pyfa_characters` | `selection_revision` → `expected_selection_revision` for `select_saved_fit_pilot` |
+| `read_combat_profiles` | `values` → `expected_values` for `select_saved_fit_combat_profiles` |
 | `capture_live_fit` | `effective_revision` → `expected_effective_revision` for replacement or `step_live_history` |
 | `inspect_live_history` | adjacent Undo or Redo token → `target` for `step_live_history` |
 | `inspect_live_tabs` | `selection_token` → `select_live_fit` |
@@ -144,10 +144,10 @@ as for a saved copy.
 
 ## Saved pilot maintenance
 
-Resolve the local ID with `browse_saved_characters` and inspect it with
-`inspect_pyfa_character`. Capture dependent fits before changing the pilot.
-Preview training with `edit_saved_character_skills` and roster changes with
-`edit_saved_character_roster`. Check inherited security changes, clone caps and
+List saved pilots with `read_pyfa_characters` and add `character_id` for
+the selected pilot. Capture dependent fits before changing the pilot.
+Use `edit_saved_character` with `operation=preview`. Supply `character_id`
+and `changes` for training or `edit` for a roster change. Check inherited security changes, clone caps and
 physical implant rows. Linking a saved account changes only the association.
 [Authenticate and refresh](esi.md#importing-fittings-and-refreshing-linked-pilots)
 separately.

@@ -81,7 +81,7 @@ fn vary(
         return Err(Issue::new(
             "unsupported_projected_module_variation",
             format!("edits[{edit_index}].type_id"),
-            "Choose a variation of the first selected projected module. Read variation_type_ids with inspect_catalog_item.",
+            "Choose a variation of the first selected projected module. Read variation_type_ids with browse_catalog.",
             false,
         ));
     }

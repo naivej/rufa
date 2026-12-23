@@ -83,7 +83,7 @@ saved Pyfa pilot unchanged.
 
 To refresh a linked pilot, [attach the managed offline profile](pyfa-profiles.md#committed-and-managed-attachment).
 Match the connected EVE character ID from `get_esi_connection` to `esi_links`
-from `inspect_pyfa_character`. Keep the local pilot and saved account IDs
+from `read_pyfa_characters`. Keep the local pilot and saved account IDs
 separate. Capture dependent fits before previewing `refresh_saved_character`.
 
 Review the proposed pilot and changes with the player. Trained levels replace

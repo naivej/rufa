@@ -14,15 +14,40 @@ Separate a fit the player can fly now from one that needs training, implants
 or a different budget. Show the deciding trade-off and the exact changes
 needed to reproduce it. If a requested metric is unavailable, say so.
 
+## Try alternatives together
+
+For a four-launcher Kestrel, compare its original load with Inferno in
+the first launcher. Substitute the actual EFT and pilot.
+
+```json
+{
+  "sources": [{"id":"control", "eft":"<EFT>"}],
+  "branches": [{"id":"thermal", "base":"control", "edits":[
+    {"edit":"set_charge", "slot":"high", "slot_index":0, "charge_type_id":211}
+  ]}],
+  "pilots": ["all_5"],
+  "views": [{"kind":"fitting","fields":["resources","paper_dps"]}, "fitted_ammunition"]
+}
+```
+
+Check the loaded charges and damage components. Equal totals can hide
+a change of damage type. Each branch starts from a source. Give a second
+alternative its own complete list of edits. Omit `compare` for every fit
+or select the IDs still needed, such as `["thermal"]`. Temporary comparisons
+leave existing workspaces unchanged. Check `describe_environment.limits`
+before expanding a large comparison.
+
+## Assigned pilots and typed fits
+
 For independent local comparisons, send up to 128 candidates per
-`evaluate_local_fits` call. Keep the complete JSON request below 256 KiB
+`evaluate_fits` call. Keep the complete JSON request below 256 KiB
 and split large fits into smaller batches. Match each result to its input by
 the zero-based `index`. Keep successful rows when a neighbor fails and retry
 only the corrected candidates. When the client supports concurrent requests,
 start with two independent batches in flight and respect the limits in
 `describe_environment`.
 
-Send a shared `pilot` once at the top of `evaluate_local_fits`. Set a
+Send a shared `pilot` once at the top of `evaluate_fits`. Set a
 candidate’s own `pilot` to replace the whole pilot for that row, including
 its skills. Every row needs one of these two sources. In the result, use the
 row’s pilot when present and the batch pilot otherwise.
@@ -31,7 +56,7 @@ Read each call’s `structuredContent`. Check failures in individual variants
 even when the call succeeds.
 
 For a shortlist, add `"columns":["paper_dps","powergrid_free_mw","cpu_free_tf"]`
-to `evaluate_local_fits` with fitting, shield repair or propulsion metrics.
+to `evaluate_fits` with fitting, shield repair or propulsion metrics.
 Read `metrics.values` in the returned `columns` order. Damage is the total,
 free resources are capacity minus used, and a negative margin means a shortage.
 Treat `null` as unavailable. Check `missing_skills`, `fitting_issues` and
@@ -46,8 +71,13 @@ snapshots. Restart `browse_catalog` paging if `jargon.file_sha256` changes,
 including to or from null. For reproducibility keep that digest and the
 relevant file hashes from `inspect_pyfa_preferences`.
 
-Resolve a group with `browse_market_groups`, list its items with
-`browse_market_items` and check the chosen variation in `inspect_catalog_item`.
+Use `browse_catalog` with one selector. Supply `name` or `type_id` for
+one exact item. Supply `text` for a substring, adding `view=market` for
+Pyfa jargon or `view=ships` for hull wildcards. Browse roots with
+`view=market_groups` or `view=ship_groups`. For items, use `view=items`
+and either `market_group_id` or `fit_charges` with workspace and revision.
+For recent items use `view=recent` with `profile`. Search and item limits
+are 1–100. Count returned rows programmatically and check the cursor.
 Market shortcuts follow display order across the filtered list. Use the returned
 type ID, since ordinary pages follow type ID order. Check the fit's qualified
 equipment and charge choices in `describe_environment` before `derive_fit`.
@@ -57,8 +87,9 @@ filter behavior from `inspect_pyfa_preferences` when switching between groups
 and Charges. For live Pyfa prefer the negotiated startup language. Track UI
 locale separately from the game data language.
 
-Inspect saved overrides and unresolved rows with `browse_market_items`. Match
-item and attribute IDs against `inspect_catalog_item`. Compare enabled and
+Inspect the grid and unresolved rows with `read_attribute_overrides` and
+`profile`. Add `view=export` for CSV. Match
+item and attribute IDs against `browse_catalog`. Compare enabled and
 disabled results for the same saved fit with `capture_fit`. This comparison
 leaves the desktop switch alone and creates no revision. Ordinary capture
 requires an empty override list. For a requested change, use
@@ -70,7 +101,7 @@ and inspect the saved rows again.
 Pass the original fit to `derive_fit` and the original skill list and base pilot
 to `import_skill_text`. Both accept exact names in any mix of English (`en`),
 French (`fr`), Japanese (`ja`), Korean (`ko`), Russian (`ru`) and Simplified
-Chinese (`zh`). Omit language fields on imports. Use `inspect_catalog_item`
+Chinese (`zh`). Omit language fields on imports. Use `browse_catalog`
 to resolve an exact name or check candidate type IDs. If the intended item is
 unclear, ask the player. Retry with its canonical English name. Preserve levels,
 quantities and EFT syntax. Avoid translating game terms yourself.
@@ -87,7 +118,7 @@ French-speaking player Japanese EFT and an English shopping list, call
 ```
 
 For a localized skill list, pass `{"preset":"all_5","include_skill_text":true,"game_data_language":"fr"}`
-to `inspect_pyfa_character`, substituting the requested preset or saved pilot.
+to `read_pyfa_characters`, substituting the requested preset or saved pilot.
 An absent or ambiguous translation can produce an English name. XML keeps
 canonical English names. DNA and ESI use type IDs.
 
@@ -112,8 +143,10 @@ states, loaded versus carried charges, stack grouping, title and notes.
 - For Stats or EFS with global damage enabled, check the current pattern with
   `inspect_live_tabs`. Saved fit weights can be stale. Keep the captured target
   resistances when exporting.
-- For collections, check `backup_saved_fits` omissions and test XML reimport
-  before relying on it. XML loses state. Use `export_saved_html` for display.
+- For collections, use `export_fit_collection` with `format=xml` and a new
+  absolute path. Check omissions and test reimport. XML loses state.
+  For display use `format=html` with `mode=full` or `minimal`.
+  Omit the HTML path to receive text.
 
 ## Comparing fit variants
 
@@ -151,7 +184,7 @@ when testing each switch.
 
 ### Directed fleet effects
 
-Read the source alone with `evaluate_local_fits` and `outgoing_repairs`.
+Read the source alone with `evaluate_fits` and `outgoing_repairs`.
 Register every fleet member in one workspace with `derive_fit`. Give each
 participant a unique ID and direct each link from source to recipient. For
 `browse_saved_fits` layouts, map saved IDs to participant IDs, preserve disabled
@@ -203,29 +236,34 @@ the same quotes and compare MultiBuy output from `export_fit`.
 
 ## Pilots, implants and combat profiles
 
-Resolve saved IDs with `browse_saved_characters` and `inspect_pyfa_character`.
+Use `read_pyfa_characters` with `profile` to list saved IDs. Add `character_id`
+to inspect the selected pilot.
 Use complete pilots from inspection, previews or `import_skill_text`. Preserve
 learned zero versus unlearned and uncapped versus effective levels. Substitute
 a preset only after verifying equivalence.
 
 To test a prospective pilot on a supported saved Kestrel, use `capture_fit`,
 `export_fit` to EFT and `derive_fit` to reimport locally. Verify equipment,
-then compare current and proposed pilots with `evaluate_local_fits` before
+then compare current and proposed pilots with `evaluate_fits` before
 [assigning a saved pilot](pyfa-profiles.md#saved-pilot-maintenance).
 
 Use unrounded `security_status.effective_value`. An omitted comparison override
 keeps the revision's choice, zero sets it explicitly and null inherits the
 character value.
 
-Inspect saved implant IDs and enabled states with `inspect_saved_implant_set`.
+Use `read_implant_sets` with `view=builtin` for presets or `profile` for
+saved IDs. Add `set_id` to read links and enabled states. Keep duplicate
+names separate. For a saved library clipboard export use `profile` and
+`view=export` on `read_implant_sets` or `read_combat_profiles`. Combat
+reads require `kind` and accept `id` for one saved pattern or target.
 Applying a set can enable new implants. Compare parent and child and check
 whether the fit or character supplies implants. Recapture after a source switch.
 For training, pass the workspace and revision from `capture_fit` or
-`capture_live_fit` to `inspect_pyfa_character`. Select the pilot separately.
+`capture_live_fit` to `read_pyfa_characters`. Select the pilot separately.
 Training uses captured equipment and implant source. A committed pilot excludes
 temporary desktop skill edits.
 
 Keep damage weights and resistance fractions in EM, thermal, kinetic, explosive
-order. Label raw damage separately. Compare `browse_combat_profiles` values
+order. Label raw damage separately. Compare `read_combat_profiles` values
 against a control before `select_saved_fit_combat_profiles`. Recapture to verify
 the selection. Reassign referencing fits before clearing or deleting library rows.

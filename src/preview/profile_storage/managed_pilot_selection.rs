@@ -26,7 +26,7 @@ pub struct OfflinePilotSelection {
     pub expected_source_revision: String,
     pub expected_pilot_revision: String,
     pub character_id: i64,
-    /// The selection_revision from inspect_pyfa_character for character_id.
+    /// The selection_revision from read_pyfa_characters for character_id.
     pub expected_selection_revision: String,
     pub operation_id: String,
 }
@@ -85,7 +85,7 @@ impl SelectedPilot {
             return Err(problem(
                 "invalid_character_id",
                 "character_id",
-                "Use a positive ID from browse_saved_characters.",
+                "Use a positive ID from read_pyfa_characters.",
             ));
         }
         let selection_revision = character_selection_revision(db, id)?;

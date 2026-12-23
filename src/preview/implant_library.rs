@@ -200,7 +200,7 @@ pub(super) fn edit_fit_implants(
                     "unsupported_implant_variation",
                     field("type_id"),
                     format!(
-                        "Select another grade of the fitted Crystal implant {main_type_id}. Read its variation_type_ids with inspect_catalog_item."
+                        "Select another grade of the fitted Crystal implant {main_type_id}. Read its variation_type_ids with browse_catalog."
                     ),
                     false,
                 ));
@@ -554,7 +554,7 @@ fn export_limit(set_id: i64, implant_id: Option<i64>) -> Issue {
         "resource_limit",
         "profile",
         format!(
-            "The complete implant set text exceeds 64 KiB at {location}. Use browse_saved_implant_sets and inspect_saved_implant_set to read pages."
+            "The complete implant set text exceeds 64 KiB at {location}. Use read_implant_sets to read pages."
         ),
         false,
     )

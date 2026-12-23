@@ -50,14 +50,14 @@ pub enum ImplantSetEdit {
     },
     SetActive {
         set_id: i64,
-        /// Read this physical ID from inspect_saved_implant_set for this set.
+        /// Read this physical ID from read_implant_sets for this set.
         implant_id: i64,
         /// Saved enabled state. Apply inserts absent implants enabled.
         active: bool,
     },
     RemoveImplant {
         set_id: i64,
-        /// A physical implant ID from inspect_saved_implant_set for this set.
+        /// A physical implant ID from read_implant_sets for this set.
         implant_id: i64,
     },
     Delete {

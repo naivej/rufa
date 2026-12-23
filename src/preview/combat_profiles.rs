@@ -119,10 +119,10 @@ pub enum CombatProfileRef {
 pub struct CapturedCombatProfiles {
     #[serde(flatten)]
     pub values: SavedCombatProfiles,
-    /// The saved fit's damage pattern in browse_combat_profiles, including Pyfa's default.
+    /// The saved fit's damage pattern in read_combat_profiles, including Pyfa's default.
     /// The desktop can separately apply its global incoming damage setting.
     pub fit_damage_pattern: CombatProfileRef,
-    /// The saved fit's target in browse_combat_profiles. Null when Pyfa has no target selected.
+    /// The saved fit's target in read_combat_profiles. Null when Pyfa has no target selected.
     pub fit_target: Option<CombatProfileRef>,
 }
 

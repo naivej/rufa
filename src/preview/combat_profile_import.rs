@@ -84,7 +84,7 @@ pub struct ImportedCombatProfileLine {
     /// Existing row ID, or the ID assigned on commit for a new row.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<i64>,
-    /// This line's values in the same shape as browse_combat_profiles.
+    /// This line's values in the same shape as read_combat_profiles.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub values: Option<CombatProfileRequest>,
     #[serde(skip_serializing_if = "Option::is_none")]

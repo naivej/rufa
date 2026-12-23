@@ -729,6 +729,11 @@ impl Preview {
         });
         Ok(())
     }
+    /// Startup capability only. Writes still need the matching attachment and guards.
+    pub fn has_offline_registration(&self) -> bool {
+        self.offline_registration.is_some()
+    }
+
     pub(super) fn offline_registration_for(
         &self,
         attachment: &super::profiles::Attachment,

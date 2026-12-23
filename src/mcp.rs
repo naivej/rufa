@@ -183,7 +183,9 @@ mod esi;
 mod guidance;
 mod market;
 mod public_http;
+mod specialists;
 mod tool_catalog;
+use specialists::*;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -326,12 +328,13 @@ struct CharacterInspectionResponse {
 #[cfg_attr(rufa_bundled_tools, allow(dead_code))]
 fn character_inspection_schema() -> Arc<rmcp::model::JsonObject> {
     let mut schema = object_schema::<InspectPyfaCharacter>();
+    Arc::make_mut(&mut schema).insert("title".into(), "CharacterRead".into());
     let selectors = Arc::make_mut(&mut schema)
         .get_mut("anyOf")
         .and_then(serde_json::Value::as_array_mut)
         .expect("character inspection selectors");
     // Each selector rejects additional properties, so include its supported options here.
-    for selector in selectors {
+    for selector in selectors.iter_mut() {
         selector["properties"]["include_security_status"] = serde_json::json!({
             "type": "boolean",
             "default": false,
@@ -350,6 +353,9 @@ fn character_inspection_schema() -> Arc<rmcp::model::JsonObject> {
             });
         }
     }
+    selectors.push(serde_json::json!(
+        object_schema::<BrowseSavedCharacters>().as_ref()
+    ));
     schema
 }
 
@@ -458,6 +464,8 @@ enum SearchAction {
 #[derive(JsonSchema)]
 #[schemars(untagged)]
 enum EvaluateRequest {
+    Sources(rufa::preview::AnalyzeFits),
+    Candidates(EvaluateLocalFits),
     Fleet(EvaluateFleet),
     RemoteRepairGraph(EvaluateRemoteRepairGraph),
     RemoteRepairTimeGraph(EvaluateRemoteRepairTimeGraph),
@@ -467,22 +475,59 @@ enum EvaluateRequest {
 impl<'de> Deserialize<'de> for EvaluateRequest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = serde_json::Value::deserialize(deserializer)?;
-        if value.get("fleet").is_some() {
-            serde_json::from_value(value).map(Self::Fleet)
-        } else if value.get("remote_repair_time_graph").is_some() {
-            serde_json::from_value(value).map(Self::RemoteRepairTimeGraph)
-        } else if value.get("remote_repair_graph").is_some() {
-            serde_json::from_value(value).map(Self::RemoteRepairGraph)
-        } else {
-            serde_json::from_value(value).map(Self::Fitting)
+        // Select and decode by the same key. Trying untagged alternatives here
+        // would discard the selected request's field-level errors.
+        type Decode = fn(serde_json::Value) -> serde_json::Result<EvaluateRequest>;
+        let forms: [(&str, Decode); 6] = [
+            ("sources", |v| serde_json::from_value(v).map(Self::Sources)),
+            ("candidates", |v| {
+                serde_json::from_value(v).map(Self::Candidates)
+            }),
+            ("revisions", |v| {
+                serde_json::from_value(v).map(Self::Fitting)
+            }),
+            ("fleet", |v| serde_json::from_value(v).map(Self::Fleet)),
+            ("remote_repair_graph", |v| {
+                serde_json::from_value(v).map(Self::RemoteRepairGraph)
+            }),
+            ("remote_repair_time_graph", |v| {
+                serde_json::from_value(v).map(Self::RemoteRepairTimeGraph)
+            }),
+        ];
+        let mut selected = forms
+            .into_iter()
+            .filter(|(key, _)| value.get(*key).is_some());
+        let Some((form, decode)) = selected.next() else {
+            return Err(serde::de::Error::custom(
+                "Supply sources and pilots for fit analysis, candidates for assigned skills, revisions for one metric, or a fleet or remote repair graph.",
+            ));
+        };
+        if let Some((second, _)) = selected.next() {
+            return Err(serde::de::Error::custom(format!(
+                "Choose one evaluation form. Fields {form} and {second} conflict."
+            )));
         }
-        .map_err(serde::de::Error::custom)
+        if form == "sources" && value.get("metrics").is_some()
+            || form == "revisions" && value.get("views").is_some()
+        {
+            return Err(serde::de::Error::custom(
+                "Use sources with pilots and views, or workspace and revisions with pilots and metrics. For DPS use the fitting view and read paper_dps.",
+            ));
+        }
+        if matches!(form, "sources" | "revisions") && value.get("pilots").is_none() {
+            return Err(serde::de::Error::custom(
+                r#"Supply pilots, for example ["all_5"] or ["captured"] for a saved or live snapshot."#,
+            ));
+        }
+        decode(value).map_err(serde::de::Error::custom)
     }
 }
 
 #[derive(Serialize, JsonSchema)]
 #[serde(untagged)]
 enum EvaluateResponse {
+    Sources(rufa::preview::Analysis),
+    Candidates(LocalEvaluationResult),
     Fleet(FleetEvaluation),
     RemoteRepairGraph(RemoteRepairGraphEvaluation),
     RemoteRepairTimeGraph(RemoteRepairTimeEvaluation),
@@ -564,7 +609,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Supply the connection handle and choose resource skills, fittings, or security_status for the connected EVE character. Skills include trained and active levels. Use trained levels for fit skill requirements. Choose security_status for the unrounded EVE security status in data.security_status under the existing connection. For a supported fitting, serialize one entry from data as a JSON string for derive_fit with operation import and format esi. Check revision.notes for the fitting description when nonempty. Keep the original item flags and quantities. Named Cargo, Vexor DroneBay and Thanatos FighterBay rows can produce esi_named_cargo_preserved, esi_named_drone_bay_preserved and esi_named_fighter_bay_preserved warnings. A Thanatos can have a Drone Damage Amplifier II and carry any of the three Firbolg types in FighterBay and Cargo. Compare the imported revision with evaluate_local_fits at All 5. If Rufa reports esi_reauth_required, start a new EVE sign-in."
+        description = "Supply the connection handle and choose resource skills, fittings, or security_status for the connected EVE character. Skills include trained and active levels. Use trained levels for fit skill requirements. Choose security_status for the unrounded EVE security status in data.security_status under the existing connection. For a supported fitting, serialize one entry from data as a JSON string for derive_fit with operation import and format esi. Check revision.notes for the fitting description when nonempty. Keep the original item flags and quantities. Named Cargo, Vexor DroneBay and Thanatos FighterBay rows can produce esi_named_cargo_preserved, esi_named_drone_bay_preserved and esi_named_fighter_bay_preserved warnings. A Thanatos can have a Drone Damage Amplifier II and carry any of the three Firbolg types in FighterBay and Cargo. Compare the imported revision with evaluate_fits using candidates at All 5. If Rufa reports esi_reauth_required, start a new EVE sign-in."
     )]
     async fn read_esi_character(
         &self,
@@ -613,7 +658,7 @@ impl Server {
 impl Server {
     #[tool(
         input_schema = object_schema::<esi::RefreshRequest>(),
-        description = r#"Get Skills for one linked pilot in a managed offline Pyfa profile. Match character_id and eve_character_id from inspect_pyfa_character with include_esi_links=true to the Tranquility connection from get_esi_connection. Use {"operation":"preview","profile":1,"character_id":3,"eve_character_id":123,"connection":"HANDLE"} with your handle. The pilot needs a zero default and known skills. This replaces training with trained levels, clears omitted skills and updates security. Check changes and refresh.security_issue with the player. An empty list clears all skills. To save the latest preview on this connection within five minutes, repeat with operation commit, profile_generation from the attachment, a new operation_id and character_revision as expected_character_revision. Retry that commit to recover a lost receipt. No Pyfa sign-in or EVE writes."#
+        description = r#"Get Skills for one linked pilot in a managed offline Pyfa profile. Match character_id and eve_character_id from read_pyfa_characters with include_esi_links=true to the Tranquility connection from get_esi_connection. Use {"operation":"preview","profile":1,"character_id":3,"eve_character_id":123,"connection":"HANDLE"} with your handle. The pilot needs a zero default and known skills. This replaces training with trained levels, clears omitted skills and updates security. Check changes and refresh.security_issue with the player. An empty list clears all skills. To save the latest preview on this connection within five minutes, repeat with operation commit, profile_generation from the attachment, a new operation_id and character_revision as expected_character_revision. Retry that commit to recover a lost receipt. No Pyfa sign-in or EVE writes."#
     )]
     async fn refresh_saved_character(
         &self,
@@ -649,108 +694,113 @@ impl Server {
 #[tool_router(router = profile_write_router)]
 impl Server {
     #[tool(
-        description = r#"Preview or commit Pyfa clipboard lines for an attached saved combat library. Try {"operation":"preview","profile":1,"kind":"damage_patterns","text":"DamageProfile = Example,10,20,30,40"}. For kind targets, supply TargetProfile or TargetResists lines. Review line outcomes and reusable fitting values, then send operation commit with the same profile, kind and text plus profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Commit requires an operator-managed offline profile. A partial result identifies the persisted lines and any malformed, invalid or unprocessed lines. Retry the same request and operation ID to recover the receipt."#
-    )]
-    async fn import_combat_profiles(
-        &self,
-        Parameters(request): Parameters<ImportCombatProfiles>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<ImportedCombatProfiles>, rmcp::Json<Issue>> {
-        self.preview
-            .import_combat_profiles(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = r#"Edit saved Attribute Editor entries. First inspect browse_market_items with attribute_overrides: {profile}. Preview {"operation":"preview","profile":1,"edit":{"action":"change","type_id":499,"attribute_id":50,"value":16}}. Setting the base value removes that override. Use remove_item with type_id to remove an item's grid entries or clear with no ID for all items, including unresolved IDs. Both leave known attributes absent from an item's grid. Check removed, unresolved_removed and rows_after before confirming. Commit the same edit on a managed offline attachment with profile_generation, override_revision as expected_override_revision and a unique operation_id. Retry unchanged to recover the receipt and current_rows. Capture still refuses any remaining overrides. Does not change the desktop switch. Export committed grid rows with {"operation":"export","profile":1}. Check skipped_hidden and skipped_unresolved. Copy text as UTF-8 bytes without newline conversion. To merge Pyfa CSV use {"operation":"preview","profile":1,"edit":{"action":"import","text":"499,50,21\r\n"}}. Use up to 192 KiB of printable ASCII, tabs and line endings within the 256 KiB stdio request limit, 4096 nonempty numeric records, 131072 characters per field and 4096 total saved rows. No header. CSV stores explicit base values. The last value for each key wins. Only unambiguous grid entries are accepted. If a record fails no rows are written. Review inserted, updated, import.records and import.distinct_rows. Confirm with the original text."#
+        description = guidance::EDIT_ATTRIBUTE_OVERRIDES,
+        input_schema = object_schema::<WriteOnly<EditAttributeOverrides>>(),
+        output_schema = object_output::<rufa::preview::EditedAttributeOverrides>(),
     )]
     async fn edit_attribute_overrides(
         &self,
-        Parameters(request): Parameters<EditAttributeOverrides>,
+        Parameters(WriteOnly(request)): Parameters<WriteOnly<EditAttributeOverrides>>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<AttributeOverrideResult>, rmcp::Json<Issue>> {
+    ) -> Result<Json<rufa::preview::EditedAttributeOverrides>, rmcp::Json<Issue>> {
         self.preview
             .edit_attribute_overrides(request, &context.ct)
             .await
-            .map(Json)
+            .map(|result| {
+                let AttributeOverrideResult::Edited(edit) = result else {
+                    unreachable!("preview or commit returns an edit")
+                };
+                Json(*edit)
+            })
             .map_err(rmcp::Json)
     }
 
     #[tool(
-        description = r#"Inspect or edit a saved combat profile or clear a saved library. Try {"operation":"preview","profile":1,"kind":"targets","edit":{"action":"create","name":"Test Target"}}. To inspect, send operation inspect with profile, kind and a saved id from browse_combat_profiles. Copy, rename, update and delete take a saved ID in edit. Update replaces numerical values. Reuse a target's stored_geometry with resistances to preserve exact stored fields. Commit the same previewed edit on an operator-managed offline profile with profile_generation, a unique operation_id and the preview's library_revision as expected_library_revision. Retry the same commit to recover its receipt. Target copy gives the destination unlimited HP. Delete requires that saved fits no longer select the row. For Pyfa's Database action, preview {"operation":"preview","profile":1,"kind":"damage_patterns","edit":{"action":"clear"}} or use kind targets. Clear removes ALL saved rows of that kind, including saved Uniform and unnamed rows. Built-ins remain available. Check clear.remove before committing. A saved fit selection blocks the entire clear. On retry clear.current_rows includes any newer entries, which survive the retry."#
+        description = guidance::EDIT_COMBAT_PROFILES,
+        input_schema = object_schema::<CombatChange>(),
+        output_schema = object_output::<CombatChanged>(),
     )]
     async fn edit_combat_profiles(
         &self,
-        Parameters(request): Parameters<EditCombatProfiles>,
+        Parameters(request): Parameters<CombatChange>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CombatProfileEditResult>, rmcp::Json<Issue>> {
-        self.preview
-            .edit_combat_profiles(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
+    ) -> Result<Json<CombatChanged>, rmcp::Json<Issue>> {
+        match request {
+            ProfileChange::Edit(WriteOnly(q)) => self
+                .preview
+                .edit_combat_profiles(q, &context.ct)
+                .await
+                .map(|result| {
+                    let CombatProfileEditResult::Edit(edit) = result else {
+                        unreachable!("preview or commit returns an edit")
+                    };
+                    ProfileChange::Edit(edit)
+                }),
+            ProfileChange::Batch(q) => self
+                .preview
+                .import_combat_profiles(q, &context.ct)
+                .await
+                .map(Box::new)
+                .map(ProfileChange::Batch),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
-        description = r#"Preview or save skill edits to a local Omega or Alpha character. Select a saved ID with browse_saved_characters and inspect skills with inspect_pyfa_character. Try {"operation":"preview","profile":1,"character_id":3,"changes":[{"type_id":3319,"level":4}]}. Supply 1 through 64 choices in editor order. Use 0 through 5 or null for Not learned. To keep only some choices, preview again with those changes. Check the resulting rows. Strict Skill Levels can add prerequisites or clear dependent skills. To discard all choices, skip commit. A row with resaved=true returns to its original level after an earlier choice and receives a modification stamp. For Alpha, numeric choices and prerequisites compare effective levels. Changes show stored training. Selecting an effective III preserves a stored V, while selecting IV stores IV even if the cap stays III. To compare previews on an ordinary saved Kestrel, capture_fit by fit ID and use its pilot_id. Export EFT with export_fit, import it with derive_fit and check the rack and cargo. Pass that local revision with each preview pilot to evaluate_local_fits. To save, send operation commit with the same ordered changes, profile_generation from the managed offline attachment, a unique operation_id and character_revision as expected_character_revision. Reuse the same commit to recover a lost receipt. A committed reply identifies the attested backup. Presets, unknown clones and account-linked or owned characters are outside this workflow."#
+        description = guidance::EDIT_SAVED_CHARACTER,
+        input_schema = object_schema::<CharacterChange>(),
+        output_schema = object_output::<CharacterChanged>(),
     )]
-    async fn edit_saved_character_skills(
+    async fn edit_saved_character(
         &self,
-        Parameters(request): Parameters<EditSavedCharacterSkills>,
+        Parameters(request): Parameters<CharacterChange>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedCharacterSkills>, rmcp::Json<Issue>> {
-        self.preview
-            .edit_saved_character_skills(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
+    ) -> Result<Json<CharacterChanged>, rmcp::Json<Issue>> {
+        match request {
+            ProfileChange::Edit(q) => self
+                .preview
+                .edit_saved_character_roster(q, &context.ct)
+                .await
+                .map(Box::new)
+                .map(ProfileChange::Edit),
+            ProfileChange::Batch(q) => self
+                .preview
+                .edit_saved_character_skills(q, &context.ct)
+                .await
+                .map(Box::new)
+                .map(ProfileChange::Batch),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
-        description = r#"Create, branch, rename, switch clone, set security status, edit implants, change a saved EVE link or delete a pilot in a managed offline Pyfa profile. Try {"operation":"preview","profile":1,"edit":{"kind":"create","name":"First Pilot"}}. To import a pilot, send one EVEMon character sheet as XML text. Try {"operation":"preview","profile":1,"edit":{"kind":"import_evemon","xml":"<SerializableCCPCharacter><name>Kestrel &amp; Co</name><securityStatus>4.25</securityStatus><skills><skill typeID=\"3319\" level=\"2\"/><skill typeID=\"3321\" level=\"3\"/><skill typeID=\"3436\" level=\"5\"/><skill typeID=\"3416\" level=\"0\"/></skills></SerializableCCPCharacter>"}}. Accepts SerializableCCPCharacter and SerializableUriCharacter up to 192 KiB and 1024 skill elements within the 256 KiB request limit. A training plan is not a character sheet. Check evemon_import.security_status, accepted_skills, learned_zero_type_ids and skipped rows by zero-based index. Every skill needs integer typeID and level attributes. Highest valid level wins. Import creates a new local Omega ID even for identical names. Verify by returned ID before select_saved_fit_pilot. For copy, use {"kind":"copy","source":{"character_id":3}} after browse_saved_characters, or source {"preset":"all_0"} or {"preset":"all_5"}. An omitted name uses the service suffix ' copy' for a clean copy or the Save As suffix ' * Copy' for pending training. For an Omega training branch, give up to 64 ordered changes with type_id and level (0–5 or null) that leave pending edits. Pyfa can save under the source's committed name when its pending display shows ' *' and no other pilot displays the requested name. For a clean copy, omit changes. A copy creates a local Omega pilot with independent skill rows, no implants, and zero security status. Use the returned pilot with evaluate_local_fits for supported skill overrides. For a supported saved Kestrel, call capture_fit, export its revision with export_fit format eft, import the text with derive_fit operation import, then pass the imported workspace and revision with the returned pilot to evaluate_local_fits. For a saved All 5 copy with no unresolved skill IDs, compare full skill text with the all_5 preset and pass the preset's pilot if they match. For rename use {"kind":"rename","character_id":3,"name":"New Name"}. To switch clones, try {"operation":"preview","profile":1,"edit":{"kind":"set_clone","character_id":3,"clone":"alpha"}}. Review clone_change for the raw before and proposed clone IDs. The result gives the proposed effective pilot for the same saved ID. For a propulsion comparison, use derive_fit operation register with fit {"ship_type_id":602,"modules":[{"type_id":439},{"type_id":11577,"state":"online"}]}. Call evaluate_local_fits with metrics propulsion, that workspace and revision, and the current and proposed pilots in separate candidates. To reverse, preview clone omega and commit using the fresh roster_revision and a new operation ID. A matching raw clone ID returns unchanged. To set a local Alpha or Omega pilot’s security status, preview {"operation":"preview","profile":1,"edit":{"kind":"set_security_status","character_id":3,"value":4.25}}. Use -10 through 5. Compare security_change.before and after by stored_value. Only editor_display rounds. An exact match returns unchanged. inheriting_fit_ids lists up to 64 saved assignments without overrides. If more_inheriting_fit_ids is true, further fits inherit the change too. All inheriting IDs are checked at commit. Retry returns the original IDs and verifies the character only. Turn off Use global character to reproduce these assignments in Pyfa. Fit rows are unchanged. Verify with inspect_pyfa_character and include_security_status=true. To add an implant, preview {"operation":"preview","profile":1,"edit":{"kind":"add_implant","character_id":3,"type_id":13237}}. Supports Rogue Navigation NN-603 (13237) and High-grade Crystal Alpha (20121) on custom local pilots. An add saves an enabled row and replaces an occupied supported slot, including the same type. To remove, use {"kind":"remove_implant","character_id":3,"implant_id":6} with the saved ID from inspect_pyfa_character using include_implants=true. Read implant_change for the slot and before and after rows. In preview the proposed physical ID is null. Commit and identical retry report the saved ID. Recapture the qualified Kestrel with propulsion=true and evaluate with pilots ["captured"] and metrics.kind propulsion. For a named local pilot, use {"kind":"link_esi","character_id":3,"eve_character_id":123} with a Tranquility ID the player has already added in Pyfa on this installation. To switch, also supply replace_eve_character_id with the old EVE ID. To unlink use {"kind":"unlink_esi","character_id":3,"eve_character_id":123}. Verify esi_link_change.before and after, then inspect_pyfa_character with include_esi_links=true. The edit changes only the association for the selected account's installation. Rufa cannot check which installation is active. Confirm in Pyfa. No sign-in, skill fetch, security change or Rufa grant is implied. To retire a local pilot, preview {"operation":"preview","profile":1,"edit":{"kind":"delete","character_id":3}}. Review the ID, name, training and deletion details. deletion.fit_ids lists up to 64 dependent saved fit IDs in ascending order. Use select_saved_fit_pilot for supported reassignments and preview again until fit_ids is empty. A local pilot's independent implants are removed with it. Built-in presets, owned and account-linked pilots are protected from deletion. To commit, send the same edit with operation commit, profile_generation from attach_profile, roster_revision as expected_roster_revision, and a unique operation_id. Retry the identical commit for its protected backup receipt. On commit and retry, saved_character_state reports verified, changed or missing for other edits, or deleted when the removed ID and its references remain absent. A deletion retry returns changed when the ID has been reused. Use the returned character_id with inspect_pyfa_character after a verified write."#
+        description = guidance::EDIT_SAVED_IMPLANT_SETS,
+        input_schema = object_schema::<ImplantChange>(),
+        output_schema = object_output::<ImplantChanged>(),
     )]
-    async fn edit_saved_character_roster(
+    async fn edit_saved_implant_sets(
         &self,
-        Parameters(request): Parameters<EditSavedCharacterRoster>,
+        Parameters(request): Parameters<ImplantChange>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedCharacterRoster>, rmcp::Json<Issue>> {
-        self.preview
-            .edit_saved_character_roster(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = r#"Preview or commit English Pyfa Implant Set Editor clipboard text for High-grade Crystal Alpha through Omega and Low-grade Crystal Omega. Use {"operation":"preview","profile":1,"text":"[Crystal]\nHigh-grade Crystal Omega"} to see the planned set destinations, one-based line outcomes and library_revision. Comments starting with # and blank lines are skipped. The first implant in a block for each slot wins. A saved occupant keeps its type and active state. New implants enter active. Repeated headers for an existing name merge into its latest saved ID, while repeated headers for a new name create separate sets. Use up to 64 KiB, 128 lines and 32 headers with names of up to 4096 UTF-8 bytes. To commit use a registered offline attachment, setting operation to commit. Supply the same text and profile, profile_generation from attach_profile, expected_library_revision from preview and a new operation_id. The preview revision binds the exact text and matching saved rows. Libraries can contain up to 4096 saved sets and 1024 matching joined rows. Changed sets and a protected pre-write backup are returned in a committed or partial result. A partial result commits valid sets and lists skipped unrecognized, non-implant or pre-header lines. Unchanged and no_sets results make no write. After an uncertain commit retry the same inputs and operation_id to recover its original result. Inspect the returned set IDs with inspect_saved_implant_set and apply a saved High-grade Crystal set with derive_fit."#
-    )]
-    async fn import_saved_implant_sets(
-        &self,
-        Parameters(request): Parameters<ImportSavedImplantSets>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<ImportedSavedImplantSets>, rmcp::Json<Issue>> {
-        self.preview
-            .import_saved_implant_sets(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = r#"Edit a saved Pyfa implant set by ID. Select set_id through browse_saved_implant_sets. Preview with {"operation":"preview","profile":1,"edit":{"kind":"add_implant","set_id":1,"type_id":20121}}. Add uses a catalog implant type_id, replaces any resident in that slot and adds a fresh enabled row. The displaced ID appears only in before. The new row in after receives its physical ID at commit. Use the physical implant_id from inspect_saved_implant_set for remove_implant or set_active. For example, {"kind":"set_active","set_id":1,"implant_id":3,"active":false} disables that row in place. An unchanged result needs no commit and creates no backup or receipt. Compare the stored states in fit.implants with evaluate_local_fits. Applying the set to an empty fit enables each added implant. Use delete with set_id to delete a whole set and its physical rows. The after snapshot then shows the selected identity with deleted true and no implants. Copy and rename take set_id and a name trimmed to an unused name with exact case matching. Copy keeps enabled and disabled states on independent rows. Commit on a registered offline profile with the same edit and profile, profile_generation from attach_profile, expected_library_revision from preview and a new operation_id. A successful commit returns before and after snapshots and a protected backup receipt. Retry identical inputs with the same operation_id to recover the original result as historical. Use inspect_saved_implant_set for current state."#
-    )]
-    async fn edit_saved_implant_set(
-        &self,
-        Parameters(request): Parameters<EditSavedImplantSet>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<EditedSavedImplantSet>, rmcp::Json<Issue>> {
-        self.preview
-            .edit_saved_implant_set(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
+    ) -> Result<Json<ImplantChanged>, rmcp::Json<Issue>> {
+        match request {
+            ProfileChange::Edit(q) => self
+                .preview
+                .edit_saved_implant_set(q, &context.ct)
+                .await
+                .map(Box::new)
+                .map(ProfileChange::Edit),
+            ProfileChange::Batch(q) => self
+                .preview
+                .import_saved_implant_sets(q, &context.ct)
+                .await
+                .map(Box::new)
+                .map(ProfileChange::Batch),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -829,7 +879,7 @@ impl Server {
     }
 
     #[tool(
-        description = r#"Assign one saved pilot by ID to the independent capacitor example Kestrel with four loaded Scourge launchers and all 13 ordered fitting slots in a registered offline Pyfa profile. Close Pyfa and turn off Use global character, Use global damage pattern and Factor Reload. The fit uses nullsec, character implants, Uniform incoming damage and no target. Both pilots must be local custom Omega characters with no account association or implants, default skill level zero, and nonzero levels limited to Missile Launcher Operation, Light Missiles and Drones. Use profile_generation from the attach_profile access result. Call capture_fit for the fit, using revision.source.capture.saved_fit_revision as expected_source_revision and pilot_revision as expected_pilot_revision. Choose the destination ID with browse_saved_characters, then call inspect_pyfa_character, for example {"profile":1,"character_id":6,"include_selection_revision":true}. Send that ID and selection_revision as character_id and expected_selection_revision, alongside profile, fit_id and a unique operation_id. A changed assignment returns a protected backup and durable receipt identifying the selected pilot. An already selected ID returns unchanged. Retry identical inputs or call recover_save_receipt after a lost reply. Check saved_revision_status, recapture the fit to verify pilot_id, then evaluate that revision with pilots ["captured"] for its fitted damage."#
+        description = r#"Assign one saved pilot by ID to the independent capacitor example Kestrel with four loaded Scourge launchers and all 13 ordered fitting slots in a registered offline Pyfa profile. Close Pyfa and turn off Use global character, Use global damage pattern and Factor Reload. The fit uses nullsec, character implants, Uniform incoming damage and no target. Both pilots must be local custom Omega characters with no account association or implants, default skill level zero, and nonzero levels limited to Missile Launcher Operation, Light Missiles and Drones. Use profile_generation from the attach_profile access result. Call capture_fit for the fit, using revision.source.capture.saved_fit_revision as expected_source_revision and pilot_revision as expected_pilot_revision. Choose the destination ID with read_pyfa_characters, then inspect the character by ID, for example {"profile":1,"character_id":6,"include_selection_revision":true}. Send that ID and selection_revision as character_id and expected_selection_revision, alongside profile, fit_id and a unique operation_id. A changed assignment returns a protected backup and durable receipt identifying the selected pilot. An already selected ID returns unchanged. Retry identical inputs or call recover_save_receipt after a lost reply. Check saved_revision_status, recapture the fit to verify pilot_id, then evaluate that revision with pilots ["captured"] for its fitted damage."#
     )]
     async fn select_saved_fit_pilot(
         &self,
@@ -1073,7 +1123,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Capture the active, visible Pyfa fit from the cooperating Pyfa desktop into an immutable workspace revision. Supply the attached profile and profile_generation from the attach_profile access result. Omit workspace to create one. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. The four-launcher Kestrel supports Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. With access.live_kestrel_missile_cargo, the same Kestrel may carry up to 128 loose Scourge or Inferno Light Missile stacks. Read revision.cargo in physical order, including duplicate and zero stacks. For copies with cargo use capture_fit and a registered offline profile. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Compare with pilots [\"captured\"] and metrics omitted. With access.live_kestrel_heat_capture, enable the Heat column and select the Kestrel with only three Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2, active or overheated. Compare with pilots [\"captured\"] and metrics.kind rack_heat. Overload and Undo in Pyfa, then capture again in the same workspace. Heat revisions support read-only comparison. With access.live_crystal_implant_capture, select the Implant pane of the high-security Crystal Kestrel with four active Light Missile Launcher I loaded with Scourge Light Missiles, medium slots 0–3 holding active 439 and 399 and online 1195 and 377, online 12274 and 2046 in low slots 0–1, empty rigs and a custom saved All 5 pilot. Keep six active High-grade Crystals on the fit and the same clone implants with Omega disabled. Capture preserves both lists and the selected source. Use the stock Implant radio and Undo to change source, then capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind shield_repair. With access.live_caracal_ammunition_capture, capture a selected Caracal with zero to five Rocket Launcher I in physical high slots, active, online or offline, with optional Mjolnir Rocket charges and cargo. Compare the Caracal with pilots [\"captured\"]. Omit metrics for fitting resources and paper damage, or use metrics.kind fitted_ammunition for magazines. With access.live_vexor_drone_capture, capture the archived Vexor with offline Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I in the first positions of their racks. Load Antimatter Charge M in the rail and carry a separate stack of 200 rounds. Keep one stack of five Hobgoblin I, all stowed or deployed. Recapture in the same workspace after changing drone deployment in Pyfa. Compare with pilots [\"captured\"] and metrics omitted. The three-launcher Kestrel, Caracal and Vexor use built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. With access.live_caracal_defaults the Caracal can also use Pyfa's new-fit defaults, null security and empty character implants. With those defaults a bare Caracal supports only fitted_ammunition. With access.live_projected_targeting_capture, set projected_targeting=true for the capacitor example Kestrel with built-in All 5, high security, fit implants and default combat settings. In Pyfa, select the Projected pane and show State, Base Name, Ammo and Projection Range. Capture zero or one uncharged Target Painter II (19806), active or disabled, with range unset or 10000 m. Change the projection or Undo in Pyfa and capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind revision_incoming_targeting. These revisions support read-only comparison. For Vexor evaluation use fitting metrics only. Except for projected targeting, pass workspace and revision to inspect_pyfa_character.fit_requirements for training with a preset or committed pilot."
+        description = "Capture the active, visible Pyfa fit from the cooperating Pyfa desktop into an immutable workspace revision. Supply the attached profile and profile_generation from the attach_profile access result. Omit workspace to create one. Enable Pyfa's Ammo, Base Name and State columns and close open editors. Retry desktop_busy after the view refreshes. The four-launcher Kestrel supports Scourge (210) or Inferno (211) in its first launcher, nullsec defaults and the custom pilot with default level 3 and Missile Launcher Operation at 4 or 5. With access.live_kestrel_missile_cargo, the same Kestrel may carry up to 128 loose Scourge or Inferno Light Missile stacks. Read revision.cargo in physical order, including duplicate and zero stacks. For copies with cargo use capture_fit and a registered offline profile. A temporary change from 4 to 5 includes its active and saved levels in pilot_skill_edits. Compare with pilots [\"captured\"] and metrics omitted. With access.live_kestrel_heat_capture, enable the Heat column and select the Kestrel with only three Light Missile Launcher I loaded with Scourge Light Missile in high slots 0 through 2, active or overheated. Compare with pilots [\"captured\"] and metrics.kind rack_heat. Overload and Undo in Pyfa, then capture again in the same workspace. Heat revisions support read-only comparison. With access.live_crystal_implant_capture, select the Implant pane of the high-security Crystal Kestrel with four active Light Missile Launcher I loaded with Scourge Light Missiles, medium slots 0–3 holding active 439 and 399 and online 1195 and 377, online 12274 and 2046 in low slots 0–1, empty rigs and a custom saved All 5 pilot. Keep six active High-grade Crystals on the fit and the same clone implants with Omega disabled. Capture preserves both lists and the selected source. Use the stock Implant radio and Undo to change source, then capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind shield_repair. With access.live_caracal_ammunition_capture, capture a selected Caracal with zero to five Rocket Launcher I in physical high slots, active, online or offline, with optional Mjolnir Rocket charges and cargo. Compare the Caracal with pilots [\"captured\"]. Omit metrics for fitting resources and paper damage, or use metrics.kind fitted_ammunition for magazines. With access.live_vexor_drone_capture, capture the archived Vexor with offline Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I in the first positions of their racks. Load Antimatter Charge M in the rail and carry a separate stack of 200 rounds. Keep one stack of five Hobgoblin I, all stowed or deployed. Recapture in the same workspace after changing drone deployment in Pyfa. Compare with pilots [\"captured\"] and metrics omitted. The three-launcher Kestrel, Caracal and Vexor use built-in All 5, high security, fit implants, default combat profiles, Factor Reload off and global overrides off. With access.live_caracal_defaults the Caracal can also use Pyfa's new-fit defaults, null security and empty character implants. With those defaults a bare Caracal supports only fitted_ammunition. With access.live_projected_targeting_capture, set projected_targeting=true for the capacitor example Kestrel with built-in All 5, high security, fit implants and default combat settings. In Pyfa, select the Projected pane and show State, Base Name, Ammo and Projection Range. Capture zero or one uncharged Target Painter II (19806), active or disabled, with range unset or 10000 m. Change the projection or Undo in Pyfa and capture again in the same workspace. Compare with pilots [\"captured\"] and metrics.kind revision_incoming_targeting. These revisions support read-only comparison. For Vexor evaluation use fitting metrics only. Except for projected targeting, pass workspace and revision to read_pyfa_characters.fit_requirements for training with a preset or committed pilot."
     )]
     async fn capture_live_fit(
         &self,
@@ -1109,187 +1159,159 @@ impl Server {
 #[tool_router(router = shared_tool_router)]
 impl Server {
     #[tool(
-        description = "Read the saved Recently Used Market items with {\"profile\":1}. Supports settings up to 4 KiB and 64 item IDs. Entries preserve the saved order and duplicates, with catalog records or null for unresolved IDs. Set game_data_language for localized item names. Both Pyfa position arrays use zero-based positions in entries. They show the visits on a fresh Pyfa service read and the items left in its memory afterward. This call is read-only."
-    )]
-    fn browse_recent_market_items(
-        &self,
-        Parameters(request): Parameters<rufa::preview::BrowseRecentMarketItems>,
-    ) -> Result<Json<rufa::preview::RecentMarketItems>, rmcp::Json<Issue>> {
-        self.preview
-            .browse_recent_market_items(request)
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = r#"Find types in the pinned catalog. The default raw view matches a literal substring of at least three characters, or two for ja, ko and zh. Use view=ships for Pyfa's ship and structure search, with space-separated terms and * as a wildcard. Use view=market for Pyfa's default Market item search, for example {"view":"market","text":"shield sml booster"}. Market terms match in any order. It expands whole jargon terms before the minimum search length, and * matches zero or more word characters and ? matches zero or one. Prefix re: for a bounded regex subset with literals, simple classes, plain and noncapturing groups, alternation, repetition counts without spaces and i, m, s, u flags. Unsupported syntax returns invalid_market_regex. Market uses normal publication and all meta buttons selected. For saved abbreviations pass the attached profile, for example {"view":"market","profile":1,"text":"shield sml booster"}. Check jargon.file_sha256 across pages. A null digest means no user_jargon.yaml. Use Pyfa's indented ASCII block lists up to 65536 bytes, 512 keys of up to 64 bytes and 32 replacements of up to 256 bytes per key. Unsupported definitions return unsupported_market_jargon. Omit profile for bundled jargon only. Live Market selections are unavailable.
-All views accept game_data_language for matching and returned names. It defaults to en for each request. Pyfa checks publication after the first 100 matching candidates. Raw, Ships and Market use type ID order.
-For Character Editor skill search use {"view":"skills","text":"Operation Missile","limit":64}. Enter nonempty text in the selected language. Space-separated terms match in any order, * matches any sequence, % and _ are literal. Skills are sorted by name after the first 100 matches in skill group and type ID order. Narrow the query to see other matches. Pass up to 64 returned type IDs as skill_type_ids to inspect_pyfa_character for pilot levels.
-Optional category_id, group_id and published filters select raw fields within the resulting set. Retry market_search_busy after the current scan completes. Pass type_id to inspect_catalog_item to resolve an item."#
+        description = guidance::BROWSE_CATALOG,
+        input_schema = object_schema::<CatalogRequest>(),
+        output_schema = object_output::<CatalogResponse>(),
     )]
     async fn browse_catalog(
         &self,
-        Parameters(request): Parameters<BrowseCatalog>,
+        Parameters(request): Parameters<CatalogRequest>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CatalogPage>, rmcp::Json<Issue>> {
-        let result = if request.view == CatalogView::Market {
-            self.preview
-                .search_market_catalog(request, context.ct)
+    ) -> Result<Json<CatalogResponse>, rmcp::Json<Issue>> {
+        use CatalogBrowser as View;
+        use CatalogRequest as Request;
+        use CatalogResponse as Response;
+        let preview = &self.preview;
+        match request {
+            Request::Search(query) if query.view == CatalogView::Market => preview
+                .search_market_catalog(query, context.ct)
                 .await
-        } else {
-            self.preview.browse_catalog(request)
-        };
-        result.map(Json).map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Browse Pyfa's ship and structure groups. Send {} for groups in group ID order or supply group_id for visible hulls in type ID order. For Pyfa's root list, sort the returned groups by name using Unicode scalar order. Try {\"group_id\":25,\"races\":[]} for Pyfa race and name order, each hull's race (null if raceless), and available_races before hide_empty. Pass offered keys such as [\"caldari\"] to select those races and keep raceless hulls. If no requested race is offered, show all. game_data_language controls group and hull names. ui_locale controls the synthetic Limited Issue Ships group -1 label. Game data defaults to English. The UI locale defaults to en_US. For managed Pyfa use both selectors from attach_profile access.startup_language when present. For saved choices see inspect_pyfa_preferences (pyfa_item_name_locale and a supported locale.value). Include an attached profile for committed saved-fit counts and set hide_empty to true to omit empty groups and hulls. Use browse_saved_fits with profile and ship_type_id to open the saved collection for a hull."
-    )]
-    async fn browse_ship_groups(
-        &self,
-        Parameters(request): Parameters<BrowseShipGroups>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<ShipGroupPage>, rmcp::Json<Issue>> {
-        self.preview
-            .browse_ship_groups(request, context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "List Pyfa incoming damage patterns or target profiles and their fitting values. Try {\"kind\":\"damage_patterns\"} for built-ins. Supply an attached profile handle for saved custom entries. Pass a returned next_after_id to continue. Use evaluate_fits with metrics.kind=profiles and set metrics.target or metrics.incoming_damage_weights for a qualified fit. Row issues explain unavailable data or values a comparison rejects."
-    )]
-    fn browse_combat_profiles(
-        &self,
-        Parameters(request): Parameters<BrowseCombatProfiles>,
-    ) -> Result<Json<CombatProfilePage>, rmcp::Json<Issue>> {
-        self.preview
-            .browse_combat_profiles(request)
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Export a saved Pyfa combat profile library as clipboard text. Use an attached profile handle and kind damage_patterns or targets. The result contains all exportable saved entries in Pyfa order, up to 64 KiB of UTF-8 text. For IDs and reusable fitting inputs use browse_combat_profiles."
-    )]
-    async fn export_combat_profiles(
-        &self,
-        Parameters(request): Parameters<ExportCombatProfiles>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<ExportedCombatProfiles>, rmcp::Json<Issue>> {
-        self.preview
-            .export_combat_profiles(request, context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = r#"List Pyfa's built-in Apply Implant Set choices without a profile. Send {} for all choices or {"name":"Crystal"} for an exact set name. Each row gives the name, grade (null for an ungraded set) and ordered implant type IDs. For the registered Crystal Kestrel, choose High-grade, Mid-grade or Low-grade, pass one add_implant edit per type ID in a single derive_fit call, and compare the parent and child with evaluate_local_fits and metrics=shield_repair."#
-    )]
-    fn browse_builtin_implant_sets(
-        &self,
-        Parameters(request): Parameters<BrowseBuiltinImplantSets>,
-    ) -> Result<Json<BuiltinImplantSets>, rmcp::Json<Issue>> {
-        self.preview
-            .browse_builtin_implant_sets(request)
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "List named sets from the attached Pyfa implant library in saved ID order. Continue with next_after_id. Pass a returned ID to inspect_saved_implant_set."
-    )]
-    fn browse_saved_implant_sets(
-        &self,
-        Parameters(request): Parameters<BrowseSavedImplantSets>,
-    ) -> Result<Json<SavedImplantSetPage>, rmcp::Json<Issue>> {
-        self.preview
-            .browse_saved_implant_sets(request)
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Read a saved set’s committed implant links in saved implant ID order, including disabled and unresolved links. Use profile and set_id from browse_saved_implant_sets. Continue with next_after_implant_id. Pass resolved type_id and active values in fit.implants to try the stored state on a supported inline fit. To apply a saved High-grade Crystal set with Pyfa’s fit-pane defaults, use apply_saved_implant_set in a derive_fit edit."
-    )]
-    fn inspect_saved_implant_set(
-        &self,
-        Parameters(request): Parameters<InspectSavedImplantSet>,
-    ) -> Result<Json<SavedImplantSetDetail>, rmcp::Json<Issue>> {
-        self.preview
-            .inspect_saved_implant_set(request)
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Export all sets from the attached Pyfa implant library as English clipboard text, up to 64 KiB. An unresolved implant link blocks export. Use browse_saved_implant_sets and inspect_saved_implant_set to read saved rows."
-    )]
-    async fn export_saved_implant_sets(
-        &self,
-        Parameters(request): Parameters<ExportSavedImplantSets>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<ExportedSavedImplantSets>, rmcp::Json<Issue>> {
-        self.preview
-            .export_saved_implant_sets(request, context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Browse the Pyfa Market tree. Set game_data_language for localized group names. Send {} for its stock roots or supply a returned market_group_id for its available children. Groups are ordered by ID. has_types reports Pyfa's check for a group with items, and declared_has_types gives the original database flag. Use browse_market_items to list member types."
-    )]
-    fn browse_market_groups(
-        &self,
-        Parameters(request): Parameters<BrowseMarketGroups>,
-    ) -> Result<Json<MarketGroupPage>, rmcp::Json<Issue>> {
-        self.preview
-            .browse_market_groups(request)
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Select exactly one of market_group_id, fit_charges or attribute_overrides. Set game_data_language for localized item names. For the Attribute Editor, pass attribute_overrides: {profile} from attach_profile. Read committed overrides alongside base values. A null base_value and modified mean the attribute is absent from that item's grid. Check attribute_overrides.unresolved for unknown IDs. This neither cleans up rows nor checks the desktop application switch. Fit capture still refuses overrides. The limit counts stored types before filtering, with at most 4096 rows per page and no split items. Follow next_after_type_id even on empty filtered pages. A visible Pyfa Market group includes eligible variations by default. Set include_variations false for direct and forced members, or debug true for Pyfa's debug publication. For the Market Charges list on an ordinary Kestrel or Caracal, pass fit_charges: {workspace, revision} from derive_fit. The qualified fitted launchers are Light Missile Launcher I (499) and Rocket Launcher I (10629). The list uses base charge groups and sizes to return distinct published compatible charges from the physical fitting slots, including unloaded and offline modules. It excludes mutated and projected fits. Check describe_environment.modules for charge_type_ids on listed Kestrel modules and use derive_fit to load a supported charge into the selected slot. Pass meta_group_ids to keep only those effective meta IDs, including 0 for no meta group and [3,4,52] for the Faction button. The filter is explicit and an empty selection yields no items. Items are ordered by type ID. Set include_shortcuts=true on a normal expanded group or fit_charges for the Alt+1 through Alt+9 type IDs in Pyfa's English Market order. The shortcuts array covers the entire filtered list, independent of pagination. For example, {\"market_group_id\":640,\"meta_group_ids\":[3,4,52],\"include_shortcuts\":true} identifies the Faction launcher shortcuts. Use inspect_pyfa_preferences.market_meta_filters for saved choices. Rufa does not read live buttons or activate an item. Pass next_after_type_id as after_type_id with the same selector and filters to continue. Set include_item_columns=true for each row's Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf. The numeric columns preserve zero and use null for absent values. Use inspect_catalog_item for item details."
-    )]
-    async fn browse_market_items(
-        &self,
-        Parameters(request): Parameters<BrowseMarketItems>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<MarketItemPage>, rmcp::Json<Issue>> {
-        if request.attribute_overrides.is_some() {
-            let preview = Arc::clone(&self.preview);
-            return tokio::task::spawn_blocking(move || {
-                preview.browse_market_items_cancellable(request, context.ct)
-            })
-            .await
-            .map_err(profile_reader_stopped)?
-            .map(Json)
-            .map_err(rmcp::Json);
+                .map(Response::Search),
+            Request::Search(query) => preview.browse_catalog(query).map(Response::Search),
+            Request::Exact(item) => preview
+                .inspect_catalog_item(item, context.ct)
+                .await
+                .map(Box::new)
+                .map(Response::Exact),
+            Request::Browse(View::ShipGroups(query)) => preview
+                .browse_ship_groups(query, context.ct)
+                .await
+                .map(Response::Ships),
+            Request::Browse(View::MarketGroups(query)) => {
+                preview.browse_market_groups(query).map(Response::Market)
+            }
+            Request::Browse(View::Items(query)) => preview
+                .browse_market_items_cancellable(query.into(), context.ct)
+                .map(Response::Items),
+            Request::Browse(View::Recent(query)) => preview
+                .browse_recent_market_items(query)
+                .map(Response::Recent),
         }
-        self.preview
-            .browse_market_items(request)
-            .map(Json)
-            .map_err(rmcp::Json)
+        .map(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
-        description = "Inspect one exact type_id or name in any supported game language. If a name is ambiguous, use type_id. Names are case-sensitive and use Pyfa’s single legacy-name conversion. The returned type_id and name identify the resolved item. Top-level fields give raw data and translations. An implant or booster with a stored slot returns slot. Sort selected or all fitted additions by slot and join their English names with line feeds for Pyfa pane text. This field describes the catalog item. Check derive_fit for supported equipment. Set include_item_columns=true for the Market row's Omega indicator, EVE icon ID, base powergrid in MW and base CPU in tf, with null for absent values. For a cargo container this also returns cargo_container_capacity_m3, the capacity of one container shown in Pyfa's fitting list. Set include_attributes=true for Item Stats raw catalog attributes in attribute_id order. Use name for the internal key and display_name for the optional English label. Values include zeros and unpublished attributes, before fitting or overrides. Read unit_name before converting (speed on a launcher uses Milliseconds). For resolved typeID, groupID or attributeID values, value_name gives the English type or group name or internal attribute name. Set compare_attributes=true for attribute_comparison across 2 to 512 variations. Rows start in Pyfa Item Compare order. Match values to columns by position. Stable-sort on raw values, with null (blank) as zero. For Inversed Modifier Percent display (1 - value) * 100. Join optional price_comparison by type_id. Set include_effects=true for the pinned Pyfa Item Stats Effects page. Rows are ordered by name and contain name, active_by_default (true for Yes, false for No, null for blank) and types in display order. An empty page returns effects: []. Try {\"type_id\":527,\"include_effects\":true,\"include_attributes\":true}. Check assistive and offensive independently. Both can be true, and projected tags alone do not decide either. For a fitted launcher or charge, use its type_id or charge_type_id from the selected rack slot. Set include_damage_weights=true to include raw damage_weights in EM, thermal, kinetic, explosive order. A missing axis is zero and the field is absent for an item with no damage attribute. For a qualified Kestrel with incoming damage from this item, pass finite nonnegative amounts to evaluate_fits metrics.incoming_damage_weights with metrics.kind profiles. This applies to that comparison. Set include_description=true for Pyfa's Description text and include_traits=true for the Traits bonuses, with original EVE markup. Select the effective game_data_language (en, fr, ja, ko, ru or zh) for these two fields and skill_info names. The default is en. For example, {\"type_id\":602,\"game_data_language\":\"ja\",\"include_description\":true,\"include_traits\":true}. Use pyfa_item_name_locale from inspect_pyfa_preferences to follow a saved profile. A requested field is omitted when the selected language has no page; other fields and English name lookup do not change. pyfa_market gives effective groups, distinct variation parent and normal and debug publication. variation_type_ids lists the English family in type ID order, including unpublished items. Supply skill_info: {} for the displayed requirements tree and direct skill dependents. Requirement parent_index values are zero-based row positions, with null for direct requirements. A non-skill has null dependents. Dependents are ordered by required level and English name. Pass next_offset as skill_info.dependent_offset for the next page and use dependent_limit from 1 to 100 (default 50). Supply replacement_rigs: [] for ordered shopping alternatives or pass fitted Synchronizer rig type IDs. For example, {\"type_id\":15681,\"replacement_rigs\":[96139]} applies the Small Caldari Navy Synchronizer. Supply compare_prices: {\"profile\":1} to read Item Compare prices for the variation family offline. Rows contain names, IDs and numeric ISK or null for a blank Pyfa cell. Choose default, price_ascending or price_descending order. Blank prices sort as infinity. The price cache receipt distinguishes stored zero from a missing row and includes validity at the requested or current time.",
-        input_schema = object_schema::<InspectCatalogItem>()
+        description = guidance::READ_COMBAT_PROFILES,
+        input_schema = object_schema::<CombatRead>(),
+        output_schema = object_output::<CombatResponse>(),
     )]
-    async fn inspect_catalog_item(
+    async fn read_combat_profiles(
         &self,
-        Parameters(request): Parameters<InspectCatalogItem>,
+        Parameters(request): Parameters<CombatRead>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CatalogItemDetails>, rmcp::Json<Issue>> {
-        self.preview
-            .inspect_catalog_item(request, context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
+    ) -> Result<Json<CombatResponse>, rmcp::Json<Issue>> {
+        match request {
+            CombatRead::List(q) => self
+                .preview
+                .browse_combat_profiles(q)
+                .map(CombatResponse::List),
+            CombatRead::Export {
+                profile,
+                kind,
+                view: ExportView::Export,
+            } => self
+                .preview
+                .export_combat_profiles(ExportCombatProfiles { profile, kind }, context.ct)
+                .await
+                .map(CombatResponse::Export),
+            CombatRead::Inspect { profile, kind, id } => self
+                .preview
+                .edit_combat_profiles(
+                    EditCombatProfiles::Inspect { profile, kind, id },
+                    &context.ct,
+                )
+                .await
+                .map(|result| {
+                    let CombatProfileEditResult::Inspect { kind, row } = result else {
+                        unreachable!("inspect returns one row")
+                    };
+                    CombatResponse::Inspect { kind, row }
+                }),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
+    }
+
+    #[tool(
+        description = guidance::READ_ATTRIBUTE_OVERRIDES,
+        input_schema = object_schema::<OverrideRead>(),
+        output_schema = object_output::<OverrideResponse>(),
+    )]
+    async fn read_attribute_overrides(
+        &self,
+        Parameters(request): Parameters<OverrideRead>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<OverrideResponse>, rmcp::Json<Issue>> {
+        match request {
+            OverrideRead::Grid { profile, page } => {
+                let preview = Arc::clone(&self.preview);
+                tokio::task::spawn_blocking(move || {
+                    preview.browse_market_items_cancellable(page.overrides(profile), context.ct)
+                })
+                .await
+                .map_err(profile_reader_stopped)?
+                .map(OverrideResponse::Grid)
+            }
+            OverrideRead::Export {
+                profile,
+                view: ExportView::Export,
+            } => self
+                .preview
+                .edit_attribute_overrides(EditAttributeOverrides::Export { profile }, &context.ct)
+                .await
+                .map(|result| {
+                    let AttributeOverrideResult::Exported(export) = result else {
+                        unreachable!("export returns CSV")
+                    };
+                    OverrideResponse::Export(export)
+                }),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
+    }
+
+    #[tool(
+        description = guidance::READ_IMPLANT_SETS,
+        input_schema = object_schema::<ImplantRead>(),
+        output_schema = object_output::<ImplantResponse>(),
+    )]
+    async fn read_implant_sets(
+        &self,
+        Parameters(request): Parameters<ImplantRead>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<Json<ImplantResponse>, rmcp::Json<Issue>> {
+        match request {
+            ImplantRead::List(q) => self
+                .preview
+                .browse_saved_implant_sets(q)
+                .map(ImplantResponse::List),
+            ImplantRead::Inspect(q) => self
+                .preview
+                .inspect_saved_implant_set(q)
+                .map(ImplantResponse::Inspect),
+            ImplantRead::View(ImplantView::Builtin(q)) => self
+                .preview
+                .browse_builtin_implant_sets(q)
+                .map(ImplantResponse::Builtin),
+            ImplantRead::View(ImplantView::Export(q)) => self
+                .preview
+                .export_saved_implant_sets(q, context.ct)
+                .await
+                .map(ImplantResponse::Export),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1300,7 +1322,7 @@ Optional category_id, group_id and published filters select raw fields within th
     }
 
     #[tool(
-        description = "Attach a Pyfa profile by absolute save_directory. Use its profile handle with browse_saved_fits or capture_fit for committed saved data, schema 51. access.mode is managed_offline for the operator's matching offline profile, managed_live for the matching desktop with negotiated capability flags, or committed_only with an issue explaining the limitation. When present, pass access.startup_language.ui_locale and game_data_language to browse_ship_groups. Use game_data_language alone for Market searches in browse_catalog. Reuse access.profile_generation for guarded saves or live requests. The actions recheck the registration and applicable guards."
+        description = "Attach a Pyfa profile by absolute save_directory. Use its profile handle with browse_saved_fits or capture_fit for committed saved data, schema 51. access.mode is managed_offline for the operator's matching offline profile, managed_live for the matching desktop with negotiated capability flags, or committed_only with an issue explaining the limitation. When present, pass access.startup_language.ui_locale and game_data_language to browse_catalog with view=ship_groups. Use game_data_language alone for Market searches in browse_catalog. Reuse access.profile_generation for guarded saves or live requests. The actions recheck the registration and applicable guards."
     )]
     fn attach_profile(
         &self,
@@ -1346,7 +1368,7 @@ Optional category_id, group_id and published filters select raw fields within th
     #[tool(
         input_schema = object_schema::<SavedFitsRequest>(),
         output_schema = object_output::<SavedFitsResponse>(),
-        description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names. To check a saved collection, keep the fit_id and any issue from each capture_fit. Evaluate successful captures with the captured pilot and release their workspaces. A null ship_name can indicate a missing or non-hull type. Check inspect_catalog_item by type_id to distinguish unknown_type from a known type outside the capture scope.
+        description = r#"Find committed saved fits in an attached Pyfa profile. Omit mode for ID-ordered pages with filters for hull, words in the fit or hull name, or stored modules. For Pyfa Command Fits try {"profile":1,"module_filter":{"kind":"command_bursts"}}. The module filter includes projected and offline rows and reports matching invalid hull IDs. Continue with next_after_id even after an empty page. unresolved_name_matches counts potential matches in omitted oversized names. To check a saved collection, keep the fit_id and any issue from each capture_fit. Evaluate successful captures with the captured pilot and release their workspaces. A null ship_name can indicate a missing or non-hull type. Check browse_catalog by type_id to distinguish unknown_type from a known type outside the capture scope.
 Use {"profile":1,"mode":"command_sources","fit_id":1} for a recipient's saved Command Fits and Generic Links, including disabled rows. One snapshot. Over 100 of either kind or a link type over 4096 UTF-8 bytes returns resource_limit without partial results. Keep missing_fit and unknown link types separate. Add "include_layouts":true for the fitted Kestrel and up to five linked two-burst Vultures with optional Shield Command Mindlink, at most eight links total. Use nonblank titles up to 128 UTF-8 bytes, built-in All 5, high security, fit implants, Uniform damage and no target. Pass each layout's title and fit to derive_fit operation register in one workspace. These typed revisions have no save base. For evaluate_fits map saved IDs to participants, use each returned pilot and copy active for each command_boost. Only shield_harmonizing with strength 0 to 5 maps to generic_command_boost with strength, mindlink and active on a supported Kestrel.
 Use {"profile":1,"mode":"recent"} for Pyfa's first 50 Recent Fits sorted by stored modified time and legacy timestamp descending. It keeps unresolved and known non-hull types. Use {"profile":1,"mode":"title_pattern","text":"Kestrel","game_data_language":"ja"} for Pyfa title search with Japanese hull names. It takes the first 100 title matches by ID and orders them by English ship group, selected hull name and full saved title. Only * acts as a wildcard. Use game_data_language from attach_profile access.startup_language for managed Pyfa, pyfa_item_name_locale from inspect_pyfa_preferences for a saved profile, or omit for English. The result gives invalid hull IDs and normal Pyfa publication for admitted rows. Both views report modified_source. Titles and notes above 4096 UTF-8 bytes are omitted with a flag.
 Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit chooser. Each whitespace-separated token must match the saved title, localized hull name or Pyfa short name, ignoring case. Page by next_after_id. Each call scans up to 1000 rows in a fresh committed snapshot. The page limit includes fit IDs for unresolved types in invalid_hull_fit_ids. Known unpublished and non-ship types remain eligible. Always omit excluded fit IDs. Omit staged IDs when the query is blank. A nonblank search can show staged fits again. Add removes rows from current choices and stages distinct IDs in displayed row order. Remove restores rows even if they miss the current query. After changes, stable-sort each list by ship_name and name in Unicode order, preserving insertion order for ties. name_oversize and unresolved_name_matches flag omitted titles that can affect ordering or matching. Use capture_fit to open a supported result by fit_id."#
@@ -1412,27 +1434,26 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = "List committed characters in an attached Pyfa profile. Results include saved names, stable character IDs, reserved All 0/All 5 markers and stored Alpha clone IDs. Duplicate names retain separate IDs. Names above 1024 UTF-8 bytes are omitted with a flag. Results are in character ID order. Pass next_after_id as after_id until null. Each page sees its own committed snapshot. Use the returned ID with inspect_pyfa_character."
-    )]
-    fn browse_saved_characters(
-        &self,
-        Parameters(request): Parameters<BrowseSavedCharacters>,
-    ) -> Result<Json<SavedCharacterPage>, rmcp::Json<Issue>> {
-        self.preview
-            .browse_saved_characters(request)
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
+        description = guidance::READ_PYFA_CHARACTERS,
         input_schema = character_inspection_schema(),
-        description = r#"Read a committed character's effective skill levels using profile and character_id from browse_saved_characters, or choose preset all_0/all_5 without attaching a profile. Pass the returned pilot to import_skill_text as base or to a supported evaluate_local_fits candidate. Optional skill_type_ids (up to 64) show names, effective level, uncapped_level, learned state, and whether a level came from the preset, a saved row, or the character default. uncapped_level shows the nullable saved or default level before Alpha caps, or the fixed preset level. A saved null level is unlearned and counts as zero. Recognized Alpha clone caps are applied to the reusable pilot. The response reports known stale skill IDs that were omitted. Set game_data_language for skill names and exported skill text on this call. The default is en. Set include_skill_text to true for all skills or to super_condensed for trained skills above their implied prerequisites. Add fit_requirements with workspace and revision to see missing training by fitted item on ordinary workspace fits, saved or live captures and supported forks and edits. For a saved Caracal or Vexor use combat_profiles=true. Training includes stowed drones and skips cargo. Use workspace and revision from capture_fit or capture_live_fit, for example {"preset":"all_0","fit_requirements":{"workspace":1,"revision":1,"export":"plain"}}. Use plain, super_condensed or evemon for clipboard text. Use plan_text or plan_xml for Pyfa training files in fitted order. Save export.text as UTF-8 with LF, or gzip the XML bytes for EMP. Training uses the captured equipment and implant source with the requested preset or committed pilot. Temporary pilot edits are excluded. Live Fit implant plans require a launcher that captures file order. Live projected targeting, captured projected modules and mutated items return unsupported_training_fit. With Character implants, training reads up to 64 rows for the inspected saved pilot. It checks the first valid implant in each slot in saved ID order, including implants with disabled or unset active states. Profile-free presets have an empty implant list. With Fit implants, training checks the revision's fit implant list, including disabled rows in propulsion_context.fit_implants. Set include_implants=true to return the saved character's raw implant rows in ID order. Each row has implant_id, type_id and active. Nulls identify missing saved values. To try resolved implants on a supported inline fit, pass their type_id and active values in fit.implants. That field is separate from the returned pilot skills. Set include_security_status=true for security_status. stored_value preserves the full saved number or SQL null. A profile-free preset has no saved row. effective_value is the unrounded input to editor_display, the two-decimal English label. source is saved, null_default (zero for a saved null), or preset (fixed zero or five, including saved preset names). source_state identifies a preset without a profile. A malformed saved value returns invalid_security_status. Set include_esi_links=true on a saved pilot to get esi_links with the saved account ID, EVE character ID, name and server. An empty list means no stored links. These rows can include other Pyfa installations. They do not establish which account is signed in or whether it can fetch skills. Use edit_saved_character_roster to change a stored link."#
+        output_schema = object_output::<CharacterResponse>(),
     )]
-    async fn inspect_pyfa_character(
+    async fn read_pyfa_characters(
         &self,
-        Parameters(request): Parameters<CharacterInspectionRequest>,
+        Parameters(request): Parameters<CharacterRead>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<CharacterInspectionResponse>, rmcp::Json<Issue>> {
+    ) -> Result<Json<CharacterResponse>, rmcp::Json<Issue>> {
+        let request = match request {
+            CharacterRead::List(query) => {
+                return self
+                    .preview
+                    .browse_saved_characters(query)
+                    .map(CharacterResponse::List)
+                    .map(Json)
+                    .map_err(rmcp::Json);
+            }
+            CharacterRead::Inspect(request) => request,
+        };
         let result = if request.include_security_status
             || request.include_selection_revision
             || request.include_esi_links
@@ -1463,16 +1484,18 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         };
         result
             .map(|(character, security_status)| {
-                Json(CharacterInspectionResponse {
-                    character,
-                    security_status,
-                })
+                Json(CharacterResponse::Inspect(Box::new(
+                    CharacterInspectionResponse {
+                        character,
+                        security_status,
+                    },
+                )))
             })
             .map_err(rmcp::Json)
     }
 
     #[tool(
-        description = "Inspect persisted Pyfa preferences for an attached Pyfa profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields describe saved choices. For the managed desktop's startup selectors see attach_profile. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. When entering Charges from a group and returning without clicks, marketMGSearchMode.value.selection 0 keeps meta_group_ids, 1 omits them only in Charges, and 2 omits them in both views. This assumes marketMGMarketSelectMode and marketMGEmptyMode are 0. Apply the filters explicitly to browse_market_items. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. Set include_proxy_settings=true for the saved proxy mode and field presence without addresses or credentials. Direct ignores saved authentication. Automatic depends on host detection. Manual blocks Rufa market refresh even if pricing_allowed is true. Cached quotes remain available. Set include_esi_settings=true for Pyfa’s saved ESI page and export switches. Use esi_settings.export_charges.value as loaded_charges on export_fit for ESI. Pyfa starts its sign-in server only for automatic login on Tranquility. The expiration checkbox reopens checked even if the saved setting is false. These preferences do not change Rufa connections. Send {\"profile\":1,\"include_damage_stats_options\":true} for the saved Damage Stats choices. For the registered All 5 Kestrel missile_time_graph, pass damage_stats_options.apply_projected_items.value as apply_projected. When ignore_target_resists.value is true, pass [0,0,0,0] as target_resistances. When false, pass the chosen target's resistance fractions in EM, thermal, kinetic and explosive order. Send {\"profile\":1,\"include_application_profile_options\":true} for Application Profile's independent choices. Use application_profile_options.ignore_target_resists.value to choose zero or the target's resistance fractions for application_profile. The supported Kestrel has no projected effects, so apply_projected_effects reports the saved switch only. Set include_drone_graph_options=true to read drone_graph_options. Pass mode.value, ignore_lock_range.value and ignore_drone_control_range.value together as drone_options for an Ishtar target_damage_graph. files.graphSettings identifies the saved file or its absence. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's new Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
+        description = "Inspect persisted Pyfa preferences for an attached Pyfa profile. fitting reports the global pilot and incoming damage switches, new-fit implant source, reload factor, strict skill levels and default spool scale. The capture and evaluation tools enforce their own setting scopes. Locale fields describe saved choices. For the managed desktop's startup selectors see attach_profile. price_includes reports cargo, drones and fighters together, and implants and boosters together. To apply cargo.value to a workspace estimate, pass it as include_cargo to estimate_fit_price. Saved estimates read the switches from the attached profile. context_actions gives the eight menu visibility switches. stat_view_modes gives saved pane modes, and requested_stat_views lists the classes Pyfa requests on startup. market_meta_filters gives each saved Market & Prices meta-filter selection and its English label. When entering Charges from a group and returning without clicks, marketMGSearchMode.value.selection 0 keeps meta_group_ids, 1 omits them only in Charges, and 2 omits them in both views. This assumes marketMGMarketSelectMode and marketMGEmptyMode are 0. Apply the filters explicitly to browse_catalog with view=items. Set include_general_controls to true for the General page checkboxes for racks, tooltips, new tabs, Omega icons, charge changes and mutated names. additions_tab_labels reports the saved General choice for extra information in Additions tab titles (none, active or all). rack_labels_enabled reports whether Show Rack Labels can be changed in Pyfa. Set include_reopen_fits to true for the saved checkbox and ordered remembered fit IDs (4 KiB, 64 IDs). Use inspect_live_tabs for the current notebook. Send {\"profile\":1,\"include_network_access\":true} for the saved Network access choices. network_access reports the enabled, eve_servers and pricing_updates checkboxes even when the global checkbox is off. eve_allowed and pricing_allowed require both the global and corresponding checkbox. Set include_proxy_settings=true for the saved proxy mode and field presence without addresses or credentials. Direct ignores saved authentication. Automatic depends on host detection. Manual blocks Rufa market refresh even if pricing_allowed is true. Cached quotes remain available. Set include_esi_settings=true for Pyfa’s saved ESI page and export switches. Use esi_settings.export_charges.value as loaded_charges on export_fit for ESI. Pyfa starts its sign-in server only for automatic login on Tranquility. The expiration checkbox reopens checked even if the saved setting is false. These preferences do not change Rufa connections. Send {\"profile\":1,\"include_damage_stats_options\":true} for the saved Damage Stats choices. For the registered All 5 Kestrel missile_time_graph, pass damage_stats_options.apply_projected_items.value as apply_projected. When ignore_target_resists.value is true, pass [0,0,0,0] as target_resistances. When false, pass the chosen target's resistance fractions in EM, thermal, kinetic and explosive order. Send {\"profile\":1,\"include_application_profile_options\":true} for Application Profile's independent choices. Use application_profile_options.ignore_target_resists.value to choose zero or the target's resistance fractions for application_profile. The supported Kestrel has no projected effects, so apply_projected_effects reports the saved switch only. Set include_drone_graph_options=true to read drone_graph_options. Pass mode.value, ignore_lock_range.value and ignore_drone_control_range.value together as drone_options for an Ishtar target_damage_graph. files.graphSettings identifies the saved file or its absence. Other fields cover HTML export and update notification. Values identify a persisted key or the Pyfa default. File hashes identify the snapshots. Set include_new_fit_defaults=true for the registered offline profile's new Caracal pilot and effective defaults, with pilot and settings revisions for save_fit mode create_new. The default HTML path uses the attached directory. Unsupported or corrupt settings and selected text over 4096 UTF-8 bytes return a typed issue."
     )]
     fn inspect_pyfa_preferences(
         &self,
@@ -1515,7 +1538,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
 
     #[tool(
         output_schema = object_output::<CaptureFitResponse>(),
-        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. For a saved Pacifier, set combat_profiles=true. Fit only one active Small Shield Booster I in medium slot 0. Use a local All 5 pilot, high security, Fit as the implant source with no fit implants, Uniform damage, no target, Strict Skill Levels on, global overrides and Factor Reload off. Read revision.pilot_security and compare shield_repair with evaluate_fits. For an ordinary Kestrel try {\"profile\":1,\"fit_id\":1}. On the four-Scourge capacitor example with default settings, check revision.source.capture.pilot_fallback after a Pyfa deletion. Its stored_character_id preserves null or a missing ID. pilot_id identifies the effective All 0. If the profile has one All 5 pilot, recapture after Pyfa startup to verify that assignment. This comparison is read-only. For a saved four-launcher Kestrel with Attribute Editor changes use {\"profile\":1,\"fit_id\":1,\"compare_attribute_overrides\":true}. Compare disabled and enabled resources, paper_dps and paper_volley_hp from the same committed snapshot. Use the saved default III pilot with Missile Launcher Operation IV or V, nullsec, character implants empty and Factor Reload off. Supported changes are CPU and power for Light Missile Launcher I, CPU for 1MN Afterburner I, power for 1MN Afterburner II and kinetic damage for Scourge Light Missile. Check fitted_count on each override. This reads no live switch, changes no setting and creates no revision. Inspect stored values with browse_market_items. Read revision.cargo in saved order, including duplicate and zero stacks of Scourge or Inferno Light Missiles (128 rows maximum). With cargo, use ordinary capture. For the qualified four-launcher Kestrel offline, rename_saved_fit, edit_saved_fit_notes and copy_saved_fit preserve the hold. Recapture after each edit. For save_fit, derive a child with loose missile edits, a change to launcher 0 from 210 to 211, or both. Set propulsion=true for the saved Kestrel with an active 1MN Afterburner I in medium slot 0 and online Improved Cloaking Device II in high slot 0. Save the selected named Alpha or Omega pilot in Pyfa, with high security, default combat profiles, Strict Skill Levels on, Factor Reload and global overrides off. The fit and character lists each admit one High-grade Crystal Alpha and one Rogue Navigation NN-603. revision.propulsion_context gives their saved row IDs, active states, the selected collection, and raw pilot details. Compare the revision with evaluate_fits and metrics.kind propulsion. The calculation covers direct unmet fitting skills. Capture rejects an unmet skill with additional unmet prerequisites. Capture again after committing a change in Pyfa. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected source together. This also reopens the saved Crystal Kestrel copy and its qualified fit-source Omega Add result. For saved-set comparisons, commit the qualified four-launcher Kestrel with Fit implants selected and capture by fit_id. Fit-local and character implant lists may be empty. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. Use this option to read fitted ammunition on a saved Kestrel with an empty hold and one to three active Light Missile Launcher I in any high slots 0–3. Load Scourge Light Missile, Inferno Light Missile or leave them unloaded. Three Scourge launchers in slots 0–2 also support Heat and ammunition with active or overheated states. This option also reads fitting and magazines for a saved Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and saved Vexor fitting. For the high-security Caracal, omit metrics in evaluate_fits for fitted resources and paper damage or set metrics.kind to fitted_ammunition for magazines. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. For a saved rocket or bare Caracal with stock defaults, combat_profiles=true also admits built-in All 5 with empty character implants, effective nullsec, Uniform damage and no target. Use fitted_ammunition with the captured pilot to verify its high rack. With at least one launcher, omit metrics for fitted resources and paper damage. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included. Set inspect_restrictions=true with only profile and fit_id for a read-only view of an ordinary saved Kestrel, including when normal capture rejects its Pyfa restriction setting. The result identifies the committed fit, stored and effective ignore_restrictions flags, and local modules or explicit empty rows in saved position order. Each row gives the zero-based rack slot. This view creates no workspace or revision and does not provide a calculation. When the flag is true, restriction_issue explains the capture boundary. In Pyfa, re-enable fitting restrictions to remove illegal modules, then inspect or capture the resulting fit. Pyfa Undo can restore those rows and the flag. The separate enforce_rufa_limits option on derive_fit applies to audited Rufa limits for one request."
+        description = "Capture a committed saved fit and pilot from an attached profile into an immutable workspace revision. Supply profile and fit_id. Omit workspace to create one. Use pilots [\"captured\"] in evaluate_fits to use the saved pilot. For a saved Pacifier, set combat_profiles=true. Fit only one active Small Shield Booster I in medium slot 0. Use a local All 5 pilot, high security, Fit as the implant source with no fit implants, Uniform damage, no target, Strict Skill Levels on, global overrides and Factor Reload off. Read revision.pilot_security and compare shield_repair with evaluate_fits. For an ordinary Kestrel try {\"profile\":1,\"fit_id\":1}. On the four-Scourge capacitor example with default settings, check revision.source.capture.pilot_fallback after a Pyfa deletion. Its stored_character_id preserves null or a missing ID. pilot_id identifies the effective All 0. If the profile has one All 5 pilot, recapture after Pyfa startup to verify that assignment. This comparison is read-only. For a saved four-launcher Kestrel with Attribute Editor changes use {\"profile\":1,\"fit_id\":1,\"compare_attribute_overrides\":true}. Compare disabled and enabled resources, paper_dps and paper_volley_hp from the same committed snapshot. Use the saved default III pilot with Missile Launcher Operation IV or V, nullsec, character implants empty and Factor Reload off. Supported changes are CPU and power for Light Missile Launcher I, CPU for 1MN Afterburner I, power for 1MN Afterburner II and kinetic damage for Scourge Light Missile. Check fitted_count on each override. This reads no live switch, changes no setting and creates no revision. Inspect stored values with read_attribute_overrides. Read revision.cargo in saved order, including duplicate and zero stacks of Scourge or Inferno Light Missiles (128 rows maximum). With cargo, use ordinary capture. For the qualified four-launcher Kestrel offline, rename_saved_fit, edit_saved_fit_notes and copy_saved_fit preserve the hold. Recapture after each edit. For save_fit, derive a child with loose missile edits, a change to launcher 0 from 210 to 211, or both. Set propulsion=true for the saved Kestrel with an active 1MN Afterburner I in medium slot 0 and online Improved Cloaking Device II in high slot 0. Save the selected named Alpha or Omega pilot in Pyfa, with high security, default combat profiles, Strict Skill Levels on, Factor Reload and global overrides off. The fit and character lists each admit one High-grade Crystal Alpha and one Rogue Navigation NN-603. revision.propulsion_context gives their saved row IDs, active states, the selected collection, and raw pilot details. Compare the revision with evaluate_fits and metrics.kind propulsion. The calculation covers direct unmet fitting skills. Capture rejects an unmet skill with additional unmet prerequisites. Capture again after committing a change in Pyfa. For the qualified saved Crystal Kestrel, set crystal_implants=true to capture both the fit-local and saved character implant lists and the selected source together. This also reopens the saved Crystal Kestrel copy and its qualified fit-source Omega Add result. For saved-set comparisons, commit the qualified four-launcher Kestrel with Fit implants selected and capture by fit_id. Fit-local and character implant lists may be empty. Use a custom All 5 pilot, high security, default combat profiles and Factor Reload off. Read fit-local rows in revision.implants and the selected source and character rows in revision.implant_context. With Factor Reload enabled, omit combat_profiles and use fitting metrics for a qualified Kestrel. With Factor Reload off, set combat_profiles to true to include saved incoming damage and target profiles. Use this option to read fitted ammunition on a saved Kestrel with an empty hold and one to three active Light Missile Launcher I in any high slots 0–3. Load Scourge Light Missile, Inferno Light Missile or leave them unloaded. Three Scourge launchers in slots 0–2 also support Heat and ammunition with active or overheated states. This option also reads fitting and magazines for a saved Caracal with zero to five Rocket Launcher I and only optional Mjolnir Rocket cargo, and saved Vexor fitting. For the high-security Caracal, omit metrics in evaluate_fits for fitted resources and paper damage or set metrics.kind to fitted_ammunition for magazines. These cases use Pyfa's built-in All 5, high security, fit implants, default combat profiles and global overrides off. For a saved rocket or bare Caracal with stock defaults, combat_profiles=true also admits built-in All 5 with empty character implants, effective nullsec, Uniform damage and no target. Use fitted_ammunition with the captured pilot to verify its high rack. With at least one launcher, omit metrics for fitted resources and paper damage. The Vexor supports up to one each of Damage Control I, 10MN Afterburner I and Dual 150mm Railgun I with optional Antimatter Charge M, one Hobgoblin I stack with up to five deployed, and carried Antimatter Charge M or Hobgoblin I. Capture includes physical module positions, loaded charges, fitted states and the committed drone deployment count. The revision includes committed notes up to 64 KiB. Check notes_issue if the saved text could not be included. Set inspect_restrictions=true with only profile and fit_id for a read-only view of an ordinary saved Kestrel, including when normal capture rejects its Pyfa restriction setting. The result identifies the committed fit, stored and effective ignore_restrictions flags, and local modules or explicit empty rows in saved position order. Each row gives the zero-based rack slot. This view creates no workspace or revision and does not provide a calculation. When the flag is true, restriction_issue explains the capture boundary. In Pyfa, re-enable fitting restrictions to remove illegal modules, then inspect or capture the resulting fit. Pyfa Undo can restore those rows and the flag. The separate enforce_rufa_limits option on derive_fit applies to audited Rufa limits for one request."
     )]
     async fn capture_fit(
         &self,
@@ -1620,7 +1643,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = "Import up to 32 in-memory revisions from 1 to 8 absolute local paths in order. On Linux and macOS use single-link fitting files. Pyfa database and journal filenames are reserved. For Pyfa's multi-fit XML view, sort imported rows by English ship name (inspect_catalog_item with revision.ship_type_id), then revision.title. Keep each row's input and issues. Use workspace and revision.id to select a fit, never the display position. Files can use up to 64 KiB of UTF-8 with optional BOM or BOM-marked UTF-16. XML declaration takes priority over filename. Bracketed headings indicate EFT Config, with the hull from the filename before its first dot regardless of extension. Kestrel and Helios Config preserve sections and notes using Pyfa's first-occurrence slicing for repeated headings. Helios Config retains active drones and reports fitting_diagnostics. Also supports Kestrel and rocket Caracal DNA and fitting links. ESI JSON keeps nonempty descriptions in revision.notes, including Kestrel and Vexor. Caracal keeps Mjolnir Rocket cargo. Thanatos keeps the fitted amplifier. Vexor DroneBay and Thanatos FighterBay preserve the supplied quantities. ESI uses the same limits, flags and correction warnings as derive_fit. XML supports ordinary Kestrel (602), Rifter (587) and Caracal (621) fits with notes and up to 128 ordered published cargo stacks. Drones and fighters go to the bay regardless of flag. Rifter and Caracal admit Hobgoblin I stacks. Full racks, unavailable hardpoints, duplicate Damage Control I and unresolved or unpublished XML hardware produce omissions. XML uses Pyfa's note tag replacement. XML and Config resolve pinned aliases. Known out-of-scope hardware rejects its fit. Unreadable, unrecognized or malformed XML or JSON files abort before publication. Progress reports parsed files. Cancellation before publication leaves the workspace untouched."
+        description = "Import up to 32 in-memory revisions from 1 to 8 absolute local paths in order. On Linux and macOS use single-link fitting files. Pyfa database and journal filenames are reserved. For Pyfa's multi-fit XML view, sort imported rows by English ship name (browse_catalog with revision.ship_type_id), then revision.title. Keep each row's input and issues. Use workspace and revision.id to select a fit, never the display position. Files can use up to 64 KiB of UTF-8 with optional BOM or BOM-marked UTF-16. XML declaration takes priority over filename. Bracketed headings indicate EFT Config, with the hull from the filename before its first dot regardless of extension. Kestrel and Helios Config preserve sections and notes using Pyfa's first-occurrence slicing for repeated headings. Helios Config retains active drones and reports fitting_diagnostics. Also supports Kestrel and rocket Caracal DNA and fitting links. ESI JSON keeps nonempty descriptions in revision.notes, including Kestrel and Vexor. Caracal keeps Mjolnir Rocket cargo. Thanatos keeps the fitted amplifier. Vexor DroneBay and Thanatos FighterBay preserve the supplied quantities. ESI uses the same limits, flags and correction warnings as derive_fit. XML supports ordinary Kestrel (602), Rifter (587) and Caracal (621) fits with notes and up to 128 ordered published cargo stacks. Drones and fighters go to the bay regardless of flag. Rifter and Caracal admit Hobgoblin I stacks. Full racks, unavailable hardpoints, duplicate Damage Control I and unresolved or unpublished XML hardware produce omissions. XML uses Pyfa's note tag replacement. XML and Config resolve pinned aliases. Known out-of-scope hardware rejects its fit. Unreadable, unrecognized or malformed XML or JSON files abort before publication. Progress reports parsed files. Cancellation before publication leaves the workspace untouched."
     )]
     async fn import_fit_files(
         &self,
@@ -1650,22 +1673,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = "Back up a committed attached Pyfa profile's fit collection as a new EVE XML file. Supply profile and an absolute local path. Append .xml when the filename has no dot. Supports up to 32 Kestrels, Rifters and Caracals. The fitted module scope includes Light Missile Launcher I, Rocket Launcher I, Small Shield Booster I, 1MN Afterburner I, Small Shield Extender I, Cap Recharger I, Damage Control I and Ballistic Control System I. Hobgoblin I stacks and published cargo follow the XML file import rules. Any out-of-scope fit prevents publication. Pyfa XML preserves titles and notes within its 400-character limit. The file omits module states and slot gaps, active drone counts, fitting overrides, projected equipment, profile settings, pilots and fit relationships. Restoring uses default fitting restrictions and can omit exported modules, such as a third launcher on a Rifter. Fitted charges and carried items become exact consolidated cargo rows. Inspect import_fit_files warnings for omissions and the returned drone stacks for bay assignments. Per-type totals above the u32 import limit prevent backup publication. Returns fit IDs in file order, path, byte count and SHA-256. Cancellation before publication leaves no new file. An existing destination produces an error. Use import_fit_files to inspect this backup or Pyfa File Open to save a restored collection."
-    )]
-    async fn backup_saved_fits(
-        &self,
-        Parameters(request): Parameters<BackupSavedFits>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<SavedFitsBackup>, rmcp::Json<Issue>> {
-        self.preview
-            .backup_saved_fits(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Export one effective workspace revision. Set game_data_language (en, fr, ja, ko, ru or zh) on each EFT, MultiBuy, Stats, EFS or html_safe export. Omit it for English. XML keeps canonical English names and ID-based formats keep their IDs. To copy a mutated drone from a registered Dominix, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_drone\":{\"stack_index\":2}}}. The text represents one drone. Set include_quantity inside mutated_drone to true for the entire stack. Paste the text in Pyfa or use edits.bay_text in derive_fit. For the Pyfa clipboard text of a fitted Abyssal Warp Scrambler on a created or registered Kestrel, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_module\":{\"slot\":\"med\",\"slot_index\":3}}}. Select the zero-based physical slot from revision.racks. Paste the returned text into an active Pyfa fit with an available medium slot. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. Omit loaded_charges for Copy Fit or pass true to append fitted magazines as separate cargo rows grouped by charge type in first-use order. To follow Pyfa’s Export fit to EVE choice, use esi_settings.export_charges.value from inspect_pyfa_preferences with include_esi_settings=true. No account request is sent. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML covers ordinary Caracal, Rifter and Kestrel XML-file revisions and saved Kestrel and rocket Caracal captures. XML keeps notes, compacts racks in stored order and combines magazines with loose cargo. For saved Kestrel EFT, MultiBuy or ESI, first call capture_fit. Export its revision or an edited or forked child. Kestrel ESI includes captured or ESI-imported notes and workspace cargo. For a saved Caracal with only Rocket Launcher I and optional Mjolnir Rocket, call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}, then export the revision as eft, multi_buy, xml, dna, chat_link or esi. These formats also accept rocket Caracals imported from EFT, DNA, a fitting link or ESI. For the active Caracal call capture_live_fit, then use eft, multi_buy, dna or chat_link. Live captures omit Notes. Use capture_fit for XML or ESI. Edits and forks keep the same formats. ESI and XML carry the description. ESI keeps loose stacks separate. A reloaded launcher adds a new magazine when loaded_charges is true. EFT preserves rack positions and offline state. MultiBuy groups included magazines and carried rockets. In EFT and MultiBuy both options default to true and notes are omitted. Use the same capture for EFT and MultiBuy on a saved All 5 Vexor with Damage Control I, 10MN Afterburner I, Dual 150mm Railgun I and optional Hobgoblin I. EFT lists the bay separately from carried Hobgoblin I and Antimatter Charge M stacks. MultiBuy includes the full bay quantity regardless of deployment. The committed archived Vexor capture, supported deployment edit and forks also export as ESI. It preserves stored global module order with compact per-rack flags, separate ordered cargo stacks under flag 5 and the full drone bay under flag 87 regardless of deployment. ESI omits module states and truncates titles over 50 Unicode characters to the first 47 plus an ellipsis, and notes over 400 to the first 397 plus an ellipsis. Reimport the Vexor JSON with its description, unloaded modules and stowed drones. Vexor ESI imports and live captures cannot be exported as ESI. Use a committed capture or its workspace child for both ships. MultiBuy combines item quantities without market prices. The dna and chat_link formats also accept saved Kestrels and their children. They consolidate loaded charges with workspace ammunition and omit module positions, states and notes. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. A rocket Caracal can report up to five active, online or offline Rocket Launcher I with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. Use a created, imported, saved or live revision. For either Caracal capture, use pilot captured to keep its All 5 character. EFS keeps physical slot gaps and lists one item ID per cargo stack. Reports also cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For the saved fit’s damage pattern and target resistances, first call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}. Export its returned workspace and revision. Kestrel reports accept pilot captured for default level 3 and Missile Launcher Operation 4 or 5. EFS uses the saved character name, targeting skills and drone control skills. Other skills loaded by the Kestrel report evaluator must be level 3. Reports use reload off. Ordinary captures use uniform damage and an ideal target. If the capture has global_incoming_damage=true, supply incoming_damage_weights from Pyfa's current global pattern in EM, thermal, kinetic, explosive order, e.g. [1,0,0,0] for EM. The saved fit's weights can be stale. With managed Pyfa use inspect_live_tabs with include_damage_patterns:true and read damage_patterns.service for the next switch or damage_patterns.active for the current fit. Stats and EFS keep the captured target. Omit this option for all other exports. For a saved collection use backup_saved_fits or export_saved_html."
+        description = "Export one effective workspace revision. Set game_data_language (en, fr, ja, ko, ru or zh) on each EFT, MultiBuy, Stats, EFS or html_safe export. Omit it for English. XML keeps canonical English names and ID-based formats keep their IDs. To copy a mutated drone from a registered Dominix, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_drone\":{\"stack_index\":2}}}. The text represents one drone. Set include_quantity inside mutated_drone to true for the entire stack. Paste the text in Pyfa or use edits.bay_text in derive_fit. For the Pyfa clipboard text of a fitted Abyssal Warp Scrambler on a created or registered Kestrel, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_module\":{\"slot\":\"med\",\"slot_index\":3}}}. Select the zero-based physical slot from revision.racks. Paste the returned text into an active Pyfa fit with an available medium slot. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. Omit loaded_charges for Copy Fit or pass true to append fitted magazines as separate cargo rows grouped by charge type in first-use order. To follow Pyfa’s Export fit to EVE choice, use esi_settings.export_charges.value from inspect_pyfa_preferences with include_esi_settings=true. No account request is sent. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML covers ordinary Caracal, Rifter and Kestrel XML-file revisions and saved Kestrel and rocket Caracal captures. XML keeps notes, compacts racks in stored order and combines magazines with loose cargo. For saved Kestrel EFT, MultiBuy or ESI, first call capture_fit. Export its revision or an edited or forked child. Kestrel ESI includes captured or ESI-imported notes and workspace cargo. For a saved Caracal with only Rocket Launcher I and optional Mjolnir Rocket, call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}, then export the revision as eft, multi_buy, xml, dna, chat_link or esi. These formats also accept rocket Caracals imported from EFT, DNA, a fitting link or ESI. For the active Caracal call capture_live_fit, then use eft, multi_buy, dna or chat_link. Live captures omit Notes. Use capture_fit for XML or ESI. Edits and forks keep the same formats. ESI and XML carry the description. ESI keeps loose stacks separate. A reloaded launcher adds a new magazine when loaded_charges is true. EFT preserves rack positions and offline state. MultiBuy groups included magazines and carried rockets. In EFT and MultiBuy both options default to true and notes are omitted. Use the same capture for EFT and MultiBuy on a saved All 5 Vexor with Damage Control I, 10MN Afterburner I, Dual 150mm Railgun I and optional Hobgoblin I. EFT lists the bay separately from carried Hobgoblin I and Antimatter Charge M stacks. MultiBuy includes the full bay quantity regardless of deployment. The committed archived Vexor capture, supported deployment edit and forks also export as ESI. It preserves stored global module order with compact per-rack flags, separate ordered cargo stacks under flag 5 and the full drone bay under flag 87 regardless of deployment. ESI omits module states and truncates titles over 50 Unicode characters to the first 47 plus an ellipsis, and notes over 400 to the first 397 plus an ellipsis. Reimport the Vexor JSON with its description, unloaded modules and stowed drones. Vexor ESI imports and live captures cannot be exported as ESI. Use a committed capture or its workspace child for both ships. MultiBuy combines item quantities without market prices. The dna and chat_link formats also accept saved Kestrels and their children. They consolidate loaded charges with workspace ammunition and omit module positions, states and notes. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. A rocket Caracal can report up to five active, online or offline Rocket Launcher I with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. Use a created, imported, saved or live revision. For either Caracal capture, use pilot captured to keep its All 5 character. EFS keeps physical slot gaps and lists one item ID per cargo stack. Reports also cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For the saved fit’s damage pattern and target resistances, first call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}. Export its returned workspace and revision. Kestrel reports accept pilot captured for default level 3 and Missile Launcher Operation 4 or 5. EFS uses the saved character name, targeting skills and drone control skills. Other skills loaded by the Kestrel report evaluator must be level 3. Reports use reload off. Ordinary captures use uniform damage and an ideal target. If the capture has global_incoming_damage=true, supply incoming_damage_weights from Pyfa's current global pattern in EM, thermal, kinetic, explosive order, e.g. [1,0,0,0] for EM. The saved fit's weights can be stale. With managed Pyfa use inspect_live_tabs with include_damage_patterns:true and read damage_patterns.service for the next switch or damage_patterns.active for the current fit. Stats and EFS keep the captured target. Omit this option for all other exports. For a saved collection use export_fit_collection with format=xml or html."
     )]
     async fn export_fit(
         &self,
@@ -1684,18 +1692,29 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = "Export a committed saved-fit collection from one attached Pyfa profile. Set game_data_language for ship names and embedded EFT. Omit it for English. Send {\"profile\":1,\"mode\":\"full\"} to receive UTF-8 HTML text and a byte count and SHA-256. Full groups Frigate fits by ship name, then saved ID. It preserves each supported fit's EFT equipment and quantities and escapes the titles and EFT. The document uses self-contained formatting with no remote assets. Minimal lists each saved title and its copyable Ship DNA. Both modes report the IDs in the committed snapshot. Supports up to 32 saved ordinary Kestrels and empty-rack Rifters with optional Hobgoblin I stacks. Unsupported fitted equipment and mutations, projected module rows, fitted implants or boosters, and local fighters are rejected before publication. As in Pyfa EFT, projected drones and fighters are omitted. Pass an absolute local path to publish a new file atomically and return its path instead of text. Filenames without a dot receive .html. Existing files are protected and cancellation is checked before publication. The document has a 64 KiB limit. Mode and destination are explicit."
+        description = guidance::EXPORT_FIT_COLLECTION,
+        input_schema = object_schema::<CollectionExport>(),
+        output_schema = object_output::<CollectionResponse>(),
     )]
-    async fn export_saved_html(
+    async fn export_fit_collection(
         &self,
-        Parameters(request): Parameters<ExportSavedHtml>,
+        Parameters(request): Parameters<CollectionExport>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<SavedHtmlReport>, rmcp::Json<Issue>> {
-        self.preview
-            .export_saved_html(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
+    ) -> Result<Json<CollectionResponse>, rmcp::Json<Issue>> {
+        match request {
+            CollectionExport::Xml(q) => self
+                .preview
+                .backup_saved_fits(q, &context.ct)
+                .await
+                .map(CollectionResponse::Xml),
+            CollectionExport::Html(q) => self
+                .preview
+                .export_saved_html(q, &context.ct)
+                .await
+                .map(CollectionResponse::Html),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
     }
 
     #[tool(
@@ -1755,6 +1774,16 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         context: RequestContext<RoleServer>,
     ) -> Result<Json<EvaluateResponse>, rmcp::Json<Issue>> {
         let result = match request {
+            EvaluateRequest::Sources(request) => self
+                .preview
+                .analyze(request, &context.ct)
+                .await
+                .map(EvaluateResponse::Sources),
+            EvaluateRequest::Candidates(request) => self
+                .preview
+                .evaluate_local(request, &context.ct)
+                .await
+                .map(EvaluateResponse::Candidates),
             EvaluateRequest::Fleet(request) => self
                 .preview
                 .evaluate_fleet(request, &context.ct)
@@ -1780,22 +1809,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = guidance::EVALUATE_LOCAL_FITS
-    )]
-    async fn evaluate_local_fits(
-        &self,
-        Parameters(request): Parameters<EvaluateLocalFits>,
-        context: RequestContext<RoleServer>,
-    ) -> Result<Json<LocalEvaluationResult>, rmcp::Json<Issue>> {
-        self.preview
-            .evaluate_local(request, &context.ct)
-            .await
-            .map(Json)
-            .map_err(rmcp::Json)
-    }
-
-    #[tool(
-        description = "Convert Pyfa character-editor skill text into a local pilot for evaluate_local_fits. Supply text and an explicit base pilot representing a custom character. Mix exact skill names from en, fr, ja, ko, ru and zh without a language selector. For ambiguous skills, confirm the type ID and use its English name. Use Arabic levels 0–5 or uppercase Roman I–V. Applies prerequisite training and strict dependent clearing in line order. An unlearned skill is represented by effective level 0. Unknown names, invalid lines and oversized inputs fail atomically; unlike Pyfa's editor no partial changes occur. No profile or clipboard is changed."
+        description = "Convert Pyfa character-editor skill text into a local pilot for evaluate_fits. Supply text and an explicit base pilot representing a custom character. Mix exact skill names from en, fr, ja, ko, ru and zh without a language selector. For ambiguous skills, confirm the type ID and use its English name. Use Arabic levels 0–5 or uppercase Roman I–V. Applies prerequisite training and strict dependent clearing in line order. An unlearned skill is represented by effective level 0. Unknown names, invalid lines and oversized inputs fail atomically; unlike Pyfa's editor no partial changes occur. No profile or clipboard is changed."
     )]
     fn import_skill_text(
         &self,
@@ -1820,6 +1834,29 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
 
 #[tool_handler(router = self.tool_router)]
 impl ServerHandler for Server {
+    async fn list_tools(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListToolsResult, rmcp::ErrorData> {
+        use rmcp::model::{CacheScope, ListToolsResult, ProtocolVersion, ResultType};
+        let current = context
+            .protocol_version()
+            .is_some_and(|v| v >= ProtocolVersion::V_2026_07_28);
+        let offline = self.preview.has_offline_registration();
+        let live = self.live.is_some();
+        let mut tools = self.tool_router.list_all();
+        tools.retain(|tool| tool_catalog::advertised(&tool.name, offline, live));
+        Ok(ListToolsResult {
+            result_type: Some(ResultType::COMPLETE),
+            tools,
+            meta: None,
+            next_cursor: None,
+            ttl_ms: current.then_some(0),
+            cache_scope: current.then_some(CacheScope::Public),
+        })
+    }
+
     fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
         #[cfg(not(rufa_bundled_tools))]
         return self.tool_router.get(name).cloned();
@@ -1829,7 +1866,7 @@ impl ServerHandler for Server {
 
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_instructions("Call describe_environment for supported coverage. Read results from structuredContent. Successful calls have an empty content list. Tool errors also include text. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. Use derive_fit to create or import fits or register a qualified typed fit. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use evaluate_fits for captured revisions and their Pyfa contexts. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. Use evaluate_local_fits for typed local fits or eligible workspace revisions with explicit pilots. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
+            .with_instructions("Start with evaluate_fits for known fits. Check describe_environment when coverage or settings are uncertain. Read results from structuredContent. Successful calls have an empty content list. Tool errors also include text. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. For analysis call evaluate_fits with sources and pilots. Ask for fitting, capacitor and fitted_ammunition together in views when needed. Try independent alternatives with branches. Use derive_fit to keep a revision for editing or export. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use sources with workspace and revision and pilots=[\"captured\"] to evaluate a snapshot with its own pilot. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. For explicit pilots send candidates to evaluate_fits, one fit and pilot per row. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }
 

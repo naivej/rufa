@@ -803,7 +803,7 @@ fn missing_row(field: &str) -> Issue {
     Issue::new(
         "combat_profile_not_found",
         field,
-        "Choose an existing saved custom ID from browse_combat_profiles for this profile and kind.",
+        "Choose an existing saved custom ID from read_combat_profiles for this profile and kind.",
         false,
     )
 }

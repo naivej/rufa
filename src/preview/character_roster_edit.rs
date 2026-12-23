@@ -114,7 +114,7 @@ pub enum CharacterRosterEdit {
     },
     RemoveImplant {
         character_id: i64,
-        /// The saved physical row ID from inspect_pyfa_character with include_implants enabled.
+        /// The saved physical row ID from read_pyfa_characters with include_implants enabled.
         implant_id: i64,
     },
     Delete {
@@ -1004,7 +1004,7 @@ fn read_pilot(
         [id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     ).optional().map_err(db_error)?.ok_or_else(|| Issue::new(
-        "character_not_found", "edit", "Use browse_saved_characters to select an existing saved ID.", false,
+        "character_not_found", "edit", "Use read_pyfa_characters to select an existing saved ID.", false,
     ))?;
     let name = name
         .filter(|name| {

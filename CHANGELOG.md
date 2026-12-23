@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.3
+
+- Simplified the MCP catalog from 55 tools to 26 in basic sessions.
+- Expanded `evaluate_fits` to compare fits, pilots and temporary edits across multiple measurements in one call.
+
 ## 0.1.2
 
 ### Features

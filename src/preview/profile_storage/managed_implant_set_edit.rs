@@ -383,7 +383,7 @@ fn plan_edit(
         problem(
             "implant_set_not_found",
             "edit.set_id",
-            "Choose a saved ID from browse_saved_implant_sets.",
+            "Choose a saved ID from read_implant_sets.",
         )
     })?;
     if taken {

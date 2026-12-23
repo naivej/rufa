@@ -531,7 +531,7 @@ pub enum FitEdit {
         /// With one clicked row, select all similar modules as in Pyfa's Alt or Ctrl action.
         #[serde(default)]
         all_similar: bool,
-        /// One of the clicked module's variation_type_ids from inspect_catalog_item.
+        /// One of the clicked module's variation_type_ids from browse_catalog.
         type_id: TypeId,
     },
     /// Set Spoolup Cycles on one projected Heavy Mutadaptive Remote Armor Repairer I.
@@ -592,7 +592,7 @@ pub enum FitEdit {
     SetImplantVariation {
         /// Type ID of the clicked implant on the registered Kestrel.
         main_type_id: TypeId,
-        /// One of its variation_type_ids from inspect_catalog_item.
+        /// One of its variation_type_ids from browse_catalog.
         type_id: TypeId,
     },
     /// Remove the selected implants from the registered Crystal Kestrel.
@@ -606,7 +606,7 @@ pub enum FitEdit {
     },
     /// Apply a committed Pyfa set of High-grade Crystals to a registered Crystal Kestrel.
     ApplySavedImplantSet {
-        /// Attachment ID from browse_saved_implant_sets.
+        /// Attachment ID from read_implant_sets.
         profile: u64,
         set_id: i64,
     },
@@ -618,7 +618,7 @@ pub enum FitEdit {
     SetBoosterVariation {
         /// Type ID of the fitted Blue Pill on the example Kestrel or Merlin.
         main_type_id: TypeId,
-        /// Choose a variation_type_ids member from inspect_catalog_item.
+        /// Choose a variation_type_ids member from browse_catalog.
         type_id: TypeId,
     },
     /// Remove the selected fitted booster.
@@ -1480,6 +1480,11 @@ pub struct Limits {
     pub esi_bytes: usize,
     pub edits_per_call: usize,
     pub revisions_per_comparison: usize,
+    pub sources_per_analysis: usize,
+    pub branches_per_analysis: usize,
+    pub views_per_analysis: usize,
+    pub cells_per_analysis: usize,
+    pub analysis_response_bytes: usize,
     pub comparisons_in_progress: usize,
     pub evaluations_in_progress: usize,
     pub evaluation_workers: usize,
@@ -2081,6 +2086,8 @@ pub enum Variant {
         revision: u64,
         pilot: PilotPreset,
         metrics: Arc<ComparisonMetrics>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        fitting_diagnostics: Vec<Issue>,
         /// Effective pilot status and menu choice on a captured Pacifier.
         #[serde(skip_serializing_if = "Option::is_none")]
         pilot_security: Option<pilot_security::Resolved>,

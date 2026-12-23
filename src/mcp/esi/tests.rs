@@ -1290,7 +1290,7 @@ async fn verify_selected_thanatos_fittings<R: AsyncRead + Unpin, W: AsyncWrite +
         read,
         write,
         13,
-        "evaluate_local_fits",
+        "evaluate_fits",
         json!({"candidates":candidates}),
     )
     .await;

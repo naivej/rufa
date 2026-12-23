@@ -1,6 +1,7 @@
 //! In-memory workspaces, saved fit capture, and fit comparisons.
 
 mod addition_paste;
+mod analysis;
 mod attribute_override_edit;
 mod builtin_implant_sets;
 #[path = "preview/catalog.rs"]
@@ -95,6 +96,7 @@ use crate::{
     refine_fighters,
     refine_scenario::{CapacitorSchedule, DISINTEGRATOR_MAX_CYCLES, VEDMAK},
 };
+pub use analysis::{Analysis, AnalyzeFits};
 pub use attribute_override_edit::{
     AttributeOverrideResult, EditAttributeOverrides, EditedAttributeOverrides,
     ExportedAttributeOverrides, OverrideEdit, OverrideEditOutcome, OverrideEditReceipt,
@@ -738,7 +740,7 @@ impl Preview {
                 missile_time_graph_coverage: "Use the example Kestrel with All 5, four active Light Missile Launcher I with Scourge Light Missile, and the same two explicit targets and resistance fractions as missile_graph. Supply up to 201 ordered times and one optional plot range from 0 to 2500 seconds. Use series dps, volley, or damage. Supply distance_m to apply range and the requested lock cutoff. To check a web projection, replace Cap Recharger I in medium slot 2 with an active Stasis Webifier II (527). apply_projected defaults to true and applies the fitted web at the requested distance. With no distance it applies its full effect. Pyfa's time graph includes the missile magazine reload. For a saved Kestrel without a web, use the same capture, settings and pilot as missile_graph. Copy target and target_resistances from its resolved profiles into each time request. Other projections are outside this scope.",
             },
             local_fitting: LocalFittingEnvironment {
-                tool: "evaluate_local_fits",
+                tool: "evaluate_fits",
                 coverage: concat!(
                     "For Vedmak Spoolup Cycles, register the Vedmak in capacitor.schedule_fits and use set_module_spool_cycles on high slot 0. Accepts 0 to 31 whole cycles or null to reset. Compare parent and child at All 5 with default fitting metrics, reload off and optional fit-wide spool. Use unforced spool_scale 0, 0.5 or 1, or cycles 2. Omit spool for full spool. Stored overrides take precedence. Read paper_dps and paper_volley_hp. ",
                     "For Remote Reps use metrics=outgoing_repairs with an inline fit or local revision. Use All 5. A Basilisk (11985) with 3608 then 12102 also accepts All 0. For an ancillary Basilisk use 41482 alone, unloaded or with 31998. Set factor_reload=true to include magazine reload. For Kestrel (602) use the fleet example, a bare hull or 27932 alone. For Dominix (645) use two active 11359. For Zarmazd (49713) use one 49770. Use active or online for the Basilisk, Kestrel hull repairer and Zarmazd. Start at high slot 0. Use unforced spool_scale 0, 0.5 or 1 (default) on the request. On the active Zarmazd, set_module_spool_cycles accepts 0 through 15 or null to reset. Module cycles take precedence. Read remote_outgoing_per_s before recipient effects, with capacitor in GJ/s and repair in HP/s. Compare armor_spool endpoints at three significant digits for the spool marker. ",
@@ -750,11 +752,11 @@ impl Preview {
                     "Request metrics=mining with an explicit All 5 pilot and reload off. Register or supply an inline Procurer (17480) with an active Strip Miner I (17482), online Mining Laser Upgrade I (22542), and five Mining Drone I (10246) in one or two differently deployed stacks. The other supported fit has only an active Modulated Strip Miner II (17912), unloaded or loaded with a Simple Asteroid Mining Crystal I (60276, 60279 or 60280). Use rack position zero. The result includes ore yield, asteroid drain, miner cycle and residue attributes. Pyfa counts a whole drone stack once any of its drones are active. ",
                     "Compare an All 5 Tholos (85087) with only one Small Breacher Pod Launcher (85084) in high slot zero. Use active, online or offline, with SCARAB Breacher Pod S (85088) or unloaded. Keep the default fitting metrics and reload off. For an inline or registered candidate, specify target_hp from 0 to 100000 or omit it for unbounded HP. paper_dps and paper_volley_hp include the target-dependent pure component, and breacher gives the launcher paper DPS and effective target selection. ",
                     "For an All 5 Helios (11172), fit at most one Covert Ops Cloaking Device II (11578), Interdiction Nullifier I (58919) and Warp Core Stabilizer I (10998), with each state explicitly offline, online or active. Supply up to one Hobgoblin I (2454), stowed or active. Use inline fits or register and edit physical module positions with set_state. The default fitting result includes travel and drone bandwidth; overages appear in fitting_diagnostics. ",
-                    "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use one Crystal per occupied implant slot. For example, set active=false on High-grade Crystal Omega (20161) to compare repair with Omega disabled. For a registered Kestrel, browse_builtin_implant_sets lists the High-, Mid- and Low-grade choices. Use derive_fit to add, remove or toggle fit implants, change a grade with set_implant_variation or apply a saved High-grade set. To apply a set to a saved Kestrel, capture it with crystal_implants=true and Fit implants selected, then use evaluate_fits with the captured pilot. Keep reload off. ",
+                    "Request metrics=shield_repair for a qualified All 5 Kestrel (602) with one Small Shield Booster I (399). It adds effective_shield_repair_hp_per_s against uniform incoming damage. Omit implants for the baseline. Use one Crystal per occupied implant slot. For example, set active=false on High-grade Crystal Omega (20161) to compare repair with Omega disabled. For a registered Kestrel, read_implant_sets with view=builtin lists the High-, Mid- and Low-grade choices. Use derive_fit to add, remove or toggle fit implants, change a grade with set_implant_variation or apply a saved High-grade set. To apply a set to a saved Kestrel, capture it with crystal_implants=true and Fit implants selected, then use evaluate_fits with the captured pilot. Keep reload off. ",
                     "Use inline or registered Golem (28710) fits with All 5, Bastion Module I (33400), Cruise Missile Launcher II (19739) loaded with Scourge Fury Cruise Missile (24533), and X-Large Shield Booster II (10842). Optionally add one Damage Control I (2046). Use unheated modules and set Bastion active or online to compare its effect. Select metrics=shield_repair to report reinforced EHP/s. Set factor_reload=true to include reload in missile DPS. ",
                     "Use metrics=shield_repair for an inline All 5 Cyclone (16231) with one X-Large Ancillary Shield Booster (32780) loaded with Navy Cap Booster 400 (32006) in medium slot 0 through 4. Use active, online or offline. Omit incoming_damage_weights for uniform damage or supply finite nonnegative EM, thermal, kinetic and explosive weights with at least one positive value. For pure EM use [100,0,0,0]. Explicit weights are returned with the candidate. Read reinforced shield_repair_hp_per_s and sustained_shield_repair_hp_per_s in HP/s, and effective_shield_repair_hp_per_s and effective_sustained_shield_repair_hp_per_s in EHP/s. Peak passive recharge is shield_recharge_hp_per_s in HP/s and shield_recharge_ehp_per_s in EHP/s. factor_reload defaults to false. Set it to true to include reload in sustained repair. Online and offline return zero active repair and include passive recharge. ",
                     "Select metrics=tactical_mode for an inline or typed registered bare All 5 Confessor (34317). Omit mode_type_id for Defense (34319), or select Sharpshooter (34321) or Propulsion (34323). The tactical_mode result gives the effective ID, fitted signature radius in m and armor resonance as damage fractions. Use set_tactical_mode in derive_fit to create a child revision. ",
-                    "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from inspect_pyfa_character to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
+                    "Request metrics=propulsion for an inline or typed registered Kestrel (602) with an active 1MN Afterburner I (439) in medium slot 0 and online Improved Cloaking Device II (11577) in high slot 0, with no other equipment. Pass the complete pilot from read_pyfa_characters to compare effective Alpha and Omega skills, native missing skills, ship max speed and the afterburner cycle in milliseconds. ",
                     "Request metrics=warp_scramblers for an All 5 Kestrel with one or two Warp Scrambler II (448) in the medium rack, up to one converted to Abyssal Warp Scrambler (47732) with Unstable Warp Scrambler Mutaplasmid (47730). Use active, online or offline. The result gives each physical slot, fitted state, optimal_m and scramble_strength. Supply only attribute 54 in the mutation map. An inline roll that clips reports the requested and applied meters under mutation_clamp in its fitting_diagnostics. Use set_module_mutation to convert or change a fitted scrambler, an empty attribute map to reset to default rolls, and mutation null to revert to the base type. ",
                     "For an inline or registered Thanatos (23911) with All 5, supply an empty fighter bay or up to four ordered Firbolg squadrons of 1 to 6 fighters. Choose Firbolg I (23059), Firbolg II (40558) or Federation Navy Firbolg (83583). Fit at most one online Drone Damage Amplifier II (4405) in low slot 0 through 5. Set active to false to stow or true to launch. Set active_effect_ids to select any combination of Missile Attack (6431), Microwarpdrive (6441), and Turret Attack (6465). Omit it to enable both attacks or send [] to disable all abilities. Edit typed squadrons with add_fighter, set_fighter_variation, set_fighter_active, set_fighter_ability and set_fighter_quantity in derive_fit. Inline fits and ESI revisions with a qualified squadron can carry up to 128 separate cargo stacks of any of these three Firbolg types. The fitting result reports their volume separately and adds cargo_m3 to fitting_issues above capacity. Use set_fighter_active on an ESI revision. The fighter_squadrons metric reports stored and effective IDs, maximum velocity and signature radius for each squadron. An explicit fourth launch in a supplied fit appears in fitting_diagnostics. Set factor_reload to true to include reload time in paper DPS for these Thanatos fits. ",
                     "Compare All 5 Caracal (621) and Rifter (587) rocket fits with Rocket Launcher I (10629) in active, online or offline state. Load Mjolnir Rocket (2512) or leave launchers unloaded. For unloaded launchers, fit only these launchers and optional Mjolnir Rocket cargo. Specify a physical slot on every launcher for a sparse rack, up to five on Caracal or three on Rifter. Compact inline fits also report an overage for a Caracal with six launchers or a Rifter with three launchers. Compare charge or state edits with a constructed revision or a rocket Caracal imported from EFT, DNA, a fitting link or offline ESI. ",
@@ -822,6 +824,11 @@ impl Preview {
                 esi_bytes: esi_import::MAX_BYTES,
                 edits_per_call: MAX_EDITS,
                 revisions_per_comparison: MAX_VARIANTS,
+                sources_per_analysis: MAX_IMPORTS,
+                branches_per_analysis: MAX_VARIANTS,
+                views_per_analysis: analysis::MAX_VIEWS,
+                cells_per_analysis: analysis::MAX_CELLS,
+                analysis_response_bytes: analysis::MAX_BYTES,
                 comparisons_in_progress: MAX_COMPARISONS,
                 evaluations_in_progress: MAX_EVALUATIONS,
                 evaluation_workers: self.scheduler.worker_limit,
@@ -2108,19 +2115,7 @@ impl Preview {
                     })?;
                     return Ok(ParsedImport::new(Revision::new(None, title.into(), RevisionSource::Dna(raw), Arc::new(fit))?, Vec::new()));
                 }
-                let imported = self.catalog.import_cached(raw.clone()).map_err(|issue| in_input(index, issue))?;
-                Ok(ParsedImport {
-                    revision: Revision::new(
-                        None,
-                        imported.title.clone(),
-                        RevisionSource::Eft(raw),
-                        imported.fit.clone(),
-                    )?,
-                    issues: imported.issues.iter().cloned().map(|issue| in_input(index, issue)).collect(),
-                    warnings: Vec::new(),
-                    eft_rack_observations: imported.rack_observations.clone(),
-                    tengu_subsystem_width: imported.tengu_subsystem_width,
-                })
+                self.parse_eft(raw, &format!("inputs[{index}]"))
             })
             .collect();
         let mut completed = Vec::with_capacity(parsed.len());
@@ -2140,6 +2135,30 @@ impl Preview {
             .map(|(input, parsed)| workspaces.publish_import(Some(workspace), input, parsed))
             .collect();
         Ok(DeriveResult::Import { workspace, inputs })
+    }
+
+    fn parse_eft(&self, raw: Arc<str>, field: &str) -> Result<ParsedImport, Issue> {
+        let imported = self
+            .catalog
+            .import_cached(raw.clone())
+            .map_err(|issue| at_line(field, issue))?;
+        Ok(ParsedImport {
+            revision: Revision::new(
+                None,
+                imported.title.clone(),
+                RevisionSource::Eft(raw),
+                imported.fit.clone(),
+            )?,
+            issues: imported
+                .issues
+                .iter()
+                .cloned()
+                .map(|issue| at_line(field, issue))
+                .collect(),
+            warnings: Vec::new(),
+            eft_rack_observations: imported.rack_observations.clone(),
+            tengu_subsystem_width: imported.tengu_subsystem_width,
+        })
     }
 
     async fn complete_import(
@@ -2195,10 +2214,14 @@ impl Preview {
                 }
             }
         }
+        if !issues.is_empty() {
+            revision.import_issues = issues.into();
+        }
+        if !warnings.is_empty() {
+            revision.import_warnings = warnings.into();
+        }
         Ok(CompletedImport {
             revision,
-            issues,
-            warnings,
             diagnostics,
             eft_rack_observations,
         })
@@ -2254,6 +2277,45 @@ impl Preview {
         cancellation: &CancellationToken,
     ) -> Result<DeriveResult, Issue> {
         let original = self.lock()?.revision(workspace, base, "base")?;
+        let PreparedEdit {
+            updated,
+            changes,
+            warnings,
+        } = self
+            .prepare_edit(
+                &original,
+                Some(base),
+                enforce_rufa_limits,
+                edits,
+                cancellation,
+            )
+            .await?;
+        check_derive_cancellation(cancellation, "edits")?;
+        let revision = if let Some(updated) = updated {
+            let mut workspaces = self.lock()?;
+            check_derive_cancellation(cancellation, "edits")?;
+            workspaces.insert(workspace, updated)?
+        } else {
+            original.view(base)
+        };
+        Ok(DeriveResult::Edit {
+            workspace,
+            revision,
+            dynamic_item: None,
+            changes,
+            warnings,
+        })
+    }
+
+    // Both retained edits and temporary comparisons validate against a pinned parent.
+    async fn prepare_edit(
+        &self,
+        original: &Revision,
+        base: Option<u64>,
+        enforce_rufa_limits: bool,
+        edits: Vec<FitEdit>,
+        cancellation: &CancellationToken,
+    ) -> Result<PreparedEdit, Issue> {
         if original.propulsion_context().is_some() {
             return Err(captured_propulsion_scope("base"));
         }
@@ -3095,10 +3157,8 @@ impl Preview {
             })
         {
             check_derive_cancellation(cancellation, "edits")?;
-            return Ok(DeriveResult::Edit {
-                workspace,
-                revision: original.view(base),
-                dynamic_item: None,
+            return Ok(PreparedEdit {
+                updated: None,
                 changes,
                 warnings,
             });
@@ -3142,7 +3202,9 @@ impl Preview {
             crate::refine_fitted_ammunition::check_caracal(&fit, false).map_err(Issue::from)?;
         }
         let updated = Revision {
-            parent: Some(base),
+            parent: base,
+            import_issues: original.import_issues.clone(),
+            import_warnings: original.import_warnings.clone(),
             title: original.title.clone(),
             source,
             fit,
@@ -3155,13 +3217,9 @@ impl Preview {
             authored_rifter_small_extender,
             tengu_racks,
         };
-        let mut workspaces = self.lock()?;
         check_derive_cancellation(cancellation, "edits")?;
-        let revision = workspaces.insert(workspace, updated)?;
-        Ok(DeriveResult::Edit {
-            workspace,
-            revision,
-            dynamic_item: None,
+        Ok(PreparedEdit {
+            updated: Some(updated),
             changes,
             warnings,
         })
@@ -3366,7 +3424,7 @@ impl Preview {
         Ok(EvaluationResult {
             implementation: match &request.metrics {
                 ComparisonRequest::Fitting => Implementation {
-                    coverage: "Kestrel fitting and qualified captured rocket Caracal and Vexor fitting",
+                    coverage: "Kestrel fitting, local Thanatos fitting and qualified captured rocket Caracal and Vexor fitting",
                     ..implementation()
                 },
                 ComparisonRequest::ShieldRepair => Implementation {
@@ -3707,6 +3765,12 @@ struct Workspaces {
     entries: HashMap<u64, HashMap<u64, Arc<Revision>>>,
 }
 
+struct PreparedEdit {
+    updated: Option<Revision>,
+    changes: Vec<Change>,
+    warnings: Vec<Issue>,
+}
+
 struct ParsedImport {
     revision: Revision,
     issues: Vec<Issue>,
@@ -3729,8 +3793,6 @@ impl ParsedImport {
 
 struct CompletedImport {
     revision: Revision,
-    issues: Vec<Issue>,
-    warnings: Vec<Issue>,
     diagnostics: Vec<Issue>,
     eft_rack_observations: Option<Arc<EftRackObservations>>,
 }
@@ -3743,15 +3805,17 @@ impl Workspaces {
         parsed: Result<CompletedImport, Issue>,
     ) -> Imported {
         match parsed.and_then(|parsed| {
+            let issues = parsed.revision.import_issues.clone();
+            let warnings = parsed.revision.import_warnings.to_vec();
             let revision = self.insert(
                 workspace.expect("a successful parse has a workspace"),
                 parsed.revision,
             )?;
-            Ok(if parsed.issues.is_empty() {
+            Ok(if issues.is_empty() {
                 Imported::Accepted {
                     input,
                     revision,
-                    warnings: parsed.warnings,
+                    warnings,
                     fitting_diagnostics: parsed.diagnostics,
                     eft_rack_observations: parsed.eft_rack_observations,
                 }
@@ -3759,8 +3823,8 @@ impl Workspaces {
                 Imported::Partial {
                     input,
                     revision,
-                    issues: parsed.issues,
-                    warnings: parsed.warnings,
+                    issues: issues.to_vec(),
+                    warnings,
                     fitting_diagnostics: parsed.diagnostics,
                     eft_rack_observations: parsed.eft_rack_observations,
                 }
@@ -3775,6 +3839,8 @@ impl Workspaces {
         let original = self.revision(workspace, base, "base")?;
         let revision = Revision {
             parent: Some(base),
+            import_issues: original.import_issues.clone(),
+            import_warnings: original.import_warnings.clone(),
             title: original.title.clone(),
             source: original.source.clone(),
             fit: original.fit.clone(),
@@ -3846,6 +3912,9 @@ impl Workspaces {
 
 struct Revision {
     parent: Option<u64>,
+    // Omissions belong to the original import, even after edits or a workspace fork.
+    import_issues: Arc<[Issue]>,
+    import_warnings: Arc<[Issue]>,
     title: Arc<str>,
     source: RevisionSource,
     fit: Arc<Fit>,
@@ -4648,6 +4717,8 @@ impl Revision {
         };
         Ok(Self {
             parent,
+            import_issues: Arc::default(),
+            import_warnings: Arc::default(),
             title,
             source,
             fit,
@@ -4736,29 +4807,33 @@ impl Revision {
             projected_modules: projected_targeting::view(self.projected_modules.iter().copied()),
             projected_drones: self.projected_ecm.drones,
             projected_fighters: self.projected_ecm.fighters.clone(),
-            source: match &self.source {
-                RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
-                RevisionSource::EftCfg(text) => RevisionOrigin::EftCfg { bytes: text.len() },
-                RevisionSource::EftCfgFile { raw, .. } => RevisionOrigin::EftCfgFile {
-                    decoded_bytes: raw.len(),
-                },
-                RevisionSource::Dna(text) => RevisionOrigin::Dna { bytes: text.len() },
-                RevisionSource::Xml(text) => RevisionOrigin::Xml { bytes: text.len() },
-                RevisionSource::XmlFile { raw, .. } => RevisionOrigin::XmlFile {
-                    decoded_bytes: raw.len(),
-                },
-                RevisionSource::Esi { raw, .. } => RevisionOrigin::Esi { bytes: raw.len() },
-                RevisionSource::Created => RevisionOrigin::Created,
-                RevisionSource::Typed => RevisionOrigin::Typed,
-                RevisionSource::Purchase(source) => RevisionOrigin::Purchase {
-                    provenance: Box::new(source.provenance.clone()),
-                },
-                RevisionSource::Saved(source) => RevisionOrigin::Saved {
-                    capture: Box::new(source.provenance.clone()),
-                },
-                RevisionSource::Live(source) => RevisionOrigin::Live {
-                    capture: Box::new(source.provenance.clone()),
-                },
+            source: self.origin(),
+        }
+    }
+
+    fn origin(&self) -> RevisionOrigin {
+        match &self.source {
+            RevisionSource::Eft(text) => RevisionOrigin::Eft { bytes: text.len() },
+            RevisionSource::EftCfg(text) => RevisionOrigin::EftCfg { bytes: text.len() },
+            RevisionSource::EftCfgFile { raw, .. } => RevisionOrigin::EftCfgFile {
+                decoded_bytes: raw.len(),
+            },
+            RevisionSource::Dna(text) => RevisionOrigin::Dna { bytes: text.len() },
+            RevisionSource::Xml(text) => RevisionOrigin::Xml { bytes: text.len() },
+            RevisionSource::XmlFile { raw, .. } => RevisionOrigin::XmlFile {
+                decoded_bytes: raw.len(),
+            },
+            RevisionSource::Esi { raw, .. } => RevisionOrigin::Esi { bytes: raw.len() },
+            RevisionSource::Created => RevisionOrigin::Created,
+            RevisionSource::Typed => RevisionOrigin::Typed,
+            RevisionSource::Purchase(source) => RevisionOrigin::Purchase {
+                provenance: Box::new(source.provenance.clone()),
+            },
+            RevisionSource::Saved(source) => RevisionOrigin::Saved {
+                capture: Box::new(source.provenance.clone()),
+            },
+            RevisionSource::Live(source) => RevisionOrigin::Live {
+                capture: Box::new(source.provenance.clone()),
             },
         }
     }
@@ -6369,7 +6444,7 @@ fn reactive_armor_pattern_scope() -> Issue {
     Issue::new(
         "unsupported_reactive_armor_pattern",
         "revision",
-        "Use evaluate_local_fits with fitting metrics to compare the selected hardener pattern.",
+        "Use evaluate_fits with candidates and fitting metrics to compare the selected hardener pattern.",
         false,
     )
 }
@@ -6431,10 +6506,10 @@ fn supported_module(module: &Module) -> &'static refine_data::ModuleSupport {
         .expect("workspace contains validated module types")
 }
 
-fn in_input(index: usize, issue: ImportIssue) -> Issue {
+fn at_line(field: &str, issue: ImportIssue) -> Issue {
     Issue::new(
         issue.code,
-        format!("inputs[{index}].line[{}]", issue.line),
+        format!("{field}.line[{}]", issue.line),
         issue.detail,
         false,
     )
@@ -6868,18 +6943,15 @@ mod tests {
                 .await
                 .unwrap();
             let [
-                Variant::Failed {
-                    revision, issue, ..
-                },
+                Variant::Complete { revision, .. },
                 Variant::Complete {
                     revision: control, ..
                 },
             ] = comparison.variants.as_slice()
             else {
-                panic!("expected a fighter refusal and a Kestrel result");
+                panic!("expected fitting results for both ships");
             };
             assert_eq!((*revision, *control), (fighter, kestrel));
-            assert_eq!(issue.code, "unsupported_fighter_comparison");
 
             let fleet = preview
                 .evaluate_fleet(

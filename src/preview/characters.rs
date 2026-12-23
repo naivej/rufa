@@ -473,7 +473,7 @@ impl Attachment {
                     Issue::new(
                         "character_not_found",
                         "character_id",
-                        "The character is absent from this profile. Use browse_saved_characters.",
+                        "The character is absent from this profile. Use read_pyfa_characters.",
                         false,
                     )
                 })?;

@@ -242,25 +242,19 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     for name in [
         "describe_environment",
         "attach_profile",
-        "backup_saved_fits",
+        "export_fit_collection",
         "browse_catalog",
-        "browse_combat_profiles",
-        "export_combat_profiles",
-        "browse_market_groups",
-        "browse_market_items",
-        "browse_recent_market_items",
-        "browse_ship_groups",
-        "inspect_catalog_item",
+        "read_attribute_overrides",
+        "read_pyfa_characters",
+        "read_combat_profiles",
+        "read_implant_sets",
         "browse_saved_fits",
-        "browse_saved_characters",
         "capture_fit",
         "derive_fit",
         "evaluate_fits",
-        "evaluate_local_fits",
         "import_fit_files",
         "import_skill_text",
         "inspect_pyfa_preferences",
-        "inspect_pyfa_character",
         "release_workspace",
     ] {
         let tool = tools.iter().find(|tool| tool["name"] == name).unwrap();
@@ -277,78 +271,39 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
             .unwrap();
         assert_eq!(overrides["inputSchema"]["type"], "object");
         assert_eq!(overrides["outputSchema"]["type"], "object");
-        let schema = &overrides["outputSchema"];
-        let variants = schema["anyOf"].as_array().unwrap();
-        assert_eq!(variants.len(), 2);
-        for field in ["override_revision", "text"] {
-            assert!(variants.iter().any(|variant| {
-                let pointer = variant["$ref"].as_str().unwrap().strip_prefix('#').unwrap();
-                schema.pointer(pointer).unwrap()["properties"][field].is_object()
-            }));
+        assert!(overrides["outputSchema"]["properties"]["override_revision"].is_object());
+        for (editor, edited, field) in [
+            (
+                "edit_saved_character",
+                "EditedCharacterRoster",
+                "saved_character_state",
+            ),
+            (
+                "edit_saved_implant_sets",
+                "EditedSavedImplantSet",
+                "historical",
+            ),
+            (
+                "edit_combat_profiles",
+                "EditedCombatProfiles",
+                "library_revision",
+            ),
+        ] {
+            let tool = tools.iter().find(|tool| tool["name"] == editor).unwrap();
+            assert_eq!(tool["inputSchema"]["type"], "object");
+            let schema = &tool["outputSchema"];
+            assert_eq!(schema["type"], "object");
+            assert!(schema["$defs"][edited]["properties"][field].is_object());
         }
 
-        let combat_edit = tools
-            .iter()
-            .find(|tool| tool["name"] == "edit_combat_profiles")
-            .unwrap();
-        assert_eq!(combat_edit["inputSchema"]["type"], "object");
-        assert_eq!(combat_edit["outputSchema"]["type"], "object");
-
-        let skill_edit = tools
-            .iter()
-            .find(|tool| tool["name"] == "edit_saved_character_skills")
-            .unwrap();
-        assert_eq!(skill_edit["inputSchema"]["type"], "object");
-        assert_eq!(skill_edit["outputSchema"]["type"], "object");
-
-        let roster_edit = tools
-            .iter()
-            .find(|tool| tool["name"] == "edit_saved_character_roster")
-            .unwrap();
-        assert_eq!(roster_edit["inputSchema"]["type"], "object");
-        assert_eq!(roster_edit["outputSchema"]["type"], "object");
-        assert!(roster_edit["outputSchema"]["properties"]["saved_character_state"].is_object());
-
-        let implant_set_edit = tools
-            .iter()
-            .find(|tool| tool["name"] == "edit_saved_implant_set")
-            .unwrap();
-        assert_eq!(implant_set_edit["inputSchema"]["type"], "object");
-        assert_eq!(implant_set_edit["outputSchema"]["type"], "object");
-        assert!(implant_set_edit["outputSchema"]["properties"]["historical"].is_object());
-
-        let combat_selection = tools
-            .iter()
-            .find(|tool| tool["name"] == "select_saved_fit_combat_profiles")
-            .unwrap();
-        assert_eq!(combat_selection["inputSchema"]["type"], "object");
-        assert_eq!(combat_selection["outputSchema"]["type"], "object");
-        let required = combat_selection["inputSchema"]["required"]
-            .as_array()
-            .unwrap();
-        assert!(!required.contains(&json!("incoming_damage_pattern")));
-        assert!(!required.contains(&json!("target")));
-
-        let pilot_selection = tools
-            .iter()
-            .find(|tool| tool["name"] == "select_saved_fit_pilot")
-            .unwrap();
-        assert_eq!(pilot_selection["inputSchema"]["type"], "object");
-        assert_eq!(pilot_selection["outputSchema"]["type"], "object");
-        let required = pilot_selection["inputSchema"]["required"]
-            .as_array()
-            .unwrap();
-        for guard in [
-            "expected_source_revision",
-            "expected_pilot_revision",
-            "expected_selection_revision",
-        ] {
-            assert!(required.contains(&json!(guard)), "{required:?}");
+        // Guard schemas are checked against registered discovery in test_contracts.
+        for hidden in ["select_saved_fit_combat_profiles", "select_saved_fit_pilot"] {
+            assert!(tools.iter().all(|tool| tool["name"] != hidden));
         }
 
         let inspect_character = tools
             .iter()
-            .find(|tool| tool["name"] == "inspect_pyfa_character")
+            .find(|tool| tool["name"] == "read_pyfa_characters")
             .unwrap();
         for selector in inspect_character["inputSchema"]["anyOf"]
             .as_array()
@@ -390,7 +345,7 @@ fn stdio_negotiates_and_returns_structured_results_and_tool_errors() {
     assert_eq!(result["isError"], false);
     assert!(result["structuredContent"].is_object());
     let local = &result["structuredContent"]["local_fitting"];
-    assert_eq!(local["tool"], "evaluate_local_fits");
+    assert_eq!(local["tool"], "evaluate_fits");
     assert_eq!(local["settings"]["security"], "hisec");
     assert_eq!(local["settings"]["implant_source"], "fit");
     assert_eq!(local["metrics"].as_array().unwrap().len(), 6);
@@ -501,6 +456,9 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
     let mut call = |message: Value| -> Value {
         writeln!(input, "{message}").unwrap();
         input.flush().unwrap();
+        if message.get("id").is_none() {
+            return Value::Null;
+        }
         let mut line = String::new();
         assert!(output.read_line(&mut line).unwrap() > 0);
         serde_json::from_str(&line).unwrap()
@@ -508,19 +466,19 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
     call(
         json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"local-fixture-test","version":"1"}}}),
     );
-    // Notifications have no response.
-    drop(call);
-    writeln!(
-        input,
-        "{}",
-        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
-    )
-    .unwrap();
-    writeln!(input, "{}", json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"evaluate_local_fits","arguments":{"candidates":[{"fit":loss["fit"],"pilot":pilot},{"fit":edited,"pilot":pilot},{"fit":unsupported,"pilot":pilot}]}}})).unwrap();
-    input.flush().unwrap();
-    let mut line = String::new();
-    output.read_line(&mut line).unwrap();
-    let response: Value = serde_json::from_str(&line).unwrap();
+    call(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let arguments = json!({"candidates":[
+        {"fit":loss["fit"],"pilot":pilot},
+        {"fit":edited,"pilot":pilot},
+        {"fit":unsupported,"pilot":pilot}
+    ]});
+    let evaluate = |id: u64, name: &str| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+               "params":{"name":name,"arguments":arguments}})
+    };
+    let retired = call(evaluate(2, "evaluate_local_fits"));
+    assert_eq!(retired["error"]["message"], "tool not found");
+    let response = call(evaluate(3, "evaluate_fits"));
     let data = &response["result"]["structuredContent"];
     assert_eq!(data["settings"]["security"], "hisec");
     assert_eq!(data["settings"]["implant_source"], "fit");
@@ -705,68 +663,34 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 .map(|tool| tool["name"].as_str().unwrap())
                 .collect();
             tools.sort_unstable();
-            let mut expected = vec![
+            let expected = vec![
                 "attach_profile",
-                "backup_saved_fits",
-                "browse_builtin_implant_sets",
                 "browse_catalog",
-                "browse_combat_profiles",
-                "export_combat_profiles",
-                "browse_market_groups",
-                "browse_market_items",
-                "browse_recent_market_items",
-                "browse_saved_characters",
                 "browse_saved_fits",
-                "browse_saved_implant_sets",
-                "browse_ship_groups",
                 "capture_fit",
+                "clear_price_cache",
                 "derive_fit",
                 "describe_environment",
+                "edit_attribute_overrides",
+                "edit_combat_profiles",
+                "edit_saved_character",
+                "edit_saved_implant_sets",
                 "estimate_fit_price",
                 "evaluate_fits",
-                "evaluate_local_fits",
                 "export_fit",
-                "export_saved_html",
-                "export_saved_implant_sets",
+                "export_fit_collection",
                 "import_fit_files",
                 "import_skill_text",
-                "inspect_catalog_item",
-                "inspect_pyfa_character",
                 "inspect_pyfa_preferences",
-                "inspect_saved_implant_set",
                 "plan_saved_fit_purchase",
+                "read_attribute_overrides",
+                "read_combat_profiles",
+                "read_implant_sets",
+                "read_pyfa_characters",
                 "release_workspace",
                 "resolve_market_quotes",
                 "search_fits",
             ];
-            expected.extend([
-                "copy_saved_fit",
-                "delete_saved_fit",
-                "clear_price_cache",
-                "edit_attribute_overrides",
-                "edit_saved_character_roster",
-                "edit_saved_character_skills",
-                "edit_saved_fit_notes",
-                "edit_saved_implant_set",
-                "import_combat_profiles",
-                "edit_combat_profiles",
-                "import_saved_implant_sets",
-                "select_saved_fit_combat_profiles",
-                "select_saved_fit_pilot",
-                "recover_deleted_fit",
-                "recover_save_receipt",
-                "rename_saved_fit",
-                "save_fit",
-            ]);
-            expected.extend([
-                "capture_live_fit",
-                "inspect_live_tabs",
-                "select_live_fit",
-                "inspect_live_history",
-                "manage_live_logging",
-                "step_live_history",
-            ]);
-            expected.sort_unstable();
             assert_eq!(tools, expected);
             {
                 writeln!(
@@ -817,7 +741,7 @@ fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
         fixture_root().join("inputs/legacy-eft/inputs/kestrel-insufficient-skills.eft"),
     )
     .unwrap();
-    for _ in 0..3 {
+    for analysis in [false, true, false, true] {
         let mut child = server_command()
             .args(["mcp", "--eve-db"])
             .arg(&db)
@@ -860,7 +784,12 @@ fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
         let revision = imported["result"]["structuredContent"]["inputs"][0]["revision"]["id"]
             .as_u64()
             .unwrap();
-        let args = json!({"workspace":workspace,"revisions":[revision],"pilots":["all_0","all_5"]});
+        let args = if analysis {
+            json!({"sources":[{"eft":eft}], "pilots":["all_0","all_5"], "views":["fitting","capacitor"],
+                   "branches":[{"id":"alt","base":"control","edits":[{"edit":"set_charge","slot":"high","slot_index":0,"charge_type_id":211}]}]})
+        } else {
+            json!({"workspace":workspace,"revisions":[revision],"pilots":["all_0","all_5"]})
+        };
         let request = json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"evaluate_fits","arguments":args}});
         let cancel = json!({"jsonrpc":"2.0","method":"notifications/cancelled","params":{"requestId":3,"reason":"test cancellation"}});
         let barrier = json!({"jsonrpc":"2.0","id":4,"method":"ping"});
@@ -884,11 +813,11 @@ fn stdio_cancelled_evaluation_drops_response_and_allows_retry() {
         );
         assert_eq!(retry["result"]["isError"], false, "{retry}");
         assert_eq!(
-            retry["result"]["structuredContent"]["variants"]
+            retry["result"]["structuredContent"][if analysis { "cells" } else { "variants" }]
                 .as_array()
                 .unwrap()
                 .len(),
-            2
+            if analysis { 8 } else { 2 }
         );
         drop(input);
         assert!(child.wait().unwrap().success());
@@ -950,14 +879,14 @@ fn stdio_localized_game_data_and_english_tools() {
         init["instructions"]
             .as_str()
             .unwrap()
-            .contains("Call describe_environment")
+            .contains("Start with evaluate_fits")
     );
     let list = request("tools/list", json!({}));
     let tools = list["tools"].as_array().unwrap();
     for name in [
         "export_fit",
-        "inspect_pyfa_character",
-        "export_saved_html",
+        "read_pyfa_characters",
+        "export_fit_collection",
         "plan_saved_fit_purchase",
     ] {
         let tool = tools.iter().find(|t| t["name"] == name).unwrap();
@@ -995,7 +924,7 @@ fn stdio_localized_game_data_and_english_tools() {
         result["structuredContent"].clone()
     };
     let env = call("describe_environment", json!({}), false);
-    assert_eq!(env["local_fitting"]["tool"], "evaluate_local_fits");
+    assert_eq!(env["local_fitting"]["tool"], "evaluate_fits");
     assert_eq!(env["implementation"]["validation_status"], "validated");
     assert!(
         env["capacitor"]["example_eft"]
@@ -1076,7 +1005,7 @@ fn stdio_localized_game_data_and_english_tools() {
         );
         assert_eq!(imported["pilot"]["skill_levels"]["3300"], 4, "{language}");
         let pilot = call(
-            "inspect_pyfa_character",
+            "read_pyfa_characters",
             json!({"preset":"all_5","include_skill_text":true,"skill_type_ids":[3300],"game_data_language":language}),
             false,
         );
@@ -1149,7 +1078,7 @@ fn stdio_localized_game_data_and_english_tools() {
         }
     }
     let pilot = call(
-        "inspect_pyfa_character",
+        "read_pyfa_characters",
         json!({"preset":"all_5","include_skill_text":true,"skill_type_ids":[3300]}),
         false,
     );
@@ -1181,14 +1110,14 @@ fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text
     );
     assert_eq!(english["items"][0]["name"], "Kestrel");
     let ships = call(
-        "browse_ship_groups",
-        json!({"group_id":25,"game_data_language":"zh"}),
+        "browse_catalog",
+        json!({"view":"ship_groups","group_id":25,"game_data_language":"zh"}),
         false,
     );
     assert_eq!(ships["groups"][0]["name"], "护卫舰");
     let market = call(
-        "browse_market_groups",
-        json!({"game_data_language":"zh"}),
+        "browse_catalog",
+        json!({"view":"market_groups","game_data_language":"zh"}),
         false,
     );
     assert!(
@@ -1199,20 +1128,20 @@ fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text
             .any(|g| g["name"] == "舰船装备")
     );
     let launchers = call(
-        "browse_market_items",
-        json!({"market_group_id":640,"game_data_language":"zh"}),
+        "browse_catalog",
+        json!({"view":"items","market_group_id":640,"game_data_language":"zh"}),
         false,
     );
     assert_eq!(launchers["items"][0]["name"], "轻型导弹发射器 I");
     let detail = call(
-        "inspect_catalog_item",
+        "browse_catalog",
         json!({"name":"茶隼级","game_data_language":"zh","include_description":true,"include_traits":true}),
         false,
     );
     assert_eq!(detail["name"], "Kestrel");
     assert_eq!(detail["localized_names"]["zh"], "茶隼级");
     assert!(detail["description"].as_str().unwrap().contains("茶隼级"));
-    let ambiguous = call("inspect_catalog_item", json!({"name":"《和平艾玛》"}), true);
+    let ambiguous = call("browse_catalog", json!({"name":"《和平艾玛》"}), true);
     assert_eq!(ambiguous["code"], "ambiguous_type");
     assert!(ambiguous["detail"].as_str().unwrap().contains("type_id"));
     let skills = call(
@@ -1224,11 +1153,11 @@ fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text
     assert_eq!(skills["pilot"]["skill_levels"]["3330"], 3);
     assert_eq!(skills["pilot"]["skill_levels"]["17940"], 2);
     assert_eq!(
-        call("inspect_catalog_item", json!({"name":"采矿驳船操作"}), true)["code"],
+        call("browse_catalog", json!({"name":"采矿驳船操作"}), true)["code"],
         "ambiguous_type"
     );
     assert!(skill_text.contains("采矿驳船操作 5"));
-    let ambiguous = call("inspect_catalog_item", json!({"name":"家畜"}), true);
+    let ambiguous = call("browse_catalog", json!({"name":"家畜"}), true);
     assert_eq!(ambiguous["code"], "ambiguous_type");
     for id in ["3725", "21734"] {
         assert!(ambiguous["detail"].as_str().unwrap().contains(id));

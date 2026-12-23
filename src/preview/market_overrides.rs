@@ -68,7 +68,7 @@ pub(super) fn comparison_rows(
         return Err(Issue::new(
             "unsupported_attribute_override",
             FIELD,
-            "The saved overrides include more than the four supported item types. Inspect all rows with browse_market_items before comparing the fit.",
+            "The saved overrides include more than the four supported item types. Inspect all rows with read_attribute_overrides before comparing the fit.",
             false,
         ));
     }

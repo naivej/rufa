@@ -383,7 +383,7 @@ impl MarketTree {
             Issue::new(
                 "market_group_unavailable",
                 "market_group_id",
-                "Choose a reachable group from browse_market_groups.",
+                "Choose a reachable group from browse_catalog.",
                 false,
             )
         })

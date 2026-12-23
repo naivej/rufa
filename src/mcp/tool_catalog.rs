@@ -20,6 +20,28 @@ use {
     std::sync::{Arc, Mutex, OnceLock},
 };
 
+// Filter discovery only. A client holding an earlier catalog still gets the
+// original typed refusal, and every handler checks its own permissions.
+pub(super) fn advertised(name: &str, offline: bool, live: bool) -> bool {
+    match name {
+        "capture_live_fit"
+        | "inspect_live_tabs"
+        | "select_live_fit"
+        | "inspect_live_history"
+        | "manage_live_logging"
+        | "step_live_history" => live,
+        "save_fit" | "recover_save_receipt" => offline || live,
+        "copy_saved_fit"
+        | "delete_saved_fit"
+        | "rename_saved_fit"
+        | "edit_saved_fit_notes"
+        | "select_saved_fit_combat_profiles"
+        | "select_saved_fit_pilot"
+        | "recover_deleted_fit" => offline,
+        _ => true,
+    }
+}
+
 // Issue is shared by many workflows. Its optional domain details have
 // separate producers. Only publish the details each operation can return.
 // Run once when building the catalog, including for the release packer.
@@ -30,18 +52,56 @@ pub(super) fn publish(router: &mut super::ToolRouter<super::Server>) {
         let Some(output) = &mut tool.output_schema else {
             continue;
         };
-        if output.get("$defs").and_then(|d| d.get("Issue")).is_none() {
-            continue;
-        }
         let Some(definitions) = std::sync::Arc::make_mut(output)
             .get_mut("$defs")
             .and_then(serde_json::Value::as_object_mut)
         else {
             continue;
         };
+        // Both readers page through market items, but only the saved grid
+        // can carry override rows and only catalog browsing offers shortcuts.
+        match tool.name.as_ref() {
+            "browse_catalog" => {
+                definitions.get_mut("MarketItemPage").unwrap()["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("attribute_overrides");
+                definitions.get_mut("MarketMember").unwrap()["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("overrides");
+                for name in ["OverridePage", "UnresolvedOverride", "SavedOverride"] {
+                    definitions.remove(name);
+                }
+            }
+            "read_attribute_overrides" => {
+                let page = definitions.get_mut("MarketItemPage").unwrap();
+                let properties = page["properties"].as_object_mut().unwrap();
+                properties.remove("fit_charges");
+                properties.remove("shortcuts");
+                page["required"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push("attribute_overrides".into());
+                let member = definitions.get_mut("MarketMember").unwrap();
+                member["properties"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("direct_member");
+                member["required"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push("overrides".into());
+                definitions.remove("FitMarketCharges");
+            }
+            _ => {}
+        }
+        if !definitions.contains_key("Issue") {
+            continue;
+        }
         let fit = matches!(
             tool.name.as_ref(),
-            "derive_fit" | "import_fit_files" | "evaluate_local_fits"
+            "derive_fit" | "import_fit_files" | "evaluate_fits"
         );
         let save = matches!(tool.name.as_ref(), "save_fit" | "recover_save_receipt");
         for (field, definition, applicable) in [
@@ -57,6 +117,24 @@ pub(super) fn publish(router: &mut super::ToolRouter<super::Server>) {
                 && properties.remove(field).is_some()
             {
                 definitions.remove(definition);
+            }
+        }
+        // Sources and candidates carry fitting diagnostics. Legacy revision and fleet rows use plain issues.
+        if tool.name == "evaluate_fits" {
+            let mut comparison = definitions["Issue"].clone();
+            let properties = comparison["properties"].as_object_mut().unwrap();
+            properties.remove("mutation_clamp");
+            properties.remove("fitting_limit");
+            definitions.insert("ComparisonIssue".into(), comparison);
+            for name in ["Variant", "FleetVariant"] {
+                for variant in definitions.get_mut(name).unwrap()["oneOf"]
+                    .as_array_mut()
+                    .unwrap()
+                {
+                    if let Some(issue) = variant.pointer_mut("/properties/issue") {
+                        *issue = serde_json::json!({"$ref":"#/$defs/ComparisonIssue"});
+                    }
+                }
             }
         }
     }
@@ -170,6 +248,27 @@ macro_rules! bundled_router {
 
 #[cfg(rufa_bundled_tools)]
 include!(concat!(env!("RUFA_TOOL_OUTPUT"), "/routers.rs"));
+
+#[cfg(test)]
+#[test]
+fn desktop_discovery_keeps_live_saves_and_omits_offline_only_writes() {
+    for tool in Server::desktop_router().list_all() {
+        assert!(advertised(&tool.name, false, true));
+        assert!(!advertised(&tool.name, false, false));
+        assert!(!advertised(&tool.name, true, false));
+    }
+    let writes = Server::profile_write_router();
+    for tool in writes.list_all() {
+        let name = tool.name.as_ref();
+        assert!(advertised(name, true, false));
+        let preview = advertised(name, false, false);
+        assert_eq!(
+            advertised(name, false, true),
+            preview || matches!(name, "save_fit" | "recover_save_receipt"),
+            "{name}"
+        );
+    }
+}
 
 #[cfg(test)]
 #[test]

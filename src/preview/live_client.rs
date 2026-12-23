@@ -75,9 +75,9 @@ pub struct StartupLanguage {
     /// Locale initialized by wx, even if its Pyfa translation catalog is absent.
     wx_locale: String,
     catalog_loaded: bool,
-    /// Pass to browse_ship_groups. Without a catalog Pyfa displays its English labels.
+    /// Pass to browse_catalog with view=ship_groups. Without a catalog Pyfa displays its English labels.
     ui_locale: super::ShipBrowserUiLocale,
-    /// Pass to browse_catalog and browse_ship_groups for item and ship names.
+    /// Pass to browse_catalog for item and ship names.
     game_data_language: super::GameDataLanguage,
 }
 

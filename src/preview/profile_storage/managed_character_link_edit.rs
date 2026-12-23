@@ -112,7 +112,7 @@ pub(in crate::preview) fn refresh_link(
         return Err(problem(
             "esi_link_mismatch",
             "eve_character_id",
-            "The selected pilot is not linked to that EVE character. Check include_esi_links with inspect_pyfa_character.",
+            "The selected pilot is not linked to that EVE character. Check include_esi_links with read_pyfa_characters.",
         ));
     }
     Ok((selected.account, selected.installation))
