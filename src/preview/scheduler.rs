@@ -266,58 +266,48 @@ impl MetricKey {
                     graph.as_ref()
                 };
                 Self::Graph(
-                    super::content_hash(
-                        &(effective_graph, incoming_damage_weights),
-                        "metrics.graph",
-                    )?
-                    .into(),
+                    super::content_hash(&(effective_graph, incoming_damage_weights), "metrics")?
+                        .into(),
                 )
             }
-            ComparisonRequest::LockGraph { lock_graph } => {
-                Self::LockGraph(super::content_hash(lock_graph, "metrics.lock_graph")?.into())
+            ComparisonRequest::LockGraph(lock_graph) => {
+                Self::LockGraph(super::content_hash(lock_graph, "metrics")?.into())
             }
-            ComparisonRequest::EcmBurstGraph { ecm_burst_graph } => Self::EcmBurstGraph(
-                super::content_hash(ecm_burst_graph, "metrics.ecm_burst_graph")?.into(),
-            ),
-            ComparisonRequest::MobilityGraph { mobility_graph } => Self::MobilityGraph(
-                super::content_hash(&mobility_graph.resolved_targets(), "metrics.mobility_graph")?
-                    .into(),
-            ),
-            ComparisonRequest::WarpGraph { warp_graph } => {
-                Self::WarpGraph(super::content_hash(warp_graph, "metrics.warp_graph")?.into())
+            ComparisonRequest::EcmBurstGraph(ecm_burst_graph) => {
+                Self::EcmBurstGraph(super::content_hash(ecm_burst_graph, "metrics")?.into())
             }
-            ComparisonRequest::EwarGraph { ewar_graph } => {
-                Self::EwarGraph(super::content_hash(ewar_graph, "metrics.ewar_graph")?.into())
+            ComparisonRequest::MobilityGraph(mobility_graph) => Self::MobilityGraph(
+                super::content_hash(&mobility_graph.resolved_targets(), "metrics")?.into(),
+            ),
+            ComparisonRequest::WarpGraph(warp_graph) => {
+                Self::WarpGraph(super::content_hash(warp_graph, "metrics")?.into())
             }
-            ComparisonRequest::ApplicationProfile {
-                application_profile,
-            } => Self::ApplicationProfile(
-                super::content_hash(application_profile, "metrics.application_profile")?.into(),
+            ComparisonRequest::EwarGraph(ewar_graph) => {
+                Self::EwarGraph(super::content_hash(ewar_graph, "metrics")?.into())
+            }
+            ComparisonRequest::ApplicationProfile(application_profile) => Self::ApplicationProfile(
+                super::content_hash(application_profile, "metrics")?.into(),
             ),
-            ComparisonRequest::TargetDamageGraph {
-                target_damage_graph,
-            } => Self::TargetDamageGraph(
-                super::content_hash(target_damage_graph, "metrics.target_damage_graph")?.into(),
-            ),
-            ComparisonRequest::SpoolTimeGraph { spool_time_graph } => Self::SpoolTimeGraph(
-                super::content_hash(spool_time_graph, "metrics.spool_time_graph")?.into(),
-            ),
-            ComparisonRequest::MissileGraph { missile_graph } => Self::MissileGraph(
-                super::content_hash(missile_graph, "metrics.missile_graph")?.into(),
-            ),
-            ComparisonRequest::MissileTargetGraph {
-                missile_target_graph,
-            } => Self::MissileTargetGraph(
-                super::content_hash(missile_target_graph, "metrics.missile_target_graph")?.into(),
-            ),
-            ComparisonRequest::FighterRangeGraph {
-                fighter_range_graph,
-            } => Self::FighterRangeGraph(
-                super::content_hash(fighter_range_graph, "metrics.fighter_range_graph")?.into(),
-            ),
-            ComparisonRequest::MissileTimeGraph { missile_time_graph } => Self::MissileTimeGraph(
-                super::content_hash(missile_time_graph, "metrics.missile_time_graph")?.into(),
-            ),
+            ComparisonRequest::TargetDamageGraph(target_damage_graph) => {
+                Self::TargetDamageGraph(super::content_hash(target_damage_graph, "metrics")?.into())
+            }
+            ComparisonRequest::SpoolTimeGraph(spool_time_graph) => {
+                Self::SpoolTimeGraph(super::content_hash(spool_time_graph, "metrics")?.into())
+            }
+            ComparisonRequest::MissileGraph(missile_graph) => {
+                Self::MissileGraph(super::content_hash(missile_graph, "metrics")?.into())
+            }
+            ComparisonRequest::MissileTargetGraph(missile_target_graph) => {
+                Self::MissileTargetGraph(
+                    super::content_hash(missile_target_graph, "metrics")?.into(),
+                )
+            }
+            ComparisonRequest::FighterRangeGraph(fighter_range_graph) => {
+                Self::FighterRangeGraph(super::content_hash(fighter_range_graph, "metrics")?.into())
+            }
+            ComparisonRequest::MissileTimeGraph(missile_time_graph) => {
+                Self::MissileTimeGraph(super::content_hash(missile_time_graph, "metrics")?.into())
+            }
         })
     }
 }
@@ -970,10 +960,7 @@ impl Scheduler {
                         .prepare_profiles(fit, &scenario, captured, include_ship_geometry)
                         .map(|value| Product::Profiles(value.into()));
                 }
-                if let ComparisonRequest::ApplicationProfile {
-                    application_profile,
-                } = &metrics
-                {
+                if let ComparisonRequest::ApplicationProfile(application_profile) = &metrics {
                     let scenario = match &pilot {
                         ScheduledPilot::Preset(PilotPreset::All5) => {
                             PilotPreset::All5.known_scenario(LOCAL_SETTINGS)
@@ -1033,10 +1020,7 @@ impl Scheduler {
                             Product::metrics(ComparisonMetrics::ApplicationProfile(value))
                         });
                 }
-                if let ComparisonRequest::TargetDamageGraph {
-                    target_damage_graph,
-                } = &metrics
-                {
+                if let ComparisonRequest::TargetDamageGraph(target_damage_graph) = &metrics {
                     use crate::refine_target_damage_graph::{self as graph, GraphFit};
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
                         return Err(EvaluationError::new(
@@ -1054,14 +1038,14 @@ impl Scheduler {
                     if target_damage_graph.attacker.is_some() && !ishtar {
                         return Err(EvaluationError::new(
                             "unsupported_graph_attacker",
-                            "metrics.target_damage_graph.attacker",
+                            "metrics.attacker",
                             "Set the attacker vector only for an Ishtar with Ogre II drones.",
                         ));
                     }
                     if target_damage_graph.drone_options.is_some() && !ishtar {
                         return Err(EvaluationError::new(
                             "unsupported_drone_graph_options",
-                            "metrics.target_damage_graph.drone_options",
+                            "metrics.drone_options",
                             "Use drone_options only with the registered Ishtar and its Ogre II stack.",
                         ));
                     }
@@ -1111,7 +1095,7 @@ impl Scheduler {
                         Product::metrics(ComparisonMetrics::TargetDamageGraph(value))
                     });
                 }
-                if let ComparisonRequest::SpoolTimeGraph { spool_time_graph } = &metrics {
+                if let ComparisonRequest::SpoolTimeGraph(spool_time_graph) = &metrics {
                     if !matches!(pilot, ScheduledPilot::Preset(PilotPreset::All5)) {
                         return Err(EvaluationError::new(
                             "unsupported_graph_pilot",
@@ -1488,7 +1472,7 @@ impl Scheduler {
             })
             .await
             .map_err(|mut issue| {
-                if issue.field == "metrics.fighter_range_graph" {
+                if issue.field == "metrics" {
                     issue.field = "fleet.links".into();
                 }
                 issue
@@ -1512,9 +1496,7 @@ impl Scheduler {
             graph.target_pilot.unwrap_or(FleetPilot::All5),
             true,
         )?;
-        let metrics = ComparisonRequest::FighterRangeGraph {
-            fighter_range_graph: graph,
-        };
+        let metrics = ComparisonRequest::FighterRangeGraph(graph);
         let key = Key::Fit(
             source.key,
             source.pilot.key(),
@@ -2253,6 +2235,7 @@ mod tests {
             for step in 1..=18 {
                 for pilot in [None, Some("all_0"), Some("all_5")] {
                     let mut graph = json!({
+                        "kind": "fighter_range_graph",
                         "target_speed_percent": step * 5, "apply_target_resists": step % 2 == 0,
                         "factor_reload": step % 3 == 0, "ranges_m": [step, 375000, 375001],
                         "plot_range_m": [step, 420000], "ignore_lock_range": step % 4 == 0,
@@ -2265,10 +2248,7 @@ mod tests {
                         workspace,
                         revisions: vec![source],
                         pilots: vec![PilotPreset::All5],
-                        metrics: serde_json::from_value(json!({
-                            "kind": "fighter_range_graph", "fighter_range_graph": graph
-                        }))
-                        .unwrap(),
+                        metrics: serde_json::from_value(graph).unwrap(),
                     };
                     let result =
                         serde_json::to_value(preview.evaluate(request, &cancel).await.unwrap())
@@ -2400,10 +2380,8 @@ mod tests {
             for pilot in ["all_0", "all_5"] {
                 let graph = serde_json::from_value(json!({
                     "workspace": workspace, "revisions": [source], "pilots": ["all_5"],
-                    "metrics": {"kind": "fighter_range_graph", "fighter_range_graph": {
-                        "target_revision": target, "target_pilot": pilot,
-                        "target_speed_percent": 25, "ranges_m": [1, 375000]
-                    }}
+                    "metrics": {"kind": "fighter_range_graph", "target_revision": target, "target_pilot": pilot,
+                        "target_speed_percent": 25, "ranges_m": [1, 375000]}
                 })).unwrap();
                 let result = preview.evaluate(graph, &cancel).await.unwrap();
                 assert!(matches!(&result.variants[0], super::super::Variant::Complete { .. }));
@@ -2490,14 +2468,12 @@ mod tests {
             let work = count_evaluations(&mut preview);
             for step in 1..=24 {
                 let mut requests = vec![(revision.id, json!({
-                    "kind":"ewar_graph", "ewar_graph":{"series":"web", "ranges_m":[0,step,10001],
-                    "target_resistance":f64::from(step)/25.0, "ignore_lock_range": step%2==0}
+                    "kind":"ewar_graph", "series":"web", "ranges_m":[0,step,10001],
+                    "target_resistance":f64::from(step)/25.0, "ignore_lock_range": step%2==0
                 }))];
                 for series in ["lock_time_by_scan_resolution","lock_uptime_by_scan_resolution",
                                "damage_by_scan_resolution","damage_by_enemy_dps"] {
-                    requests.push((burst,json!({"kind":"ecm_burst_graph","ecm_burst_graph":{
-                        "series":series,"samples":[1,step+1,600],"max_cycles":step,"apply_damps":step%2==0
-                    }})));
+                    requests.push((burst,json!({"kind":"ecm_burst_graph","series":series,"samples":[1,step+1,600],"max_cycles":step,"apply_damps":step%2==0})));
                 }
                 for (id,metrics) in requests {
                     let request = EvaluateFits {
@@ -2535,7 +2511,8 @@ mod tests {
             ] {
                 for step in 1..=12 {
                     for axis in ["percentage", "amount", "time"] {
-                        let mut graph = json!({"series":series, "x_axis":axis});
+                        let mut graph = json!({"kind":"graph", "series":series, "x_axis":axis,
+                            "incoming_damage_weights":[step,1,0,1]});
                         if axis == "time" {
                             graph["starting_pct"] = json!(step * 5);
                             graph["samples_s"] = json!([0, step, 3600]);
@@ -2546,9 +2523,7 @@ mod tests {
                             workspace,
                             revisions: vec![id],
                             pilots: vec![PilotPreset::All5, PilotPreset::All0],
-                            metrics: serde_json::from_value(json!({"kind":"graph", "graph":graph,
-                                "incoming_damage_weights":[step,1,0,1]}))
-                            .unwrap(),
+                            metrics: serde_json::from_value(graph).unwrap(),
                         };
                         let result =
                             serde_json::to_value(preview.evaluate(input, &cancel).await.unwrap())
@@ -2577,7 +2552,7 @@ mod tests {
                 revisions: vec![id],
                 pilots: vec![PilotPreset::All5],
                 metrics: serde_json::from_value(json!({"kind":"graph",
-                    "graph":{"series":"shield_amount_hp","samples_pct":[0,50,100]}}))
+                    "series":"shield_amount_hp","samples_pct":[0,50,100]}))
                 .unwrap(),
             };
             let prepare = preview.scheduler.shared.graph_work.clone();
@@ -2633,8 +2608,8 @@ mod tests {
                             pilots: vec![PilotPreset::All5, PilotPreset::All0],
                             metrics: serde_json::from_value(json!({
                                 "kind":"profiles", "include_ship_geometry":geometry,
-                                "profiles": {"incoming_damage_weights":weights,
-                                    "target":{"resistances":[0,0,resistance,0]}}
+                                "incoming_damage_weights":weights,
+                                    "target":{"resistances":[0,0,resistance,0]}
                             }))
                             .unwrap(),
                         };
@@ -2677,7 +2652,7 @@ mod tests {
                     for [radius, signature, speed] in [[25, 38, 350], [250, 400, 60]] {
                         for i in 0..=80 {
                             let mut graph = json!({
-                                "target": {"radius_m":radius,"signature_m":signature,
+                                "kind":kind, "target": {"radius_m":radius,"signature_m":signature,
                                     "speed_m_per_s":speed,"angle_deg":90},
                                 "target_resistances":[0,0,f64::from(i)/80.,0],
                                 "ignore_lock_range":lock
@@ -2696,8 +2671,7 @@ mod tests {
                                 workspace,
                                 revisions: vec![id],
                                 pilots: vec![PilotPreset::All5],
-                                metrics: serde_json::from_value(json!({"kind":kind,(kind):graph}))
-                                    .unwrap(),
+                                metrics: serde_json::from_value(graph).unwrap(),
                             };
                             let result = serde_json::to_value(
                                 preview.evaluate(input, &cancel).await.unwrap(),
@@ -2733,11 +2707,9 @@ mod tests {
                     fit(),
                     [id; 32],
                     ScheduledPilot::Preset(pilot),
-                    ComparisonRequest::LockGraph {
-                        lock_graph: Box::new(crate::LockGraphRequest {
-                            signatures_m: vec![signature],
-                        }),
-                    },
+                    ComparisonRequest::LockGraph(Box::new(crate::LockGraphRequest {
+                        signatures_m: vec![signature],
+                    })),
                     &cancellation,
                 )
             };
@@ -3580,9 +3552,7 @@ mod tests {
                         fit(),
                         [1; 32],
                         ScheduledPilot::Preset(PilotPreset::All5),
-                        ComparisonRequest::MobilityGraph {
-                            mobility_graph: Box::new(graph),
-                        },
+                        ComparisonRequest::MobilityGraph(Box::new(graph)),
                         &token,
                     )
                 };

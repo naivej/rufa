@@ -74,7 +74,7 @@ impl Source {
         // Use role order even if the caller listed the recipient first.
         let pair = (attacker.key, recipient.as_ref().map(|r| r.key));
         Ok(Self {
-            key: super::content_hash(&pair, "metrics.fighter_range_graph")?.into(),
+            key: super::content_hash(&pair, "metrics")?.into(),
             fit: attacker.fit,
             pilot: ScheduledPilot::Preset(PilotPreset::All5),
             setup: Setup::Fighters {
@@ -106,11 +106,11 @@ impl Setup {
     ) -> Result<Option<Self>, EvaluationError> {
         use ComparisonRequest as Request;
         Ok(Some(match metrics {
-            Request::EcmBurstGraph { ecm_burst_graph } => {
+            Request::EcmBurstGraph(ecm_burst_graph) => {
                 ecm_burst_graph.validate()?;
                 Self::Burst
             }
-            Request::EwarGraph { ewar_graph } => {
+            Request::EwarGraph(ewar_graph) => {
                 ewar_graph.validate()?;
                 // The axis selects the module and, where applicable, its script.
                 Self::Ewar(ewar_graph.series)
@@ -135,25 +135,23 @@ impl Setup {
                     offline_cap_recharger,
                 }
             }
-            Request::MissileGraph { missile_graph } => Self::Missile(missile_graph.setup(None)?),
-            Request::MissileTargetGraph {
-                missile_target_graph,
-            } => Self::Target(missile_target_graph.setup()?),
-            Request::MissileTimeGraph {
-                missile_time_graph: graph,
-            } => {
+            Request::MissileGraph(missile_graph) => Self::Missile(missile_graph.setup(None)?),
+            Request::MissileTargetGraph(missile_target_graph) => {
+                Self::Target(missile_target_graph.setup()?)
+            }
+            Request::MissileTimeGraph(graph) => {
                 graph.validate()?;
                 Self::Missile(graph.range_request().setup(Some(graph.apply_projected))?)
             }
-            Request::LockGraph { lock_graph } => {
+            Request::LockGraph(lock_graph) => {
                 lock_graph.validate()?;
                 Self::Navigation(NavigationKind::Lock)
             }
-            Request::MobilityGraph { mobility_graph } => {
+            Request::MobilityGraph(mobility_graph) => {
                 mobility_graph.validate()?;
                 Self::Navigation(NavigationKind::Mobility)
             }
-            Request::WarpGraph { warp_graph } => {
+            Request::WarpGraph(warp_graph) => {
                 warp_graph.validate()?;
                 Self::Navigation(NavigationKind::Warp)
             }
@@ -171,18 +169,13 @@ impl Prepared {
         use ComparisonRequest as Request;
         let cancelled = || cancel.is_cancelled();
         match (self, metrics) {
-            (
-                Self::Fighters(fitted),
-                Request::FighterRangeGraph {
-                    fighter_range_graph,
-                },
-            ) => fitted
+            (Self::Fighters(fitted), Request::FighterRangeGraph(fighter_range_graph)) => fitted
                 .render(fighter_range_graph, cancel)
                 .map(ComparisonMetrics::FighterRangeGraph),
-            (Self::Burst(fitted), Request::EcmBurstGraph { ecm_burst_graph }) => fitted
+            (Self::Burst(fitted), Request::EcmBurstGraph(ecm_burst_graph)) => fitted
                 .sample(ecm_burst_graph, &cancelled)
                 .map(ComparisonMetrics::EcmBurstGraph),
-            (Self::Ewar(fitted), Request::EwarGraph { ewar_graph }) => fitted
+            (Self::Ewar(fitted), Request::EwarGraph(ewar_graph)) => fitted
                 .sample(ewar_graph, &cancelled)
                 .map(ComparisonMetrics::EwarGraph),
             (
@@ -203,30 +196,25 @@ impl Prepared {
                 refine_graph::render_simulated_time(timeline, graph, &cancelled)
                     .map(ComparisonMetrics::Graph)
             }
-            (
-                Self::Target(fitted),
-                Request::MissileTargetGraph {
-                    missile_target_graph,
-                },
-            ) => fitted
+            (Self::Target(fitted), Request::MissileTargetGraph(missile_target_graph)) => fitted
                 .render(missile_target_graph, &cancelled)
                 .map(ComparisonMetrics::MissileTargetGraph),
-            (Self::Missile(fitted), Request::MissileGraph { missile_graph }) => fitted
+            (Self::Missile(fitted), Request::MissileGraph(missile_graph)) => fitted
                 .render_range(missile_graph, &cancelled)
                 .map(ComparisonMetrics::MissileGraph),
-            (Self::Missile(fitted), Request::MissileTimeGraph { missile_time_graph }) => fitted
+            (Self::Missile(fitted), Request::MissileTimeGraph(missile_time_graph)) => fitted
                 .render_time(missile_time_graph, &cancelled)
                 .map(ComparisonMetrics::MissileTimeGraph),
-            (Self::Navigation(Navigation::Lock { scan }), Request::LockGraph { lock_graph }) => {
+            (Self::Navigation(Navigation::Lock { scan }), Request::LockGraph(lock_graph)) => {
                 refine_graph::render_lock(*scan, lock_graph, &cancelled)
                     .map(ComparisonMetrics::LockGraph)
             }
             (
                 Self::Navigation(Navigation::Mobility(fitted)),
-                Request::MobilityGraph { mobility_graph },
+                Request::MobilityGraph(mobility_graph),
             ) => refine_graph::render_mobility(fitted, mobility_graph, &cancelled)
                 .map(ComparisonMetrics::MobilityGraph),
-            (Self::Navigation(Navigation::Warp(fitted)), Request::WarpGraph { warp_graph }) => {
+            (Self::Navigation(Navigation::Warp(fitted)), Request::WarpGraph(warp_graph)) => {
                 refine_graph::render_warp(fitted, warp_graph, &cancelled)
                     .map(ComparisonMetrics::WarpGraph)
             }

@@ -882,53 +882,30 @@ pub enum ComparisonRequest {
         projected_modules: Vec<crate::Module>,
     },
     Profiles {
-        #[serde(default)]
+        #[serde(flatten)]
         profiles: CombatProfileRequest,
         /// Include the fitted ship's Damage Stats speed, radius and signature for qualified Kestrels.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_ship_geometry: bool,
     },
     Graph {
+        #[serde(flatten)]
         graph: Box<crate::GraphRequest>,
         #[serde(skip_serializing_if = "Option::is_none")]
         incoming_damage_weights: Option<[f64; 4]>,
     },
-    EcmBurstGraph {
-        ecm_burst_graph: Box<crate::EcmBurstGraphRequest>,
-    },
-    LockGraph {
-        lock_graph: Box<crate::LockGraphRequest>,
-    },
-    MobilityGraph {
-        mobility_graph: Box<crate::MobilityGraphRequest>,
-    },
-    WarpGraph {
-        warp_graph: Box<crate::WarpGraphRequest>,
-    },
-    EwarGraph {
-        ewar_graph: Box<crate::EwarGraphRequest>,
-    },
-    MissileGraph {
-        missile_graph: Box<crate::MissileGraphRequest>,
-    },
-    MissileTargetGraph {
-        missile_target_graph: Box<crate::MissileTargetGraphRequest>,
-    },
-    TargetDamageGraph {
-        target_damage_graph: Box<crate::TargetDamageGraphRequest>,
-    },
-    FighterRangeGraph {
-        fighter_range_graph: Box<crate::FighterRangeGraphRequest>,
-    },
-    MissileTimeGraph {
-        missile_time_graph: Box<crate::MissileTimeGraphRequest>,
-    },
-    SpoolTimeGraph {
-        spool_time_graph: Box<crate::SpoolTimeRequest>,
-    },
-    ApplicationProfile {
-        application_profile: Box<crate::ApplicationProfileRequest>,
-    },
+    EcmBurstGraph(Box<crate::EcmBurstGraphRequest>),
+    LockGraph(Box<crate::LockGraphRequest>),
+    MobilityGraph(Box<crate::MobilityGraphRequest>),
+    WarpGraph(Box<crate::WarpGraphRequest>),
+    EwarGraph(Box<crate::EwarGraphRequest>),
+    MissileGraph(Box<crate::MissileGraphRequest>),
+    MissileTargetGraph(Box<crate::MissileTargetGraphRequest>),
+    TargetDamageGraph(Box<crate::TargetDamageGraphRequest>),
+    FighterRangeGraph(Box<crate::FighterRangeGraphRequest>),
+    MissileTimeGraph(Box<crate::MissileTimeGraphRequest>),
+    SpoolTimeGraph(Box<crate::SpoolTimeRequest>),
+    ApplicationProfile(Box<crate::ApplicationProfileRequest>),
 }
 
 impl ComparisonRequest {

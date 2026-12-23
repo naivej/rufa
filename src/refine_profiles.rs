@@ -28,7 +28,7 @@ impl TargetProfile {
         {
             return Err(EvaluationError::new(
                 "invalid_target_profile",
-                "metrics.profiles.target.resistances",
+                "metrics.target.resistances",
                 "Supply four resistance fractions from 0 to 1 in EM, thermal, kinetic and explosive order.",
             ));
         }
@@ -41,7 +41,7 @@ impl TargetProfile {
             if value.is_some_and(|value| !value.is_finite() || value < 0.0) {
                 return Err(EvaluationError::new(
                     "invalid_target_profile",
-                    format!("metrics.profiles.target.{field}"),
+                    format!("metrics.target.{field}"),
                     "Use a finite nonnegative value.",
                 ));
             }

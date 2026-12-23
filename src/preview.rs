@@ -3216,46 +3216,37 @@ impl Preview {
         if let ComparisonRequest::Graph { graph, .. } = &request.metrics {
             graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::LockGraph { lock_graph } = &request.metrics {
+        if let ComparisonRequest::LockGraph(lock_graph) = &request.metrics {
             lock_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::EcmBurstGraph { ecm_burst_graph } = &request.metrics {
+        if let ComparisonRequest::EcmBurstGraph(ecm_burst_graph) = &request.metrics {
             ecm_burst_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::MobilityGraph { mobility_graph } = &request.metrics {
+        if let ComparisonRequest::MobilityGraph(mobility_graph) = &request.metrics {
             mobility_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::WarpGraph { warp_graph } = &request.metrics {
+        if let ComparisonRequest::WarpGraph(warp_graph) = &request.metrics {
             warp_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::EwarGraph { ewar_graph } = &request.metrics {
+        if let ComparisonRequest::EwarGraph(ewar_graph) = &request.metrics {
             ewar_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::ApplicationProfile {
-            application_profile,
-        } = &request.metrics
-        {
+        if let ComparisonRequest::ApplicationProfile(application_profile) = &request.metrics {
             application_profile.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::MissileGraph { missile_graph } = &request.metrics {
+        if let ComparisonRequest::MissileGraph(missile_graph) = &request.metrics {
             missile_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::MissileTargetGraph {
-            missile_target_graph,
-        } = &request.metrics
-        {
+        if let ComparisonRequest::MissileTargetGraph(missile_target_graph) = &request.metrics {
             missile_target_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::FighterRangeGraph {
-            fighter_range_graph,
-        } = &request.metrics
-        {
+        if let ComparisonRequest::FighterRangeGraph(fighter_range_graph) = &request.metrics {
             fighter_range_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::SpoolTimeGraph { spool_time_graph } = &request.metrics {
+        if let ComparisonRequest::SpoolTimeGraph(spool_time_graph) = &request.metrics {
             spool_time_graph.validate().map_err(Issue::from)?;
         }
-        if let ComparisonRequest::MissileTimeGraph { missile_time_graph } = &request.metrics {
+        if let ComparisonRequest::MissileTimeGraph(missile_time_graph) = &request.metrics {
             missile_time_graph.validate().map_err(Issue::from)?;
         }
         let _permit = self.comparisons.try_acquire().map_err(|_| {
@@ -3270,11 +3261,9 @@ impl Preview {
             let workspaces = self.lock()?;
             let workspace = workspaces.get(request.workspace)?;
             let fighter_target = match &request.metrics {
-                ComparisonRequest::FighterRangeGraph {
-                    fighter_range_graph,
-                } => {
+                ComparisonRequest::FighterRangeGraph(fighter_range_graph) => {
                     if let Some(id) = fighter_range_graph.target_revision {
-                        let field = "metrics.fighter_range_graph.target_revision";
+                        let field = "metrics.target_revision";
                         let target = workspace
                             .get(&id)
                             .ok_or_else(|| unknown_revision(field.to_owned(), id))?;
@@ -3300,10 +3289,7 @@ impl Preview {
                 .collect();
             (revisions, fighter_target)
         };
-        if let ComparisonRequest::TargetDamageGraph {
-            target_damage_graph,
-        } = &request.metrics
-        {
+        if let ComparisonRequest::TargetDamageGraph(target_damage_graph) = &request.metrics {
             // Preserve the request-level refusal for unsupported targets. In a mixed
             // comparison the scheduler checks each source before using its cached fit.
             let has_ishtar = revisions
@@ -3450,51 +3436,51 @@ impl Preview {
                     coverage: "Kestrel shield and capacitor graphs by charge or passive time, including Cap Recharger I online or offline for All 5 capacitor recharge by percentage",
                     ..implementation()
                 },
-                ComparisonRequest::EcmBurstGraph { .. } => Implementation {
+                ComparisonRequest::EcmBurstGraph(..) => Implementation {
                     coverage: "Kestrel ECM Burst graph markers with up to two scripted scan-resolution dampeners and no drones",
                     ..implementation()
                 },
-                ComparisonRequest::LockGraph { .. } => Implementation {
+                ComparisonRequest::LockGraph(..) => Implementation {
                     coverage: "Kestrel Lock Time graph by target signature",
                     ..implementation()
                 },
-                ComparisonRequest::MobilityGraph { .. } => Implementation {
+                ComparisonRequest::MobilityGraph(..) => Implementation {
                     coverage: "Kestrel Mobility graph by time",
                     ..implementation()
                 },
-                ComparisonRequest::WarpGraph { .. } => Implementation {
+                ComparisonRequest::WarpGraph(..) => Implementation {
                     coverage: "Kestrel Warp Time graph by distance",
                     ..implementation()
                 },
-                ComparisonRequest::EwarGraph { .. } => Implementation {
+                ComparisonRequest::EwarGraph(..) => Implementation {
                     coverage: "Kestrel Electronic Warfare Stats by distance",
                     ..implementation()
                 },
-                ComparisonRequest::ApplicationProfile { .. } => Implementation {
+                ComparisonRequest::ApplicationProfile(..) => Implementation {
                     coverage: "Kestrel missile Application Profile",
                     ..implementation()
                 },
-                ComparisonRequest::MissileGraph { .. } => Implementation {
+                ComparisonRequest::MissileGraph(..) => Implementation {
                     coverage: "Kestrel applied missile range graph",
                     ..implementation()
                 },
-                ComparisonRequest::MissileTargetGraph { .. } => Implementation {
+                ComparisonRequest::MissileTargetGraph(..) => Implementation {
                     coverage: "Kestrel missile DPS, volley and inflicted damage by target speed or signature at independently held distance and time",
                     ..implementation()
                 },
-                ComparisonRequest::FighterRangeGraph { .. } => Implementation {
+                ComparisonRequest::FighterRangeGraph(..) => Implementation {
                     coverage: "Thanatos Firbolg Damage Stats by range against a registered All 0 or All 5 Kestrel, bare or with one Small Shield Extender I. The default is a bare All 5 Kestrel.",
                     ..implementation()
                 },
-                ComparisonRequest::TargetDamageGraph { .. } => Implementation {
+                ComparisonRequest::TargetDamageGraph(..) => Implementation {
                     coverage: "All 5 Ishtar Ogre II, Stormbringer Vorton and Vedmak Damage Stats distance markers, including Vedmak local spool cycles, against the two recorded target geometries",
                     ..implementation()
                 },
-                ComparisonRequest::SpoolTimeGraph { .. } => Implementation {
+                ComparisonRequest::SpoolTimeGraph(..) => Implementation {
                     coverage: "Vedmak Damage Stats spool time markers, stationary target at 10 km",
                     ..implementation()
                 },
-                ComparisonRequest::MissileTimeGraph { .. } => Implementation {
+                ComparisonRequest::MissileTimeGraph(..) => Implementation {
                     coverage: "Kestrel missile damage, volley and DPS by time",
                     ..implementation()
                 },
@@ -3533,13 +3519,12 @@ impl Preview {
                         },
                         ..LOCAL_SETTINGS
                     },
-                    ComparisonRequest::FighterRangeGraph {
-                        fighter_range_graph,
-                        ..
-                    } => model::Settings {
-                        factor_reload: fighter_range_graph.factor_reload,
-                        ..LOCAL_SETTINGS
-                    },
+                    ComparisonRequest::FighterRangeGraph(fighter_range_graph, ..) => {
+                        model::Settings {
+                            factor_reload: fighter_range_graph.factor_reload,
+                            ..LOCAL_SETTINGS
+                        }
+                    }
                     ComparisonRequest::RevisionIncomingRepair { spool_scale } => Settings {
                         spool_scale: Some(spool_scale.unwrap_or(1.0)),
                         ..LOCAL_SETTINGS
@@ -3563,17 +3548,17 @@ impl Preview {
                     | ComparisonRequest::IncomingTargeting { .. }
                     | ComparisonRequest::RevisionIncomingTargeting {}
                     | ComparisonRequest::Graph { .. }
-                    | ComparisonRequest::EcmBurstGraph { .. }
-                    | ComparisonRequest::LockGraph { .. }
-                    | ComparisonRequest::MobilityGraph { .. }
-                    | ComparisonRequest::WarpGraph { .. }
-                    | ComparisonRequest::EwarGraph { .. }
-                    | ComparisonRequest::MissileGraph { .. }
-                    | ComparisonRequest::MissileTargetGraph { .. }
-                    | ComparisonRequest::SpoolTimeGraph { .. }
-                    | ComparisonRequest::TargetDamageGraph { .. }
-                    | ComparisonRequest::MissileTimeGraph { .. }
-                    | ComparisonRequest::ApplicationProfile { .. } => LOCAL_SETTINGS,
+                    | ComparisonRequest::EcmBurstGraph(..)
+                    | ComparisonRequest::LockGraph(..)
+                    | ComparisonRequest::MobilityGraph(..)
+                    | ComparisonRequest::WarpGraph(..)
+                    | ComparisonRequest::EwarGraph(..)
+                    | ComparisonRequest::MissileGraph(..)
+                    | ComparisonRequest::MissileTargetGraph(..)
+                    | ComparisonRequest::SpoolTimeGraph(..)
+                    | ComparisonRequest::TargetDamageGraph(..)
+                    | ComparisonRequest::MissileTimeGraph(..)
+                    | ComparisonRequest::ApplicationProfile(..) => LOCAL_SETTINGS,
                 }
                 .into()
             }),
@@ -4473,8 +4458,7 @@ impl Revision {
                 false,
             ));
         }
-        if matches!(&metrics, ComparisonRequest::FighterRangeGraph { .. })
-            && !self.is_typed_thanatos()
+        if matches!(&metrics, ComparisonRequest::FighterRangeGraph(..)) && !self.is_typed_thanatos()
         {
             return Err(Issue::new(
                 "unsupported_graph_fit",
@@ -4494,7 +4478,7 @@ impl Revision {
             ));
         }
         if self.fit.modules.iter().any(|m| m.type_id == 2404)
-            && (!matches!(&metrics, ComparisonRequest::ApplicationProfile { .. })
+            && (!matches!(&metrics, ComparisonRequest::ApplicationProfile(..))
                 || !matches!(&self.source, RevisionSource::Eft(_)))
         {
             return Err(Issue::new(
@@ -4533,7 +4517,7 @@ impl Revision {
         }
         let saved = self.saved_combat_profiles();
         let (metrics, resolved) = match metrics {
-            ComparisonRequest::EcmBurstGraph { .. }
+            ComparisonRequest::EcmBurstGraph(..)
                 if matches!(&self.source, RevisionSource::Saved(_)) =>
             {
                 return Err(Issue::new(
@@ -4543,10 +4527,10 @@ impl Revision {
                     false,
                 ));
             }
-            ComparisonRequest::EwarGraph { .. }
-            | ComparisonRequest::ApplicationProfile { .. }
-            | ComparisonRequest::SpoolTimeGraph { .. }
-            | ComparisonRequest::MissileTargetGraph { .. }
+            ComparisonRequest::EwarGraph(..)
+            | ComparisonRequest::ApplicationProfile(..)
+            | ComparisonRequest::SpoolTimeGraph(..)
+            | ComparisonRequest::MissileTargetGraph(..)
                 if matches!(&self.source, RevisionSource::Saved(_)) =>
             {
                 return Err(Issue::new(
@@ -4556,7 +4540,7 @@ impl Revision {
                     false,
                 ));
             }
-            ComparisonRequest::MissileTimeGraph { .. }
+            ComparisonRequest::MissileTimeGraph(..)
                 if matches!(&self.source, RevisionSource::Saved(_)) =>
             {
                 if !self.saved_missile_time_source() {
@@ -4570,7 +4554,7 @@ impl Revision {
                 // Time requests already carry an explicit target and resistance vector.
                 return Ok((metrics, None));
             }
-            ComparisonRequest::MissileGraph { mut missile_graph } => {
+            ComparisonRequest::MissileGraph(mut missile_graph) => {
                 if matches!(&self.source, RevisionSource::Saved(_))
                     && !self.has_saved_hisec_fit_implants()
                 {
@@ -4583,7 +4567,7 @@ impl Revision {
                 }
                 let resolved = combat_profiles::resolve_missile(&mut missile_graph, saved.target)?;
                 return Ok((
-                    ComparisonRequest::MissileGraph { missile_graph },
+                    ComparisonRequest::MissileGraph(missile_graph),
                     Some(resolved),
                 ));
             }
@@ -4599,8 +4583,7 @@ impl Revision {
                 profiles,
                 include_ship_geometry,
             } => {
-                let resolved =
-                    profiles.resolve(saved, "metrics.profiles.incoming_damage_weights")?;
+                let resolved = profiles.resolve(saved, "metrics.incoming_damage_weights")?;
                 (
                     ComparisonRequest::Profiles {
                         profiles: combat_profiles::CombatProfileRequest {
@@ -5009,8 +4992,8 @@ impl Revision {
                 Some(source.provenance.pilot_revision.clone()),
             ));
         }
-        if matches!(comparison, Some(ComparisonRequest::MissileGraph { .. }))
-            || (matches!(comparison, Some(ComparisonRequest::MissileTimeGraph { .. }))
+        if matches!(comparison, Some(ComparisonRequest::MissileGraph(..)))
+            || (matches!(comparison, Some(ComparisonRequest::MissileTimeGraph(..)))
                 && self.saved_missile_time_source())
         {
             if !source.all_five {

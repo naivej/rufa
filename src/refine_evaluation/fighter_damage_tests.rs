@@ -158,12 +158,10 @@ fn registered_firbolg_damage_graph_matches_pyfa() {
                     "pilots": ["all_5"],
                     "metrics": {
                         "kind": "fighter_range_graph",
-                        "fighter_range_graph": {
-                            "ranges_m": witness.points.iter().map(|p| p.0).collect::<Vec<_>>(),
+                        "ranges_m": witness.points.iter().map(|p| p.0).collect::<Vec<_>>(),
                             "ignore_lock_range": witness.ignore_lock_range,
                             "apply_target_resists": !witness.ignore_resists,
                             "target_speed_percent": witness.target_speed_percent,
-                        }
                     }
                 }))
                 .unwrap();

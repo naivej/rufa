@@ -74,7 +74,7 @@ impl MissileGraphRequest {
         if self.ranges_m.is_empty() || self.ranges_m.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.missile_graph.ranges_m",
+                "metrics.ranges_m",
                 "Supply 1 through 201 distances.",
             ));
         }
@@ -83,14 +83,14 @@ impl MissileGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.missile_graph.ranges_m",
+                "metrics.ranges_m",
                 "Supply finite, strictly increasing distances from 0 through 300000 meters.",
             ));
         }
         if self.target.is_some() && self.target_id().is_none() {
             return Err(EvaluationError::new(
                 "unsupported_graph_target",
-                "metrics.missile_graph.target",
+                "metrics.target",
                 "Use target radius 25 m, signature 38 m, speed 350 m/s, angle 90 degrees, or radius 250 m, signature 400 m, speed 60 m/s, angle 90 degrees.",
             ));
         }
@@ -100,7 +100,7 @@ impl MissileGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_target",
-                "metrics.missile_graph.target_resistances",
+                "metrics.target_resistances",
                 "Supply four finite resistance fractions from 0 through 1.",
             ));
         }
@@ -200,7 +200,7 @@ impl MissileTimeGraphRequest {
         {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.missile_time_graph.samples_s",
+                "metrics.samples_s",
                 "Supply up to 201 marker times, a plot range, or both.",
             ));
         }
@@ -215,15 +215,12 @@ impl MissileTimeGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.missile_time_graph",
+                "metrics",
                 "Use strictly increasing marker times and an ordered plot range from 0 through 2500 seconds.",
             ));
         }
         self.range_request().validate().map_err(|mut issue| {
-            issue.field = issue
-                .field
-                .replace("metrics.missile_graph", "metrics.missile_time_graph")
-                .replace("ranges_m", "distance_m");
+            issue.field = issue.field.replace("ranges_m", "distance_m");
             issue
         })
     }
@@ -262,14 +259,14 @@ impl MissileGraphRequest {
         let target_id = self.target_id().ok_or_else(|| {
             EvaluationError::new(
                 "missing_graph_target",
-                "metrics.missile_graph.target",
+                "metrics.target",
                 "Supply or capture one of the two qualified targets.",
             )
         })?;
         if self.target_resistances.is_none() {
             return Err(EvaluationError::new(
                 "missing_graph_resistances",
-                "metrics.missile_graph.target_resistances",
+                "metrics.target_resistances",
                 "Supply or capture four target resistance fractions.",
             ));
         }
@@ -348,7 +345,7 @@ impl MissileInputs {
                     "The fitted missile magazine could not be sampled.",
                 ),
             };
-            EvaluationError::new(code, "metrics.missile_time_graph", detail)
+            EvaluationError::new(code, "metrics", detail)
         })?;
         Ok(MissileTimeGraphEvaluation {
             source_lock_range_m: self.lock,
@@ -461,7 +458,7 @@ fn check_range_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationE
     if cancelled() {
         return Err(EvaluationError::new(
             "cancelled",
-            "metrics.missile_graph",
+            "metrics",
             "Missile graph evaluation was cancelled.",
         ));
     }
@@ -469,11 +466,7 @@ fn check_range_cancelled(cancelled: &dyn Fn() -> bool) -> Result<(), EvaluationE
 }
 
 fn missile_engine_error(error: &dyn std::fmt::Display) -> EvaluationError {
-    EvaluationError::new(
-        "refine_engine_error",
-        "metrics.missile_graph",
-        error.to_string(),
-    )
+    EvaluationError::new("refine_engine_error", "metrics", error.to_string())
 }
 
 fn movement(angle: f64, speed: f64) -> Movement {

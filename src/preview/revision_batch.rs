@@ -126,7 +126,7 @@ impl Comparison<'_> {
 
         if (input.is_typed_thanatos() || !input.fit.fighters.is_empty())
             && !(input.is_typed_thanatos()
-                && matches!(self.metrics, Request::FighterRangeGraph { .. }))
+                && matches!(self.metrics, Request::FighterRangeGraph(..)))
         {
             return Err(Issue::new(
                 "unsupported_fighter_comparison",
@@ -147,7 +147,7 @@ impl Comparison<'_> {
                 false,
             ));
         }
-        if matches!(self.metrics, Request::TargetDamageGraph { .. })
+        if matches!(self.metrics, Request::TargetDamageGraph(..))
             && !matches!(input.source, RevisionSource::Typed)
         {
             return Err(Issue::new(
@@ -171,9 +171,7 @@ impl Comparison<'_> {
                     .evaluate_saved_propulsion(input, scheduled, self.cancel)
                     .await
             }
-            Request::FighterRangeGraph {
-                fighter_range_graph,
-            } => {
+            Request::FighterRangeGraph(fighter_range_graph) => {
                 self.preview
                     .evaluate_fighter_graph(
                         input,

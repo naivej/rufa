@@ -37,7 +37,7 @@ impl SpoolTimeRequest {
         if self.samples_s.is_empty() || self.samples_s.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.spool_time_graph.samples_s",
+                "metrics.samples_s",
                 "Supply 1 through 201 time samples.",
             ));
         }
@@ -46,7 +46,7 @@ impl SpoolTimeRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.spool_time_graph.samples_s",
+                "metrics.samples_s",
                 "Supply finite, strictly increasing times from 0 through 600 seconds.",
             ));
         }
@@ -54,28 +54,28 @@ impl SpoolTimeRequest {
         if (t.radius_m, t.signature_m, t.speed_m_per_s, t.angle_deg) != (100.0, 400.0, 0.0, 0.0) {
             return Err(EvaluationError::new(
                 "unsupported_graph_target",
-                "metrics.spool_time_graph.target",
+                "metrics.target",
                 "Use the qualified stationary target: radius 100 m, signature 400 m, speed 0 and angle 0.",
             ));
         }
         if self.distance_m != 10000.0 {
             return Err(EvaluationError::new(
                 "unsupported_graph_target",
-                "metrics.spool_time_graph.distance_m",
+                "metrics.distance_m",
                 "Use 10000 m.",
             ));
         }
         if self.target_resistances != [0.0; 4] {
             return Err(EvaluationError::new(
                 "unsupported_graph_target",
-                "metrics.spool_time_graph.target_resistances",
+                "metrics.target_resistances",
                 "Use zero target resistances.",
             ));
         }
         if !self.ignore_lock_range {
             return Err(EvaluationError::new(
                 "unsupported_graph_settings",
-                "metrics.spool_time_graph.ignore_lock_range",
+                "metrics.ignore_lock_range",
                 "Set ignore_lock_range to true.",
             ));
         }

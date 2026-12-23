@@ -9,7 +9,7 @@ use crate::{EvaluationError, FighterStack, preview::FleetPilot, refine_fighters}
 
 pub(crate) const MAX_RANGE_M: f64 = 500_000.0;
 const PLOT_INTERVALS: usize = 50;
-const GRAPH_FIELD: &str = "metrics.fighter_range_graph";
+const GRAPH_FIELD: &str = "metrics";
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -49,21 +49,21 @@ impl FighterRangeGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_request",
-                "metrics.fighter_range_graph.ranges_m",
+                "metrics.ranges_m",
                 "Supply 1 to 201 strictly increasing ranges in metres from 0 through 500000.",
             ));
         }
         if !(0.0..=100.0).contains(&self.target_speed_percent) {
             return Err(EvaluationError::new(
                 "invalid_graph_request",
-                "metrics.fighter_range_graph.target_speed_percent",
+                "metrics.target_speed_percent",
                 "Supply a percentage from 0 through 100.",
             ));
         }
         if self.target_pilot.is_some() && self.target_revision.is_none() {
             return Err(EvaluationError::new(
                 "invalid_graph_request",
-                "metrics.fighter_range_graph.target_pilot",
+                "metrics.target_pilot",
                 "Select a target_revision before specifying its pilot.",
             ));
         }
@@ -74,7 +74,7 @@ impl FighterRangeGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_request",
-                "metrics.fighter_range_graph.plot_range_m",
+                "metrics.plot_range_m",
                 "Supply ordered plot bounds from 0 through 500000 metres.",
             ));
         }

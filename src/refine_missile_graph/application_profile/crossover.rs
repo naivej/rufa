@@ -146,7 +146,7 @@ pub(crate) fn validate_crossover_scope(
     {
         return Err(EvaluationError::new(
             "unsupported_application_profile",
-            "metrics.application_profile",
+            "metrics",
             "The T2 crossover supports only the large target, zero resistance and All ammunition tier.",
         ));
     }
@@ -207,11 +207,7 @@ impl MissileGraphEvaluator {
     ) -> Result<PreparedT2Crossover, EvaluationError> {
         validate_crossover_scope(fit, scenario, request)?;
         let err = |e: &dyn std::fmt::Display| {
-            EvaluationError::new(
-                "refine_engine_error",
-                "metrics.application_profile",
-                e.to_string(),
-            )
+            EvaluationError::new("refine_engine_error", "metrics", e.to_string())
         };
         if cancelled() {
             return Err(EvaluationError::new(
@@ -344,11 +340,7 @@ fn crossover_error(e: &'static str) -> EvaluationError {
     if e == "cancelled" {
         EvaluationError::new("cancelled", "evaluation", "T2 crossover was cancelled.")
     } else {
-        EvaluationError::new(
-            "unsupported_application_profile",
-            "metrics.application_profile",
-            e,
-        )
+        EvaluationError::new("unsupported_application_profile", "metrics", e)
     }
 }
 

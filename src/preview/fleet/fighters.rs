@@ -74,9 +74,7 @@ impl Pair {
             },
             active,
         )
-        .map_err(|detail| {
-            EvaluationError::new("refine_engine_error", "metrics.fighter_range_graph", detail)
-        })?;
+        .map_err(|detail| EvaluationError::new("refine_engine_error", "metrics", detail))?;
         Ok(Box::new(Self(Mutex::new(Projection {
             sol,
             following,
@@ -106,7 +104,7 @@ impl Pair {
         request: &FighterRangeGraphRequest,
         cancel: &CancellationToken,
     ) -> Result<FighterRangeGraphEvaluation, EvaluationError> {
-        let field = "metrics.fighter_range_graph";
+        let field = "metrics";
         let application = self.lock(field)?.application(
             request.target_speed_percent,
             request.apply_target_resists,

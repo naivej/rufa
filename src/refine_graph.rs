@@ -59,7 +59,7 @@ impl MobilityGraphRequest {
         if self.samples_s.is_empty() || self.samples_s.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.mobility_graph.samples_s",
+                "metrics.samples_s",
                 "Supply 1 through 201 time samples.",
             ));
         }
@@ -68,7 +68,7 @@ impl MobilityGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.mobility_graph.samples_s",
+                "metrics.samples_s",
                 "Supply finite, strictly increasing times from 0 through 3600 seconds.",
             ));
         }
@@ -81,7 +81,7 @@ impl MobilityGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_target",
-                "metrics.mobility_graph",
+                "metrics",
                 "Target mass and inertia must be finite and nonnegative.",
             ));
         }
@@ -91,7 +91,7 @@ impl MobilityGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_target",
-                "metrics.mobility_graph.target_mass_kg",
+                "metrics.target_mass_kg",
                 "Target mass becomes non-finite when converted through Pyfa's million-kilogram input.",
             ));
         }
@@ -104,7 +104,7 @@ impl MobilityGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_target",
-                "metrics.mobility_graph",
+                "metrics",
                 "Target mass is for bump series; target inertia is for bump distance.",
             ));
         }
@@ -237,7 +237,7 @@ pub(crate) fn render_mobility(
                     target_inertia.unwrap_or(0.0),
                 )
                 .ok_or_else(|| EvaluationError::new(
-                    "invalid_graph_target", "metrics.mobility_graph",
+                    "invalid_graph_target", "metrics",
                     format!("Bump target values produce a non-finite result at {seconds} seconds."),
                 ))?;
                     if matches!(request.series, MobilitySeries::BumpSpeed) {
@@ -366,7 +366,7 @@ impl EwarGraphRequest {
         if self.ranges_m.is_empty() || self.ranges_m.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.ewar_graph.ranges_m",
+                "metrics.ranges_m",
                 "Supply 1 through 201 distances.",
             ));
         }
@@ -380,7 +380,7 @@ impl EwarGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.ewar_graph.ranges_m",
+                "metrics.ranges_m",
                 format!(
                     "Supply finite, strictly increasing distances from 0 through {max_range} m for this series."
                 ),
@@ -389,7 +389,7 @@ impl EwarGraphRequest {
         if !(0.0..=1.0).contains(&self.target_resistance) {
             return Err(EvaluationError::new(
                 "invalid_graph_target",
-                "metrics.ewar_graph.target_resistance",
+                "metrics.target_resistance",
                 "Supply finite resistance from 0 through 1.",
             ));
         }
@@ -622,12 +622,12 @@ impl EcmBurstGraphRequest {
             if !valid {
                 return Err(EvaluationError::new(
                     "invalid_graph_settings",
-                    format!("metrics.ecm_burst_graph.{field}"),
+                    format!("metrics.{field}"),
                     detail,
                 ));
             }
         }
-        let field = "metrics.ecm_burst_graph.samples";
+        let field = "metrics.samples";
         if self.samples.is_empty() || self.samples.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
@@ -813,7 +813,7 @@ impl LockGraphRequest {
         if self.signatures_m.is_empty() || self.signatures_m.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.lock_graph.signatures_m",
+                "metrics.signatures_m",
                 "Supply 1 through 201 signatures.",
             ));
         }
@@ -822,7 +822,7 @@ impl LockGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.lock_graph.signatures_m",
+                "metrics.signatures_m",
                 "Supply finite, strictly increasing target signatures of at least 1 meter.",
             ));
         }
@@ -891,7 +891,7 @@ impl WarpGraphRequest {
         {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.warp_graph",
+                "metrics",
                 "Supply up to 201 distances, a plot range, or both.",
             ));
         }
@@ -903,7 +903,7 @@ impl WarpGraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.warp_graph",
+                "metrics",
                 "Marker distances must be finite, nonnegative and strictly increasing; plot endpoints must be finite and ordered.",
             ));
         }
@@ -995,8 +995,8 @@ pub(crate) fn render_warp(
     let sample = |distance: f64, marker_index: Option<usize>, requested: f64| {
         refine_core::pyfa_graph::warp_time_s(distance, warp_speed, subwarp).ok_or_else(|| {
             let field = match marker_index {
-                Some(index) => format!("metrics.warp_graph.distances_m[{index}]"),
-                None => "metrics.warp_graph.plot_range_m".to_string(),
+                Some(index) => format!("metrics.distances_m[{index}]"),
+                None => "metrics.plot_range_m".to_string(),
             };
             EvaluationError::new(
                 "invalid_graph_samples", field,
@@ -1115,14 +1115,14 @@ impl GraphRequest {
             {
                 return Err(EvaluationError::new(
                     "invalid_graph_samples",
-                    "graph",
+                    "metrics",
                     "Simulated graphs require capacitor amount over time and a nondecreasing plot range within 0 through 3600 seconds",
                 ));
             }
         } else if self.plot_range_s.is_some() {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "graph.plot_range_s",
+                "metrics.plot_range_s",
                 "A plot range requires simulation",
             ));
         }
@@ -1135,14 +1135,14 @@ impl GraphRequest {
             {
                 return Err(EvaluationError::new(
                     "invalid_graph_samples",
-                    "graph.starting_pct",
+                    "metrics.starting_pct",
                     "For time graphs supply starting_pct from 0 through 100 and omit samples_pct",
                 ));
             }
             if self.samples_s.is_empty() && self.plot_range_s.is_none() {
                 return Err(EvaluationError::new(
                     "invalid_graph_samples",
-                    "graph.samples_s",
+                    "metrics.samples_s",
                     if self.simulated {
                         "Supply time markers, a plot range, or both"
                     } else {
@@ -1156,7 +1156,7 @@ impl GraphRequest {
             {
                 return Err(EvaluationError::new(
                     "invalid_graph_samples",
-                    "graph.samples_s",
+                    "metrics.samples_s",
                     "Supply 1 through 201 finite, strictly increasing times from 0 through 3600 seconds",
                 ));
             }
@@ -1165,14 +1165,14 @@ impl GraphRequest {
         if !self.samples_s.is_empty() || self.starting_pct.is_some() {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "graph",
+                "metrics",
                 "samples_s and starting_pct require the time axis",
             ));
         }
         if self.samples_pct.is_empty() || self.samples_pct.len() > Self::MAX_SAMPLES {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "graph.samples_pct",
+                "metrics.samples_pct",
                 "Supply 1 through 201 sample percentages",
             ));
         }
@@ -1181,7 +1181,7 @@ impl GraphRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "graph.samples_pct",
+                "metrics.samples_pct",
                 "Supply finite, strictly increasing charge percentages from 0 through 100",
             ));
         }
@@ -1461,7 +1461,7 @@ pub(crate) fn measure_simulated_timeline(
     if is_cancelled() {
         return Err(EvaluationError::new(
             "cancelled",
-            "graph",
+            "metrics",
             "Graph evaluation was cancelled.",
         ));
     }
@@ -1490,14 +1490,14 @@ pub(crate) fn measure_simulated_timeline(
     if events.len() > 4096 {
         return Err(EvaluationError::new(
             "resource_limit",
-            "graph",
+            "metrics",
             "Simulated capacitor graph exceeds 4096 events",
         ));
     }
     if is_cancelled() {
         return Err(EvaluationError::new(
             "cancelled",
-            "graph",
+            "metrics",
             "Graph evaluation was cancelled.",
         ));
     }
@@ -1526,7 +1526,7 @@ pub(crate) fn render_simulated_time(
         if is_cancelled() {
             return Err(EvaluationError::new(
                 "cancelled",
-                "graph",
+                "metrics",
                 "Graph evaluation was cancelled.",
             ));
         }
@@ -1541,17 +1541,17 @@ pub(crate) fn render_simulated_time(
                     SimulatedCapacitorPlotError::InvalidInput => graph_error("Invalid plot inputs"),
                     SimulatedCapacitorPlotError::ResolutionUnderflow => EvaluationError::new(
                         "invalid_graph_samples",
-                        "graph.plot_range_s",
+                        "metrics.plot_range_s",
                         "The clipped plot interval is too small for Pyfa's 200-point resolution",
                     ),
                     SimulatedCapacitorPlotError::PointLimit => EvaluationError::new(
                         "resource_limit",
-                        "graph.plot_range_s",
+                        "metrics.plot_range_s",
                         "Simulated capacitor plot exceeds 8500 points",
                     ),
                     SimulatedCapacitorPlotError::Cancelled => EvaluationError::new(
                         "cancelled",
-                        "graph",
+                        "metrics",
                         "Graph evaluation was cancelled.",
                     ),
                 })
@@ -1560,7 +1560,7 @@ pub(crate) fn render_simulated_time(
     if is_cancelled() {
         return Err(EvaluationError::new(
             "cancelled",
-            "graph",
+            "metrics",
             "Graph evaluation was cancelled.",
         ));
     }
@@ -1596,7 +1596,7 @@ fn sample_points(
             if is_cancelled() {
                 return Err(EvaluationError::new(
                     "cancelled",
-                    "graph",
+                    "metrics",
                     "Graph evaluation was cancelled.",
                 ));
             }
@@ -1606,7 +1606,7 @@ fn sample_points(
 }
 
 fn graph_error(error: impl std::fmt::Display) -> EvaluationError {
-    EvaluationError::new("refine_engine_error", "graph", error.to_string())
+    EvaluationError::new("refine_engine_error", "metrics", error.to_string())
 }
 
 #[cfg(test)]

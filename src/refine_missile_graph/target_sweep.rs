@@ -15,7 +15,7 @@ use crate::{
     time_graph::{TimeGraphError, missile_damage_time_graph},
 };
 
-const FIELD: &str = "metrics.missile_target_graph";
+const FIELD: &str = "metrics";
 const MAX_SAMPLES: usize = 201;
 const PLOT_INTERVALS: usize = 50;
 pub(crate) const MAX_TARGET_AXIS: f64 = 10_000.0;
@@ -183,7 +183,7 @@ fn issue(code: &'static str, field: &str, detail: &str) -> EvaluationError {
 }
 
 fn target_graph_error(mut error: EvaluationError) -> EvaluationError {
-    if let Some(field) = error.field.strip_prefix("metrics.missile_graph") {
+    if let Some(field) = error.field.strip_prefix("metrics") {
         error.field = format!(
             "{FIELD}{}",
             if field == ".ranges_m" {

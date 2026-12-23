@@ -57,7 +57,7 @@ pub(super) fn resolve_missile(
         (Some(target), _) => (target, ProfileOrigin::Request),
         (None, Some(profile)) => {
             let signature_m = profile.signature_radius_m.ok_or_else(|| Issue::new(
-                "unsupported_graph_target", "metrics.missile_graph.target",
+                "unsupported_graph_target", "metrics.target",
                 "The captured target has no finite signature radius. Supply an explicit qualified target.", false))?;
             (
                 crate::MissileTarget {
@@ -72,7 +72,7 @@ pub(super) fn resolve_missile(
         (None, None) => {
             return Err(Issue::new(
                 "missing_graph_target",
-                "metrics.missile_graph.target",
+                "metrics.target",
                 "Supply a target or capture a saved target using combat_profiles=true.",
                 false,
             ));
@@ -84,7 +84,7 @@ pub(super) fn resolve_missile(
         (None, None) => {
             return Err(Issue::new(
                 "missing_graph_resistances",
-                "metrics.missile_graph.target_resistances",
+                "metrics.target_resistances",
                 "Supply four target resistance fractions or capture a saved target using combat_profiles=true.",
                 false,
             ));
@@ -138,7 +138,7 @@ pub(super) fn environment() -> CombatProfileEnvironment {
         defaults: CombatProfileRequest::default()
             .resolve(
                 SavedCombatProfiles::default(),
-                "metrics.profiles.incoming_damage_weights",
+                "metrics.incoming_damage_weights",
             )
             .expect("valid Pyfa defaults"),
     }

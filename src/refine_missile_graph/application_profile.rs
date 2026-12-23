@@ -235,7 +235,7 @@ impl ApplicationProfileRequest {
         if self.distances_m.is_empty() || self.distances_m.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
-                "metrics.application_profile.distances_m",
+                "metrics.distances_m",
                 "Supply 1 through 201 marker distances.",
             ));
         }
@@ -247,7 +247,7 @@ impl ApplicationProfileRequest {
         {
             return Err(EvaluationError::new(
                 "invalid_graph_samples",
-                "metrics.application_profile.distances_m",
+                "metrics.distances_m",
                 "Supply strictly increasing finite distances from 0 through 100000 m.",
             ));
         }
@@ -258,7 +258,7 @@ impl ApplicationProfileRequest {
         ) {
             return Err(EvaluationError::new(
                 "unsupported_graph_target",
-                "metrics.application_profile.target",
+                "metrics.target",
                 "Use one of the two documented Kestrel targets.",
             ));
         }
@@ -268,7 +268,7 @@ impl ApplicationProfileRequest {
         ) {
             return Err(EvaluationError::new(
                 "unsupported_graph_target",
-                "metrics.application_profile.target_resistances",
+                "metrics.target_resistances",
                 "Use zero, mixed [0.6,0.1,0,0.9], or full kinetic [0,0,1,0] resistance.",
             ));
         }
@@ -421,11 +421,7 @@ impl MissileGraphEvaluator {
         }
         crate::refine_scenario::check_scope(fit,scenario,true).map_err(|e|EvaluationError::new("unsupported_graph_fit",e.field,"Use the original Kestrel fit, active launchers and modules, All 5, hisec, fit implants, reload off, and no projected effects."))?;
         let err = |e: &dyn std::fmt::Display| {
-            EvaluationError::new(
-                "refine_engine_error",
-                "metrics.application_profile",
-                e.to_string(),
-            )
+            EvaluationError::new("refine_engine_error", "metrics", e.to_string())
         };
         if cancelled() {
             return Err(EvaluationError::new(
@@ -551,11 +547,7 @@ impl MissileGraphEvaluator {
                     "Application Profile was cancelled.",
                 )
             } else {
-                EvaluationError::new(
-                    "unsupported_application_profile",
-                    "metrics.application_profile",
-                    e,
-                )
+                EvaluationError::new("unsupported_application_profile", "metrics", e)
             }
         })?;
         let markers = request
@@ -694,7 +686,7 @@ mod application_profile_presentation_tests {
                 request.distances_m[0] = marker;
                 let error = request.validate().unwrap_err();
                 assert_eq!(error.code, "invalid_graph_samples");
-                assert_eq!(error.field, "metrics.application_profile.distances_m");
+                assert_eq!(error.field, "metrics.distances_m");
             }
         }
     }

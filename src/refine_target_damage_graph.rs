@@ -21,7 +21,7 @@ use crate::{
 
 pub(crate) const ISHTAR: TypeId = 12005;
 pub(crate) const OGRE_II: TypeId = 2446;
-const FIELD: &str = "metrics.target_damage_graph";
+const FIELD: &str = "metrics";
 pub(crate) const VORTON_PROJECTOR_SUPPORT: refine_data::ModuleSupport =
     refine_data::ModuleSupport::new(VORTON_PROJECTOR, ModuleRack::High, true, &[VORTON_CHARGE]);
 
