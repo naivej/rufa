@@ -1242,7 +1242,7 @@ fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text
             .contains("Ambiguous skill name"),
         "{ambiguous_skill}"
     );
-    let zh = include_str!("../examples/kestrel-zh.eft");
+    let zh = include_str!("fixtures/kestrel-zh.eft");
     let en = include_str!("fixtures/kestrel-insufficient-skills.eft");
     let mixed = format!(
         "{0}\n鞭挞轻型导弹 x100",

@@ -67,7 +67,6 @@ def package(asset):
 
     shutil.copy2(product / "README.md", stage)
     shutil.copytree(product / "skills/use-rufa", stage / "skills/use-rufa")
-    shutil.copytree(product / "examples", stage / "examples")
     write_notices(source, stage / "THIRD_PARTY_NOTICES.txt")
     if windows:
         # Source tar entries use the Unix epoch. ZIP dates start in 1980.

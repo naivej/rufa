@@ -72,10 +72,10 @@ class PackageProperties(unittest.TestCase):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, dest)
                     os.utime(dest, (timestamp, timestamp))
-                for folder in ("skills/use-rufa", "examples"):
-                    shutil.copytree(PRODUCT / folder, app / folder)
-                    files.update({p.relative_to(PRODUCT).as_posix(): p
-                                  for p in (PRODUCT / folder).rglob("*") if p.is_file()})
+                skill = PRODUCT / "skills/use-rufa"
+                shutil.copytree(skill, app / "skills/use-rufa")
+                files.update({p.relative_to(PRODUCT).as_posix(): p
+                              for p in skill.rglob("*") if p.is_file()})
                 (build / "unrelated-file").write_bytes(b"development only")
                 (app / "eve.db").write_bytes(b"never distribute the game database")
                 notices = source / "notices"
