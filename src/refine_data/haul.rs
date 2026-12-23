@@ -268,7 +268,7 @@ pub(super) fn supports_alternate_pilot(fit: &Fit, pilot: &Pilot) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Snapshot, aid, item_id, prepare_local};
+    use super::super::{LocalProfile, Snapshot, aid, item_id, prepare_local};
     use refine_core::{ItemCommon, SkillLevel, SolOwned};
 
     // Pinned Pyfa: tools/pyfa/shield_recharge.py --check.
@@ -279,7 +279,7 @@ mod tests {
     fn shield_operation_scales_shared_recharge_effect_only_for_the_skill() {
         let db = std::env::var_os("RUFA_EVE_DB").expect("set RUFA_EVE_DB");
         let connection = crate::catalog::open_verified(std::path::Path::new(&db)).unwrap();
-        let source = prepare_local(&Snapshot::load(&connection).unwrap())
+        let source = prepare_local(&Snapshot::load(&connection).unwrap(), LocalProfile::All)
             .unwrap()
             .source;
         for (level, expected) in [

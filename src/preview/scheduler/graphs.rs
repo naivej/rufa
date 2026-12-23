@@ -12,7 +12,7 @@ use super::{
 };
 use crate::preview::fleet::{FleetFit, FleetPilot, fighters, remote};
 use crate::{
-    refine_data::Snapshot,
+    refine_data::{LocalProfile, Snapshot},
     refine_graph::{self, Navigation, NavigationKind, SimulatedTimeline},
     refine_missile_graph::{
         MissileGraphEvaluator, MissileInputs, MissileSetup, TargetInputs, TargetSetup,
@@ -238,7 +238,8 @@ impl Prepared {
 pub(super) struct Engines {
     fleet: Arc<RefineEvaluator>,
     db: Arc<Snapshot>,
-    local: RetryInit<RefineEvaluator>,
+    standard: RetryInit<RefineEvaluator>,
+    advanced: RetryInit<RefineEvaluator>,
     missile: RetryInit<MissileGraphEvaluator>,
 }
 
@@ -267,15 +268,22 @@ impl Engines {
         Self {
             fleet,
             db,
-            local: RetryInit::new(),
+            standard: RetryInit::new(),
+            advanced: RetryInit::new(),
             missile: RetryInit::new(),
         }
     }
 
-    pub(super) fn local(&self) -> Result<&RefineEvaluator, EvaluationError> {
-        self.local
+    pub(super) fn local(&self, hull: crate::TypeId) -> Result<&RefineEvaluator, EvaluationError> {
+        let profile = LocalProfile::for_hull(&self.db, hull);
+        let engine = if profile == LocalProfile::Advanced {
+            &self.advanced
+        } else {
+            &self.standard
+        };
+        engine
             .get_or_try_init(|| {
-                RefineEvaluator::from_local_snapshot(&self.db, false)
+                RefineEvaluator::from_local_snapshot(&self.db, profile)
                     .map_err(|error| error.to_string())
             })
             .map_err(unavailable)
@@ -358,7 +366,7 @@ impl Engines {
             _ => None,
         }
         .ok_or_else(|| EvaluationError::new("unsupported_graph_pilot", "pilots", guidance))?;
-        let engine = self.local()?;
+        let engine = self.local(fit.ship_type_id)?;
         check()?;
         match setup {
             Setup::Burst => engine.prepare_burst(fit, &scenario).map(Prepared::Burst),
@@ -380,5 +388,25 @@ impl Engines {
                 unreachable!("this plot uses a different evaluator")
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn local_hulls_share_one_source_per_tech_family() {
+    let path = std::env::var_os("RUFA_EVE_DB").unwrap();
+    let connection = crate::catalog::open_verified(std::path::Path::new(&path)).unwrap();
+    let db = Arc::new(Snapshot::load(&connection).unwrap());
+    let fleet = RefineEvaluator::from_prepared(crate::refine_data::prepare(&db).unwrap());
+    let engines = Engines::new(db.clone(), Arc::new(fleet));
+    let standard = engines.local(crate::refine_data::KESTREL).unwrap();
+    for (hull, _) in db.types.hulls() {
+        let matching = db.attributes.value(hull, 422).unwrap_or(1.0) == 1.0;
+        assert_eq!(
+            matching,
+            std::ptr::eq(standard, engines.local(hull).unwrap()),
+            "hull {hull}"
+        );
     }
 }

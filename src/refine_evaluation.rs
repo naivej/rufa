@@ -352,29 +352,30 @@ impl RefineEvaluator {
 
     /// Open the development evaluator for qualified local fitting comparisons.
     pub fn open_local(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
-        Self::open_local_profile(eve_db, false)
+        Self::open_local_profile(eve_db, refine_data::LocalProfile::All)
     }
 
     /// Open the broader catalog profile used by differential replay.
     #[doc(hidden)]
     pub fn open_catalog(eve_db: impl AsRef<Path>) -> Result<Self, CatalogError> {
-        Self::open_local_profile(eve_db, true)
+        Self::open_local_profile(eve_db, refine_data::LocalProfile::Catalog)
     }
 
     fn open_local_profile(
         eve_db: impl AsRef<Path>,
-        catalog_profile: bool,
+        profile: refine_data::LocalProfile,
     ) -> Result<Self, CatalogError> {
         catalog::with_verified(eve_db.as_ref(), |db| {
-            Self::from_local_snapshot(&refine_data::Snapshot::load(&db)?, catalog_profile)
+            Self::from_local_snapshot(&refine_data::Snapshot::load(&db)?, profile)
         })
     }
 
     pub(crate) fn from_local_snapshot(
         db: &refine_data::Snapshot,
-        catalog_profile: bool,
+        profile: refine_data::LocalProfile,
     ) -> Result<Self, CatalogError> {
         let local_types = db.types.clone();
+        let catalog_profile = profile == refine_data::LocalProfile::Catalog;
         let refine_data::PreparedLocal {
             source,
             #[cfg(feature = "mcp-preview")]
@@ -393,11 +394,7 @@ impl RefineEvaluator {
             mixed_skills,
             catalog_modules,
             scrambler_bounds,
-        } = if catalog_profile {
-            refine_data::prepare_catalog(db)?
-        } else {
-            refine_data::prepare_local(db)?
-        };
+        } = refine_data::prepare_local(db, profile)?;
         Ok(Self {
             recent: recent::Recent::default(),
             refits: refit::Pool::default(),

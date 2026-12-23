@@ -572,7 +572,7 @@ impl Scheduler {
         let mut scheduler = Self::with_work_and_graphs(
             worker_limit,
             move |fit, pilot, metrics, owned_modules, cancellation| {
-                let local_evaluator = || engines.local();
+                let local_evaluator = || engines.local(fit.ship_type_id);
                 if matches!(metrics, ComparisonRequest::RackHeat {}) {
                     let preset;
                     let scenario = match &pilot {
@@ -1255,11 +1255,11 @@ impl Scheduler {
                 graph_engines.prepare(fit, pilot, setup, cancellation)
             },
         );
-        // Local fit comparisons and navigation plots use this source. Prepare
-        // it during MCP discovery under the existing worker budget. A racing
-        // request joins the initializer. Failed attempts retry on demand.
+        // Prepare the common Tech I hulls during discovery. Advanced hulls
+        // share a separate initializer on first use. Both use the worker
+        // budget, share racing requests and retry failed initialization.
         scheduler.start_preparation(move || {
-            let _ = preparation.local();
+            let _ = preparation.local(crate::refine_data::KESTREL);
         });
         scheduler
     }

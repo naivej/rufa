@@ -2356,8 +2356,36 @@ pub(crate) fn confessor_mode(fit: &Fit) -> TypeId {
     fit.mode_type_id.unwrap_or(CONFESSOR_MODES[0])
 }
 
-pub(crate) fn prepare_local(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice(db, Selection::Local)
+/// Standalone evaluators cover the complete local or catalog profile. In MCP
+/// each job has a known ship, so defer the other hull family until needed.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LocalProfile {
+    All,
+    Catalog,
+    Standard,
+    Advanced,
+}
+
+impl LocalProfile {
+    pub(crate) fn for_hull(db: &Snapshot, hull: TypeId) -> Self {
+        // The pinned database gives techLevel a default of 1.
+        if db.attributes.value(hull, 422).unwrap_or(1.0) > 1.0 {
+            Self::Advanced
+        } else {
+            Self::Standard
+        }
+    }
+
+    fn includes(self, db: &Snapshot, hull: TypeId) -> bool {
+        matches!(self, Self::All | Self::Catalog) || self == Self::for_hull(db, hull)
+    }
+}
+
+pub(crate) fn prepare_local(
+    db: &Snapshot,
+    profile: LocalProfile,
+) -> Result<PreparedLocal, CatalogError> {
+    prepare_slice(db, Selection::Local(profile))
 }
 
 fn collect_required_skills(db: &Snapshot, mut pending: Vec<TypeId>, skills: &mut BTreeSet<TypeId>) {
@@ -2371,10 +2399,6 @@ fn collect_required_skills(db: &Snapshot, mut pending: Vec<TypeId>, skills: &mut
             }
         }
     }
-}
-
-pub(crate) fn prepare_catalog(db: &Snapshot) -> Result<PreparedLocal, CatalogError> {
-    prepare_slice(db, Selection::Catalog)
 }
 
 #[cfg(feature = "mcp-preview")]
@@ -2422,8 +2446,7 @@ const VEDMAK_GRAPH_CATALOG_SKILLS: &[TypeId] = &[3311, 3312, 3317, 3437, 23566, 
 #[derive(Clone, Copy)]
 enum Selection {
     Preview,
-    Local,
-    Catalog,
+    Local(LocalProfile),
     #[cfg(feature = "mcp-preview")]
     Missiles {
         crossover: bool,
@@ -2433,8 +2456,8 @@ enum Selection {
 }
 
 fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, CatalogError> {
-    let local = matches!(selection, Selection::Local | Selection::Catalog);
-    let catalog_profile = matches!(selection, Selection::Catalog);
+    let local = matches!(selection, Selection::Local(_));
+    let catalog_profile = matches!(selection, Selection::Local(LocalProfile::Catalog));
     let (missile_graph, crossover, target_damage_graph) = match selection {
         #[cfg(feature = "mcp-preview")]
         Selection::Missiles { crossover } => (true, crossover, None),
@@ -2445,7 +2468,7 @@ fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, C
     let projected_damage_graph = target_damage_graph == Some(DamageGraphCatalog::Projected);
     let vedmak_damage_graph = target_damage_graph == Some(DamageGraphCatalog::Vedmak);
     let fleet = cfg!(feature = "mcp-preview") && matches!(selection, Selection::Preview);
-    let local_catalog_effects = matches!(selection, Selection::Local);
+    let local_catalog_effects = local && !catalog_profile;
     let local_mcp_effects = cfg!(feature = "mcp-preview") && local_catalog_effects;
     let catalog = catalog_profile.then(catalog::CatalogDogma::open);
     let catalog_modules = catalog
@@ -2507,7 +2530,7 @@ fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, C
     let mut bare_drone = Vec::new();
     let mut industrial_drone = Vec::new();
     let mut ordinary_drone_hulls = HashSet::new();
-    if local {
+    if let Selection::Local(profile) = selection {
         let mixed_ids: Vec<_> = local_modules()
             .flat_map(|module| std::iter::once(module.id).chain(module.charges.iter().copied()))
             .chain(local_rigs())
@@ -2552,6 +2575,9 @@ fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, C
             ids.extend(&fighter_skills);
         }
         for (hull, published) in db.types.hulls() {
+            if !profile.includes(db, hull) {
+                continue;
+            }
             let mut relevant: BTreeSet<TypeId> = [3413, 3426, 3436, 24613].into_iter().collect();
             collect_required_skills(db, vec![hull], &mut relevant);
             let mut ordinary_drone = published;
