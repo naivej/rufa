@@ -22,6 +22,11 @@ only the corrected candidates. When the client supports concurrent requests,
 start with two independent batches in flight and respect the limits in
 `describe_environment`.
 
+Send a shared `pilot` once at the top of `evaluate_local_fits`. Set a
+candidate’s own `pilot` to replace the whole pilot for that row, including
+its skills. Every row needs one of these two sources. In the result, use the
+row’s pilot when present and the batch pilot otherwise.
+
 Read each call’s `structuredContent`. Check failures in individual variants
 even when the call succeeds.
 

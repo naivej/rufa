@@ -917,6 +917,12 @@ impl ComparisonRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
+    /// Optional common pilot. Each candidate must supply a pilot or inherit this one.
+    /// A candidate's pilot replaces the entire common pilot, including all skill levels.
+    /// Supply at most one entry per skill in the game catalog.
+    #[serde(default, deserialize_with = "present")]
+    #[schemars(with = "Pilot", default, skip_serializing_if = "Option::is_none")]
+    pub pilot: Option<Pilot>,
     #[schemars(length(min = 1, max = super::MAX_LOCAL_CANDIDATES))]
     pub candidates: Vec<LocalCandidate>,
     /// For fitting, shield_repair or propulsion, return only these numeric columns and diagnostics.
@@ -980,12 +986,19 @@ pub struct ModuleSpoolCycles(#[schemars(range(max = 31))] pub Option<u32>);
 #[serde(transparent)]
 pub struct ProjectedSpoolCycles(#[schemars(range(max = 15))] pub Option<u32>);
 
+fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged, deny_unknown_fields)]
 pub enum LocalCandidate {
     Inline {
         fit: Box<Fit>,
-        pilot: Pilot,
+        #[schemars(with = "Pilot", default, skip_serializing_if = "Option::is_none")]
+        pilot: Option<Pilot>,
         /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
         #[schemars(range(max = 100_000))]
         target_hp: Option<u32>,
@@ -999,7 +1012,8 @@ pub enum LocalCandidate {
     Revision {
         workspace: u64,
         revision: u64,
-        pilot: Pilot,
+        #[schemars(with = "Pilot", default, skip_serializing_if = "Option::is_none")]
+        pilot: Option<Pilot>,
         /// Total target HP for Tholos fitting damage. Omit for the unbounded default.
         #[schemars(range(max = 100_000))]
         target_hp: Option<u32>,
@@ -1014,12 +1028,6 @@ pub enum LocalCandidate {
 
 impl<'de> Deserialize<'de> for LocalCandidate {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
-            deserializer: D,
-        ) -> Result<Option<T>, D::Error> {
-            T::deserialize(deserializer).map(Some)
-        }
-
         // Deserialize directly so JSON skill/attribute IDs retain their numeric-key semantics.
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]
@@ -1030,7 +1038,8 @@ impl<'de> Deserialize<'de> for LocalCandidate {
             workspace: Option<u64>,
             #[serde(default, deserialize_with = "present")]
             revision: Option<u64>,
-            pilot: Pilot,
+            #[serde(default, deserialize_with = "present")]
+            pilot: Option<Pilot>,
             target_hp: Option<u32>,
             #[serde(default, deserialize_with = "present")]
             system_security: Option<SystemSecuritySelection>,
@@ -1068,7 +1077,7 @@ impl<'de> Deserialize<'de> for LocalCandidate {
                 incoming_damage_weights,
             }),
             _ => Err(serde::de::Error::custom(
-                "Provide either fit or both workspace and revision, along with a pilot.",
+                "Provide either fit or both workspace and revision.",
             )),
         }
     }
@@ -1076,6 +1085,9 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
+    /// Pilot used by every row without its own pilot.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pilot: Option<Pilot>,
     pub implementation: Implementation,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub columns: Option<Vec<LocalColumn>>,
@@ -1095,7 +1107,8 @@ pub struct LocalRevisionReference {
 pub enum LocalVariant {
     Complete {
         index: usize,
-        pilot: Pilot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pilot: Option<Pilot>,
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -1111,7 +1124,8 @@ pub enum LocalVariant {
     },
     Failed {
         index: usize,
-        pilot: Pilot,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pilot: Option<Pilot>,
         #[serde(skip_serializing_if = "Option::is_none")]
         source: Option<LocalRevisionReference>,
         issue: Issue,

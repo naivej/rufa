@@ -10,7 +10,7 @@ use super::{
     fitting_metrics, implementation, mutated_drone, mutation_clamp_issue, pilot_security,
     powergrid_limits, reactive_armor_pattern_scope, refine_data, refine_fighters, scheduler,
 };
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 impl LocalColumn {
@@ -51,8 +51,17 @@ struct FitInput {
     reactive_armor_pattern: Option<ReactiveArmorPattern>,
 }
 
+struct Batch<'a> {
+    pilot: Option<&'a crate::Pilot>,
+    settings: Settings,
+    metrics: LocalFitMetrics,
+    columns: Option<&'a [LocalColumn]>,
+    scheduled: OnceLock<Result<scheduler::ScheduledPilot, Issue>>,
+    unknown_skill: OnceLock<Option<crate::TypeId>>,
+}
+
 struct Candidate {
-    pilot: crate::Pilot,
+    pilot: Option<crate::Pilot>,
     target_hp: Option<u32>,
     system_security: Option<SystemSecuritySelection>,
     pilot_security: Option<pilot_security::Input>,
@@ -175,6 +184,18 @@ impl Preview {
                 ));
             }
         }
+        // A shared pilot can be used for every candidate, even with different
+        // damage or security settings. Bound that expansion by the game data.
+        if let Some(pilot) = &request.pilot
+            && pilot.skill_levels.len() > self.skill_index.all_skills().count()
+        {
+            return Err(Issue::new(
+                "invalid_count",
+                "pilot.skill_levels",
+                "The shared pilot has more skill entries than the game catalog. Use the pilot from inspect_pyfa_character.",
+                false,
+            ));
+        }
         let targeting = matches!(request.metrics, LocalFitMetrics::Targeting);
         let settings = Settings {
             security: if targeting {
@@ -206,21 +227,31 @@ impl Preview {
                 .map(|candidate| Candidate::resolve(candidate, &workspaces))
                 .collect::<Vec<_>>()
         };
+        if request.pilot.is_none()
+            && let Some(index) = candidates.iter().position(|row| row.pilot.is_none())
+        {
+            return Err(Issue::new(
+                "missing_pilot",
+                format!("candidates[{index}].pilot"),
+                "Provide a pilot on this candidate or set one for the whole comparison.",
+                false,
+            ));
+        }
+        let batch = Batch {
+            pilot: request.pilot.as_ref(),
+            settings,
+            metrics: request.metrics,
+            columns: request.columns.as_deref(),
+            scheduled: OnceLock::new(),
+            unknown_skill: OnceLock::new(),
+        };
         let pending = candidates
             .into_iter()
             .enumerate()
-            .map(|(index, candidate)| {
-                self.local_candidate(
-                    index,
-                    candidate,
-                    request.metrics,
-                    settings,
-                    request.columns.as_deref(),
-                    cancellation,
-                )
-            });
+            .map(|(index, row)| self.local_candidate(index, row, &batch, cancellation));
         let variants = self.ordered_variants(pending).await?;
         Ok(LocalEvaluationResult {
+            pilot: request.pilot,
             implementation: Implementation {
                 coverage: "guarded local fitting families",
                 validation_status: "qualified maintained family cases including Thanatos fighter mobility and reload",
@@ -236,9 +267,7 @@ impl Preview {
         &self,
         index: usize,
         candidate: Candidate,
-        metrics: LocalFitMetrics,
-        settings: Settings,
-        columns: Option<&[LocalColumn]>,
+        batch: &Batch<'_>,
         cancellation: &CancellationToken,
     ) -> Result<LocalVariant, Issue> {
         check_batch(cancellation)?;
@@ -251,6 +280,16 @@ impl Preview {
             source,
             input,
         } = candidate;
+        let Batch {
+            settings,
+            metrics,
+            columns,
+            ..
+        } = *batch;
+        let effective = pilot
+            .as_ref()
+            .or(batch.pilot)
+            .expect("checked batch pilots");
         let failed = |pilot, issue| {
             Ok(LocalVariant::Failed {
                 index,
@@ -307,7 +346,7 @@ impl Preview {
         if bay_survival
             && let Err(issue) = check_bay_survival(
                 &fit,
-                &pilot,
+                effective,
                 system_security,
                 settings.factor_reload,
                 incoming_damage_weights,
@@ -386,12 +425,19 @@ impl Preview {
                 ),
             );
         }
-        if matches!(metrics, LocalFitMetrics::Propulsion)
-            && let Some(id) = pilot
+        let unknown_skill = || {
+            effective
                 .skill_levels
                 .keys()
                 .find(|&&id| !self.skill_index.contains(id))
                 .copied()
+        };
+        if matches!(metrics, LocalFitMetrics::Propulsion)
+            && let Some(id) = if pilot.is_none() {
+                *batch.unknown_skill.get_or_init(unknown_skill)
+            } else {
+                unknown_skill()
+            }
         {
             return failed(
                 pilot,
@@ -418,27 +464,24 @@ impl Preview {
             Some(hash) => hash,
             None => content_hash(fit.as_ref(), "fit")?.into(),
         };
-        let mut scenario = settings.scenario(pilot.clone());
-        scenario.target_hp = target_hp;
-        if let Some(weights) = incoming_damage_weights {
-            scenario.damage_pattern = weights;
-        }
-        let damage_pattern = scenario.damage_pattern;
+        let damage_pattern = incoming_damage_weights.unwrap_or(settings.incoming_damage_weights);
         let adaptation_override = reactive_armor_pattern.filter(|&pattern| {
             fit.modules.first().and_then(|module| module.state) != Some(ModuleState::Online)
                 && pattern.adaptation_weights() != Some(damage_pattern)
         });
         let structure_security =
             StructureSecurity::new(system_security.map_or(stored_security, |security| security.0));
-        if targeting {
-            scenario.system_security = structure_security.effective;
-        } else if let Some(security) = explicit_security {
-            scenario.system_security = security;
-        }
-        let outcome = self
-            .local_fitting(
-                fit.clone(),
-                fit_hash,
+        let schedule = || {
+            let mut scenario = settings.scenario(effective.clone());
+            scenario.target_hp = target_hp;
+            scenario.damage_pattern = damage_pattern;
+            if targeting {
+                scenario.system_security = structure_security.effective;
+            } else if let Some(security) = explicit_security {
+                scenario.system_security = security;
+            }
+            scheduler::ScheduledPilot::local(
+                &fit,
                 scenario,
                 metrics,
                 scheduler::LocalAdjustments {
@@ -447,6 +490,30 @@ impl Preview {
                         refine_core::FitSecStatus::from_f64_clamped(status.effective)
                     }),
                 },
+            )
+        };
+        // Reuse the immutable scenario and its digest for the common case.
+        // Targeting inherits security and Cyclone normalizes its damage weights.
+        let scheduled = if pilot.is_none()
+            && target_hp.is_none()
+            && incoming_damage_weights.is_none()
+            && explicit_security.is_none()
+            && !targeting
+            && !cyclone_repair
+            && adaptation_override.is_none()
+            && pilot_security.is_none()
+        {
+            batch.scheduled.get_or_init(schedule).clone()
+        } else {
+            schedule()
+        }?;
+        let outcome = self
+            .scheduler
+            .evaluate(
+                fit.clone(),
+                fit_hash,
+                scheduled,
+                super::ComparisonRequest::Fitting,
                 cancellation,
             )
             .await;
