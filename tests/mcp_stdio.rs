@@ -1260,3 +1260,166 @@ fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text
     }
     call("release_workspace", json!({"workspace":workspace}), false);
 }
+
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn stdio_serves_bundled_use_rufa_skill_over_sep_2640() {
+    use sha2::{Digest, Sha256};
+
+    let db = pinned_database();
+    assert!(db.is_file(), "Set RUFA_EVE_DB to the pinned Pyfa eve.db.");
+    let mut child = server_command()
+        .args(["mcp", "--eve-db"])
+        .arg(db)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let send = |input: &mut std::process::ChildStdin, message: Value| {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+    };
+    let receive = |output: &mut BufReader<std::process::ChildStdout>| -> Value {
+        let mut line = String::new();
+        assert!(
+            output.read_line(&mut line).unwrap() > 0,
+            "server closed stdout"
+        );
+        serde_json::from_str(&line).unwrap()
+    };
+
+    send(
+        &mut input,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2026-07-28",
+                "capabilities": {
+                    "extensions": {
+                        "io.modelcontextprotocol/skills": {}
+                    }
+                },
+                "clientInfo": {"name": "rufa-stdio-skill-test", "version": "1"}
+            }
+        }),
+    );
+    let init = receive(&mut output);
+    assert_eq!(init["result"]["protocolVersion"], "2026-07-28");
+    let caps = &init["result"]["capabilities"];
+    assert!(caps["resources"].is_object(), "{caps}");
+    assert_eq!(
+        caps["extensions"]["io.modelcontextprotocol/skills"]["directoryRead"],
+        true
+    );
+    send(
+        &mut input,
+        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
+    );
+
+    send(
+        &mut input,
+        json!({"jsonrpc": "2.0", "id": 2, "method": "skills/list", "params": {}}),
+    );
+    let listed = receive(&mut output);
+    assert_eq!(listed["result"]["resultType"], "complete");
+    assert!(listed["result"]["ttlMs"].is_u64());
+    assert_eq!(listed["result"]["cacheScope"], "public");
+    let skills = listed["result"]["skills"].as_array().unwrap();
+    assert_eq!(skills.len(), 1);
+    let skill = &skills[0];
+    assert_eq!(skill["uri"], "skill://use-rufa/SKILL.md");
+    assert_eq!(skill["frontmatter"]["name"], "use-rufa");
+
+    send(
+        &mut input,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "skills/get",
+            "params": {"uri": "skill://use-rufa/SKILL.md"}
+        }),
+    );
+    let fetched = receive(&mut output);
+    assert_eq!(fetched["result"]["skill"], *skill);
+
+    send(
+        &mut input,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "skills/get",
+            "params": {"uri": "skill://unknown/SKILL.md"}
+        }),
+    );
+    assert_eq!(receive(&mut output)["error"]["code"], -32602);
+
+    let mut next_id = 5;
+    for entry in skill["resources"].as_array().unwrap() {
+        let uri = entry["uri"].as_str().unwrap();
+        let expected_size = entry["size"].as_u64().unwrap();
+        let expected_digest = entry["digest"].as_str().unwrap();
+        send(
+            &mut input,
+            json!({
+                "jsonrpc": "2.0",
+                "id": next_id,
+                "method": "resources/read",
+                "params": {"uri": uri}
+            }),
+        );
+        next_id += 1;
+        let read = receive(&mut output);
+        let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+        assert_eq!(text.len() as u64, expected_size, "{uri}");
+        let mut digest = String::from("sha256:");
+        for byte in Sha256::digest(text.as_bytes()) {
+            use std::fmt::Write;
+            write!(digest, "{byte:02x}").unwrap();
+        }
+        assert_eq!(digest, expected_digest, "{uri}");
+    }
+
+    send(
+        &mut input,
+        json!({
+            "jsonrpc": "2.0",
+            "id": next_id,
+            "method": "resources/read",
+            "params": {"uri": "skill://use-rufa/missing.md"}
+        }),
+    );
+    next_id += 1;
+    assert_eq!(receive(&mut output)["error"]["code"], -32602);
+
+    send(
+        &mut input,
+        json!({
+            "jsonrpc": "2.0",
+            "id": next_id,
+            "method": "resources/directory/read",
+            "params": {"uri": "skill://use-rufa"}
+        }),
+    );
+    next_id += 1;
+    let root_dir = receive(&mut output);
+    assert_eq!(root_dir["result"]["resources"].as_array().unwrap().len(), 2);
+
+    send(
+        &mut input,
+        json!({
+            "jsonrpc": "2.0",
+            "id": next_id,
+            "method": "resources/directory/read",
+            "params": {"uri": "skill://use-rufa/"}
+        }),
+    );
+    assert_eq!(receive(&mut output)["error"]["code"], -32602);
+
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}

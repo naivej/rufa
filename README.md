@@ -4,7 +4,7 @@
 
 **Ru**st **F**itting **A**ssistant is a Model Context Protocol (MCP) server that lets an AI agent build and compare EVE Online ship fits with you. Rufa uses [Pyfa](https://github.com/pyfa-org/Pyfa)'s game data and [Refine](https://github.com/DarkFenX/refine) for fitting calculations.
 
-**Disclaimer**: Using pyfa does not make a pilot a theorycrafting expert; likewise, rufa provides agents with tools but does not guarantee good fits. 
+**Disclaimer**: Using pyfa does not make a pilot a theorycrafting expert; likewise, rufa provides agents with tools but does not guarantee good fits.
 
 ## What it does
 
@@ -15,23 +15,40 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 - **Experiment without touching your fits.** Every edit branches an immutable in-memory revision instead of mutating an open tab, so your agent can compare variants side by side and diagnose outdated or invalid fits without losing them.
 - **Check prices and optimize MultiBuy.** Pull live quotes using your Pyfa market hub and providers (or reuse cached prices offline), swap in cheaper faction equivalents and export ready-to-paste MultiBuy lists.
 - **Talk straight to EVE with guardrails.** Pull your character's skills and in-game fittings over ESI, refresh linked Pyfa pilots, and post or delete EVE fittings after you approve a preview.
+- **Talk to your agent in any language.** Rufa accepts and exports English (`en`), French (`fr`), Japanese (`ja`), Korean (`ko`), Russian (`ru`), Simplified Chinese (`zh`), or a mix of them.
 
-## Quick start
+## Setup
 
-- Install the skill by running `npx skills add naivej/rufa`.
-- Ask your agent to `/use-rufa to set up Rufa for this MCP client and verify the connection`. Your agent downloads Rufa and the matching Pyfa game database, configures your MCP client and checks that Rufa responds.
-- You can also ask your agent to set up saving to Pyfa, a live Pyfa desktop or an EVE account connection.
+1. **Download Rufa:** Download and extract your platform archive from the [latest release](https://github.com/naivej/rufa/releases/latest).
+2. **Get the matching `eve.db`:** Check `PYFA_PIN.release` in the extracted `launcher.py`, then download that version from [Pyfa releases](https://github.com/pyfa-org/Pyfa/releases) and extract `eve.db`.
+3. **Connect your MCP client:** Register `rufa` as a local `stdio` server with absolute paths (flags after `--eve-db` are optional and must appear in this order):
 
-## Game language
+   ```json
+   {
+     "mcpServers": {
+       "rufa": {
+         "command": "/absolute/path/to/rufa",
+         "args": [
+           "mcp",
+           "--eve-db", "/absolute/path/to/eve.db",
+           "--live-registration", "/absolute/path/to/registration.json",
+           "--registration-sha256", "<lowercase-sha256-of-registration.json>",
+           "--esi-registration", "/absolute/path/to/esi-registration.json",
+           "--esi-remember", "default",
+           "--esi-check-on-start"
+         ]
+       }
+     }
+   }
+   ```
 
-Talk to your agent in any language. Paste EFT or skill text as it appears in
-your client. One import can mix English (`en`), French (`fr`), Japanese (`ja`),
-Korean (`ko`), Russian (`ru`) and Simplified Chinese (`zh`).
-
-Ask for the output language you want, for example “Export this fit in French
-and give me an English MultiBuy list.” The agent sets `game_data_language` on
-each lookup or export. Omit it for English. The same server handles all six
-languages. MCP instructions, help and diagnostics stay in English.
+   - `--eve-db`: Required path to the pinned Pyfa `eve.db`. Standalone fitting and read-only committed Pyfa profile reads need only this flag.
+   - [Optional] Manage Pyfa saved data in one of two ways:
+     - `--live-registration` & `--registration-sha256`: [Live desktop](docs/managed-pyfa.md#live-desktop) launches a cooperating Pyfa window so Rufa sees open tabs, temporary skill edits and Undo/Redo history, and applies live updates through Pyfa instead of writing directly to SQLite.
+     - `--offline-profile` & `--offline-backup`: [Offline mode](docs/managed-pyfa.md#offline-saves) writes directly to `saveddata.db` with automatic backups while Pyfa is closed, enabling offline-only edits such as renames, notes, deletions, deleted-fit recovery and pilot/library maintenance.
+   - [Optional] `--esi-registration`: [EVE account (ESI)](docs/esi-setup.md) app registration JSON for reading character skills/fittings or consented fitting writes.
+   - [Optional] `--esi-remember`: Local slot label (`1–32` lowercase letters, digits or hyphens; does not need to match a pilot name) to keep a read-only ESI grant in your OS credential store across restarts (requires `--esi-registration`).
+   - [Optional] `--esi-check-on-start`: Background refresh check on startup for the remembered slot (requires `--esi-remember`).
 
 ## License
 

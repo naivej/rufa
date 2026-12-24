@@ -183,6 +183,7 @@ mod esi;
 mod guidance;
 mod market;
 mod public_http;
+mod skills;
 mod specialists;
 mod tool_catalog;
 use specialists::*;
@@ -1864,8 +1865,69 @@ impl ServerHandler for Server {
         self.tool_router.get_tool(name)
     }
 
+    async fn list_resources(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListResourcesResult, rmcp::ErrorData> {
+        let current = context
+            .protocol_version()
+            .is_some_and(|v| v >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        Ok(skills::list_resources(current))
+    }
+
+    async fn read_resource(
+        &self,
+        request: rmcp::model::ReadResourceRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceResponse, rmcp::ErrorData> {
+        let current = context
+            .protocol_version()
+            .is_some_and(|v| v >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        skills::read_resource(&request.uri, current)
+    }
+
+    async fn list_skills(
+        &self,
+        _request: Option<rmcp::model::PaginatedRequestParams>,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ListSkillsResult, rmcp::ErrorData> {
+        let current = context
+            .protocol_version()
+            .is_some_and(|v| v >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        Ok(skills::list_skills(current))
+    }
+
+    async fn get_skill(
+        &self,
+        request: rmcp::model::GetSkillRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::GetSkillResult, rmcp::ErrorData> {
+        let current = context
+            .protocol_version()
+            .is_some_and(|v| v >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        skills::get_skill(&request.uri, current)
+    }
+
+    async fn read_resource_directory(
+        &self,
+        request: rmcp::model::ReadResourceDirectoryRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<rmcp::model::ReadResourceDirectoryResult, rmcp::ErrorData> {
+        let current = context
+            .protocol_version()
+            .is_some_and(|v| v >= rmcp::model::ProtocolVersion::V_2026_07_28);
+        skills::read_resource_directory(&request.uri, current)
+    }
+
     fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_skills_with_directory_read()
+                .build(),
+        )
             .with_instructions("Start with evaluate_fits for known fits. Check describe_environment when coverage or settings are uncertain. Read results from structuredContent. Successful calls have an empty content list. Tool errors also include text. Use the player’s language in conversation. Import EFT and skill text as supplied, including mixed languages. Set game_data_language per lookup or export when requested (en, fr, ja, ko, ru, zh). The default is English. Use type IDs to resolve ambiguous translations. For analysis call evaluate_fits with sources and pilots. Ask for fitting, capacitor and fitted_ammunition together in views when needed. Try independent alternatives with branches. Use derive_fit to keep a revision for editing or export. Use attach_profile and capture_fit for committed fits. When attach_profile returns managed_live access with effective_fit_capture, use capture_live_fit for the qualified selected Kestrel. Live Kestrel Heat capture requires access.live_kestrel_heat_capture. Live Crystal Kestrel capture requires access.live_crystal_implant_capture. Live projected targeting capture requires access.live_projected_targeting_capture and projected_targeting=true. Live Caracal ammunition capture requires access.live_caracal_ammunition_capture. Live Vexor drone deployment capture requires access.live_vexor_drone_capture. Use sources with workspace and revision and pilots=[\"captured\"] to evaluate a snapshot with its own pilot. Use the fleet input to assign a fit revision and pilot to each named ship, add directed links, and evaluate revision swaps. For explicit pilots send candidates to evaluate_fits, one fit and pilot per row. Save tools require an operator-configured managed offline profile or cooperating Pyfa desktop at startup. Release the workspace when you finish.")
     }
 }

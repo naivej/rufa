@@ -64,7 +64,7 @@ class PackageProperties(unittest.TestCase):
                 build.mkdir(parents=True)
                 files = {binary: release / binary, library: release / library,
                          "launcher.py": PRODUCT / "pyfa_adapter/launcher.py",
-                         "README.md": PRODUCT / "README.md", "LICENSE": PRODUCT / "LICENSE"}
+                         "LICENSE": PRODUCT / "LICENSE"}
                 shutil.copyfile(PRODUCT / "Cargo.toml", app / "Cargo.toml")
                 for name, path in files.items():
                     dest = (build / name if name in (library, binary)
@@ -72,10 +72,6 @@ class PackageProperties(unittest.TestCase):
                     dest.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(path, dest)
                     os.utime(dest, (timestamp, timestamp))
-                skill = PRODUCT / "skills/use-rufa"
-                shutil.copytree(skill, app / "skills/use-rufa")
-                files.update({p.relative_to(PRODUCT).as_posix(): p
-                              for p in skill.rglob("*") if p.is_file()})
                 (build / "unrelated-file").write_bytes(b"development only")
                 (app / "eve.db").write_bytes(b"never distribute the game database")
                 notices = source / "notices"

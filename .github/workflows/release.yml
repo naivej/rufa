@@ -132,7 +132,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          files=(rufa_win64.zip rufa_linux64.tar.gz rufa_mac_arm64.tar.gz rufa-*-source.tar.xz receipt.json)
+          files=(rufa_win64.zip rufa_linux64.tar.gz rufa_mac_arm64.tar.gz rufa-*-source.tar.xz)
           sha256sum "${files[@]}" > SHA256SUMS
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
             --title "$GITHUB_REF_NAME" --notes-file release-notes.md --generate-notes \

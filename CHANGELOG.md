@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.1.3.1
+
+### Improvements
+
+- Bundle the `use-rufa` skill inside the MCP server via the MCP Skills extension (`io.modelcontextprotocol/skills`, SEP-2640) with static SHA-256 manifests and directory reads.
+- Move MCP installation and integration setup out of `use-rufa` into `README.md`, `docs/managed-pyfa.md` and `docs/esi-setup.md`.
+- Trim `use-rufa` to remove duplicated MCP schemas/examples and separate safety guardrails from suggested workflows.
+
 ## 0.1.3
 
 ### Improvements
