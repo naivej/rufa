@@ -25,6 +25,7 @@ mod dynamic_items;
 mod fitting_consent;
 mod fitting_session;
 mod post_fitting;
+mod push_tests;
 mod security_status;
 mod skill_refresh;
 
@@ -41,6 +42,7 @@ struct FakeEve {
     exchanges: AtomicUsize,
     refreshes: AtomicUsize,
     grant_writes: AtomicBool,
+    grant_scope_override: Mutex<Option<ScopeSet>>,
     pause_exchange: AtomicBool,
     pause_read: AtomicBool,
     pause_refresh_discovery: AtomicBool,
@@ -68,9 +70,11 @@ struct StaleRead {
     finish_retry: Notify,
 }
 
+use super::provider::{PostFittingError, ScopeSet};
+
 fn grant(access: &str, refresh: &str, lifetime: u64) -> Grant {
     Grant {
-        fitting_writes: false,
+        scope: ScopeSet::Read,
         identity: Character {
             id: 123,
             name: "Fixture Pilot".into(),
@@ -86,7 +90,12 @@ impl EsiProvider for FakeEve {
         panic!("a read-only fixture must not delete a fitting")
     }
 
-    fn post_fitting<'a>(&'a self, _: u64, _: &'a str, _: &'a str) -> Reply<'a, u64> {
+    fn post_fitting<'a>(
+        &'a self,
+        _: u64,
+        _: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<u64, PostFittingError>> + Send + 'a>> {
         panic!("a read-only fixture must not post a fitting")
     }
 
@@ -106,8 +115,15 @@ impl EsiProvider for FakeEve {
                 self.exchange_started.notify_one();
                 self.finish_exchange.notified().await;
             }
+            let scope = self
+                .grant_scope_override
+                .lock()
+                .unwrap()
+                .unwrap_or_else(|| {
+                    ScopeSet::from_legacy_flag(self.grant_writes.load(Ordering::SeqCst))
+                });
             Ok(Grant {
-                fitting_writes: self.grant_writes.load(Ordering::SeqCst),
+                scope,
                 ..grant("fixture-access-token", "fixture-original-refresh", 2)
             })
         })
@@ -164,7 +180,13 @@ impl EsiProvider for FakeEve {
                 600
             };
             let mut next = grant(access, "fixture-rotated-refresh", lifetime);
-            next.fitting_writes = self.grant_writes.load(Ordering::SeqCst);
+            next.scope = self
+                .grant_scope_override
+                .lock()
+                .unwrap()
+                .unwrap_or_else(|| {
+                    ScopeSet::from_legacy_flag(self.grant_writes.load(Ordering::SeqCst))
+                });
             if self.wrong_character.load(Ordering::SeqCst) {
                 next.identity.id = 124;
             }
@@ -1824,5 +1846,816 @@ mod development_vault {
         }
         assert!(opened.clear().unwrap());
         assert!(opened.load().unwrap().is_none());
+    }
+
+    async fn authorize_write(
+        esi: &Esi,
+        push: &push::PushManager,
+        review_url: &str,
+        selected: Vec<usize>,
+    ) -> (push::UrlToken, push::HandoffResponse) {
+        use sha2::{Digest, Sha256};
+
+        let token = push_tests::url_token_from(review_url);
+        let secret = random_secret().unwrap();
+        let auth = esi
+            .push_authorize(
+                token,
+                push::AuthorizeRequest {
+                    form_token: push
+                        .selection_page(token)
+                        .unwrap()
+                        .unwrap()
+                        .authorize_form_token,
+                    secret_digest: Sha256::digest(secret.as_bytes()).into(),
+                    channel: random_secret().unwrap(),
+                    selected_indices: selected,
+                },
+            )
+            .unwrap();
+        let oauth_state = auth
+            .query_pairs()
+            .find(|(k, _)| k == "state")
+            .unwrap()
+            .1
+            .into_owned();
+        let Some(push::PushCallbackOutcome::Ready { receipt, .. }) = esi
+            .push_callback(&oauth_state, &ConsentCallback::Code("write-code"))
+            .await
+        else {
+            panic!("expected ready handoff");
+        };
+        let handoff = esi.push_handoff(token, &secret, &receipt).unwrap();
+        (token, handoff)
+    }
+
+    #[test]
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
+    fn forget_stops_active_push_review_without_deleting_earlier_creations() {
+        struct ForgetMatrixProvider {
+            clock: Arc<push_tests::ManualClock>,
+            pause_post_index: Mutex<Option<usize>>,
+            post_replies: Mutex<std::collections::VecDeque<Result<u64, PostFittingError>>>,
+            post_started: tokio::sync::Notify,
+            finish_post: tokio::sync::Notify,
+            post_count: AtomicUsize,
+        }
+        impl EsiProvider for ForgetMatrixProvider {
+            fn exchange<'a>(&'a self, code: &'a str, _: &'a str) -> Reply<'a, Grant> {
+                let code = code.to_owned();
+                Box::pin(async move {
+                    if code == "write-code" {
+                        let now = push::Clock::now(self.clock.as_ref());
+                        return Ok(Grant {
+                            scope: ScopeSet::WriteOnly,
+                            identity: Character {
+                                id: 123,
+                                name: "Fixture Pilot".into(),
+                            },
+                            access_token: Zeroizing::new("write-token".into()),
+                            refresh_token: None,
+                            expires_at: now + Duration::from_secs(600),
+                        });
+                    }
+                    Ok(grant("read-access", "read-refresh", 600))
+                })
+            }
+            fn refresh<'a>(
+                &'a self,
+                _: &'a str,
+                before_dispatch: &'a mut provider::BeforeRefresh<'a>,
+            ) -> Reply<'a, Grant> {
+                Box::pin(async move {
+                    before_dispatch()?;
+                    Ok(grant("read-access", "read-refresh-2", 600))
+                })
+            }
+            fn read<'a>(&'a self, _: u64, _: &'a str, _: ReadResource) -> Reply<'a, ReadResult> {
+                unreachable!()
+            }
+            fn post_fitting<'a>(
+                &'a self,
+                _: u64,
+                _: &'a str,
+                _: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Result<u64, PostFittingError>> + Send + 'a>>
+            {
+                let idx = self.post_count.fetch_add(1, Ordering::SeqCst);
+                let pause = self
+                    .pause_post_index
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|p| p == idx);
+                let reply = self
+                    .post_replies
+                    .lock()
+                    .unwrap()
+                    .pop_front()
+                    .unwrap_or(Ok(900 + idx as u64));
+                Box::pin(async move {
+                    if pause {
+                        self.post_started.notify_one();
+                        self.finish_post.notified().await;
+                    }
+                    reply
+                })
+            }
+            fn delete_fitting<'a>(&'a self, _: u64, _: &'a str, _: u64) -> Reply<'a, ()> {
+                panic!("push mode must never delete")
+            }
+        }
+
+        let directory = DisposableDirectory::new();
+        let clock = push_tests::ManualClock::new();
+        test_runtime().block_on(async {
+            let provider = Arc::new(ForgetMatrixProvider {
+                clock: clock.clone(),
+                pause_post_index: Mutex::new(None),
+                post_replies: Mutex::new(std::collections::VecDeque::new()),
+                post_started: tokio::sync::Notify::new(),
+                finish_post: tokio::sync::Notify::new(),
+                post_count: AtomicUsize::new(0),
+            });
+            let mut esi = Esi::new(CLIENT.into(), CALLBACK.into(), 12345, provider.clone());
+            esi.remembered = Some(remembered::Remembered::new(vault(&directory.0)));
+            let push = Arc::new(push::PushManager::with_clock(
+                PushConfig::default(),
+                clock.clone(),
+            ));
+            esi.push = Some(push.clone());
+            let esi = Arc::new(esi);
+            let make_sample =
+                |rev: u64| push_tests::sample_prepared(1, rev, &format!("K{rev}"), rev, "");
+
+            // 1. Forget BEFORE approval: closes with zero sends.
+            let handle = consent(&esi).await;
+            let conn_id = Uuid::parse_str(&handle).unwrap();
+            let preview = esi
+                .prepare_push_review_with(
+                    &push,
+                    push::PrepareTarget {
+                        origin_connection_id: conn_id,
+                        character: Character {
+                            id: 123,
+                            name: "Fixture Pilot".into(),
+                        },
+                        inputs: vec![push::PushFitInput {
+                            workspace: 1,
+                            revision: 1,
+                            loaded_charges: false,
+                            include_notes: false,
+                        }],
+                    },
+                    &CancellationToken::new(),
+                    |i| Ok(make_sample(i.revision)),
+                    |_| true,
+                )
+                .unwrap();
+            assert_eq!(push.list_active().unwrap().len(), 1);
+            assert_eq!(
+                serde_json::to_value(esi.forget().await.unwrap()).unwrap(),
+                json!({"forgotten": true})
+            );
+            let status = push.status(&preview.review_id, 123).unwrap();
+            assert_eq!(status.phase, push::ReviewPhase::Settled);
+            assert_eq!(status.stop_reason, Some(push::StopReason::ConnectionClosed));
+            assert!(status.stop_detail.is_some());
+            assert!(push.list_active().unwrap().is_empty());
+            assert_eq!(provider.post_count.load(Ordering::SeqCst), 0);
+
+            // 2. Forget DURING request 2 of 3 + immediate reconnect: blocks new review until settlement,
+            //    preserves ID 1, settles fit 2 once (outcome_unknown), never sends fit 3.
+            let handle2 = consent(&esi).await;
+            let conn_id2 = Uuid::parse_str(&handle2).unwrap();
+            let p2 = esi
+                .prepare_push_review_with(
+                    &push,
+                    push::PrepareTarget {
+                        origin_connection_id: conn_id2,
+                        character: Character {
+                            id: 123,
+                            name: "Fixture Pilot".into(),
+                        },
+                        inputs: (1..=3)
+                            .map(|revision| push::PushFitInput {
+                                workspace: 1,
+                                revision,
+                                loaded_charges: false,
+                                include_notes: false,
+                            })
+                            .collect(),
+                    },
+                    &CancellationToken::new(),
+                    |i| Ok(make_sample(i.revision)),
+                    |_| true,
+                )
+                .unwrap();
+            let (t2, handoff) = authorize_write(&esi, &push, &p2.review_url, vec![0, 1, 2]).await;
+            *provider.pause_post_index.lock().unwrap() = Some(1);
+            provider.post_replies.lock().unwrap().extend([
+                Ok(201),
+                Err(PostFittingError::unknown(fittings::unconfirmed())),
+            ]);
+            esi.push_approve(t2, &handoff.tab_secret, &handoff.approval_token, &[0, 1, 2])
+                .unwrap();
+            provider.post_started.notified().await;
+
+            // Forget while fit 2 is in flight -> Stopping; status works with zero live handles.
+            assert_eq!(
+                serde_json::to_value(esi.forget().await.unwrap()).unwrap(),
+                json!({"forgotten": true})
+            );
+            assert!(esi.store().unwrap().connections.is_empty());
+            let stopping = push.status(&p2.review_id, 123).unwrap();
+            assert_eq!(stopping.phase, push::ReviewPhase::Stopping);
+            assert_eq!(stopping.current_entry, Some(2));
+
+            // Reconnect immediately: new handle cannot start another review while Stopping.
+            let reconnected = consent(&esi).await;
+            let reconnected_id = Uuid::parse_str(&reconnected).unwrap();
+            let blocked = esi
+                .prepare_push_review_with(
+                    &push,
+                    push::PrepareTarget {
+                        origin_connection_id: reconnected_id,
+                        character: Character {
+                            id: 123,
+                            name: "Fixture Pilot".into(),
+                        },
+                        inputs: vec![push::PushFitInput {
+                            workspace: 1,
+                            revision: 9,
+                            loaded_charges: false,
+                            include_notes: false,
+                        }],
+                    },
+                    &CancellationToken::new(),
+                    |i| Ok(make_sample(i.revision)),
+                    |_| true,
+                )
+                .expect_err("blocked while stopping");
+            assert_eq!(blocked.code, "review_in_progress");
+            assert!(blocked.detail.contains("(stopping)"));
+
+            // Let fit 2 settle as outcome_unknown.
+            provider.finish_post.notify_one();
+            let mut settled = push.status(&p2.review_id, 123).unwrap();
+            for _ in 0..100 {
+                if settled.phase == push::ReviewPhase::Settled {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                settled = push.status(&p2.review_id, 123).unwrap();
+            }
+            assert_eq!(settled.phase, push::ReviewPhase::Settled);
+            assert_eq!(settled.fits[0].fitting_id, Some(201));
+            assert_eq!(settled.fits[1].status, push::EntryStatus::OutcomeUnknown);
+            assert_eq!(settled.fits[2].status, push::EntryStatus::NotSent);
+            assert!(settled.needs_in_game_check);
+            assert_eq!(provider.post_count.load(Ordering::SeqCst), 2);
+            assert_eq!(settled.remaining_seconds, 300);
+
+            // 3. Forget AFTER settlement + immediate reconnect: keeps exact original retention deadline
+            //    and surviving in-game check.
+            clock.advance(Duration::from_secs(100));
+            assert_eq!(
+                push.status(&p2.review_id, 123).unwrap().remaining_seconds,
+                200
+            );
+            assert_eq!(
+                serde_json::to_value(esi.forget().await.unwrap()).unwrap(),
+                json!({"forgotten": true})
+            );
+            let _after_reconnect = consent(&esi).await;
+            let after_forget = push.status(&p2.review_id, 123).unwrap();
+            assert_eq!(after_forget.remaining_seconds, 200);
+            assert!(after_forget.needs_in_game_check);
+            clock.advance(Duration::from_secs(200));
+            assert_eq!(
+                push.status(&p2.review_id, 123).unwrap_err().code,
+                "review_unavailable"
+            );
+        });
+    }
+
+    #[test]
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
+    fn remembered_slot_lifecycle_reads_and_reauth_under_push_mode() {
+        use sha2::{Digest, Sha256};
+
+        struct RememberedPushProvider {
+            write_exchanges: AtomicUsize,
+            read_refreshes: AtomicUsize,
+            reads: AtomicUsize,
+            posts: Mutex<Vec<String>>,
+            pause_post_index: Mutex<Option<usize>>,
+            post_started: tokio::sync::Notify,
+            finish_post: tokio::sync::Notify,
+            clock: Arc<push_tests::ManualClock>,
+        }
+        impl EsiProvider for RememberedPushProvider {
+            fn exchange<'a>(&'a self, code: &'a str, _: &'a str) -> Reply<'a, Grant> {
+                let code = code.to_owned();
+                Box::pin(async move {
+                    if code == "write-code" {
+                        self.write_exchanges.fetch_add(1, Ordering::SeqCst);
+                        let now = push::Clock::now(self.clock.as_ref());
+                        return Ok(Grant {
+                            scope: ScopeSet::WriteOnly,
+                            identity: Character {
+                                id: 123,
+                                name: "Fixture Pilot".into(),
+                            },
+                            access_token: Zeroizing::new("write-only-token".into()),
+                            refresh_token: Some(Zeroizing::new(
+                                "write-refresh-must-be-discarded".into(),
+                            )),
+                            expires_at: now + Duration::from_secs(600),
+                        });
+                    }
+                    assert_eq!(code, "read-code");
+                    Ok(grant("read-access-0", "read-refresh-0", 2))
+                })
+            }
+
+            fn refresh<'a>(
+                &'a self,
+                refresh_token: &'a str,
+                before_dispatch: &'a mut provider::BeforeRefresh<'a>,
+            ) -> Reply<'a, Grant> {
+                assert_ne!(
+                    refresh_token, "write-refresh-must-be-discarded",
+                    "write grant must never refresh"
+                );
+                let n = self.read_refreshes.fetch_add(1, Ordering::SeqCst);
+                let next_refresh = format!("read-refresh-{}", n + 1);
+                Box::pin(async move {
+                    before_dispatch()?;
+                    Ok(grant("read-access-fresh", &next_refresh, 600))
+                })
+            }
+
+            fn read<'a>(
+                &'a self,
+                id: u64,
+                access: &'a str,
+                resource: ReadResource,
+            ) -> Reply<'a, ReadResult> {
+                assert_eq!(id, 123);
+                assert_ne!(access, "write-only-token");
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                Box::pin(async move {
+                    Ok(match resource {
+                        ReadResource::Skills => ReadResult::Skills(
+                            serde_json::from_value(json!({
+                                "skills":[{"skill_id":3319,"active_skill_level":3,"trained_skill_level":4,"skillpoints_in_skill":48000}],
+                                "total_sp":48000,"unallocated_sp":0
+                            }))
+                            .unwrap(),
+                        ),
+                        ReadResource::Fittings => ReadResult::Fittings(vec![
+                            serde_json::from_str(SELECTED_FITTING).unwrap(),
+                        ]),
+                        ReadResource::SecurityStatus => unreachable!(),
+                    })
+                })
+            }
+
+            fn post_fitting<'a>(
+                &'a self,
+                character_id: u64,
+                access_token: &'a str,
+                body: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Result<u64, PostFittingError>> + Send + 'a>>
+            {
+                assert_eq!(character_id, 123);
+                assert_eq!(access_token, "write-only-token");
+                let idx = {
+                    let mut posts = self.posts.lock().unwrap();
+                    posts.push(body.to_owned());
+                    posts.len() - 1
+                };
+                let pause = self
+                    .pause_post_index
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|p| p == idx);
+                Box::pin(async move {
+                    if pause {
+                        self.post_started.notify_one();
+                        self.finish_post.notified().await;
+                    }
+                    Ok(555 + idx as u64)
+                })
+            }
+
+            fn delete_fitting<'a>(&'a self, _: u64, _: &'a str, _: u64) -> Reply<'a, ()> {
+                panic!("push mode must never delete")
+            }
+        }
+
+        let directory = DisposableDirectory::new();
+        let clock = push_tests::ManualClock::new();
+        let provider = Arc::new(RememberedPushProvider {
+            write_exchanges: AtomicUsize::new(0),
+            read_refreshes: AtomicUsize::new(0),
+            reads: AtomicUsize::new(0),
+            posts: Mutex::new(Vec::new()),
+            pause_post_index: Mutex::new(None),
+            post_started: tokio::sync::Notify::new(),
+            finish_post: tokio::sync::Notify::new(),
+            clock: clock.clone(),
+        });
+
+        let make_service_with = |provider: Arc<RememberedPushProvider>,
+                                 clock: Arc<push_tests::ManualClock>,
+                                 config: PushConfig| {
+            let push = Arc::new(push::PushManager::with_clock(config, clock));
+            let mut esi = Esi::new(CLIENT.into(), CALLBACK.into(), 12345, provider);
+            esi.remembered = Some(remembered::Remembered::new(vault(&directory.0)));
+            esi.push = Some(push.clone());
+            (Arc::new(esi), push)
+        };
+        let make_service = |provider: Arc<RememberedPushProvider>,
+                            clock: Arc<push_tests::ManualClock>| {
+            make_service_with(provider, clock, PushConfig::default())
+        };
+
+        let sample = |rev: u64, name: &str| push_tests::sample_prepared(1, rev, name, rev, "");
+
+        test_runtime().block_on(async {
+            // 1. Initial read-only remembered sign-in, then restart with startup check + resume + reads.
+            {
+                let (esi, _) = make_service(provider.clone(), clock.clone());
+                let begin = esi.begin().unwrap();
+                let state = browser_start(&esi, &begin);
+                assert!(
+                    esi.callback(&state, ConsentCallback::Code("read-code"))
+                        .await
+                        .unwrap()
+                );
+                let _ = connected(esi.status(&begin.attempt, false).unwrap());
+                assert_eq!(provider.write_exchanges.load(Ordering::SeqCst), 0);
+            }
+
+            // 2. Restarted session: startup check, resume, refresh, Skills & Fittings reads,
+            //    preview and status make zero write authorization requests.
+            {
+                let (esi, push) = make_service(provider.clone(), clock.clone());
+                esi.start_check().unwrap().await.unwrap();
+                let handle = connected(esi.resume().await.unwrap());
+                let conn_id = Uuid::parse_str(&handle).unwrap();
+                assert!(matches!(
+                    esi.read(ReadRequest {
+                        connection: handle.clone(),
+                        resource: ReadResource::Skills,
+                    })
+                    .await
+                    .unwrap(),
+                    ReadResult::Skills(_)
+                ));
+                assert!(matches!(
+                    esi.read(ReadRequest {
+                        connection: handle.clone(),
+                        resource: ReadResource::Fittings,
+                    })
+                    .await
+                    .unwrap(),
+                    ReadResult::Fittings(_)
+                ));
+                assert_eq!(provider.write_exchanges.load(Ordering::SeqCst), 0);
+                assert_eq!(provider.read_refreshes.load(Ordering::SeqCst), 1);
+
+                // Push #1: success (discards write refresh token, leaves vault read-only).
+                let p1 = esi
+                    .prepare_push_review_with(
+                        &push,
+                        push::PrepareTarget {
+                            origin_connection_id: conn_id,
+                            character: Character {
+                                id: 123,
+                                name: "Fixture Pilot".into(),
+                            },
+                            inputs: vec![push::PushFitInput {
+                                workspace: 1,
+                                revision: 1,
+                                loaded_charges: false,
+                                include_notes: false,
+                            }],
+                        },
+                        &CancellationToken::new(),
+                        |_| Ok(sample(1, "Success")),
+                        |_| true,
+                    )
+                    .unwrap();
+                let _ = push.status(&p1.review_id, 123).unwrap();
+                assert_eq!(provider.write_exchanges.load(Ordering::SeqCst), 0);
+                let (t1, h1) = authorize_write(&esi, &push, &p1.review_url, vec![0]).await;
+                esi.push_approve(t1, &h1.tab_secret, &h1.approval_token, &[0])
+                    .unwrap();
+                for _ in 0..200 {
+                    if push.status(&p1.review_id, 123).unwrap().phase == push::ReviewPhase::Settled
+                    {
+                        break;
+                    }
+                    tokio::task::yield_now().await;
+                }
+                assert_eq!(
+                    push.status(&p1.review_id, 123).unwrap().stop_reason,
+                    Some(push::StopReason::Completed)
+                );
+                assert_eq!(provider.posts.lock().unwrap().len(), 1);
+                assert_eq!(provider.write_exchanges.load(Ordering::SeqCst), 1);
+
+                // Push #2: denial.
+                let p2 = esi
+                    .prepare_push_review_with(
+                        &push,
+                        push::PrepareTarget {
+                            origin_connection_id: conn_id,
+                            character: Character {
+                                id: 123,
+                                name: "Fixture Pilot".into(),
+                            },
+                            inputs: vec![push::PushFitInput {
+                                workspace: 1,
+                                revision: 1,
+                                loaded_charges: false,
+                                include_notes: false,
+                            }],
+                        },
+                        &CancellationToken::new(),
+                        |_| Ok(sample(1, "Denied")),
+                        |_| true,
+                    )
+                    .unwrap();
+                let t2 = push_tests::url_token_from(&p2.review_url);
+                let auth2 = esi
+                    .push_authorize(
+                        t2,
+                        push::AuthorizeRequest {
+                            form_token: push
+                                .selection_page(t2)
+                                .unwrap()
+                                .unwrap()
+                                .authorize_form_token,
+                            secret_digest: Sha256::digest(b"s2").into(),
+                            channel: random_secret().unwrap(),
+                            selected_indices: vec![0],
+                        },
+                    )
+                    .unwrap();
+                let st2 = auth2
+                    .query_pairs()
+                    .find(|(k, _)| k == "state")
+                    .unwrap()
+                    .1
+                    .into_owned();
+                assert!(matches!(
+                    esi.push_callback(&st2, &ConsentCallback::Denied).await,
+                    Some(push::PushCallbackOutcome::Denied)
+                ));
+                assert_eq!(
+                    push.status(&p2.review_id, 123).unwrap().stop_reason,
+                    Some(push::StopReason::Denied)
+                );
+
+                // Push #3: review timeout.
+                let p3 = esi
+                    .prepare_push_review_with(
+                        &push,
+                        push::PrepareTarget {
+                            origin_connection_id: conn_id,
+                            character: Character {
+                                id: 123,
+                                name: "Fixture Pilot".into(),
+                            },
+                            inputs: vec![push::PushFitInput {
+                                workspace: 1,
+                                revision: 1,
+                                loaded_charges: false,
+                                include_notes: false,
+                            }],
+                        },
+                        &CancellationToken::new(),
+                        |_| Ok(sample(1, "Timeout")),
+                        |_| true,
+                    )
+                    .unwrap();
+                clock.advance(Duration::from_secs(300));
+                assert_eq!(
+                    push.status(&p3.review_id, 123).unwrap().stop_reason,
+                    Some(push::StopReason::ReviewExpired)
+                );
+            }
+
+            // 3. Interrupt BEFORE dispatch (at AwaitingApproval) and restart without replaying work.
+            let pre_dispatch_id = {
+                let (esi, push) = make_service(provider.clone(), clock.clone());
+                let handle = connected(esi.resume().await.unwrap());
+                let conn_id = Uuid::parse_str(&handle).unwrap();
+                let p = esi
+                    .prepare_push_review_with(
+                        &push,
+                        push::PrepareTarget {
+                            origin_connection_id: conn_id,
+                            character: Character {
+                                id: 123,
+                                name: "Fixture Pilot".into(),
+                            },
+                            inputs: vec![push::PushFitInput {
+                                workspace: 1,
+                                revision: 1,
+                                loaded_charges: false,
+                                include_notes: false,
+                            }],
+                        },
+                        &CancellationToken::new(),
+                        |_| Ok(sample(1, "InterruptedBeforeDispatch")),
+                        |_| true,
+                    )
+                    .unwrap();
+                let _ = authorize_write(&esi, &push, &p.review_url, vec![0]).await;
+                assert_eq!(
+                    push.status(&p.review_id, 123).unwrap().phase,
+                    push::ReviewPhase::AwaitingApproval
+                );
+                p.review_id
+            };
+            {
+                let (restarted, restarted_push) = make_service(provider.clone(), clock.clone());
+                let old_err = restarted_push
+                    .status(&pre_dispatch_id, 123)
+                    .expect_err("old review unavailable after restart");
+                assert_eq!(old_err.code, "review_unavailable");
+                assert!(old_err.detail.contains("Check EVE"));
+                assert_eq!(provider.posts.lock().unwrap().len(), 1);
+                let _ = connected(restarted.resume().await.unwrap());
+                assert_eq!(provider.posts.lock().unwrap().len(), 1);
+            }
+        });
+
+        // 4. Interrupt AFTER dispatch (mid-request 2 of 3) by shutting down runtime and restarting.
+        let during_dispatch_id = {
+            let crash_rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            // Run with custom timeouts before restart so step 6 verifies restart without overrides
+            // restores default 300 s / 300 s limits on the resumed read-only slot.
+            let (esi, push) = make_service_with(
+                provider.clone(),
+                clock.clone(),
+                PushConfig {
+                    review_timeout: Duration::from_secs(1800),
+                    push_timeout: Duration::from_secs(1200),
+                },
+            );
+            let review_id = crash_rt.block_on(async {
+                let handle = connected(esi.resume().await.unwrap());
+                let conn_id = Uuid::parse_str(&handle).unwrap();
+                let p = esi
+                    .prepare_push_review_with(
+                        &push,
+                        push::PrepareTarget {
+                            origin_connection_id: conn_id,
+                            character: Character {
+                                id: 123,
+                                name: "Fixture Pilot".into(),
+                            },
+                            inputs: (1..=3)
+                                .map(|revision| push::PushFitInput {
+                                    workspace: 1,
+                                    revision,
+                                    loaded_charges: false,
+                                    include_notes: false,
+                                })
+                                .collect(),
+                        },
+                        &CancellationToken::new(),
+                        |i| Ok(sample(i.revision, &format!("MidCrash{}", i.revision))),
+                        |_| true,
+                    )
+                    .unwrap();
+                assert_eq!(p.review_timeout_seconds, 1800);
+                assert_eq!(p.push_timeout_seconds, 1200);
+                let (t, h) = authorize_write(&esi, &push, &p.review_url, vec![0, 1, 2]).await;
+                // posts currently has 1 entry; fit 1 is index 1 (succeeds), fit 2 is index 2 (pauses).
+                *provider.pause_post_index.lock().unwrap() = Some(2);
+                esi.push_approve(t, &h.tab_secret, &h.approval_token, &[0, 1, 2])
+                    .unwrap();
+                provider.post_started.notified().await;
+                p.review_id
+            });
+            drop(crash_rt);
+            *provider.pause_post_index.lock().unwrap() = None;
+            review_id
+        };
+        // Only fit 1 and in-flight fit 2 were attempted; fit 3 was never sent.
+        assert_eq!(provider.posts.lock().unwrap().len(), 3);
+
+        // 5. Inspect vault directly: zero write tokens stored; only rotated read refresh token remains.
+        let stored = vault(&directory.0).load().unwrap().unwrap();
+        assert_eq!(stored.character_id, 123);
+        assert!(stored.refresh_token.starts_with("read-refresh-"));
+        assert_ne!(
+            stored.refresh_token.as_str(),
+            "write-refresh-must-be-discarded"
+        );
+
+        // 6. Restart after mid-dispatch loss: old review is unavailable, zero replay happens,
+        //    original read-only slot resumes and a second push requires fresh write authorization.
+        test_runtime().block_on(async {
+            let (restarted, restarted_push) = make_service(provider.clone(), clock.clone());
+            assert_eq!(
+                restarted_push
+                    .status(&during_dispatch_id, 123)
+                    .expect_err("interrupted review unavailable after restart")
+                    .code,
+                "review_unavailable"
+            );
+            restarted.start_check().unwrap().await.unwrap();
+            let resumed = connected(restarted.resume().await.unwrap());
+            assert_eq!(
+                restarted.connection(&resumed).unwrap().scope,
+                ScopeSet::Read
+            );
+            assert!(matches!(
+                restarted
+                    .read(ReadRequest {
+                        connection: resumed.clone(),
+                        resource: ReadResource::Skills,
+                    })
+                    .await
+                    .unwrap(),
+                ReadResult::Skills(_)
+            ));
+            let next_push = restarted
+                .prepare_push_review_with(
+                    &restarted_push,
+                    push::PrepareTarget {
+                        origin_connection_id: Uuid::parse_str(&resumed).unwrap(),
+                        character: Character {
+                            id: 123,
+                            name: "Fixture Pilot".into(),
+                        },
+                        inputs: vec![push::PushFitInput {
+                            workspace: 1,
+                            revision: 1,
+                            loaded_charges: false,
+                            include_notes: false,
+                        }],
+                    },
+                    &CancellationToken::new(),
+                    |_| Ok(sample(1, "SecondPush")),
+                    |_| true,
+                )
+                .unwrap();
+            assert_eq!(next_push.phase, push::ReviewPhase::PendingSelection);
+            assert_eq!(next_push.review_timeout_seconds, 300);
+            assert_eq!(next_push.push_timeout_seconds, 300);
+            // A successful read-token refresh during an active review must not restart the review clock.
+            clock.advance(Duration::from_secs(100));
+            assert_eq!(
+                restarted_push
+                    .status(&next_push.review_id, 123)
+                    .unwrap()
+                    .remaining_seconds,
+                200
+            );
+            let refreshes_before = provider.read_refreshes.load(Ordering::SeqCst);
+            restarted
+                .connection(&resumed)
+                .unwrap()
+                .tokens
+                .lock()
+                .await
+                .as_mut()
+                .unwrap()
+                .expires_at = Instant::now() - Duration::from_secs(1);
+            assert!(matches!(
+                restarted
+                    .read(ReadRequest {
+                        connection: resumed.clone(),
+                        resource: ReadResource::Skills,
+                    })
+                    .await
+                    .unwrap(),
+                ReadResult::Skills(_)
+            ));
+            assert_eq!(
+                provider.read_refreshes.load(Ordering::SeqCst),
+                refreshes_before + 1
+            );
+            assert_eq!(
+                restarted_push
+                    .status(&next_push.review_id, 123)
+                    .unwrap()
+                    .remaining_seconds,
+                200
+            );
+            assert_eq!(provider.posts.lock().unwrap().len(), 3);
+            assert_eq!(provider.write_exchanges.load(Ordering::SeqCst), 3);
+        });
     }
 }

@@ -14,7 +14,7 @@ pub(super) fn connect(esi: &Esi, id: u64, writes: bool) -> String {
         "",
         3600,
     );
-    grant.fitting_writes = writes;
+    grant.scope = ScopeSet::from_legacy_flag(writes);
     grant.refresh_token = None;
     if id == 124 {
         grant.identity = Character {

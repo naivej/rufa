@@ -46,94 +46,173 @@ pub(super) fn advertised(name: &str, offline: bool, live: bool) -> bool {
 // separate producers. Only publish the details each operation can return.
 // Run once when building the catalog, including for the release packer.
 #[cfg(any(test, not(rufa_bundled_tools)))]
-pub(super) fn publish(router: &mut super::ToolRouter<super::Server>) {
+pub(super) fn adapt_push_router(router: &mut super::ToolRouter<super::Server>) -> Vec<String> {
+    let mut adapted = Vec::new();
     for route in router.map.values_mut() {
-        let tool = &mut route.attr;
-        let Some(output) = &mut tool.output_schema else {
-            continue;
-        };
-        let Some(definitions) = std::sync::Arc::make_mut(output)
-            .get_mut("$defs")
-            .and_then(serde_json::Value::as_object_mut)
-        else {
-            continue;
-        };
-        // Both readers page through market items, but only the saved grid
-        // can carry override rows and only catalog browsing offers shortcuts.
-        match tool.name.as_ref() {
-            "browse_catalog" => {
-                definitions.get_mut("MarketItemPage").unwrap()["properties"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("attribute_overrides");
-                definitions.get_mut("MarketMember").unwrap()["properties"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("overrides");
-                for name in ["OverridePage", "UnresolvedOverride", "SavedOverride"] {
-                    definitions.remove(name);
+        if adapt_push_tool(&mut route.attr) {
+            adapted.push(route.attr.name.to_string());
+        }
+    }
+    adapted
+}
+
+#[cfg(any(test, not(rufa_bundled_tools)))]
+fn adapt_push_tool(tool: &mut rmcp::model::Tool) -> bool {
+    match tool.name.as_ref() {
+        "manage_esi_fittings" => {
+            tool.description = Some(
+                r#"One-time EVE fitting push on Tranquility. The connection stays read-only. Use {"action":"preview_post","server":"Tranquility","connection":"<handle>","character_id":123,"fits":[{"workspace":1,"revision":1,"loaded_charges":true}]} or supply the fit fields at the top level. include_notes defaults to false. One ordered batch uses one of eight review slots per connection. Allow 64 KiB per fitting body, 4 MiB per review and 16 MiB across reviews. Keep source workspaces open until settlement; releasing a required workspace stops an active review. Present review_url to the player for selection, separate write-only EVE sign-in and confirmation in the original tab. Never approve for the player. Keep note text out of MCP replies. Use {"action":"post_status","review_id":"<id>","character_id":123} or cancel_preview even after disconnect. Recover a lost preview via get_esi_connection with {"operation":"list"} and active_reviews. Verify created IDs with read_esi_character and check outcome_unknown in EVE before another attempt. Direct posting and deletion are disabled. For Thunderdome use export_fit with format eft."#.into(),
+            );
+            tool.input_schema = super::object_schema::<super::esi::PushFittingAction>();
+            tool.output_schema = Some(super::object_output::<super::esi::PushFittingOutcome>());
+        }
+        "begin_esi_connection" => {
+            tool.description = Some(
+                "Start a five-minute read-only EVE sign-in attempt. Present sign_in_url to the player. They open the local Rufa page in a browser on the machine running Rufa and sign in on EVE Online. Never ask for credentials or callback data. Use get_esi_connection with attempt to check the outcome. The connection reads skills and saved fittings and stays read-only. If remember_grant is true, tell the player that continuing saves read-only access for this OS user. In push mode, write permission is requested separately during manage_esi_fittings review, never during read-only sign-in.".into(),
+            );
+        }
+        "get_esi_connection" => {
+            if let Some(description) = &mut tool.description {
+                description.to_mut().push_str(" In push mode, listing also reports push_on_demand and active_reviews. Use these unsettled reviews to recover a lost preview_post reply. Listing never requests write access.");
+            }
+        }
+        "release_esi_connection" => {
+            if let Some(description) = &mut tool.description {
+                description.to_mut().push_str(" In push mode, closing a connection with an active fitting push review stops further sends while preserving earlier IDs and any in-flight request outcome.");
+            }
+        }
+        "forget_esi_connection" => {
+            if let Some(description) = &mut tool.description {
+                description.to_mut().push_str(" In push mode, forgetting the account also stops further sends for any active fitting push review while preserving earlier IDs and any in-flight request outcome.");
+            }
+        }
+        "release_workspace" => {
+            if let Some(description) = &mut tool.description {
+                description.to_mut().push_str(" Releasing a workspace required by an active EVE fitting push review stops further sends for that review.");
+            }
+        }
+        _ => return false,
+    }
+    true
+}
+
+#[cfg(any(test, not(rufa_bundled_tools)))]
+pub(super) fn publish(router: &mut super::ToolRouter<super::Server>, push_enabled: bool) {
+    for route in router.map.values_mut() {
+        publish_tool(&mut route.attr, push_enabled);
+    }
+}
+
+#[cfg(any(test, not(rufa_bundled_tools)))]
+fn publish_tool(tool: &mut rmcp::model::Tool, push_enabled: bool) {
+    let Some(output) = &mut tool.output_schema else {
+        return;
+    };
+    if tool.name == "get_esi_connection" && !push_enabled {
+        let root = std::sync::Arc::make_mut(output);
+        if let Some(variants) = root
+            .get_mut("anyOf")
+            .and_then(serde_json::Value::as_array_mut)
+        {
+            for variant in variants {
+                if let Some(properties) = variant
+                    .get_mut("properties")
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    properties.remove("push_on_demand");
+                    properties.remove("active_reviews");
                 }
             }
-            "read_attribute_overrides" => {
-                let page = definitions.get_mut("MarketItemPage").unwrap();
-                let properties = page["properties"].as_object_mut().unwrap();
-                properties.remove("fit_charges");
-                properties.remove("shortcuts");
-                page["required"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push("attribute_overrides".into());
-                let member = definitions.get_mut("MarketMember").unwrap();
-                member["properties"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("direct_member");
-                member["required"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push("overrides".into());
-                definitions.remove("FitMarketCharges");
+        }
+        if let Some(definitions) = root
+            .get_mut("$defs")
+            .and_then(serde_json::Value::as_object_mut)
+        {
+            definitions.remove("ActiveReviewSummary");
+            definitions.remove("ReviewPhase");
+        }
+    }
+    let Some(definitions) = std::sync::Arc::make_mut(output)
+        .get_mut("$defs")
+        .and_then(serde_json::Value::as_object_mut)
+    else {
+        return;
+    };
+    // Both readers page through market items, but only the saved grid
+    // can carry override rows and only catalog browsing offers shortcuts.
+    match tool.name.as_ref() {
+        "browse_catalog" => {
+            definitions.get_mut("MarketItemPage").unwrap()["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("attribute_overrides");
+            definitions.get_mut("MarketMember").unwrap()["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("overrides");
+            for name in ["OverridePage", "UnresolvedOverride", "SavedOverride"] {
+                definitions.remove(name);
             }
-            _ => {}
         }
-        if !definitions.contains_key("Issue") {
-            continue;
+        "read_attribute_overrides" => {
+            let page = definitions.get_mut("MarketItemPage").unwrap();
+            let properties = page["properties"].as_object_mut().unwrap();
+            properties.remove("fit_charges");
+            properties.remove("shortcuts");
+            page["required"]
+                .as_array_mut()
+                .unwrap()
+                .push("attribute_overrides".into());
+            let member = definitions.get_mut("MarketMember").unwrap();
+            member["properties"]
+                .as_object_mut()
+                .unwrap()
+                .remove("direct_member");
+            member["required"]
+                .as_array_mut()
+                .unwrap()
+                .push("overrides".into());
+            definitions.remove("FitMarketCharges");
         }
-        let fit = matches!(
-            tool.name.as_ref(),
-            "derive_fit" | "import_fit_files" | "evaluate_fits"
-        );
-        let save = matches!(tool.name.as_ref(), "save_fit" | "recover_save_receipt");
-        for (field, definition, applicable) in [
-            ("conflict", "ReplacementConflict", save),
-            ("mutation_clamp", "MutationClamp", fit),
-            ("fitting_limit", "FittingLimit", fit),
-        ] {
-            if !applicable
-                && let Some(properties) = definitions
-                    .get_mut("Issue")
-                    .and_then(|issue| issue.get_mut("properties"))
-                    .and_then(serde_json::Value::as_object_mut)
-                && properties.remove(field).is_some()
+        _ => {}
+    }
+    if !definitions.contains_key("Issue") {
+        return;
+    }
+    let fit = matches!(
+        tool.name.as_ref(),
+        "derive_fit" | "import_fit_files" | "evaluate_fits"
+    );
+    let save = matches!(tool.name.as_ref(), "save_fit" | "recover_save_receipt");
+    for (field, definition, applicable) in [
+        ("conflict", "ReplacementConflict", save),
+        ("mutation_clamp", "MutationClamp", fit),
+        ("fitting_limit", "FittingLimit", fit),
+    ] {
+        if !applicable
+            && let Some(properties) = definitions
+                .get_mut("Issue")
+                .and_then(|issue| issue.get_mut("properties"))
+                .and_then(serde_json::Value::as_object_mut)
+            && properties.remove(field).is_some()
+        {
+            definitions.remove(definition);
+        }
+    }
+    // Sources and candidates carry fitting diagnostics. Legacy revision and fleet rows use plain issues.
+    if tool.name == "evaluate_fits" {
+        let mut comparison = definitions["Issue"].clone();
+        let properties = comparison["properties"].as_object_mut().unwrap();
+        properties.remove("mutation_clamp");
+        properties.remove("fitting_limit");
+        definitions.insert("ComparisonIssue".into(), comparison);
+        for name in ["Variant", "FleetVariant"] {
+            for variant in definitions.get_mut(name).unwrap()["oneOf"]
+                .as_array_mut()
+                .unwrap()
             {
-                definitions.remove(definition);
-            }
-        }
-        // Sources and candidates carry fitting diagnostics. Legacy revision and fleet rows use plain issues.
-        if tool.name == "evaluate_fits" {
-            let mut comparison = definitions["Issue"].clone();
-            let properties = comparison["properties"].as_object_mut().unwrap();
-            properties.remove("mutation_clamp");
-            properties.remove("fitting_limit");
-            definitions.insert("ComparisonIssue".into(), comparison);
-            for name in ["Variant", "FleetVariant"] {
-                for variant in definitions.get_mut(name).unwrap()["oneOf"]
-                    .as_array_mut()
-                    .unwrap()
-                {
-                    if let Some(issue) = variant.pointer_mut("/properties/issue") {
-                        *issue = serde_json::json!({"$ref":"#/$defs/ComparisonIssue"});
-                    }
+                if let Some(issue) = variant.pointer_mut("/properties/issue") {
+                    *issue = serde_json::json!({"$ref":"#/$defs/ComparisonIssue"});
                 }
             }
         }
@@ -171,14 +250,16 @@ pub(super) type Published = Arc<SessionTools>;
 #[cfg(rufa_bundled_tools)]
 pub(super) struct SessionTools {
     handlers: ToolRouter<Server>,
+    push_enabled: bool,
     discovery: Discovery,
 }
 
 #[cfg(rufa_bundled_tools)]
 impl SessionTools {
-    pub(super) fn new(handlers: ToolRouter<Server>) -> Published {
+    pub(super) fn new(handlers: ToolRouter<Server>, push_enabled: bool) -> Published {
         let tools = Arc::new(Self {
             handlers,
+            push_enabled,
             discovery: Discovery::default(),
         });
         // Acquire before spawning. A client may skip discovery altogether,
@@ -197,6 +278,15 @@ impl SessionTools {
             let mut tools = unpack(data);
             // The router includes only the routes enabled by this session.
             tools.retain(|tool| self.handlers.get(tool.name.as_ref()).is_some());
+            if self.push_enabled {
+                let push_data =
+                    include_bytes!(concat!(env!("RUFA_TOOL_OUTPUT"), "/push_tools.lz4"));
+                for adapted in unpack(push_data) {
+                    if let Some(slot) = tools.iter_mut().find(|tool| tool.name == adapted.name) {
+                        *slot = adapted;
+                    }
+                }
+            }
             tools
         })
     }
@@ -288,7 +378,7 @@ fn round_trip_tool_definitions() {
     ];
     let mut all = Vec::new();
     for (name, mut group) in groups {
-        publish(&mut group);
+        publish(&mut group, false);
         let tools = group.list_all();
         assert!(!tools.is_empty());
 
@@ -307,14 +397,118 @@ fn round_trip_tool_definitions() {
     }
     all.sort_by(|a, b| a.name.cmp(&b.name));
     assert!(all.windows(2).all(|pair| pair[0].name != pair[1].name));
+    let std_conn = all
+        .iter()
+        .find(|tool| tool.name == "get_esi_connection")
+        .unwrap();
+    let std_conn_json = serde_json::to_string(std_conn.output_schema.as_ref().unwrap()).unwrap();
+    for push_only in [
+        "push_on_demand",
+        "active_reviews",
+        "ActiveReviewSummary",
+        "ReviewPhase",
+    ] {
+        assert!(
+            !std_conn_json.contains(push_only),
+            "standard get_esi_connection leaked {push_only}"
+        );
+    }
     let packed = lz4_flex::block::compress_prepend_size(&serde_json::to_vec(&all).unwrap());
     let decoded = unpack(&packed);
     assert_eq!(
         serde_json::to_value(&all).unwrap(),
         serde_json::to_value(decoded).unwrap()
     );
+
+    let mut push_group = Server::shared_tool_router();
+    push_group.merge(Server::esi_router());
+    push_group.merge(Server::remembered_esi_router());
+    let adapted_names = adapt_push_router(&mut push_group);
+    publish(&mut push_group, true);
+    let push_tools: Vec<Tool> = push_group
+        .list_all()
+        .into_iter()
+        .filter(|tool| adapted_names.iter().any(|name| name == tool.name.as_ref()))
+        .collect();
+    assert_eq!(push_tools.len(), 6);
+    for isolated in [
+        "release_workspace",
+        "release_esi_connection",
+        "forget_esi_connection",
+    ] {
+        let std_desc = all
+            .iter()
+            .find(|tool| tool.name == isolated)
+            .unwrap()
+            .description
+            .as_deref()
+            .unwrap();
+        assert!(
+            !std_desc.contains("fitting push"),
+            "standard {isolated} leaked push wording"
+        );
+        let push_desc = push_tools
+            .iter()
+            .find(|tool| tool.name == isolated)
+            .unwrap()
+            .description
+            .as_deref()
+            .unwrap();
+        assert!(
+            push_desc.contains("fitting push"),
+            "push {isolated} missing push stop guidance"
+        );
+    }
+    let push_begin = push_tools
+        .iter()
+        .find(|tool| tool.name == "begin_esi_connection")
+        .unwrap();
+    let push_begin_desc = push_begin.description.as_deref().unwrap();
+    assert!(push_begin_desc.contains("stays read-only"));
+    assert!(!push_begin_desc.contains("choose that additional access"));
+    let push_conn = push_tools
+        .iter()
+        .find(|tool| tool.name == "get_esi_connection")
+        .unwrap();
+    let push_conn_json = serde_json::to_string(push_conn.output_schema.as_ref().unwrap()).unwrap();
+    for expected in [
+        "push_on_demand",
+        "active_reviews",
+        "ActiveReviewSummary",
+        "ReviewPhase",
+    ] {
+        assert!(
+            push_conn_json.contains(expected),
+            "push get_esi_connection missing {expected}"
+        );
+    }
+    let manage = push_tools
+        .iter()
+        .find(|tool| tool.name == "manage_esi_fittings")
+        .unwrap();
+    let defs = manage
+        .output_schema
+        .as_ref()
+        .and_then(|s| s.get("$defs"))
+        .and_then(serde_json::Value::as_object)
+        .unwrap();
+    for forbidden in ["ReplacementConflict", "MutationClamp", "FittingLimit"] {
+        assert!(
+            !defs.contains_key(forbidden),
+            "push manage_esi_fittings leaked {forbidden}"
+        );
+    }
+    let packed_push =
+        lz4_flex::block::compress_prepend_size(&serde_json::to_vec(&push_tools).unwrap());
+    let decoded_push = unpack(&packed_push);
+    assert_eq!(
+        serde_json::to_value(&push_tools).unwrap(),
+        serde_json::to_value(decoded_push).unwrap()
+    );
+
     if let Some(directory) = output {
         fs::write(directory.join("tools.lz4"), packed).unwrap();
+        fs::write(directory.join("push_tools.lz4"), packed_push).unwrap();
         fs::write(directory.join("routers.rs"), routes).unwrap();
     }
 }

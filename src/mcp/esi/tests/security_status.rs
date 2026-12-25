@@ -48,7 +48,12 @@ impl EsiProvider for FixtureProvider {
         panic!("a read-only fixture must not delete a fitting")
     }
 
-    fn post_fitting<'a>(&'a self, _: u64, _: &'a str, _: &'a str) -> Reply<'a, u64> {
+    fn post_fitting<'a>(
+        &'a self,
+        _: u64,
+        _: &'a str,
+        _: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<u64, provider::PostFittingError>> + Send + 'a>> {
         panic!("a security read must not post a fitting")
     }
 
@@ -129,7 +134,7 @@ fn remote_security_status_matches_controlled_responses_over_mcp() {
         let esi = Arc::new(Esi::new(client_id, redirect_uri, 34567, provider.clone()));
         let connect = |id, bearer: &str, refresh: Option<&str>| {
             let grant = Grant {
-                fitting_writes: false,
+                scope: provider::ScopeSet::Read,
                 identity: Character { id, name: "Fixture Pilot".into() },
                 access_token: Zeroizing::new(String::from(bearer)),
                 refresh_token: refresh.map(|value: &str| Zeroizing::new(value.to_string())),

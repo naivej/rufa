@@ -23,8 +23,8 @@ use deletion::Deletion;
 pub(super) use deletion::delete_unknown;
 
 const LIFETIME: Duration = Duration::from_secs(300);
-const MAX_CONFIRMATIONS: usize = 8;
-const MAX_BODY_BYTES: usize = 64 * 1024;
+pub(super) const MAX_CONFIRMATIONS: usize = 8;
+pub(super) const MAX_BODY_BYTES: usize = 64 * 1024;
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -289,7 +289,7 @@ impl Esi {
                 false,
             ));
         }
-        if !self.allow_fitting_writes || !connection.fitting_writes {
+        if !self.allow_fitting_writes || !connection.scope.allows_legacy_writes() {
             return Err(issue(
                 "permission_denied",
                 "connection",
@@ -395,7 +395,7 @@ impl Esi {
             biased;
             _ = connection.closed.cancelled() => Err(unconfirmed()),
             _ = cancellation.cancelled() => Err(unconfirmed()),
-            result = self.provider.post_fitting(connection.character.id, token.as_str(), &post.body) => result,
+            result = self.provider.post_fitting(connection.character.id, token.as_str(), &post.body) => result.map_err(|error| error.issue),
         }.map(|fitting_id| FittingOutcome::Created {
             character: connection.character.clone(), workspace: post.workspace,
             revision: post.revision, loaded_charges: post.loaded_charges, fitting_id,

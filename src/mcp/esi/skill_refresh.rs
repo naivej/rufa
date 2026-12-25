@@ -6,6 +6,8 @@ use rufa::preview::{
     CharacterRefreshCommit, PreparedSkillRefresh, Preview, RefreshedCharacter, SecurityRefreshIssue,
 };
 
+pub(super) const SKILL_REFRESH_PREVIEW_LIFETIME: Duration = Duration::from_secs(300);
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(tag = "operation", rename_all = "snake_case", deny_unknown_fields)]
 pub(in crate::mcp) enum RefreshRequest {
@@ -30,6 +32,12 @@ pub(super) struct Pending {
     expires: Instant,
     profile: u64,
     preview: Arc<PreparedSkillRefresh>,
+}
+
+impl Pending {
+    fn is_valid_at(&self, now: Instant, profile: u64) -> bool {
+        self.expires > now && self.profile == profile
+    }
 }
 
 fn unavailable() -> Issue {
@@ -110,7 +118,7 @@ impl Esi {
                 }
                 let result = prepared.result();
                 *handle.refresh.lock().map_err(|_| unavailable())? = Some(Pending {
-                    expires: Instant::now() + ATTEMPT_LIFETIME,
+                    expires: Instant::now() + self.skill_refresh_lifetime(),
                     profile,
                     preview: Arc::new(prepared),
                 });
@@ -148,8 +156,7 @@ impl Esi {
                     .as_ref()
                     .filter(|pending| {
                         !handle.closed.is_cancelled()
-                            && pending.expires > Instant::now()
-                            && pending.profile == profile
+                            && pending.is_valid_at(Instant::now(), profile)
                     })
                     .map(|pending| pending.preview.clone());
                 preview

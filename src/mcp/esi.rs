@@ -4,8 +4,11 @@ mod browser;
 mod fittings;
 mod http;
 mod provider;
+mod push;
+mod push_browser;
 mod skill_refresh;
 pub(super) use fittings::{FittingAction, FittingOutcome};
+pub(super) use push::{PushConfig, PushFittingAction, PushFittingOutcome};
 pub(super) use skill_refresh::RefreshRequest;
 mod remembered;
 mod vault;
@@ -31,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use provider::{Character, EsiProvider, EveProvider, Grant};
+use provider::{Character, EsiProvider, EveProvider, Grant, ScopeSet};
 pub(super) use provider::{ReadResource, ReadResult};
 
 const ATTEMPT_LIFETIME: Duration = Duration::from_secs(300);
@@ -132,6 +135,10 @@ pub(super) enum ConnectionResult {
         connections: Vec<SessionConnection>,
         #[serde(skip_serializing_if = "Option::is_none")]
         startup_check: Option<remembered::CheckStatus>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        push_on_demand: Option<bool>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        active_reviews: Option<Vec<push::ActiveReviewSummary>>,
     },
 }
 
@@ -192,7 +199,7 @@ enum Stage {
     Authorizing {
         state: String,
         verifier: Zeroizing<String>,
-        fitting_writes: bool,
+        scope: ScopeSet,
     },
     Exchanging,
     Terminal(AttemptStatus),
@@ -201,6 +208,7 @@ enum Stage {
 enum ConsentCallback<'a> {
     Code(&'a str),
     Denied,
+    InvalidScope,
     ProviderError { retryable: bool },
 }
 
@@ -216,7 +224,7 @@ struct Connection {
     id: Uuid,
     character: Character,
     tokens: AsyncMutex<Option<Grant>>,
-    fitting_writes: bool,
+    scope: ScopeSet,
     changes: fittings::Confirmations,
     refresh: Mutex<Option<skill_refresh::Pending>>,
     // Handles for the same character must serialize writes and invalidate old delete previews.
@@ -239,7 +247,7 @@ impl Store {
         }
         let connection = Uuid::new_v4();
         let character = grant.identity.clone();
-        let fitting_writes = grant.fitting_writes;
+        let scope = grant.scope;
         let fitting_generation = self
             .connections
             .values()
@@ -252,7 +260,7 @@ impl Store {
                 id: connection,
                 character: character.clone(),
                 tokens: AsyncMutex::new(Some(grant)),
-                fitting_writes,
+                scope,
                 changes: Default::default(),
                 refresh: Mutex::default(),
                 fitting_generation,
@@ -263,7 +271,7 @@ impl Store {
         AttemptStatus::Connected {
             connection: connection.to_string(),
             character,
-            granted_scopes: provider::scopes(fitting_writes),
+            granted_scopes: scope.names(),
         }
     }
 
@@ -290,7 +298,14 @@ pub(super) struct Esi {
     readers: Semaphore,
     pub(super) allow_fitting_writes: bool,
     listener_closed: CancellationToken,
+    reaper_shutdown: CancellationToken,
+    _reaper_guard: tokio_util::sync::DropGuard,
     remembered: Option<remembered::Remembered>,
+    push: Option<Arc<push::PushManager>>,
+    #[cfg(test)]
+    attempt_lifetime: Duration,
+    #[cfg(test)]
+    skill_refresh_lifetime: Duration,
 }
 
 struct RefreshGuard<'a> {
@@ -338,6 +353,7 @@ impl Esi {
     pub(super) fn launch(
         registration: Registration,
         remember: Option<&str>,
+        push_config: Option<PushConfig>,
     ) -> Result<Arc<Self>, Issue> {
         let port = registration.port().ok_or_else(|| {
             issue(
@@ -352,6 +368,14 @@ impl Esi {
                 "esi_registration",
                 "registration",
                 "Remembered EVE grants are read-only. Omit --esi-remember for a session that can change fittings.",
+                false,
+            ));
+        }
+        if registration.allow_fitting_writes && push_config.is_some() {
+            return Err(issue(
+                "esi_registration",
+                "registration",
+                "Cannot combine --esi-push-on-demand with allow_fitting_writes. Use one mode or the other.",
                 false,
             ));
         }
@@ -377,9 +401,22 @@ impl Esi {
             provider,
         );
         esi.allow_fitting_writes = registration.allow_fitting_writes;
-        let esi = Self { remembered, ..esi };
+        let esi = Self {
+            remembered,
+            push: push_config.map(|cfg| Arc::new(push::PushManager::new(cfg))),
+            ..esi
+        };
         let esi = Arc::new(esi);
         let router = browser::router(esi.clone());
+        if let Some(push) = esi.push.clone() {
+            let shutdown = esi.reaper_shutdown.clone();
+            tokio::spawn(async move {
+                tokio::select! {
+                    _ = shutdown.cancelled() => {},
+                    _ = push.expire_idle() => {},
+                }
+            });
+        }
         let closed = esi.listener_closed.clone();
         tokio::spawn(async move {
             http::serve(listener, router).await;
@@ -394,6 +431,8 @@ impl Esi {
         port: u16,
         provider: Arc<dyn EsiProvider>,
     ) -> Self {
+        let reaper_shutdown = CancellationToken::new();
+        let _reaper_guard = reaper_shutdown.clone().drop_guard();
         Self {
             client_id,
             redirect_uri,
@@ -403,8 +442,71 @@ impl Esi {
             readers: Semaphore::new(4),
             allow_fitting_writes: false,
             listener_closed: CancellationToken::new(),
+            reaper_shutdown,
+            _reaper_guard,
             remembered: None,
+            push: None,
+            #[cfg(test)]
+            attempt_lifetime: ATTEMPT_LIFETIME,
+            #[cfg(test)]
+            skill_refresh_lifetime: skill_refresh::SKILL_REFRESH_PREVIEW_LIFETIME,
         }
+    }
+
+    fn attempt_lifetime(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.attempt_lifetime
+        }
+        #[cfg(not(test))]
+        {
+            ATTEMPT_LIFETIME
+        }
+    }
+
+    pub(super) fn skill_refresh_lifetime(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.skill_refresh_lifetime
+        }
+        #[cfg(not(test))]
+        {
+            skill_refresh::SKILL_REFRESH_PREVIEW_LIFETIME
+        }
+    }
+
+    pub(super) fn authorize_url(
+        &self,
+        scope: ScopeSet,
+        state: &str,
+        challenge: &str,
+    ) -> reqwest::Url {
+        let mut url = reqwest::Url::parse("https://login.eveonline.com/v2/oauth/authorize")
+            .expect("static EVE endpoint");
+        url.query_pairs_mut().extend_pairs([
+            ("response_type", "code"),
+            ("redirect_uri", &self.redirect_uri),
+            ("client_id", &self.client_id),
+            ("scope", &scope.names().join(" ")),
+            ("state", state),
+            ("code_challenge", challenge),
+            ("code_challenge_method", "S256"),
+        ]);
+        url
+    }
+
+    fn remove_connection_locked(
+        &self,
+        store: &mut Store,
+        id: Uuid,
+        status: AttemptStatus,
+    ) -> Option<Arc<Connection>> {
+        if let Some(push) = &self.push {
+            push.on_connection_closed(id);
+        }
+        let connection = store.remove_connection(id, status)?;
+        connection.closed.cancel();
+        Some(connection)
     }
 
     fn authority(&self) -> String {
@@ -479,18 +581,19 @@ impl Esi {
         }
         let attempt = Uuid::new_v4();
         let start = Uuid::new_v4();
+        let lifetime = self.attempt_lifetime();
         store.attempts.insert(
             attempt,
             Attempt {
                 start,
-                deadline: now + ATTEMPT_LIFETIME,
+                deadline: now + lifetime,
                 stage: Stage::Pending,
             },
         );
         Ok(BeginResult {
             attempt: attempt.to_string(),
             sign_in_url: format!("http://{}/esi/connect/{start}", self.authority()),
-            expires_in_seconds: ATTEMPT_LIFETIME.as_secs(),
+            expires_in_seconds: lifetime.as_secs(),
             remember_grant: self.remembers_grant(),
         })
     }
@@ -514,7 +617,7 @@ impl Esi {
                         connection: entry.id.to_string(),
                         character: entry.character.clone(),
                         server: "Tranquility",
-                        granted_scopes: provider::scopes(entry.fitting_writes),
+                        granted_scopes: entry.scope.names(),
                     })
                     .collect();
                 connections.sort_unstable_by(|a, b| {
@@ -523,9 +626,15 @@ impl Esi {
                         .cmp(&b.character.id)
                         .then_with(|| a.connection.cmp(&b.connection))
                 });
+                let (push_on_demand, active_reviews) = match &self.push {
+                    Some(push) => (Some(true), Some(push.list_active()?)),
+                    None => (None, None),
+                };
                 Ok(ConnectionResult::Session {
                     connections,
                     startup_check,
+                    push_on_demand,
+                    active_reviews,
                 })
             }
         }
@@ -559,11 +668,8 @@ impl Esi {
         let id = handle(id, "connection")?;
         let connection = {
             let mut store = self.store()?;
-            let connection = store
-                .remove_connection(id, AttemptStatus::Released)
-                .ok_or_else(|| unknown("connection"))?;
-            connection.closed.cancel();
-            connection
+            self.remove_connection_locked(&mut store, id, AttemptStatus::Released)
+                .ok_or_else(|| unknown("connection"))?
         };
         let _idle = connection.reads.write().await;
         *connection.tokens.lock().await = None;
@@ -616,11 +722,12 @@ impl Esi {
     }
 
     fn retire_connection(&self, id: Uuid) {
-        if let Ok(mut store) = self.store()
-            && let Some(connection) =
-                store.remove_connection(id, AttemptStatus::ReauthorizationRequired)
-        {
-            connection.closed.cancel();
+        if let Ok(mut store) = self.store() {
+            let _ = self.remove_connection_locked(
+                &mut store,
+                id,
+                AttemptStatus::ReauthorizationRequired,
+            );
         }
     }
 
@@ -712,7 +819,7 @@ impl Esi {
         {
             Ok(next)
                 if next.identity.id == connection.character.id
-                    && next.fitting_writes == connection.fitting_writes =>
+                    && next.scope == connection.scope =>
             {
                 next
             }
@@ -765,27 +872,18 @@ impl Esi {
             use sha2::Digest;
             URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()))
         };
-        let mut url = reqwest::Url::parse("https://login.eveonline.com/v2/oauth/authorize")
-            .expect("static EVE endpoint");
-        url.query_pairs_mut().extend_pairs([
-            ("response_type", "code"),
-            ("redirect_uri", &self.redirect_uri),
-            ("client_id", &self.client_id),
-            ("scope", &provider::scopes(fitting_writes).join(" ")),
-            ("state", &state),
-            ("code_challenge", &challenge),
-            ("code_challenge_method", "S256"),
-        ]);
+        let scope = ScopeSet::from_legacy_flag(fitting_writes);
+        let url = self.authorize_url(scope, &state, &challenge);
         attempt.stage = Stage::Authorizing {
             state,
             verifier,
-            fitting_writes,
+            scope,
         };
         Ok(url)
     }
 
     async fn callback(&self, state: &str, callback: ConsentCallback<'_>) -> Result<bool, Issue> {
-        let (id, verifier, code, fitting_writes) = {
+        let (id, verifier, code, scope) = {
             let mut store = self.store()?;
             let (id, attempt) = store.attempts.iter_mut().find(|(_, attempt)|
                 matches!(&attempt.stage, Stage::Authorizing { state: expected, .. } if expected == state)
@@ -798,6 +896,17 @@ impl Esi {
                 ConsentCallback::Code(code) => code,
                 ConsentCallback::Denied => {
                     attempt.stage = Stage::Terminal(AttemptStatus::Denied);
+                    return Ok(false);
+                }
+                ConsentCallback::InvalidScope => {
+                    attempt.stage = Stage::Terminal(AttemptStatus::Failed {
+                        issue: issue(
+                            "esi_authorization_failed",
+                            "attempt",
+                            "EVE could not complete this authorization.",
+                            false,
+                        ),
+                    });
                     return Ok(false);
                 }
                 ConsentCallback::ProviderError { retryable } => {
@@ -813,14 +922,12 @@ impl Esi {
                 }
             };
             let Stage::Authorizing {
-                verifier,
-                fitting_writes,
-                ..
+                verifier, scope, ..
             } = std::mem::replace(&mut attempt.stage, Stage::Exchanging)
             else {
                 unreachable!()
             };
-            (*id, verifier, code, fitting_writes)
+            (*id, verifier, code, scope)
         };
         let _exchange = ExchangeGuard {
             esi: self,
@@ -836,7 +943,7 @@ impl Esi {
             return Ok(false);
         }
         let grant = match grant {
-            Ok(grant) if grant.fitting_writes != fitting_writes => {
+            Ok(grant) if grant.scope != scope => {
                 attempt.stage = Stage::Terminal(AttemptStatus::Failed {
                     issue: issue(
                         "esi_scope_mismatch",

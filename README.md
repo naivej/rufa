@@ -21,7 +21,7 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 1. **Download Rufa:** Download and extract your platform archive from the [latest release](https://github.com/naivej/rufa/releases/latest).
 2. **Get the matching `eve.db`:** Check `PYFA_PIN.release` in the extracted `launcher.py`, then download that version from [Pyfa releases](https://github.com/pyfa-org/Pyfa/releases) and extract `eve.db`.
-3. **Connect your MCP client:** Register `rufa` as a local `stdio` server with absolute paths (flags after `--eve-db` are optional and must appear in this order):
+3. **Connect your MCP client:** Register `rufa` as a local `stdio` server with absolute paths (flags after `--eve-db` are optional; see ordering rules below):
 
    ```json
    {
@@ -35,6 +35,9 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
            "--registration-sha256", "<lowercase-sha256-of-registration.json>",
            "--esi-registration", "/absolute/path/to/esi-registration.json",
            "--esi-remember", "default",
+           "--esi-push-on-demand",
+           "--esi-review-minutes", "30",
+           "--esi-push-minutes", "20",
            "--esi-check-on-start"
          ]
        }
@@ -47,8 +50,11 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
      - `--live-registration` & `--registration-sha256`: [Live desktop](docs/managed-pyfa.md#live-desktop) launches a cooperating Pyfa window so Rufa sees open tabs, temporary skill edits and Undo/Redo history, and applies live updates through Pyfa instead of writing directly to SQLite.
      - `--offline-profile` & `--offline-backup`: [Offline mode](docs/managed-pyfa.md#offline-saves) writes directly to `saveddata.db` with automatic backups while Pyfa is closed, enabling offline-only edits such as renames, notes, deletions, deleted-fit recovery and pilot/library maintenance.
    - [Optional] `--esi-registration`: [EVE account (ESI)](docs/esi-setup.md) app registration JSON for reading character skills/fittings or consented fitting writes.
-   - [Optional] `--esi-remember`: Local slot label (`1–32` lowercase letters, digits or hyphens; does not need to match a pilot name) to keep a read-only ESI grant in your OS credential store across restarts (requires `--esi-registration`).
-   - [Optional] `--esi-check-on-start`: Background refresh check on startup for the remembered slot (requires `--esi-remember`).
+   - [Optional] `--esi-remember`, `--esi-push-on-demand`, `--esi-review-minutes N`, `--esi-push-minutes N`: May appear once each in any order after `--esi-registration`.
+     - `--esi-remember`: Local slot label (`1–32` lowercase letters, digits or hyphens; does not need to match a pilot name) to keep a read-only ESI grant in your OS credential store across restarts.
+     - `--esi-push-on-demand`: Browser-approved one-time fitting push on Tranquility (compatible with `--esi-remember`; cannot combine with `allow_fitting_writes`). Keeps the remembered connection read-only and requests `esi-fittings.write_fittings.v1` only for each approved batch.
+     - `--esi-review-minutes N` / `--esi-push-minutes N`: Optional positive whole-number minute limits for review and push execution (each defaults to 5 minutes; requires `--esi-push-on-demand`).
+   - [Optional] `--esi-check-on-start`: Must appear last; background refresh check on startup for the remembered slot (requires `--esi-remember`).
 
 ## License
 

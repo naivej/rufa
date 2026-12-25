@@ -283,7 +283,11 @@ impl Esi {
             })
             .await
         {
-            Ok(grant) if grant.identity.id == saved.character_id && !grant.fitting_writes => grant,
+            Ok(grant)
+                if grant.identity.id == saved.character_id && grant.scope == ScopeSet::Read =>
+            {
+                grant
+            }
             Err(error) if !dispatched => return Err(error),
             _ => return Err(reauthorize()),
         };
@@ -315,9 +319,7 @@ impl Esi {
             let ids: Vec<_> = store.connections.keys().copied().collect();
             ids.into_iter()
                 .filter_map(|id| {
-                    let connection = store.remove_connection(id, AttemptStatus::Released)?;
-                    connection.closed.cancel();
-                    Some(connection)
+                    self.remove_connection_locked(&mut store, id, AttemptStatus::Released)
                 })
                 .collect::<Vec<_>>()
         };

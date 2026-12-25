@@ -114,7 +114,8 @@ def main():
     # The full stock Get Skills replay has a separate Pyfa fixture. Vault
     # and startup tests below must run only inside isolated secret stores.
     cargo("test", "--bin", "rufa", "mcp::esi::tests::", "--", "--ignored",
-          "--skip", "skill_refresh::", "--skip", "startup::", "--skip", "development_vault::")
+          "--skip", "skill_refresh::controlled_refresh", "--skip", "startup::",
+          "--skip", "development_vault::", "--skip", "interactive_push_browser_fixture")
     subprocess.run([sys.executable, "-B", "tools/test_vault.py"], check=True)
     with tempfile.TemporaryDirectory(prefix="rufa-standalone-") as temp:
         root = Path(temp)

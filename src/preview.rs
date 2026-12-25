@@ -345,6 +345,80 @@ pub struct Preview {
     saved_capture_reads: Arc<Semaphore>,
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct EsiPushItem {
+    pub flag: String,
+    pub type_id: TypeId,
+    pub name: String,
+    pub quantity: u64,
+    pub is_loaded_magazine: bool,
+}
+
+pub struct PreparedEsiPush {
+    pub workspace: u64,
+    pub revision: u64,
+    pub loaded_charges: bool,
+    pub include_notes: bool,
+    pub body: String,
+    pub ship_type_id: TypeId,
+    pub ship_name: String,
+    pub origin: String,
+    pub final_name: String,
+    pub name_truncated: bool,
+    pub description_for_browser: String,
+    pub notes_truncated: bool,
+    pub items: Vec<EsiPushItem>,
+    pub differences: Vec<String>,
+    pub warnings: Vec<String>,
+    pub fitting_diagnostics: Vec<String>,
+}
+
+impl PreparedEsiPush {
+    /// Approximate heap and inline bytes retained while a prepared push body is held.
+    pub fn retained_bytes(&self) -> usize {
+        let Self {
+            workspace: _,
+            revision: _,
+            loaded_charges: _,
+            include_notes: _,
+            body,
+            ship_type_id: _,
+            ship_name,
+            origin,
+            final_name,
+            name_truncated: _,
+            description_for_browser,
+            notes_truncated: _,
+            items,
+            differences,
+            warnings,
+            fitting_diagnostics,
+        } = self;
+        let strings = |list: &Vec<String>| {
+            list.capacity() * size_of::<String>() + list.iter().map(String::capacity).sum::<usize>()
+        };
+        size_of::<Self>()
+            + body.capacity()
+            + ship_name.capacity()
+            + origin.capacity()
+            + final_name.capacity()
+            + description_for_browser.capacity()
+            + items.capacity() * size_of::<EsiPushItem>()
+            + items
+                .iter()
+                .map(|i| i.flag.capacity() + i.name.capacity())
+                .sum::<usize>()
+            + strings(warnings)
+            + strings(differences)
+            + strings(fitting_diagnostics)
+    }
+
+    /// Bytes for the compact metadata fields kept after the prepared payload is released.
+    pub fn compact_metadata_bytes(&self) -> usize {
+        self.origin.len() + self.final_name.len() + self.ship_name.len()
+    }
+}
+
 impl Preview {
     pub fn open(eve_db: &Path) -> Result<Self, CatalogError> {
         catalog::with_verified(eve_db, Self::from_database)
@@ -1317,6 +1391,124 @@ impl Preview {
         Ok(result.text.expect("ESI export always returns text"))
     }
 
+    /// Validate and freeze one revision for player-approved one-time EVE creation.
+    /// Blocks unresolved import omissions and respects explicit `include_notes`.
+    pub fn prepare_esi_push(
+        &self,
+        workspace: u64,
+        revision_id: u64,
+        loaded_charges: bool,
+        include_notes: bool,
+        cancellation: &CancellationToken,
+    ) -> Result<PreparedEsiPush, Issue> {
+        if cancellation.is_cancelled() {
+            return Err(Issue::new(
+                "cancelled",
+                "revision",
+                "Preparation was cancelled before a review was created.",
+                true,
+            ));
+        }
+        let revision = self.lock()?.revision(workspace, revision_id, "revision")?;
+        if let Some(first_omission) = revision.import_issues.first() {
+            return Err(Issue::new(
+                "invalid_fitting",
+                "revision",
+                format!(
+                    "Unresolved import omission blocks sending to EVE even after editing or forking ({}: {}). Resolve the item or reimport a clean fitting.",
+                    first_omission.code, first_omission.detail
+                ),
+                false,
+            ));
+        }
+        revision.check_export_context()?;
+        revision.check_shared_export_guards()?;
+        if !revision.fit.implants.is_empty() {
+            return Err(Issue::new(
+                "unsupported_export_equipment",
+                "revision",
+                "Implants are not supported when sending fittings to EVE in this release. Remove implants on a child revision first.",
+                false,
+            ));
+        }
+        let quantities = self.engine.dna_charges();
+        let origin_guard = revision.export_origin();
+        let origin = match &revision.source {
+            RevisionSource::Eft(_) => "eft".into(),
+            RevisionSource::EftCfg(_) => "eft_cfg".into(),
+            RevisionSource::Dna(_) => "dna".into(),
+            RevisionSource::Xml(_) => "xml".into(),
+            RevisionSource::Esi { .. } => "esi".into(),
+            RevisionSource::Created => "created".into(),
+            RevisionSource::Saved(saved) => format!("saved_fit_{}", saved.provenance.saved_fit_id),
+            _ => {
+                return Err(Issue::new(
+                    "unsupported_export_origin",
+                    "revision",
+                    "Sending to EVE supports qualified EFT, EFT Config, DNA, XML, ESI, created Kestrel and saved Kestrel, rocket Caracal and committed Vexor revisions. Unsaved live captures are not yet qualified for EVE push.",
+                    false,
+                ));
+            }
+        };
+        let admitted =
+            dna::validate_export(&revision.fit, quantities, ExportFormat::Esi, origin_guard)?;
+        check_export_damage_control(&admitted, "ESI")?;
+        let has_private_notes = revision
+            .esi_export_notes()
+            .is_ok_and(|notes| !notes.is_empty());
+        let notes = if include_notes {
+            revision.esi_export_notes()?
+        } else {
+            ""
+        };
+        let names = self.export_names(GameDataLanguage::En);
+        let payload = esi::export_push(
+            &admitted,
+            &revision.fit,
+            esi::PushExportInput {
+                title: &revision.title,
+                notes,
+                include_notes,
+                has_private_notes,
+                magazines: loaded_charges.then_some(quantities),
+            },
+            |id| names.display_name(id).to_owned(),
+        )?;
+        let mut warnings = payload.warnings;
+        for warning in revision.import_warnings.iter() {
+            warnings.push(format!("{}: {}", warning.code, warning.detail));
+        }
+        let fitting_diagnostics = revision
+            .fitting_diagnostics
+            .iter()
+            .map(|diagnostic| format!("{}: {}", diagnostic.code, diagnostic.detail))
+            .collect();
+        Ok(PreparedEsiPush {
+            workspace,
+            revision: revision_id,
+            loaded_charges,
+            include_notes,
+            body: payload.body,
+            ship_type_id: revision.fit.ship_type_id,
+            ship_name: names.display_name(revision.fit.ship_type_id).to_owned(),
+            origin,
+            final_name: payload.final_name,
+            name_truncated: payload.name_truncated,
+            description_for_browser: payload.description,
+            notes_truncated: payload.notes_truncated,
+            items: payload.items,
+            differences: payload.differences,
+            warnings,
+            fitting_diagnostics,
+        })
+    }
+
+    pub fn has_workspace(&self, workspace: u64) -> bool {
+        self.workspaces
+            .lock()
+            .is_ok_and(|workspaces| workspaces.entries.contains_key(&workspace))
+    }
+
     async fn export_with_locations(
         &self,
         request: ExportFit,
@@ -1368,13 +1560,7 @@ impl Preview {
         let revision = self
             .lock()?
             .revision(request.workspace, request.revision, "revision")?;
-        if revision.propulsion_context().is_some() {
-            return Err(captured_propulsion_scope("revision"));
-        }
-        revision.check_no_owned_targeting("revision")?;
-        if revision.is_live_kestrel_heat() {
-            return Err(live_kestrel_heat_scope("revision"));
-        }
+        revision.check_export_context()?;
         let saved = matches!(&revision.source, RevisionSource::Saved(_));
         let saved_interchange = saved && supports_magazines;
         if revision.is_captured_vexor() && !saved_interchange {
@@ -1397,28 +1583,7 @@ impl Preview {
                 false,
             ));
         }
-        if revision.is_live_crystal() {
-            return Err(live_crystal_scope("revision"));
-        }
-        if revision.captured_pacifier().is_some() {
-            return Err(pilot_security::capture_scope("revision"));
-        }
-        if revision.crystal_implants().is_some() {
-            return Err(Issue::new(
-                "unsupported_capture_scope",
-                "revision",
-                "Use evaluate_fits to compare the saved Crystal Kestrel.",
-                false,
-            ));
-        }
-        if !revision.fit.boosters.is_empty() {
-            return Err(Issue::new(
-                "unsupported_export_equipment",
-                "revision",
-                "Remove the booster on a child before exporting. Use the existing revision to preserve its selected effects and state.",
-                false,
-            ));
-        }
+        revision.check_shared_export_guards()?;
         if is_report {
             let efs = matches!(request.format, ExportFormat::Efs);
             let pilot = report::validate(&revision, request.pilot)?;
@@ -1509,18 +1674,7 @@ impl Preview {
                 ));
         }
         let quantities = self.engine.dna_charges();
-        let origin = match &revision.source {
-            RevisionSource::Saved(saved) => dna::ExportOrigin::Saved(&saved.module_positions),
-            RevisionSource::Live(_) if revision.is_captured_caracal() => {
-                dna::ExportOrigin::RocketCaracal
-            }
-            RevisionSource::Eft(_) | RevisionSource::Dna(_) | RevisionSource::Esi { .. }
-                if revision.fit.ship_type_id == refine_data::CARACAL =>
-            {
-                dna::ExportOrigin::RocketCaracal
-            }
-            _ => dna::ExportOrigin::Ordinary,
-        };
+        let origin = revision.export_origin();
         let native_notes = match (request.format, &revision.source) {
             (ExportFormat::Xml, RevisionSource::XmlFile { notes, .. }) => Some(notes.as_ref()),
             (ExportFormat::Xml, RevisionSource::Saved(saved)) => Some(saved.export_notes()?),
@@ -1571,7 +1725,10 @@ impl Preview {
                 )
             }
             RevisionSource::Created => {
-                matches!(request.format, ExportFormat::Eft | ExportFormat::HtmlSafe)
+                matches!(
+                    request.format,
+                    ExportFormat::Eft | ExportFormat::Esi | ExportFormat::HtmlSafe
+                )
             }
             _ => false,
         };
@@ -1580,7 +1737,7 @@ impl Preview {
                 "unsupported_export_origin",
                 "revision",
                 if supports_esi_origin {
-                    "EFT and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. A rocket Caracal imported from EFT, DNA, a fitting link or ESI supports EFT, XML, ESI, MultiBuy, DNA and fitting links. XML export also supports ordinary XML-file imports. Use capture_fit for EFT, MultiBuy, XML and ESI on a saved Kestrel or rocket Caracal, or capture_live_fit for EFT and MultiBuy on the active rocket Caracal. Saved Vexors support EFT, MultiBuy and ESI."
+                    "EFT, ESI and safe HTML export also support created Kestrel revisions. EFT, XML, ESI and safe HTML export support Kestrel EFT, EFT Config, DNA, XML and ESI text imports and their edits and forks. A rocket Caracal imported from EFT, DNA, a fitting link or ESI supports EFT, XML, ESI, MultiBuy, DNA and fitting links. XML export also supports ordinary XML-file imports. Use capture_fit for EFT, MultiBuy, XML and ESI on a saved Kestrel or rocket Caracal, or capture_live_fit for EFT and MultiBuy on the active rocket Caracal. Saved Vexors support EFT, MultiBuy and ESI."
                         .to_owned()
                 } else if let Some(format) = cargo_format {
                     format!(
@@ -1602,21 +1759,8 @@ impl Preview {
         } else {
             dna::validate_export(&revision.fit, quantities, request.format, origin)?
         };
-        if let Some(format) = cargo_format
-            && admitted
-                .iter()
-                .filter(|(_, m)| m.type_id == DAMAGE_CONTROL_I)
-                .nth(1)
-                .is_some()
-        {
-            return Err(Issue::new(
-                "unsupported_export_fit",
-                "fit.modules",
-                format!(
-                    "{format} supports at most one Damage Control I because Pyfa drops the duplicate during import."
-                ),
-                false,
-            ));
+        if let Some(format) = cargo_format {
+            check_export_damage_control(&admitted, format)?;
         }
         let imported_notes = match &revision.source {
             RevisionSource::Esi { notes, .. } => notes.as_deref().unwrap_or_default(),
@@ -1669,10 +1813,7 @@ impl Preview {
                 optional_cargo,
             ),
             ExportFormat::Esi => {
-                let notes = match &revision.source {
-                    RevisionSource::Saved(saved) => saved.export_notes()?,
-                    _ => imported_notes,
-                };
+                let notes = revision.esi_export_notes()?;
                 esi::export(
                     &admitted,
                     &revision.fit,
@@ -2219,6 +2360,9 @@ impl Preview {
         }
         if !warnings.is_empty() {
             revision.import_warnings = warnings.into();
+        }
+        if !diagnostics.is_empty() {
+            revision.fitting_diagnostics = diagnostics.clone().into();
         }
         Ok(CompletedImport {
             revision,
@@ -3201,10 +3345,14 @@ impl Preview {
         if captured_caracal {
             crate::refine_fitted_ammunition::check_caracal(&fit, false).map_err(Issue::from)?;
         }
+        let fitting_diagnostics = self
+            .refresh_fitting_diagnostics(original, &fit, fit_hash, &warnings, cancellation)
+            .await?;
         let updated = Revision {
             parent: base,
             import_issues: original.import_issues.clone(),
             import_warnings: original.import_warnings.clone(),
+            fitting_diagnostics,
             title: original.title.clone(),
             source,
             fit,
@@ -3223,6 +3371,70 @@ impl Preview {
             changes,
             warnings,
         })
+    }
+
+    async fn refresh_fitting_diagnostics(
+        &self,
+        original: &Revision,
+        fit: &Arc<Fit>,
+        fit_hash: [u8; 32],
+        warnings: &[Issue],
+        cancellation: &CancellationToken,
+    ) -> Result<Arc<[Issue]>, Issue> {
+        let mut diag: Vec<Issue> = warnings.to_vec();
+        let push_unique = |list: &mut Vec<Issue>, issue: Issue| {
+            if !list.iter().any(|existing| existing.code == issue.code) {
+                list.push(issue);
+            }
+        };
+        if fit.modules == original.fit.modules
+            && fit.drones == original.fit.drones
+            && fit.fighters == original.fit.fighters
+        {
+            for issue in original.fitting_diagnostics.iter() {
+                push_unique(&mut diag, issue.clone());
+            }
+            return Ok(diag.into());
+        }
+        let needs_grid = powergrid_limits::needs_diagnostics(fit);
+        let needs_observed_drones = drone_stacks::observed_stack(fit).is_some();
+        if original.fitting_diagnostics.is_empty()
+            && warnings.is_empty()
+            && !needs_grid
+            && !needs_observed_drones
+        {
+            return Ok(Arc::default());
+        }
+        let (measurable, has_empty) = drone_stacks::without_empty_stacks(fit);
+        let hash = if has_empty {
+            content_hash(measurable.as_ref(), "fit")?.into()
+        } else {
+            fit_hash
+        };
+        match self.all_five_fitting(&measurable, hash, cancellation).await {
+            Ok(evaluation) => {
+                check_derive_cancellation(cancellation, "edits")?;
+                let metrics = fitting_metrics(&evaluation);
+                if let Some(issue) = powergrid_limits::diagnostic(fit, metrics) {
+                    push_unique(&mut diag, issue);
+                }
+                if let Some(issue) = drone_stacks::bandwidth_issue(fit, metrics, || {
+                    "fit.drones[0].active_quantity".into()
+                }) {
+                    push_unique(&mut diag, issue);
+                }
+                if !measurable.drones.is_empty() {
+                    for issue in
+                        drone_stacks::growth_issues(metrics, true, true, || "fit.drones".into())
+                    {
+                        push_unique(&mut diag, issue);
+                    }
+                }
+                Ok(diag.into())
+            }
+            Err(err) if err.code == "cancelled" => Err(err),
+            Err(_) => Ok(diag.into()),
+        }
     }
 
     pub async fn evaluate(
@@ -3841,6 +4053,7 @@ impl Workspaces {
             parent: Some(base),
             import_issues: original.import_issues.clone(),
             import_warnings: original.import_warnings.clone(),
+            fitting_diagnostics: original.fitting_diagnostics.clone(),
             title: original.title.clone(),
             source: original.source.clone(),
             fit: original.fit.clone(),
@@ -3915,6 +4128,7 @@ struct Revision {
     // Omissions belong to the original import, even after edits or a workspace fork.
     import_issues: Arc<[Issue]>,
     import_warnings: Arc<[Issue]>,
+    fitting_diagnostics: Arc<[Issue]>,
     title: Arc<str>,
     source: RevisionSource,
     fit: Arc<Fit>,
@@ -4096,6 +4310,66 @@ impl Revision {
             "Use evaluate_fits with fitting metrics and the captured pilot for this saved Kestrel with Strict Skill Levels disabled.",
             false,
         )
+    }
+
+    fn check_export_context(&self) -> Result<(), Issue> {
+        if self.propulsion_context().is_some() {
+            return Err(captured_propulsion_scope("revision"));
+        }
+        self.check_no_owned_targeting("revision")?;
+        if self.is_live_kestrel_heat() {
+            return Err(live_kestrel_heat_scope("revision"));
+        }
+        Ok(())
+    }
+
+    fn check_shared_export_guards(&self) -> Result<(), Issue> {
+        if self.is_live_crystal() {
+            return Err(live_crystal_scope("revision"));
+        }
+        if self.captured_pacifier().is_some() {
+            return Err(pilot_security::capture_scope("revision"));
+        }
+        if self.crystal_implants().is_some() {
+            return Err(Issue::new(
+                "unsupported_capture_scope",
+                "revision",
+                "Use evaluate_fits to compare the saved Crystal Kestrel.",
+                false,
+            ));
+        }
+        if !self.fit.boosters.is_empty() {
+            return Err(Issue::new(
+                "unsupported_export_equipment",
+                "revision",
+                "Remove the booster on a child before exporting. Use the existing revision to preserve its selected effects and state.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn export_origin(&self) -> dna::ExportOrigin<'_> {
+        match &self.source {
+            RevisionSource::Saved(saved) => dna::ExportOrigin::Saved(&saved.module_positions),
+            RevisionSource::Live(_) if self.is_captured_caracal() => {
+                dna::ExportOrigin::RocketCaracal
+            }
+            RevisionSource::Eft(_) | RevisionSource::Dna(_) | RevisionSource::Esi { .. }
+                if self.fit.ship_type_id == refine_data::CARACAL =>
+            {
+                dna::ExportOrigin::RocketCaracal
+            }
+            _ => dna::ExportOrigin::Ordinary,
+        }
+    }
+
+    fn esi_export_notes(&self) -> Result<&str, Issue> {
+        match &self.source {
+            RevisionSource::Saved(saved) => saved.export_notes(),
+            RevisionSource::Esi { notes, .. } => Ok(notes.as_deref().unwrap_or_default()),
+            _ => Ok(""),
+        }
     }
 
     fn check_no_owned_targeting(&self, field: &str) -> Result<(), Issue> {
@@ -4719,6 +4993,7 @@ impl Revision {
             parent,
             import_issues: Arc::default(),
             import_warnings: Arc::default(),
+            fitting_diagnostics: Arc::default(),
             title,
             source,
             fit,
@@ -6569,6 +6844,25 @@ fn imported_module(
     }
 }
 
+fn check_export_damage_control(admitted: &[(Slot, &Module)], format: &str) -> Result<(), Issue> {
+    if admitted
+        .iter()
+        .filter(|(_, m)| m.type_id == DAMAGE_CONTROL_I)
+        .nth(1)
+        .is_some()
+    {
+        return Err(Issue::new(
+            "unsupported_export_fit",
+            "fit.modules",
+            format!(
+                "{format} supports at most one Damage Control I because Pyfa drops the duplicate during import."
+            ),
+            false,
+        ));
+    }
+    Ok(())
+}
+
 fn unknown_workspace(id: u64) -> Issue {
     Issue::new(
         "unknown_workspace",
@@ -6602,6 +6896,795 @@ fn check_length(field: &str, count: usize, limit: usize) -> Result<(), Issue> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn push_freezes_named_kestrel_rows_and_preserves_omissions_on_fork() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+                let preview = Preview::open(Path::new(&db)).unwrap();
+                let cancel = CancellationToken::new();
+                let request = serde_json::from_value(serde_json::json!({
+                    "operation":"import", "format":"eft",
+                    "inputs":[include_str!("../tests/fixtures/kestrel-insufficient-skills.eft"),
+                              include_str!("../tests/fixtures/kestrel-unknown-middle-slot.eft")]
+                }))
+                .unwrap();
+                let DeriveResult::Import { workspace, inputs } =
+                    preview.derive(request, &cancel).await.unwrap()
+                else {
+                    panic!("expected imports")
+                };
+                let [
+                    Imported::Accepted {
+                        revision: clean, ..
+                    },
+                    Imported::Partial {
+                        revision: partial, ..
+                    },
+                ] = &inputs[..]
+                else {
+                    panic!("{inputs:?}")
+                };
+                for loaded in [false, true] {
+                    let push = preview
+                        .prepare_esi_push(workspace, clean.id, loaded, false, &cancel)
+                        .unwrap();
+                    assert_eq!(
+                        push.body,
+                        preview
+                            .prepare_esi_post(workspace, clean.id, loaded, &cancel)
+                            .await
+                            .unwrap()
+                    );
+                    assert_eq!(push.items.len(), if loaded { 11 } else { 10 });
+                    let rounds: u64 = push
+                        .items
+                        .iter()
+                        .filter(|i| i.flag == "Cargo" && i.is_loaded_magazine)
+                        .map(|i| i.quantity)
+                        .sum();
+                    assert_eq!(rounds, if loaded { 160 } else { 0 });
+                }
+                let fork = DeriveFit::Fork {
+                    workspace,
+                    base: partial.id,
+                };
+                let DeriveResult::Fork {
+                    workspace: other,
+                    revision,
+                } = preview.derive(fork, &cancel).await.unwrap()
+                else {
+                    panic!("expected fork")
+                };
+                for (ws, id) in [(workspace, partial.id), (other, revision.id)] {
+                    let error = preview
+                        .prepare_esi_push(ws, id, true, false, &cancel)
+                        .err()
+                        .expect("unresolved launcher");
+                    assert_eq!(error.code, "invalid_fitting");
+                }
+            });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn push_qualifies_created_kestrel_saved_hulls_and_diagnostics() {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+                let preview = Preview::open(Path::new(&db)).unwrap();
+                let cancel = CancellationToken::new();
+
+                // 1. Compare four-launcher Kestrel from EFT against the same fit built via derive_fit from an empty Kestrel.
+                let import_req: DeriveFit = serde_json::from_value(serde_json::json!({
+                    "operation": "import",
+                    "format": "eft",
+                    "inputs": [include_str!("../tests/fixtures/kestrel-insufficient-skills.eft")]
+                }))
+                .unwrap();
+                let DeriveResult::Import {
+                    workspace: eft_ws,
+                    inputs,
+                } = preview.derive(import_req, &cancel).await.unwrap()
+                else {
+                    panic!("expected EFT import");
+                };
+                let [Imported::Accepted { revision: eft_rev, .. }] = inputs.as_slice() else {
+                    panic!("{inputs:?}");
+                };
+
+                let DeriveResult::Create {
+                    workspace: created_ws,
+                    revision: empty_kestrel,
+                } = preview
+                    .derive(
+                        DeriveFit::Create {
+                            workspace: None,
+                            title: "Four missiles with active tank".into(),
+                            ship_type_id: refine_data::KESTREL,
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected created Kestrel");
+                };
+                // Empty created Kestrel is still rejected for EVE push.
+                assert_eq!(
+                    preview
+                        .prepare_esi_push(created_ws, empty_kestrel.id, false, false, &cancel)
+                        .err()
+                        .expect("empty fit")
+                        .code,
+                    "unsupported_export_fit"
+                );
+                // Created Caracal remains outside created-origin ESI push.
+                let DeriveResult::Create {
+                    workspace: caracal_ws,
+                    revision: empty_caracal,
+                } = preview
+                    .derive(
+                        DeriveFit::Create {
+                            workspace: None,
+                            title: "Created Caracal".into(),
+                            ship_type_id: refine_data::CARACAL,
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected created Caracal");
+                };
+                assert_eq!(
+                    preview
+                        .prepare_esi_push(caracal_ws, empty_caracal.id, false, false, &cancel)
+                        .err()
+                        .expect("created Caracal")
+                        .code,
+                    "unsupported_export_fit"
+                );
+
+                let edit_req1: DeriveFit = serde_json::from_value(serde_json::json!({
+                    "operation": "edit",
+                    "workspace": created_ws,
+                    "base": empty_kestrel.id,
+                    "edits": [
+                        {"edit": "install_module", "slot": "low", "slot_index": 0, "type_id": 12274},
+                        {"edit": "install_module", "slot": "low", "slot_index": 1, "type_id": 2046},
+                        {"edit": "install_module", "slot": "med", "slot_index": 0, "type_id": 439},
+                        {"edit": "install_module", "slot": "med", "slot_index": 1, "type_id": 399},
+                        {"edit": "install_module", "slot": "med", "slot_index": 2, "type_id": 1195},
+                        {"edit": "install_module", "slot": "med", "slot_index": 3, "type_id": 377}
+                    ]
+                }))
+                .unwrap();
+                let DeriveResult::Edit {
+                    revision: mid_rev, ..
+                } = preview.derive(edit_req1, &cancel).await.unwrap()
+                else {
+                    panic!("expected first edit batch");
+                };
+                let edit_req2: DeriveFit = serde_json::from_value(serde_json::json!({
+                    "operation": "edit",
+                    "workspace": created_ws,
+                    "base": mid_rev.id,
+                    "edits": [
+                        {"edit": "install_module", "slot": "high", "slot_index": 0, "type_id": 499},
+                        {"edit": "install_module", "slot": "high", "slot_index": 1, "type_id": 499},
+                        {"edit": "install_module", "slot": "high", "slot_index": 2, "type_id": 499},
+                        {"edit": "install_module", "slot": "high", "slot_index": 3, "type_id": 499},
+                        {"edit": "set_charge", "slot": "high", "slot_index": 0, "charge_type_id": 210},
+                        {"edit": "set_charge", "slot": "high", "slot_index": 1, "charge_type_id": 210},
+                        {"edit": "set_charge", "slot": "high", "slot_index": 2, "charge_type_id": 210},
+                        {"edit": "set_charge", "slot": "high", "slot_index": 3, "charge_type_id": 210}
+                    ]
+                }))
+                .unwrap();
+                let DeriveResult::Edit {
+                    revision: created_rev,
+                    ..
+                } = preview.derive(edit_req2, &cancel).await.unwrap()
+                else {
+                    panic!("expected edited created Kestrel");
+                };
+
+                const PYFA_KESTREL_UNLOADED: &str = concat!(
+                    r#"{"name": "Four missiles with active tank", "ship_type_id": 602, "description": "", "items": ["#,
+                    r#"{"flag": 11, "quantity": 1, "type_id": 12274}, "#,
+                    r#"{"flag": 12, "quantity": 1, "type_id": 2046}, "#,
+                    r#"{"flag": 19, "quantity": 1, "type_id": 439}, "#,
+                    r#"{"flag": 20, "quantity": 1, "type_id": 399}, "#,
+                    r#"{"flag": 21, "quantity": 1, "type_id": 1195}, "#,
+                    r#"{"flag": 22, "quantity": 1, "type_id": 377}, "#,
+                    r#"{"flag": 27, "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": 28, "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": 29, "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": 30, "quantity": 1, "type_id": 499}]}"#,
+                );
+                const PYFA_KESTREL_LOADED: &str = concat!(
+                    r#"{"name": "Four missiles with active tank", "ship_type_id": 602, "description": "", "items": ["#,
+                    r#"{"flag": 11, "quantity": 1, "type_id": 12274}, "#,
+                    r#"{"flag": 12, "quantity": 1, "type_id": 2046}, "#,
+                    r#"{"flag": 19, "quantity": 1, "type_id": 439}, "#,
+                    r#"{"flag": 20, "quantity": 1, "type_id": 399}, "#,
+                    r#"{"flag": 21, "quantity": 1, "type_id": 1195}, "#,
+                    r#"{"flag": 22, "quantity": 1, "type_id": 377}, "#,
+                    r#"{"flag": 27, "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": 28, "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": 29, "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": 30, "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": 5, "quantity": 160, "type_id": 210}]}"#,
+                );
+                const EVE_KESTREL_UNLOADED: &str = concat!(
+                    r#"{"name": "Four missiles with active tank", "ship_type_id": 602, "description": "", "items": ["#,
+                    r#"{"flag": "LoSlot0", "quantity": 1, "type_id": 12274}, "#,
+                    r#"{"flag": "LoSlot1", "quantity": 1, "type_id": 2046}, "#,
+                    r#"{"flag": "MedSlot0", "quantity": 1, "type_id": 439}, "#,
+                    r#"{"flag": "MedSlot1", "quantity": 1, "type_id": 399}, "#,
+                    r#"{"flag": "MedSlot2", "quantity": 1, "type_id": 1195}, "#,
+                    r#"{"flag": "MedSlot3", "quantity": 1, "type_id": 377}, "#,
+                    r#"{"flag": "HiSlot0", "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": "HiSlot1", "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": "HiSlot2", "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": "HiSlot3", "quantity": 1, "type_id": 499}]}"#,
+                );
+                const EVE_KESTREL_LOADED: &str = concat!(
+                    r#"{"name": "Four missiles with active tank", "ship_type_id": 602, "description": "", "items": ["#,
+                    r#"{"flag": "LoSlot0", "quantity": 1, "type_id": 12274}, "#,
+                    r#"{"flag": "LoSlot1", "quantity": 1, "type_id": 2046}, "#,
+                    r#"{"flag": "MedSlot0", "quantity": 1, "type_id": 439}, "#,
+                    r#"{"flag": "MedSlot1", "quantity": 1, "type_id": 399}, "#,
+                    r#"{"flag": "MedSlot2", "quantity": 1, "type_id": 1195}, "#,
+                    r#"{"flag": "MedSlot3", "quantity": 1, "type_id": 377}, "#,
+                    r#"{"flag": "HiSlot0", "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": "HiSlot1", "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": "HiSlot2", "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": "HiSlot3", "quantity": 1, "type_id": 499}, "#,
+                    r#"{"flag": "Cargo", "quantity": 160, "type_id": 210}]}"#,
+                );
+
+                for (loaded, pyfa_expected, eve_expected) in [
+                    (false, PYFA_KESTREL_UNLOADED, EVE_KESTREL_UNLOADED),
+                    (true, PYFA_KESTREL_LOADED, EVE_KESTREL_LOADED),
+                ] {
+                    let from_eft = preview
+                        .prepare_esi_push(eft_ws, eft_rev.id, loaded, false, &cancel)
+                        .unwrap();
+                    let from_created = preview
+                        .prepare_esi_push(created_ws, created_rev.id, loaded, false, &cancel)
+                        .unwrap();
+                    assert_eq!(from_created.origin, "created");
+                    assert_eq!(from_eft.body, eve_expected);
+                    assert_eq!(from_created.body, eve_expected);
+                    // Offline ESI JSON export matches pinned Pyfa Port.exportESI numeric flags identically.
+                    let eft_offline = preview
+                        .export_fit(
+                            serde_json::from_value(serde_json::json!({
+                                "workspace": eft_ws, "revision": eft_rev.id, "format": "esi",
+                                "loaded_charges": loaded
+                            }))
+                            .unwrap(),
+                            &cancel,
+                        )
+                        .await
+                        .unwrap();
+                    let created_offline = preview
+                        .export_fit(
+                            serde_json::from_value(serde_json::json!({
+                                "workspace": created_ws, "revision": created_rev.id, "format": "esi",
+                                "loaded_charges": loaded
+                            }))
+                            .unwrap(),
+                            &cancel,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(eft_offline.text.as_deref(), Some(pyfa_expected));
+                    assert_eq!(created_offline.text.as_deref(), Some(pyfa_expected));
+                }
+
+                // 2. Rocket Caracal with loose cargo keeps cargo separate from loaded magazines.
+                let caracal_req: DeriveFit = serde_json::from_value(serde_json::json!({
+                    "operation": "import",
+                    "format": "eft",
+                    "inputs": ["[Caracal, Rocket Caracal]\n\n\nRocket Launcher I, Mjolnir Rocket\nRocket Launcher I, Mjolnir Rocket\n\n\nMjolnir Rocket x500\n"]
+                }))
+                .unwrap();
+                let DeriveResult::Import {
+                    workspace: rc_ws,
+                    inputs: rc_inputs,
+                } = preview.derive(caracal_req, &cancel).await.unwrap()
+                else {
+                    panic!("expected Caracal import");
+                };
+                let [Imported::Accepted { revision: rc_rev, .. }] = rc_inputs.as_slice() else {
+                    panic!("{rc_inputs:?}");
+                };
+                let rc_no_charges = preview
+                    .prepare_esi_push(rc_ws, rc_rev.id, false, false, &cancel)
+                    .unwrap();
+                let rc_with_charges = preview
+                    .prepare_esi_push(rc_ws, rc_rev.id, true, false, &cancel)
+                    .unwrap();
+                assert_eq!(
+                    rc_with_charges.body,
+                    preview
+                        .prepare_esi_post(rc_ws, rc_rev.id, true, &cancel)
+                        .await
+                        .unwrap()
+                );
+                assert_eq!(
+                    rc_no_charges
+                        .items
+                        .iter()
+                        .filter(|i| i.flag == "Cargo")
+                        .count(),
+                    1
+                );
+                assert_eq!(
+                    rc_with_charges
+                        .items
+                        .iter()
+                        .filter(|i| i.flag == "Cargo")
+                        .count(),
+                    2
+                );
+                assert!(
+                    rc_with_charges
+                        .differences
+                        .iter()
+                        .any(|d| d.contains("Loose cargo"))
+                );
+
+                // 3. Saved Kestrel, saved rocket Caracal and committed Vexor qualified individually.
+                let dir = std::env::temp_dir()
+                    .join(format!("rufa-push-saved-test-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir_all(&dir).unwrap();
+                let saved_db = rusqlite::Connection::open(dir.join("saveddata.db")).unwrap();
+                let long_note = format!("PRIVATE_SECRET_NOTE_{}", "N".repeat(395));
+                saved_db
+                    .execute_batch(concat!(
+                        include_str!("../tests/fixtures/pyfa-schema-51.sql"),
+                        include_str!("../tests/fixtures/kestrel-save.sql"),
+                        "INSERT INTO fits (ID, shipID, name, timestamp, characterID, booster, implantLocation, ignoreRestrictions, systemSecurity, notes)
+                         VALUES (2, 626, 'Committed Vexor', 2, 1, 0, 0, 0, 0, 'Vexor private note'),
+                                (3, 621, 'Saved Rocket Caracal', 3, 1, 0, 0, 0, 0, 'Caracal private note');
+                         INSERT INTO modules (fitID, position, itemID, dummySlot, chargeID, state, projected) VALUES
+                         (2, 0, 2046, NULL, NULL, 0, 0),
+                         (2, 1, 12056, NULL, NULL, 1, 0),
+                         (2, 2, 567, NULL, 230, 1, 0),
+                         (3, 0, 10629, NULL, 2512, 1, 0),
+                         (3, 1, 10629, NULL, 2512, 1, 0);
+                         INSERT INTO drones (groupID, fitID, itemID, amount, amountActive, projected) VALUES
+                         (1, 2, 2454, 5, 5, 0);
+                         INSERT INTO cargo (ID, fitID, itemID, amount) VALUES
+                         (1, 2, 230, 200),
+                         (2, 3, 2512, 500);"
+                    ))
+                    .unwrap();
+                saved_db
+                    .execute("UPDATE fits SET notes = ?1 WHERE ID = 1", [&long_note])
+                    .unwrap();
+                drop(saved_db);
+
+                let attached = preview
+                    .attach_profile(
+                        serde_json::from_value(serde_json::json!({
+                            "save_directory": dir.to_string_lossy()
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap();
+
+                // Saved Kestrel with private notes omitted matches the pinned EVE Kestrel JSON without leaking text.
+                let captured_kestrel = preview
+                    .capture_fit(
+                        serde_json::from_value(serde_json::json!({
+                            "profile": attached.profile,
+                            "fit_id": 1
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let omitted = preview
+                    .prepare_esi_push(
+                        captured_kestrel.workspace,
+                        captured_kestrel.revision.id,
+                        true,
+                        false,
+                        &cancel,
+                    )
+                    .unwrap();
+                assert_eq!(omitted.origin, "saved_fit_1");
+                assert_eq!(omitted.body, EVE_KESTREL_LOADED);
+                assert_eq!(omitted.description_for_browser, "");
+                assert!(!omitted.body.contains("PRIVATE_SECRET_NOTE"));
+                assert!(
+                    omitted
+                        .differences
+                        .iter()
+                        .any(|d| d.contains("private notes were not included"))
+                );
+                let included = preview
+                    .prepare_esi_push(
+                        captured_kestrel.workspace,
+                        captured_kestrel.revision.id,
+                        true,
+                        true,
+                        &cancel,
+                    )
+                    .unwrap();
+                assert!(included.notes_truncated);
+                assert_eq!(included.description_for_browser.chars().count(), 400);
+                assert!(included.description_for_browser.ends_with("..."));
+                assert!(included.differences.iter().any(|d| d.contains("400 characters")));
+
+                // Saved rocket Caracal (capture_fit) keeps loose cargo separate from loaded magazines,
+                // omits private notes by default and matches Pyfa numeric flags and prepare_esi_post.
+                let captured_caracal = preview
+                    .capture_fit(
+                        serde_json::from_value(serde_json::json!({
+                            "profile": attached.profile,
+                            "fit_id": 3,
+                            "combat_profiles": true
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let saved_rc_no_charges = preview
+                    .prepare_esi_push(
+                        captured_caracal.workspace,
+                        captured_caracal.revision.id,
+                        false,
+                        false,
+                        &cancel,
+                    )
+                    .unwrap();
+                assert_eq!(saved_rc_no_charges.origin, "saved_fit_3");
+                assert_eq!(saved_rc_no_charges.description_for_browser, "");
+                assert!(!saved_rc_no_charges.body.contains("Caracal private note"));
+                assert_eq!(
+                    saved_rc_no_charges
+                        .items
+                        .iter()
+                        .filter(|i| i.flag == "Cargo")
+                        .count(),
+                    1
+                );
+                let saved_rc_with_charges = preview
+                    .prepare_esi_push(
+                        captured_caracal.workspace,
+                        captured_caracal.revision.id,
+                        true,
+                        true,
+                        &cancel,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    saved_rc_with_charges.description_for_browser,
+                    "Caracal private note"
+                );
+                assert_eq!(
+                    saved_rc_with_charges.body,
+                    preview
+                        .prepare_esi_post(
+                            captured_caracal.workspace,
+                            captured_caracal.revision.id,
+                            true,
+                            &cancel,
+                        )
+                        .await
+                        .unwrap()
+                );
+                assert_eq!(
+                    saved_rc_with_charges
+                        .items
+                        .iter()
+                        .filter(|i| i.flag == "Cargo")
+                        .count(),
+                    2
+                );
+                assert!(saved_rc_with_charges.items.iter().any(|i| {
+                    i.flag == "Cargo" && !i.is_loaded_magazine && i.type_id == 2512 && i.quantity == 500
+                }));
+                assert!(saved_rc_with_charges.items.iter().any(|i| {
+                    i.flag == "Cargo" && i.is_loaded_magazine && i.type_id == 2512 && i.quantity == 74
+                }));
+                let saved_rc_offline = preview
+                    .export_fit(
+                        serde_json::from_value(serde_json::json!({
+                            "workspace": captured_caracal.workspace,
+                            "revision": captured_caracal.revision.id,
+                            "format": "esi",
+                            "loaded_charges": true
+                        }))
+                        .unwrap(),
+                        &cancel,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    saved_rc_offline.text.as_deref(),
+                    Some(concat!(
+                        r#"{"name": "Saved Rocket Caracal", "ship_type_id": 621, "description": "Caracal private note", "items": ["#,
+                        r#"{"flag": 27, "quantity": 1, "type_id": 10629}, "#,
+                        r#"{"flag": 28, "quantity": 1, "type_id": 10629}, "#,
+                        r#"{"flag": 5, "quantity": 500, "type_id": 2512}, "#,
+                        r#"{"flag": 5, "quantity": 74, "type_id": 2512}]}"#,
+                    ))
+                );
+
+                // Committed Vexor with drones emits DroneBay rows matching Pyfa numeric flags and prepare_esi_post.
+                let captured_vexor = preview
+                    .capture_fit(
+                        serde_json::from_value(serde_json::json!({
+                            "profile": attached.profile,
+                            "fit_id": 2,
+                            "combat_profiles": true
+                        }))
+                        .unwrap(),
+                    )
+                    .unwrap();
+                let vexor_push_no_notes = preview
+                    .prepare_esi_push(
+                        captured_vexor.workspace,
+                        captured_vexor.revision.id,
+                        false,
+                        false,
+                        &cancel,
+                    )
+                    .unwrap();
+                assert_eq!(vexor_push_no_notes.origin, "saved_fit_2");
+                assert_eq!(vexor_push_no_notes.description_for_browser, "");
+                assert!(!vexor_push_no_notes.body.contains("Vexor private note"));
+                assert!(
+                    vexor_push_no_notes
+                        .items
+                        .iter()
+                        .any(|i| i.flag == "DroneBay" && i.type_id == 2454 && i.quantity == 5)
+                );
+                assert!(
+                    vexor_push_no_notes
+                        .differences
+                        .iter()
+                        .any(|d| d.contains("private notes were not included"))
+                );
+                let vexor_push_with_notes = preview
+                    .prepare_esi_push(
+                        captured_vexor.workspace,
+                        captured_vexor.revision.id,
+                        false,
+                        true,
+                        &cancel,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    vexor_push_with_notes.body,
+                    preview
+                        .prepare_esi_post(
+                            captured_vexor.workspace,
+                            captured_vexor.revision.id,
+                            false,
+                            &cancel,
+                        )
+                        .await
+                        .unwrap()
+                );
+                let vexor_offline = preview
+                    .export_fit(
+                        serde_json::from_value(serde_json::json!({
+                            "workspace": captured_vexor.workspace,
+                            "revision": captured_vexor.revision.id,
+                            "format": "esi",
+                            "loaded_charges": false
+                        }))
+                        .unwrap(),
+                        &cancel,
+                    )
+                    .await
+                    .unwrap();
+                assert_eq!(
+                    vexor_offline.text.as_deref(),
+                    Some(concat!(
+                        r#"{"name": "Committed Vexor", "ship_type_id": 626, "description": "Vexor private note", "items": ["#,
+                        r#"{"flag": 11, "quantity": 1, "type_id": 2046}, "#,
+                        r#"{"flag": 19, "quantity": 1, "type_id": 12056}, "#,
+                        r#"{"flag": 27, "quantity": 1, "type_id": 567}, "#,
+                        r#"{"flag": 5, "quantity": 200, "type_id": 230}, "#,
+                        r#"{"flag": 87, "quantity": 5, "type_id": 2454}]}"#,
+                    ))
+                );
+
+                // 4. Real derive_fit preserves fitting_diagnostics across unrelated edits and clears on repair,
+                //    and PreparedEsiPush surfaces available revision diagnostics separately from warnings.
+                let DeriveResult::Create {
+                    workspace: rifter_ws,
+                    revision: rifter_base,
+                } = preview
+                    .derive(
+                        DeriveFit::Create {
+                            workspace: None,
+                            title: "Overloaded Rifter".into(),
+                            ship_type_id: refine_data::RIFTER,
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected created rifter");
+                };
+                let DeriveResult::Edit {
+                    revision: rifter_loaded,
+                    ..
+                } = preview
+                    .derive(
+                        DeriveFit::Edit {
+                            workspace: rifter_ws,
+                            base: rifter_base.id,
+                            enforce_rufa_limits: true,
+                            edits: FitEdits::Typed(vec![
+                                FitEdit::InstallModule {
+                                    slot: Slot::Med,
+                                    slot_index: 0,
+                                    type_id: refine_data::LARGE_SHIELD_EXTENDER_I,
+                                },
+                                FitEdit::SetState {
+                                    slot: Slot::Med,
+                                    slot_index: 0,
+                                    state: ModuleState::Offline,
+                                },
+                            ]),
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected rifter extender install");
+                };
+                let DeriveResult::Edit {
+                    revision: rifter_overloaded,
+                    warnings: overload_warnings,
+                    ..
+                } = preview
+                    .derive(
+                        DeriveFit::Edit {
+                            workspace: rifter_ws,
+                            base: rifter_loaded.id,
+                            enforce_rufa_limits: false,
+                            edits: FitEdits::Typed(vec![FitEdit::SetState {
+                                slot: Slot::Med,
+                                slot_index: 0,
+                                state: ModuleState::Online,
+                            }]),
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected overloaded rifter");
+                };
+                assert!(overload_warnings.iter().any(|w| w.code == "powergrid_exceeded"));
+                // Unrelated module edit (installing Small Shield Extender I in slot 1, then offlining it)
+                // must preserve the still-active powergrid diagnostic from slot 0.
+                let DeriveResult::Edit {
+                    revision: rifter_with_small,
+                    ..
+                } = preview
+                    .derive(
+                        DeriveFit::Edit {
+                            workspace: rifter_ws,
+                            base: rifter_overloaded.id,
+                            enforce_rufa_limits: false,
+                            edits: FitEdits::Typed(vec![FitEdit::InstallModule {
+                                slot: Slot::Med,
+                                slot_index: 1,
+                                type_id: refine_data::SMALL_SHIELD_EXTENDER_I,
+                            }]),
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected second extender install");
+                };
+                let DeriveResult::Edit {
+                    revision: rifter_unrelated,
+                    warnings: unrelated_warnings,
+                    ..
+                } = preview
+                    .derive(
+                        DeriveFit::Edit {
+                            workspace: rifter_ws,
+                            base: rifter_with_small.id,
+                            enforce_rufa_limits: true,
+                            edits: FitEdits::Typed(vec![FitEdit::SetState {
+                                slot: Slot::Med,
+                                slot_index: 1,
+                                state: ModuleState::Offline,
+                            }]),
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected unrelated rifter edit");
+                };
+                assert!(unrelated_warnings.is_empty());
+                let preserved_diag = {
+                    let ws = preview.lock().unwrap();
+                    ws.revision(rifter_ws, rifter_unrelated.id, "revision")
+                        .unwrap()
+                        .fitting_diagnostics
+                        .clone()
+                };
+                assert!(
+                    preserved_diag.iter().any(|d| d.code == "powergrid_exceeded"),
+                    "unrelated edit must keep active fitting_diagnostics"
+                );
+                // Repairing the overage clears fitting_diagnostics.
+                let DeriveResult::Edit {
+                    revision: rifter_repaired,
+                    ..
+                } = preview
+                    .derive(
+                        DeriveFit::Edit {
+                            workspace: rifter_ws,
+                            base: rifter_unrelated.id,
+                            enforce_rufa_limits: true,
+                            edits: FitEdits::Typed(vec![FitEdit::SetState {
+                                slot: Slot::Med,
+                                slot_index: 0,
+                                state: ModuleState::Offline,
+                            }]),
+                        },
+                        &cancel,
+                    )
+                    .await
+                    .unwrap()
+                else {
+                    panic!("expected repaired rifter");
+                };
+                assert!(
+                    preview
+                        .lock()
+                        .unwrap()
+                        .revision(rifter_ws, rifter_repaired.id, "revision")
+                        .unwrap()
+                        .fitting_diagnostics
+                        .is_empty()
+                );
+                // Propagate the real derive_fit diagnostic onto an ESI-eligible revision to verify separation from warnings.
+                {
+                    let mut workspaces = preview.lock().unwrap();
+                    let ws = workspaces.entries.get_mut(&created_ws).unwrap();
+                    let rev = Arc::get_mut(ws.get_mut(&created_rev.id).unwrap()).unwrap();
+                    rev.fitting_diagnostics = preserved_diag;
+                }
+                let with_diag = preview
+                    .prepare_esi_push(created_ws, created_rev.id, false, false, &cancel)
+                    .unwrap();
+                assert_eq!(with_diag.fitting_diagnostics.len(), 1);
+                assert!(with_diag.fitting_diagnostics[0].contains("powergrid_exceeded"));
+                assert!(!with_diag.warnings.iter().any(|w| w.contains("powergrid_exceeded")));
+
+                let _ = std::fs::remove_dir_all(&dir);
+            });
+    }
 
     #[test]
     fn fork_retains_source_after_release_and_isolates_new_revisions() {

@@ -18,14 +18,42 @@ use tokio::sync::Mutex;
 use zeroize::Zeroizing;
 
 pub(crate) const SCOPES: [&str; 2] = ["esi-skills.read_skills.v1", "esi-fittings.read_fittings.v1"];
-const FITTING_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], "esi-fittings.write_fittings.v1"];
+pub(crate) const WRITE_SCOPE: &str = "esi-fittings.write_fittings.v1";
+const FITTING_SCOPES: [&str; 3] = [SCOPES[0], SCOPES[1], WRITE_SCOPE];
+const WRITE_ONLY_SCOPES: [&str; 1] = [WRITE_SCOPE];
 
-pub(super) fn scopes(fitting_writes: bool) -> &'static [&'static str] {
-    if fitting_writes {
-        &FITTING_SCOPES
-    } else {
-        &SCOPES
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ScopeSet {
+    Read,
+    ReadAndWrite,
+    WriteOnly,
+}
+
+impl ScopeSet {
+    pub(super) fn names(self) -> &'static [&'static str] {
+        match self {
+            Self::Read => &SCOPES,
+            Self::ReadAndWrite => &FITTING_SCOPES,
+            Self::WriteOnly => &WRITE_ONLY_SCOPES,
+        }
     }
+
+    pub(super) fn from_legacy_flag(fitting_writes: bool) -> Self {
+        if fitting_writes {
+            Self::ReadAndWrite
+        } else {
+            Self::Read
+        }
+    }
+
+    pub(super) fn allows_legacy_writes(self) -> bool {
+        matches!(self, Self::ReadAndWrite)
+    }
+}
+
+#[cfg(test)]
+pub(super) fn scopes(fitting_writes: bool) -> &'static [&'static str] {
+    ScopeSet::from_legacy_flag(fitting_writes).names()
 }
 
 const DISCOVERY: &str = "https://login.eveonline.com/.well-known/oauth-authorization-server";
@@ -34,7 +62,10 @@ const JWKS: &str = "https://login.eveonline.com/oauth/jwks";
 const ESI: &str = "https://esi.evetech.net";
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const MAX_AUTH: usize = 256 * 1024;
-const CACHE_FOR: Duration = Duration::from_secs(300);
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
+const GRANT_TIMEOUT: Duration = Duration::from_secs(25);
+const JWKS_CACHE_LIFETIME: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Debug, Deserialize, Serialize, JsonSchema)]
 pub(crate) struct Character {
@@ -89,14 +120,65 @@ pub(crate) enum ReadResult {
 }
 
 pub(crate) struct Grant {
-    pub fitting_writes: bool,
+    pub scope: ScopeSet,
     pub identity: Character,
     pub access_token: Zeroizing<String>,
     pub refresh_token: Option<Zeroizing<String>>,
     pub expires_at: Instant,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PostFittingErrorKind {
+    RateLimited,
+    Rejected,
+    OutcomeUnknown,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct PostFittingError {
+    pub kind: PostFittingErrorKind,
+    pub issue: Issue,
+    /// Present only for HTTP 429 responses carrying one valid integer Retry-After header.
+    pub retry_after_seconds: Option<u64>,
+    pub received_at: Instant,
+}
+
+impl PostFittingError {
+    pub(crate) fn rejected(issue: Issue) -> Self {
+        Self {
+            kind: PostFittingErrorKind::Rejected,
+            issue,
+            retry_after_seconds: None,
+            received_at: Instant::now(),
+        }
+    }
+
+    pub(crate) fn unknown(issue: Issue) -> Self {
+        Self {
+            kind: PostFittingErrorKind::OutcomeUnknown,
+            issue,
+            retry_after_seconds: None,
+            received_at: Instant::now(),
+        }
+    }
+
+    pub(crate) fn rate_limited(
+        issue: Issue,
+        retry_after_seconds: Option<u64>,
+        received_at: Instant,
+    ) -> Self {
+        Self {
+            kind: PostFittingErrorKind::RateLimited,
+            issue,
+            retry_after_seconds,
+            received_at,
+        }
+    }
+}
+
 type ProviderFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, Issue>> + Send + 'a>>;
+type PostFittingFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<u64, PostFittingError>> + Send + 'a>>;
 pub(super) type BeforeRefresh<'a> = dyn FnMut() -> Result<(), Issue> + Send + 'a;
 
 pub(crate) trait EsiProvider: Send + Sync {
@@ -119,7 +201,7 @@ pub(crate) trait EsiProvider: Send + Sync {
         character_id: u64,
         access_token: &'a str,
         body: &'a str,
-    ) -> ProviderFuture<'a, u64>;
+    ) -> PostFittingFuture<'a>;
     fn delete_fitting<'a>(
         &'a self,
         character_id: u64,
@@ -135,6 +217,10 @@ pub(crate) struct EveProvider {
     jwks: Mutex<Option<(Instant, Arc<JwkSet>)>>,
     #[cfg(test)]
     esi_fixture_port: Option<u16>,
+    #[cfg(test)]
+    sso_fixture_port: Option<u16>,
+    #[cfg(test)]
+    grant_timeout: Duration,
 }
 
 #[derive(Deserialize)]
@@ -230,8 +316,8 @@ impl EveProvider {
         }
         let client = crate::mcp::public_http::client_builder()
             .https_only(true)
-            .connect_timeout(Duration::from_secs(5))
-            .timeout(Duration::from_secs(15))
+            .connect_timeout(HTTP_CONNECT_TIMEOUT)
+            .timeout(HTTP_REQUEST_TIMEOUT)
             .user_agent(concat!(
                 "Rufa/",
                 env!("CARGO_PKG_VERSION"),
@@ -246,7 +332,22 @@ impl EveProvider {
             jwks: Mutex::new(None),
             #[cfg(test)]
             esi_fixture_port: None,
+            #[cfg(test)]
+            sso_fixture_port: None,
+            #[cfg(test)]
+            grant_timeout: GRANT_TIMEOUT,
         })
+    }
+
+    fn grant_timeout(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.grant_timeout
+        }
+        #[cfg(not(test))]
+        {
+            GRANT_TIMEOUT
+        }
     }
 
     async fn json<T: DeserializeOwned>(
@@ -283,17 +384,15 @@ impl EveProvider {
         // verification refreshes once unless another request already did so.
         let mut cached = self.jwks.lock().await;
         if let Some((at, keys)) = cached.as_ref()
-            && at.elapsed() < CACHE_FOR
+            && at.elapsed() < JWKS_CACHE_LIFETIME
             && previous.is_none_or(|old| !Arc::ptr_eq(old, keys))
         {
             return Ok(Arc::clone(keys));
         }
-        let response = self
-            .client
-            .get(DISCOVERY)
-            .send()
-            .await
-            .map_err(|_| upstream())?;
+        let request = self.client.get(DISCOVERY);
+        #[cfg(test)]
+        let request = self.route_sso_fixture(request)?;
+        let response = request.send().await.map_err(|_| upstream())?;
         if !response.status().is_success() {
             return Err(upstream());
         }
@@ -301,7 +400,10 @@ impl EveProvider {
         if discovery.token_endpoint != TOKEN || discovery.jwks_uri != JWKS {
             return Err(upstream());
         }
-        let response = self.client.get(JWKS).send().await.map_err(|_| upstream())?;
+        let request = self.client.get(JWKS);
+        #[cfg(test)]
+        let request = self.route_sso_fixture(request)?;
+        let response = request.send().await.map_err(|_| upstream())?;
         if !response.status().is_success() {
             return Err(upstream());
         }
@@ -318,7 +420,7 @@ impl EveProvider {
         &self,
         token: &str,
         keys: &JwkSet,
-    ) -> Result<(Character, u64, bool), Issue> {
+    ) -> Result<(Character, u64, ScopeSet), Issue> {
         if token.is_empty() || token.len() > 16384 {
             return Err(invalid_token());
         }
@@ -383,12 +485,24 @@ impl EveProvider {
             ScopeClaim::Array(values) => values.iter().map(String::as_str).collect(),
             ScopeClaim::Text(value) => value.split_whitespace().collect(),
         };
-        // The consent and refresh paths also require an exact match with the selected grant.
-        let fitting_writes = scopes.contains(&FITTING_SCOPES[2]);
-        let required = self::scopes(fitting_writes);
-        if scopes.len() != required.len() || required.iter().any(|scope| !scopes.contains(scope)) {
-            return Err(invalid_token());
-        }
+        // Callers also require an exact match with the scope set requested for the attempt.
+        let scope = match scopes.as_slice() {
+            [only] if *only == WRITE_SCOPE => ScopeSet::WriteOnly,
+            _ => {
+                let candidate = if scopes.contains(&WRITE_SCOPE) {
+                    ScopeSet::ReadAndWrite
+                } else {
+                    ScopeSet::Read
+                };
+                let required = candidate.names();
+                if scopes.len() != required.len()
+                    || required.iter().any(|scope| !scopes.contains(scope))
+                {
+                    return Err(invalid_token());
+                }
+                candidate
+            }
+        };
         let id = claims
             .sub
             .strip_prefix("CHARACTER:EVE:")
@@ -404,7 +518,7 @@ impl EveProvider {
                 name: claims.name,
             },
             claims.exp,
-            fitting_writes,
+            scope,
         ))
     }
 
@@ -426,12 +540,10 @@ impl EveProvider {
                 error
             }
         })?;
-        let request = self
-            .client
-            .post(TOKEN)
-            .form(params)
-            .build()
-            .map_err(|_| upstream())?;
+        let builder = self.client.post(TOKEN).form(params);
+        #[cfg(test)]
+        let builder = self.route_sso_fixture(builder)?;
+        let request = builder.build().map_err(|_| upstream())?;
         if let Some(before_dispatch) = before_dispatch {
             before_dispatch()?;
         }
@@ -470,7 +582,7 @@ impl EveProvider {
             return Err(invalid_token());
         }
         let result = self.validate_with_keys(&access_token, &keys);
-        let (identity, exp, fitting_writes) = match result {
+        let (identity, exp, scope) = match result {
             Ok(value) => value,
             Err(_) => {
                 let refreshed = self.fetch_keys(Some(&keys)).await?;
@@ -491,12 +603,25 @@ impl EveProvider {
             .ok_or_else(invalid_token)?;
         Ok(Grant {
             identity,
-            fitting_writes,
+            scope,
             access_token,
             refresh_token,
             expires_at,
         })
     }
+}
+
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
+    let mut values = headers.get_all(reqwest::header::RETRY_AFTER).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    let bytes = value.as_bytes();
+    if bytes.is_empty() || !bytes.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    std::str::from_utf8(bytes).ok()?.parse::<u64>().ok()
 }
 
 fn fittings_url(character_id: u64) -> String {
@@ -563,7 +688,7 @@ impl EsiProvider for EveProvider {
         character_id: u64,
         access_token: &'a str,
         body: &'a str,
-    ) -> ProviderFuture<'a, u64> {
+    ) -> PostFittingFuture<'a> {
         Box::pin(async move {
             let request = self
                 .client
@@ -572,12 +697,15 @@ impl EsiProvider for EveProvider {
                 .header(reqwest::header::CONTENT_TYPE, "application/json")
                 .body(body.to_owned());
             #[cfg(test)]
-            let request = self.route_fixture(request)?;
+            let request = self
+                .route_fixture(request)
+                .map_err(PostFittingError::unknown)?;
             // The shared client disables redirects and retries. A lost reply is not proof of failure.
             let response = request
                 .send()
                 .await
-                .map_err(|_| super::fittings::unconfirmed())?;
+                .map_err(|_| PostFittingError::unknown(super::fittings::unconfirmed()))?;
+            let received_at = Instant::now();
             match response.status() {
                 StatusCode::CREATED => {
                     #[derive(Deserialize)]
@@ -587,37 +715,52 @@ impl EsiProvider for EveProvider {
                     let result: Created = self
                         .json(response, 4096)
                         .await
-                        .map_err(|_| super::fittings::unconfirmed())?;
+                        .map_err(|_| PostFittingError::unknown(super::fittings::unconfirmed()))?;
                     u64::try_from(result.fitting_id)
                         .ok()
                         .filter(|id| *id > 0)
-                        .ok_or_else(super::fittings::unconfirmed)
+                        .ok_or_else(|| PostFittingError::unknown(super::fittings::unconfirmed()))
                 }
-                StatusCode::UNAUTHORIZED => Err(issue(
+                StatusCode::UNAUTHORIZED => Err(PostFittingError::rejected(issue(
                     "esi_access_denied",
                     "connection",
                     "EVE rejected the access token. No fitting was created. Sign in again and review a new preview.",
                     false,
-                )),
-                StatusCode::FORBIDDEN => Err(issue(
+                ))),
+                StatusCode::FORBIDDEN => Err(PostFittingError::rejected(issue(
                     "permission_denied",
                     "connection",
                     "EVE denied fitting changes for this character. No fitting was created. Check the character and write permission.",
                     false,
-                )),
-                StatusCode::TOO_MANY_REQUESTS => Err(issue(
-                    "esi_rate_limited",
-                    "provider",
-                    "EVE refused the fitting because the request limit was reached. Wait before creating a new preview.",
-                    false,
-                )),
-                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => Err(issue(
-                    "esi_fitting_rejected",
-                    "revision",
-                    "EVE rejected the fitting. No fitting was created. Check the items and available fitting slots before preparing a new request.",
-                    false,
-                )),
-                _ => Err(super::fittings::unconfirmed()),
+                ))),
+                StatusCode::TOO_MANY_REQUESTS => {
+                    let retry_after_seconds = parse_retry_after(response.headers());
+                    let detail = match retry_after_seconds {
+                        Some(0) => {
+                            "EVE refused the fitting because the request limit was reached. No fitting was created. Wait briefly before preparing a new review."
+                        }
+                        Some(_) => {
+                            "EVE refused the fitting because the request limit was reached. No fitting was created. Wait for the reported Retry-After delay before preparing a new review."
+                        }
+                        None => {
+                            "EVE refused the fitting because the request limit was reached and the Retry-After delay is unknown. No fitting was created. Wait before preparing a new review."
+                        }
+                    };
+                    Err(PostFittingError::rate_limited(
+                        issue("esi_rate_limited", "provider", detail, false),
+                        retry_after_seconds,
+                        received_at,
+                    ))
+                }
+                StatusCode::BAD_REQUEST | StatusCode::UNPROCESSABLE_ENTITY => {
+                    Err(PostFittingError::rejected(issue(
+                        "esi_fitting_rejected",
+                        "revision",
+                        "EVE rejected the fitting. No fitting was created. Check the items and available fitting slots before preparing a new request.",
+                        false,
+                    )))
+                }
+                _ => Err(PostFittingError::unknown(super::fittings::unconfirmed())),
             }
         })
     }
@@ -633,7 +776,7 @@ impl EsiProvider for EveProvider {
                 ));
             }
             tokio::time::timeout(
-                Duration::from_secs(25),
+                self.grant_timeout(),
                 self.grant(
                     &[
                         ("grant_type", "authorization_code"),
@@ -664,7 +807,7 @@ impl EsiProvider for EveProvider {
                 ));
             }
             tokio::time::timeout(
-                Duration::from_secs(25),
+                self.grant_timeout(),
                 self.grant(
                     &[
                         ("grant_type", "refresh_token"),
@@ -778,6 +921,16 @@ impl EveProvider {
         self
     }
 
+    fn with_sso_fixture(mut self, port: u16, grant_timeout: Duration) -> Self {
+        self.client = crate::mcp::public_http::client_builder()
+            .timeout(Duration::from_secs(3))
+            .build()
+            .unwrap();
+        self.sso_fixture_port = Some(port);
+        self.grant_timeout = grant_timeout;
+        self
+    }
+
     fn route_fixture(
         &self,
         builder: reqwest::RequestBuilder,
@@ -785,17 +938,36 @@ impl EveProvider {
         let Some(port) = self.esi_fixture_port else {
             return Ok(builder);
         };
-        let (client, request) = builder.build_split();
-        let mut request = request.map_err(|_| upstream())?;
-        let url = request.url_mut();
-        assert_eq!(url.scheme(), "https");
-        assert_eq!(url.host_str(), Some("esi.evetech.net"));
-        assert_eq!(url.port(), None);
-        url.set_scheme("http").unwrap();
-        url.set_host(Some("127.0.0.1")).unwrap();
-        url.set_port(Some(port)).unwrap();
-        Ok(reqwest::RequestBuilder::from_parts(client, request))
+        rewrite_host(builder, "esi.evetech.net", port)
     }
+
+    fn route_sso_fixture(
+        &self,
+        builder: reqwest::RequestBuilder,
+    ) -> Result<reqwest::RequestBuilder, Issue> {
+        let Some(port) = self.sso_fixture_port else {
+            return Ok(builder);
+        };
+        rewrite_host(builder, "login.eveonline.com", port)
+    }
+}
+
+#[cfg(test)]
+fn rewrite_host(
+    builder: reqwest::RequestBuilder,
+    expected_host: &str,
+    port: u16,
+) -> Result<reqwest::RequestBuilder, Issue> {
+    let (client, request) = builder.build_split();
+    let mut request = request.map_err(|_| upstream())?;
+    let url = request.url_mut();
+    assert_eq!(url.scheme(), "https");
+    assert_eq!(url.host_str(), Some(expected_host));
+    assert_eq!(url.port(), None);
+    url.set_scheme("http").unwrap();
+    url.set_host(Some("127.0.0.1")).unwrap();
+    url.set_port(Some(port)).unwrap();
+    Ok(reqwest::RequestBuilder::from_parts(client, request))
 }
 
 #[cfg(test)]
@@ -831,15 +1003,34 @@ mod tests {
             .as_secs();
         let claims = json!({"sub": "CHARACTER:EVE:12345", "name": "Synthetic pilot", "iss": "login.eveonline.com", "aud": ["fixture-client", "EVE Online"], "azp": "fixture-client", "exp": now + 3600, "scp": SCOPES});
         let valid = token(&key, "fixture-key", &claims);
-        let (character, _, writes) = provider.validate_with_keys(&valid, &keys).unwrap();
-        assert!(!writes);
+        let (character, _, scope) = provider.validate_with_keys(&valid, &keys).unwrap();
+        assert_eq!(scope, ScopeSet::Read);
         let mut writable = claims.clone();
         writable["scp"] = json!(FITTING_SCOPES.join(" "));
-        assert!(
+        assert_eq!(
             provider
                 .validate_with_keys(&token(&key, "fixture-key", &writable), &keys)
                 .unwrap()
-                .2
+                .2,
+            ScopeSet::ReadAndWrite
+        );
+        let mut write_only = claims.clone();
+        write_only["scp"] = json!([WRITE_SCOPE]);
+        assert_eq!(
+            provider
+                .validate_with_keys(&token(&key, "fixture-key", &write_only), &keys)
+                .unwrap()
+                .2,
+            ScopeSet::WriteOnly
+        );
+        let mut write_only_text = claims.clone();
+        write_only_text["scp"] = json!(WRITE_SCOPE);
+        assert_eq!(
+            provider
+                .validate_with_keys(&token(&key, "fixture-key", &write_only_text), &keys)
+                .unwrap()
+                .2,
+            ScopeSet::WriteOnly
         );
         assert_eq!(character.id, 12345);
         assert_eq!(character.name, "Synthetic pilot");
@@ -859,6 +1050,8 @@ mod tests {
             ("nbf", json!(now + 3600)),
             ("scp", json!([SCOPES[0]])),
             ("scp", json!([SCOPES[0], FITTING_SCOPES[2]])),
+            ("scp", json!([WRITE_SCOPE, WRITE_SCOPE])),
+            ("scp", json!([WRITE_SCOPE, "extra.scope"])),
             ("scp", json!([SCOPES[1], SCOPES[1], FITTING_SCOPES[2]])),
             ("scp", json!([SCOPES[0], SCOPES[1], "extra.scope"])),
             ("sub", json!("CHARACTER:EVE:0")),
@@ -904,6 +1097,32 @@ mod tests {
     }
 
     #[test]
+    fn retry_after_accepts_only_one_valid_integer_delay_in_seconds() {
+        use reqwest::header::{HeaderMap, HeaderValue, RETRY_AFTER};
+        let header = |raw: &str| {
+            let mut map = HeaderMap::new();
+            map.insert(RETRY_AFTER, HeaderValue::from_str(raw).unwrap());
+            parse_retry_after(&map)
+        };
+        assert_eq!(parse_retry_after(&HeaderMap::new()), None);
+        assert_eq!(header("0"), Some(0));
+        assert_eq!(header("60"), Some(60));
+        assert_eq!(header("18446744073709551615"), Some(u64::MAX));
+        assert_eq!(header("18446744073709551616"), None);
+        assert_eq!(header("-5"), None);
+        assert_eq!(header("+5"), None);
+        assert_eq!(header("5.0"), None);
+        assert_eq!(header(" 60"), None);
+        assert_eq!(header("60 "), None);
+        assert_eq!(header("Wed, 21 Oct 2015 07:28:00 GMT"), None);
+        assert_eq!(header(""), None);
+        let mut repeated = HeaderMap::new();
+        repeated.append(RETRY_AFTER, HeaderValue::from_static("60"));
+        repeated.append(RETRY_AFTER, HeaderValue::from_static("60"));
+        assert_eq!(parse_retry_after(&repeated), None);
+    }
+
+    #[test]
     fn failed_discovery_before_refresh_is_retryable_without_dispatching_the_token_post() {
         // Resolve the SSO host to a local listener that never completes TLS.
         // Only a synthetic refresh value is supplied and no remote host is contacted.
@@ -934,5 +1153,296 @@ mod tests {
         assert_eq!(error.code, "esi_refresh_unavailable");
         assert!(error.retryable);
         assert!(!dispatched);
+    }
+
+    #[test]
+    fn post_fitting_maps_429_retry_after_and_treats_503_with_delay_as_unknown() {
+        use axum::{Router, http::HeaderValue, response::IntoResponse, routing::post};
+        use std::collections::VecDeque;
+
+        let queue = Arc::new(std::sync::Mutex::new(VecDeque::<(
+            axum::http::StatusCode,
+            Vec<(&'static str, &'static str)>,
+            &'static str,
+        )>::from([
+            (
+                axum::http::StatusCode::CREATED,
+                vec![],
+                r#"{"fitting_id":42}"#,
+            ),
+            (
+                axum::http::StatusCode::CREATED,
+                vec![],
+                r#"{"fitting_id":0}"#,
+            ),
+            (axum::http::StatusCode::CREATED, vec![], "not-json"),
+            (axum::http::StatusCode::BAD_REQUEST, vec![], "{}"),
+            (axum::http::StatusCode::UNAUTHORIZED, vec![], "{}"),
+            (axum::http::StatusCode::FORBIDDEN, vec![], "{}"),
+            (axum::http::StatusCode::UNPROCESSABLE_ENTITY, vec![], "{}"),
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                vec![("retry-after", "60")],
+                "{}",
+            ),
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                vec![("retry-after", "0")],
+                "{}",
+            ),
+            (axum::http::StatusCode::TOO_MANY_REQUESTS, vec![], "{}"),
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                vec![("retry-after", "soon")],
+                "{}",
+            ),
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                vec![("retry-after", "30"), ("retry-after", "60")],
+                "{}",
+            ),
+            (
+                axum::http::StatusCode::TOO_MANY_REQUESTS,
+                vec![("retry-after", "18446744073709551616")],
+                "{}",
+            ),
+            (
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                vec![("retry-after", "60")],
+                "{}",
+            ),
+        ])));
+        let q = queue.clone();
+        let router = Router::new().route(
+            "/v2/characters/{id}/fittings/",
+            post(move || {
+                let q = q.clone();
+                async move {
+                    let (status, headers, body) = q.lock().unwrap().pop_front().unwrap();
+                    let mut resp = (status, body).into_response();
+                    for (name, val) in headers {
+                        resp.headers_mut().append(
+                            axum::http::HeaderName::from_static(name),
+                            HeaderValue::from_static(val),
+                        );
+                    }
+                    resp
+                }
+            }),
+        );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(crate::mcp::esi::http::serve(listener, router));
+            let provider = EveProvider::new(
+                "fixture-client".into(),
+                "http://127.0.0.1:34567/esi/callback".into(),
+            )
+            .unwrap()
+            .with_esi_fixture(port);
+
+            let send = || provider.post_fitting(123, "write-token", r#"{"name":"K"}"#);
+            assert_eq!(send().await.unwrap(), 42);
+            for _ in 0..2 {
+                let err = send().await.unwrap_err();
+                assert_eq!(err.kind, PostFittingErrorKind::OutcomeUnknown);
+                assert!(err.retry_after_seconds.is_none());
+            }
+            for expected_code in [
+                "esi_fitting_rejected",
+                "esi_access_denied",
+                "permission_denied",
+                "esi_fitting_rejected",
+            ] {
+                let err = send().await.unwrap_err();
+                assert_eq!(err.kind, PostFittingErrorKind::Rejected);
+                assert_eq!(err.issue.code, expected_code);
+            }
+            for expected_delay in [Some(60), Some(0), None, None, None, None] {
+                let err = send().await.unwrap_err();
+                assert_eq!(err.kind, PostFittingErrorKind::RateLimited);
+                assert_eq!(err.issue.code, "esi_rate_limited");
+                assert_eq!(err.retry_after_seconds, expected_delay);
+            }
+            // A 503 with Retry-After remains outcome_unknown, never rate-limited.
+            let err_503 = send().await.unwrap_err();
+            assert_eq!(err_503.kind, PostFittingErrorKind::OutcomeUnknown);
+            assert!(err_503.retry_after_seconds.is_none());
+            assert!(queue.lock().unwrap().is_empty());
+            server.abort();
+        });
+    }
+
+    #[test]
+    fn exchange_and_refresh_share_grant_timeout_including_cold_discovery() {
+        use axum::{
+            Router,
+            routing::{get, post},
+        };
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let key = EncodingKey::from_rsa_der(&STANDARD.decode(TEST_KEY).unwrap());
+        let mut jwk = Jwk::from_encoding_key(&key, Algorithm::RS256).unwrap();
+        jwk.common.key_id = Some("fixture-key".into());
+        let jwks_json = serde_json::to_string(&JwkSet { keys: vec![jwk] }).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let claims = json!({
+            "sub": "CHARACTER:EVE:12345",
+            "name": "Synthetic pilot",
+            "iss": "login.eveonline.com",
+            "aud": ["fixture-client", "EVE Online"],
+            "azp": "fixture-client",
+            "exp": now + 3600,
+            "scp": SCOPES
+        });
+        let signed = token(&key, "fixture-key", &claims);
+        let token_body = serde_json::to_string(&json!({
+            "access_token": signed,
+            "refresh_token": "rotated-refresh",
+            "expires_in": 1200,
+            "token_type": "Bearer"
+        }))
+        .unwrap();
+
+        let discovery_ms = Arc::new(AtomicU64::new(0));
+        let jwks_ms = Arc::new(AtomicU64::new(0));
+        let token_ms = Arc::new(AtomicU64::new(0));
+
+        let d1 = discovery_ms.clone();
+        let d2 = jwks_ms.clone();
+        let d3 = token_ms.clone();
+        let router = Router::new()
+            .route(
+                "/.well-known/oauth-authorization-server",
+                get(move || {
+                    let d = d1.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(d.load(Ordering::SeqCst))).await;
+                        serde_json::to_string(&json!({
+                            "token_endpoint": TOKEN,
+                            "jwks_uri": JWKS
+                        }))
+                        .unwrap()
+                    }
+                }),
+            )
+            .route(
+                "/oauth/jwks",
+                get(move || {
+                    let d = d2.clone();
+                    let body = jwks_json.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(d.load(Ordering::SeqCst))).await;
+                        body
+                    }
+                }),
+            )
+            .route(
+                "/v2/oauth/token",
+                post(move || {
+                    let d = d3.clone();
+                    let body = token_body.clone();
+                    async move {
+                        tokio::time::sleep(Duration::from_millis(d.load(Ordering::SeqCst))).await;
+                        body
+                    }
+                }),
+            );
+
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+                .await
+                .unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(crate::mcp::esi::http::serve(listener, router));
+            let make_provider = |timeout| {
+                EveProvider::new(
+                    "fixture-client".into(),
+                    "http://127.0.0.1:34567/esi/callback".into(),
+                )
+                .unwrap()
+                .with_sso_fixture(port, timeout)
+            };
+
+            // Each leg is below the 240 ms shared budget, but cold discovery + JWKS + token
+            // together exceed it for both exchange and refresh.
+            discovery_ms.store(100, Ordering::SeqCst);
+            jwks_ms.store(100, Ordering::SeqCst);
+            token_ms.store(100, Ordering::SeqCst);
+            let verifier = "v".repeat(43);
+            let cold_exchange = make_provider(Duration::from_millis(240));
+            let err = cold_exchange
+                .exchange("code", &verifier)
+                .await
+                .err()
+                .expect("cold exchange should exceed shared grant timeout");
+            assert_eq!(err.code, "provider_unavailable");
+
+            let cold_refresh = make_provider(Duration::from_millis(240));
+            let mut dispatched = false;
+            let err = cold_refresh
+                .refresh("refresh-token", &mut || {
+                    dispatched = true;
+                    Ok(())
+                })
+                .await
+                .err()
+                .expect("cold refresh should exceed shared grant timeout");
+            assert_eq!(err.code, "provider_unavailable");
+            assert!(dispatched);
+
+            // Discovery alone exceeding the budget stops refresh before dispatching token POST.
+            discovery_ms.store(320, Ordering::SeqCst);
+            jwks_ms.store(0, Ordering::SeqCst);
+            token_ms.store(0, Ordering::SeqCst);
+            let slow_discovery = make_provider(Duration::from_millis(120));
+            let mut dispatched_slow = false;
+            let err = slow_discovery
+                .refresh("refresh-token", &mut || {
+                    dispatched_slow = true;
+                    Ok(())
+                })
+                .await
+                .err()
+                .expect("slow discovery should fail within shared grant timeout");
+            assert_eq!(err.code, "provider_unavailable");
+            assert!(!dispatched_slow);
+
+            // When all legs fit inside the shared budget, both exchange and refresh succeed.
+            discovery_ms.store(10, Ordering::SeqCst);
+            jwks_ms.store(10, Ordering::SeqCst);
+            token_ms.store(10, Ordering::SeqCst);
+            let ok_provider = make_provider(Duration::from_secs(2));
+            let exchanged = ok_provider.exchange("code", &verifier).await.unwrap();
+            assert_eq!(exchanged.identity.id, 12345);
+            assert_eq!(exchanged.scope, ScopeSet::Read);
+            let mut dispatched_ok = false;
+            let refreshed = ok_provider
+                .refresh("refresh-token", &mut || {
+                    dispatched_ok = true;
+                    Ok(())
+                })
+                .await
+                .unwrap();
+            assert!(dispatched_ok);
+            assert_eq!(refreshed.identity.id, 12345);
+            assert_eq!(refreshed.scope, ScopeSet::Read);
+
+            server.abort();
+        });
     }
 }

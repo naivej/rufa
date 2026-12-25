@@ -23,6 +23,7 @@ pub(super) fn router(esi: Arc<Esi>) -> Router {
             get(callback).head(|| async { StatusCode::METHOD_NOT_ALLOWED }),
         )
         .route("/esi/result/{outcome}", get(result))
+        .merge(super::push_browser::routes())
         .with_state(esi)
 }
 
@@ -115,13 +116,7 @@ async fn start(
     Path(start): Path<String>,
     headers: HeaderMap,
 ) -> Response {
-    if !trusted_host(&esi, &headers)
-        || !one_header(
-            &headers,
-            header::ORIGIN,
-            &format!("http://{}", esi.authority()),
-        )
-    {
+    if !trusted_same_origin(&esi, &headers) {
         return page(
             StatusCode::FORBIDDEN,
             "<h1>Open the sign-in link from Rufa</h1>",
@@ -172,11 +167,15 @@ async fn callback(
     let callback = match (&code, error.as_deref()) {
         (Some(code), None) => ConsentCallback::Code(code.as_str()),
         (None, Some("access_denied")) => ConsentCallback::Denied,
+        (None, Some("invalid_scope")) => ConsentCallback::InvalidScope,
         (None, Some(error)) => ConsentCallback::ProviderError {
             retryable: matches!(error, "server_error" | "temporarily_unavailable"),
         },
         _ => return unavailable(),
     };
+    if let Some(response) = super::push_browser::handle_callback(&esi, &state, &callback).await {
+        return response;
+    }
     let outcome = match esi.callback(&state, callback).await {
         Ok(true) => "connected",
         _ => "unavailable",
@@ -201,8 +200,17 @@ async fn result(
     }
 }
 
-fn trusted_host(esi: &Esi, headers: &HeaderMap) -> bool {
+pub(super) fn trusted_host(esi: &Esi, headers: &HeaderMap) -> bool {
     one_header(headers, header::HOST, &esi.authority())
+}
+
+pub(super) fn trusted_same_origin(esi: &Esi, headers: &HeaderMap) -> bool {
+    trusted_host(esi, headers)
+        && one_header(
+            headers,
+            header::ORIGIN,
+            &format!("http://{}", esi.authority()),
+        )
 }
 
 fn one_header(headers: &HeaderMap, name: header::HeaderName, expected: &str) -> bool {

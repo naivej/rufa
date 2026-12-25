@@ -518,7 +518,7 @@ fn stdio_session_registration_exposes_only_the_consented_esi_routes() {
     let directory = env::temp_dir().join(format!("rufa-registration-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&directory).unwrap();
     let registration = directory.join("registration.json");
-    for writes in [false, true] {
+    for (writes, push) in [(false, false), (true, false), (false, true)] {
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
         fs::write(
@@ -537,6 +537,7 @@ fn stdio_session_registration_exposes_only_the_consented_esi_routes() {
             .arg(pinned_database())
             .arg("--esi-registration")
             .arg(&registration)
+            .args(push.then_some("--esi-push-on-demand"))
             .env_remove("DBUS_SESSION_BUS_ADDRESS")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -577,7 +578,7 @@ fn stdio_session_registration_exposes_only_the_consented_esi_routes() {
         ] {
             assert!(has(name), "missing {name}");
         }
-        assert_eq!(has("manage_esi_fittings"), writes);
+        assert_eq!(has("manage_esi_fittings"), writes || push);
         assert!(has("refresh_saved_character"));
         assert!(!has("resume_esi_connection") && !has("forget_esi_connection"));
         let begin = request(
@@ -596,6 +597,50 @@ fn stdio_session_registration_exposes_only_the_consented_esi_routes() {
         // Dispatch releases the decoded schema tree. Rediscovery must still
         // honor the same registration, including fitting write consent.
         assert_eq!(request(3, "tools/list", json!({})), result);
+        if writes || push {
+            let tool = result["tools"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["name"] == "manage_esi_fittings")
+                .unwrap();
+            let schema = tool["inputSchema"].to_string();
+            assert_eq!(schema.contains("post_status"), push);
+            assert_eq!(schema.contains("preview_delete"), writes);
+            let malformed = request(
+                4,
+                "tools/call",
+                json!({
+                    "name":"manage_esi_fittings","arguments":{"action":"preview_post","character_id":"bad"}
+                }),
+            );
+            assert_eq!(malformed["isError"], true, "{malformed}");
+            assert!(malformed.get("structuredContent").is_none(), "{malformed}");
+        }
+        if push {
+            let missing = request(
+                5,
+                "tools/call",
+                json!({
+                    "name":"manage_esi_fittings","arguments":{"action":"post_status","character_id":123,"review_id":"unknown"}
+                }),
+            );
+            assert_eq!(
+                missing["structuredContent"]["code"], "review_unavailable",
+                "{missing}"
+            );
+            let denied = request(
+                6,
+                "tools/call",
+                json!({
+                    "name":"manage_esi_fittings","arguments":{"action":"post","connection":"fixture","character_id":123,"confirmation":"test"}
+                }),
+            );
+            assert_eq!(
+                denied["structuredContent"]["code"], "permission_denied",
+                "{denied}"
+            );
+        }
         drop(input);
         assert!(child.wait().unwrap().success());
     }

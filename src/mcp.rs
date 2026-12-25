@@ -244,6 +244,13 @@ struct PyfaPreferencesResponse {
     new_fit_defaults: Option<NewFitDefaults>,
 }
 
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum FittingResponse {
+    Push(esi::PushFittingOutcome),
+    Legacy(esi::FittingOutcome),
+}
+
 #[derive(Clone)]
 struct Server {
     preview: Arc<Preview>,
@@ -565,12 +572,19 @@ impl Server {
             if remember {
                 router.merge(Routes::remembered_esi_router());
             }
-            if !matches!(provider, Ok(client) if client.allow_fitting_writes) {
+            if !matches!(provider, Ok(client) if client.allow_fitting_writes || client.push_enabled())
+            {
                 router.remove_route("manage_esi_fittings");
             }
         }
         #[cfg(not(rufa_bundled_tools))]
-        tool_catalog::publish(&mut router);
+        {
+            let push_enabled = matches!(esi, Some(Ok(client)) if client.push_enabled());
+            if push_enabled {
+                tool_catalog::adapt_push_router(&mut router);
+            }
+            tool_catalog::publish(&mut router, push_enabled);
+        }
         router
     }
 }
@@ -630,14 +644,37 @@ impl Server {
     )]
     async fn manage_esi_fittings(
         &self,
-        Parameters(request): Parameters<esi::FittingAction>,
+        Parameters(raw): Parameters<serde_json::Map<String, serde_json::Value>>,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<esi::FittingOutcome>, rmcp::Json<Issue>> {
-        self.esi()?
-            .manage_fittings(&self.preview, request, &context.ct)
+    ) -> Result<Result<Json<FittingResponse>, rmcp::Json<Issue>>, rmcp::ErrorData> {
+        let client = match self.esi() {
+            Ok(client) => client,
+            Err(issue) => return Ok(Err(issue)),
+        };
+        if client.push_enabled() {
+            if matches!(
+                raw.get("action").and_then(serde_json::Value::as_str),
+                Some("post" | "preview_delete" | "preview_delete_all" | "delete" | "delete_all")
+            ) {
+                return Ok(Err(rmcp::Json(Issue::new(
+                    "permission_denied",
+                    "action",
+                    "One-time fitting push mode allows preview_post with an explicit server, post_status and cancel_preview by review_id. Direct posting and deletion are disabled.",
+                    false,
+                ))));
+            }
+            let action: esi::PushFittingAction = parse_action(raw)?;
+            return Ok(client
+                .manage_push_fittings(&self.preview, action, &context.ct)
+                .map(|outcome| Json(FittingResponse::Push(outcome)))
+                .map_err(rmcp::Json));
+        }
+        let action: esi::FittingAction = parse_action(raw)?;
+        Ok(client
+            .manage_fittings(&self.preview, action, &context.ct)
             .await
-            .map(Json)
-            .map_err(rmcp::Json)
+            .map(|outcome| Json(FittingResponse::Legacy(outcome)))
+            .map_err(rmcp::Json))
     }
 
     #[tool(
@@ -1674,7 +1711,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     }
 
     #[tool(
-        description = "Export one effective workspace revision. Set game_data_language (en, fr, ja, ko, ru or zh) on each EFT, MultiBuy, Stats, EFS or html_safe export. Omit it for English. XML keeps canonical English names and ID-based formats keep their IDs. To copy a mutated drone from a registered Dominix, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_drone\":{\"stack_index\":2}}}. The text represents one drone. Set include_quantity inside mutated_drone to true for the entire stack. Paste the text in Pyfa or use edits.bay_text in derive_fit. For the Pyfa clipboard text of a fitted Abyssal Warp Scrambler on a created or registered Kestrel, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_module\":{\"slot\":\"med\",\"slot_index\":3}}}. Select the zero-based physical slot from revision.racks. Paste the returned text into an active Pyfa fit with an available medium slot. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. Omit loaded_charges for Copy Fit or pass true to append fitted magazines as separate cargo rows grouped by charge type in first-use order. To follow Pyfa’s Export fit to EVE choice, use esi_settings.export_charges.value from inspect_pyfa_preferences with include_esi_settings=true. No account request is sent. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML covers ordinary Caracal, Rifter and Kestrel XML-file revisions and saved Kestrel and rocket Caracal captures. XML keeps notes, compacts racks in stored order and combines magazines with loose cargo. For saved Kestrel EFT, MultiBuy or ESI, first call capture_fit. Export its revision or an edited or forked child. Kestrel ESI includes captured or ESI-imported notes and workspace cargo. For a saved Caracal with only Rocket Launcher I and optional Mjolnir Rocket, call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}, then export the revision as eft, multi_buy, xml, dna, chat_link or esi. These formats also accept rocket Caracals imported from EFT, DNA, a fitting link or ESI. For the active Caracal call capture_live_fit, then use eft, multi_buy, dna or chat_link. Live captures omit Notes. Use capture_fit for XML or ESI. Edits and forks keep the same formats. ESI and XML carry the description. ESI keeps loose stacks separate. A reloaded launcher adds a new magazine when loaded_charges is true. EFT preserves rack positions and offline state. MultiBuy groups included magazines and carried rockets. In EFT and MultiBuy both options default to true and notes are omitted. Use the same capture for EFT and MultiBuy on a saved All 5 Vexor with Damage Control I, 10MN Afterburner I, Dual 150mm Railgun I and optional Hobgoblin I. EFT lists the bay separately from carried Hobgoblin I and Antimatter Charge M stacks. MultiBuy includes the full bay quantity regardless of deployment. The committed archived Vexor capture, supported deployment edit and forks also export as ESI. It preserves stored global module order with compact per-rack flags, separate ordered cargo stacks under flag 5 and the full drone bay under flag 87 regardless of deployment. ESI omits module states and truncates titles over 50 Unicode characters to the first 47 plus an ellipsis, and notes over 400 to the first 397 plus an ellipsis. Reimport the Vexor JSON with its description, unloaded modules and stowed drones. Vexor ESI imports and live captures cannot be exported as ESI. Use a committed capture or its workspace child for both ships. MultiBuy combines item quantities without market prices. The dna and chat_link formats also accept saved Kestrels and their children. They consolidate loaded charges with workspace ammunition and omit module positions, states and notes. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. A rocket Caracal can report up to five active, online or offline Rocket Launcher I with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. Use a created, imported, saved or live revision. For either Caracal capture, use pilot captured to keep its All 5 character. EFS keeps physical slot gaps and lists one item ID per cargo stack. Reports also cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For the saved fit’s damage pattern and target resistances, first call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}. Export its returned workspace and revision. Kestrel reports accept pilot captured for default level 3 and Missile Launcher Operation 4 or 5. EFS uses the saved character name, targeting skills and drone control skills. Other skills loaded by the Kestrel report evaluator must be level 3. Reports use reload off. Ordinary captures use uniform damage and an ideal target. If the capture has global_incoming_damage=true, supply incoming_damage_weights from Pyfa's current global pattern in EM, thermal, kinetic, explosive order, e.g. [1,0,0,0] for EM. The saved fit's weights can be stale. With managed Pyfa use inspect_live_tabs with include_damage_patterns:true and read damage_patterns.service for the next switch or damage_patterns.active for the current fit. Stats and EFS keep the captured target. Omit this option for all other exports. For a saved collection use export_fit_collection with format=xml or html."
+        description = "Export one effective workspace revision. Set game_data_language (en, fr, ja, ko, ru or zh) on each EFT, MultiBuy, Stats, EFS or html_safe export. Omit it for English. XML keeps canonical English names and ID-based formats keep their IDs. To copy a mutated drone from a registered Dominix, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_drone\":{\"stack_index\":2}}}. The text represents one drone. Set include_quantity inside mutated_drone to true for the entire stack. Paste the text in Pyfa or use edits.bay_text in derive_fit. For the Pyfa clipboard text of a fitted Abyssal Warp Scrambler on a created or registered Kestrel, use {\"workspace\":1,\"revision\":2,\"format\":{\"mutated_module\":{\"slot\":\"med\",\"slot_index\":3}}}. Select the zero-based physical slot from revision.racks. Paste the returned text into an active Pyfa fit with an available medium slot. For EFT use {\"workspace\":1,\"revision\":2,\"format\":\"eft\",\"include_cargo\":false}. For MultiBuy use {\"workspace\":1,\"revision\":2,\"format\":\"multi_buy\",\"loaded_charges\":true,\"include_cargo\":true}. For ESI use {\"workspace\":1,\"revision\":2,\"format\":\"esi\"}. ESI returns offline JSON. Omit loaded_charges for Copy Fit or pass true to append fitted magazines as separate cargo rows grouped by charge type in first-use order. To follow Pyfa’s Export fit to EVE choice, use esi_settings.export_charges.value from inspect_pyfa_preferences with include_esi_settings=true. No account request is sent. EFT preserves empty slots and offline states. For XML Save As use {\"workspace\":1,\"revision\":2,\"format\":\"xml\",\"path\":\"C:/fits/fit.xml\"}. XML covers ordinary Caracal, Rifter and Kestrel XML-file revisions and saved Kestrel and rocket Caracal captures. XML keeps notes, compacts racks in stored order and combines magazines with loose cargo. For saved Kestrel EFT, MultiBuy or ESI, first call capture_fit. Export its revision or an edited or forked child. Kestrel ESI also supports created Kestrel revisions and includes captured or ESI-imported notes and workspace cargo. For a saved Caracal with only Rocket Launcher I and optional Mjolnir Rocket, call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}, then export the revision as eft, multi_buy, xml, dna, chat_link or esi. These formats also accept rocket Caracals imported from EFT, DNA, a fitting link or ESI. For the active Caracal call capture_live_fit, then use eft, multi_buy, dna or chat_link. Live captures omit Notes. Use capture_fit for XML or ESI. Edits and forks keep the same formats. ESI and XML carry the description. ESI keeps loose stacks separate. A reloaded launcher adds a new magazine when loaded_charges is true. EFT preserves rack positions and offline state. MultiBuy groups included magazines and carried rockets. In EFT and MultiBuy both options default to true and notes are omitted. Use the same capture for EFT and MultiBuy on a saved All 5 Vexor with Damage Control I, 10MN Afterburner I, Dual 150mm Railgun I and optional Hobgoblin I. EFT lists the bay separately from carried Hobgoblin I and Antimatter Charge M stacks. MultiBuy includes the full bay quantity regardless of deployment. The committed archived Vexor capture, supported deployment edit and forks also export as ESI. It preserves stored global module order with compact per-rack flags, separate ordered cargo stacks under flag 5 and the full drone bay under flag 87 regardless of deployment. ESI omits module states and truncates titles over 50 Unicode characters to the first 47 plus an ellipsis, and notes over 400 to the first 397 plus an ellipsis. Reimport the Vexor JSON with its description, unloaded modules and stowed drones. Vexor ESI imports and live captures cannot be exported as ESI. Use a committed capture or its workspace child for both ships. MultiBuy combines item quantities without market prices. The dna and chat_link formats also accept saved Kestrels and their children. They consolidate loaded charges with workspace ammunition and omit module positions, states and notes. Use html_safe for an escaped EFT report (NUL in text returns invalid_html_text). The interchange scope is otherwise ordinary Kestrel equipment. Source guards apply to edits and forks. Check import outcomes for omissions. For Stats text or EFS 0.06 fitting JSON supply pilot all_0 or all_5, e.g. {\"workspace\":1,\"revision\":2,\"format\":\"stats\",\"pilot\":\"all_5\"}. A rocket Caracal can report up to five active, online or offline Rocket Launcher I with Mjolnir Rocket or no charge and optional Mjolnir Rocket cargo. Use a created, imported, saved or live revision. For either Caracal capture, use pilot captured to keep its All 5 character. EFS keeps physical slot gaps and lists one item ID per cargo stack. Reports also cover a bare Kestrel, one active Light Missile Launcher I in high slot 0, or the capacitor example in describe_environment. Use Scourge Light Missile or all unloaded launchers. The typed example also supports an active 5MN Microwarpdrive I in medium slot 0. For the saved fit’s damage pattern and target resistances, first call capture_fit with {\"profile\":1,\"fit_id\":3,\"combat_profiles\":true}. Export its returned workspace and revision. Kestrel reports accept pilot captured for default level 3 and Missile Launcher Operation 4 or 5. EFS uses the saved character name, targeting skills and drone control skills. Other skills loaded by the Kestrel report evaluator must be level 3. Reports use reload off. Ordinary captures use uniform damage and an ideal target. If the capture has global_incoming_damage=true, supply incoming_damage_weights from Pyfa's current global pattern in EM, thermal, kinetic, explosive order, e.g. [1,0,0,0] for EM. The saved fit's weights can be stale. With managed Pyfa use inspect_live_tabs with include_damage_patterns:true and read damage_patterns.service for the next switch or damage_patterns.active for the current fit. Stats and EFS keep the captured target. Omit this option for all other exports. For a saved collection use export_fit_collection with format=xml or html."
     )]
     async fn export_fit(
         &self,
@@ -1829,7 +1866,12 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
         &self,
         Parameters(request): Parameters<ReleaseWorkspace>,
     ) -> Result<Json<ReleaseResult>, rmcp::Json<Issue>> {
-        self.preview.release(request).map(Json).map_err(rmcp::Json)
+        match &self.esi {
+            Some(Ok(client)) => client.release_workspace(&self.preview, request),
+            _ => self.preview.release(request),
+        }
+        .map(Json)
+        .map_err(rmcp::Json)
     }
 }
 
@@ -1936,45 +1978,163 @@ struct EsiOptions<'a> {
     registration: Option<&'a std::path::Path>,
     remember: Option<&'a str>,
     check_on_start: bool,
+    push: Option<esi::PushConfig>,
+}
+
+fn parse_positive_minutes(
+    flag: &str,
+    raw: &OsString,
+) -> Result<std::time::Duration, Box<dyn std::error::Error>> {
+    let text = raw
+        .to_str()
+        .ok_or_else(|| format!("{flag} requires a positive whole number of minutes"))?;
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(
+            format!("{flag} requires a positive whole number of minutes (got {text:?})").into(),
+        );
+    }
+    let minutes = text
+        .parse::<u64>()
+        .map_err(|_| format!("{flag} value {text:?} overflows the supported range"))?;
+    if minutes == 0 {
+        return Err(format!("{flag} must be at least 1 minute").into());
+    }
+    let seconds = minutes
+        .checked_mul(60)
+        .ok_or_else(|| format!("{flag} value {minutes} minutes overflows seconds"))?;
+    let duration = std::time::Duration::from_secs(seconds);
+    std::time::Instant::now()
+        .checked_add(duration)
+        .ok_or_else(|| {
+            format!("{flag} value {minutes} minutes cannot be represented on the server clock")
+        })?;
+    Ok(duration)
 }
 
 fn esi_options(
     args: &[OsString],
 ) -> Result<(&[OsString], EsiOptions<'_>), Box<dyn std::error::Error>> {
-    let (remaining, check_on_start) = match args {
-        [before @ .., flag] if flag == "--esi-check-on-start" => (before, true),
-        args => (args, false),
-    };
-    let (remaining, esi_remember) = match remaining {
-        [previous @ .., registration_flag, _, flag, slot]
-            if registration_flag == "--esi-registration" && flag == "--esi-remember" =>
+    let split = match args {
+        [flag, _, backup_flag, _, ..]
+            if flag == "--offline-profile" && backup_flag == "--offline-backup" =>
         {
-            (
-                &remaining[..previous.len() + 2],
-                Some(slot.to_str().ok_or("Invalid ESI slot")?),
-            )
+            4
         }
-        _ if check_on_start => {
-            return Err(
-                "--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT".into(),
-            );
+        [flag, _, hash_flag, _, ..]
+            if flag == "--live-registration" && hash_flag == "--registration-sha256" =>
+        {
+            4
         }
-        previous => (previous, None),
+        _ => args
+            .iter()
+            .position(|arg| arg.to_str().is_some_and(|s| s.starts_with("--esi-")))
+            .unwrap_or(args.len()),
     };
-    let (remaining, registration) = match remaining {
-        [previous @ .., flag, path] if flag == "--esi-registration" => {
-            (previous, Some(std::path::Path::new(path)))
-        }
-        previous => (previous, None),
+    let (remaining, esi_args) = args.split_at(split);
+    if esi_args.is_empty() {
+        return Ok((
+            remaining,
+            EsiOptions {
+                registration: None,
+                remember: None,
+                check_on_start: false,
+                push: None,
+            },
+        ));
+    }
+    let (flag, rest) = esi_args
+        .split_first()
+        .expect("nonempty esi_args checked above");
+    if flag != "--esi-registration" {
+        let name = flag.to_string_lossy();
+        return Err(format!("{name} requires --esi-registration PATH first").into());
+    }
+    let Some((path, mut tail)) = rest.split_first() else {
+        return Err("--esi-registration requires a PATH argument".into());
     };
+    let registration = Some(std::path::Path::new(path));
+    let mut remember: Option<&str> = None;
+    let mut push_on_demand = false;
+    let mut review_timeout: Option<std::time::Duration> = None;
+    let mut push_timeout: Option<std::time::Duration> = None;
+    let mut check_on_start = false;
+    while let Some((current, next)) = tail.split_first() {
+        if check_on_start {
+            return Err("--esi-check-on-start must be the last ESI argument".into());
+        }
+        let name = current.to_string_lossy();
+        match current.to_str() {
+            Some("--esi-remember") => {
+                if remember.is_some() {
+                    return Err("--esi-remember may be specified at most once".into());
+                }
+                let Some((slot, after)) = next.split_first() else {
+                    return Err("--esi-remember requires a SLOT argument".into());
+                };
+                remember = Some(slot.to_str().ok_or("Invalid ESI slot")?);
+                tail = after;
+            }
+            Some("--esi-push-on-demand") => {
+                if push_on_demand {
+                    return Err("--esi-push-on-demand may be specified at most once".into());
+                }
+                push_on_demand = true;
+                tail = next;
+            }
+            Some(flag @ ("--esi-review-minutes" | "--esi-push-minutes")) => {
+                let target = if flag == "--esi-review-minutes" {
+                    &mut review_timeout
+                } else {
+                    &mut push_timeout
+                };
+                if target.is_some() {
+                    return Err(format!("{flag} may be specified at most once").into());
+                }
+                let Some((value, after)) = next.split_first() else {
+                    return Err(format!("{flag} requires a positive integer value").into());
+                };
+                *target = Some(parse_positive_minutes(flag, value)?);
+                tail = after;
+            }
+            Some("--esi-check-on-start") => {
+                check_on_start = true;
+                tail = next;
+            }
+            _ => return Err(format!("Unexpected ESI argument: {name}").into()),
+        }
+    }
+    if check_on_start && remember.is_none() {
+        return Err(
+            "--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT".into(),
+        );
+    }
+    if review_timeout.is_some() && !push_on_demand {
+        return Err("--esi-review-minutes requires --esi-push-on-demand".into());
+    }
+    if push_timeout.is_some() && !push_on_demand {
+        return Err("--esi-push-minutes requires --esi-push-on-demand".into());
+    }
+    let push = push_on_demand.then(|| esi::PushConfig {
+        review_timeout: review_timeout.unwrap_or(esi::PushConfig::default().review_timeout),
+        push_timeout: push_timeout.unwrap_or(esi::PushConfig::default().push_timeout),
+    });
     Ok((
         remaining,
         EsiOptions {
             registration,
-            remember: esi_remember,
+            remember,
             check_on_start,
+            push,
         },
     ))
+}
+
+fn parse_action<T: serde::de::DeserializeOwned>(
+    raw: serde_json::Map<String, serde_json::Value>,
+) -> Result<T, rmcp::ErrorData> {
+    serde_json::from_value(serde_json::Value::Object(raw)).map_err(|error| {
+        rmcp::ErrorData::invalid_params(format!("failed to deserialize parameters: {error}"), None)
+    })
 }
 
 pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
@@ -2020,12 +2180,16 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
         .build()?;
     runtime.block_on(async move {
         let esi = options.registration.map(|path| {
-            esi::Registration::load(path)
-                .and_then(|registration| esi::Esi::launch(registration, options.remember))
+            esi::Registration::load(path).and_then(|registration| {
+                esi::Esi::launch(registration, options.remember, options.push)
+            })
         });
         let tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
         #[cfg(rufa_bundled_tools)]
-        let tool_router = tool_catalog::SessionTools::new(tool_router);
+        let tool_router = tool_catalog::SessionTools::new(
+            tool_router,
+            matches!(&esi, Some(Ok(client)) if client.push_enabled()),
+        );
         let server = Server {
             preview: Arc::new(preview),
             tool_router,
@@ -2068,4 +2232,237 @@ async fn serve_mcp(
         task.await.map_err(|e| e.to_string())?;
     }
     outcome
+}
+
+#[cfg(test)]
+mod esi_cli_tests {
+    use super::*;
+
+    fn args(items: &[&str]) -> Vec<OsString> {
+        items.iter().map(OsString::from).collect()
+    }
+
+    #[test]
+    fn preserves_existing_commands_and_parses_push_overrides_in_any_order() {
+        let empty = args(&[]);
+        let (rem, opts) = esi_options(&empty).unwrap();
+        assert!(rem.is_empty());
+        assert!(opts.registration.is_none());
+        assert!(opts.push.is_none());
+
+        let legacy = args(&[
+            "--offline-profile",
+            "p",
+            "--offline-backup",
+            "b",
+            "--esi-registration",
+            "r.json",
+            "--esi-remember",
+            "pilot",
+            "--esi-check-on-start",
+        ]);
+        let (rem, opts) = esi_options(&legacy).unwrap();
+        assert_eq!(rem.len(), 4);
+        assert_eq!(opts.remember, Some("pilot"));
+        assert!(opts.check_on_start);
+        assert!(opts.push.is_none());
+
+        let reordered = args(&[
+            "--esi-registration",
+            "r.json",
+            "--esi-push-minutes",
+            "20",
+            "--esi-remember",
+            "pilot",
+            "--esi-review-minutes",
+            "30",
+            "--esi-push-on-demand",
+            "--esi-check-on-start",
+        ]);
+        let (rem, opts) = esi_options(&reordered).unwrap();
+        assert!(rem.is_empty());
+        let push = opts.push.unwrap();
+        assert_eq!(push.review_timeout.as_secs(), 1800);
+        assert_eq!(push.push_timeout.as_secs(), 1200);
+        assert!(opts.check_on_start);
+
+        // Single override keeps the other default at 300 s.
+        let review_only = args(&[
+            "--esi-registration",
+            "r.json",
+            "--esi-push-on-demand",
+            "--esi-review-minutes",
+            "16",
+        ]);
+        let (_, opts) = esi_options(&review_only).unwrap();
+        let push = opts.push.unwrap();
+        assert_eq!(push.review_timeout.as_secs(), 960);
+        assert_eq!(push.push_timeout.as_secs(), 300);
+
+        let push_only = args(&[
+            "--esi-registration",
+            "r.json",
+            "--esi-push-on-demand",
+            "--esi-push-minutes",
+            "11",
+        ]);
+        let (_, opts) = esi_options(&push_only).unwrap();
+        let push = opts.push.unwrap();
+        assert_eq!(push.review_timeout.as_secs(), 300);
+        assert_eq!(push.push_timeout.as_secs(), 660);
+
+        // One minute minimum accepted.
+        let minimum = args(&[
+            "--esi-registration",
+            "r.json",
+            "--esi-push-on-demand",
+            "--esi-review-minutes",
+            "1",
+            "--esi-push-minutes",
+            "1",
+        ]);
+        let (_, opts) = esi_options(&minimum).unwrap();
+        let push = opts.push.unwrap();
+        assert_eq!(push.review_timeout.as_secs(), 60);
+        assert_eq!(push.push_timeout.as_secs(), 60);
+    }
+
+    #[test]
+    fn rejects_invalid_push_timeout_flags_and_ordering() {
+        let cases: &[(&[&str], &str)] = &[
+            (&["--esi-push-on-demand"], "--esi-registration"),
+            (
+                &["--esi-registration", "r.json", "--esi-review-minutes", "10"],
+                "--esi-push-on-demand",
+            ),
+            (
+                &["--esi-registration", "r.json", "--esi-push-minutes", "10"],
+                "--esi-push-on-demand",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-review-minutes",
+                    "0",
+                ],
+                "--esi-review-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-push-minutes",
+                    "-5",
+                ],
+                "--esi-push-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-review-minutes",
+                    "+5",
+                ],
+                "--esi-review-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-push-minutes",
+                    "1.5",
+                ],
+                "--esi-push-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-review-minutes",
+                ],
+                "--esi-review-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-review-minutes",
+                    "99999999999999999999999",
+                ],
+                "--esi-review-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-push-minutes",
+                    "307445734561825860",
+                ],
+                "--esi-push-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-review-minutes",
+                    "307445734561825861",
+                ],
+                "overflows seconds",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-review-minutes",
+                    "5",
+                    "--esi-review-minutes",
+                    "6",
+                ],
+                "--esi-review-minutes",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-push-on-demand",
+                    "--esi-push-on-demand",
+                ],
+                "--esi-push-on-demand",
+            ),
+            (
+                &[
+                    "--esi-registration",
+                    "r.json",
+                    "--esi-remember",
+                    "p",
+                    "--esi-check-on-start",
+                    "--esi-push-on-demand",
+                ],
+                "--esi-check-on-start",
+            ),
+            (
+                &["--esi-registration", "r.json", "--esi-check-on-start"],
+                "--esi-check-on-start",
+            ),
+        ];
+        for (argv, expected) in cases {
+            let err = esi_options(&args(argv))
+                .err()
+                .unwrap_or_else(|| panic!("expected error for {argv:?}"));
+            assert!(
+                err.to_string().contains(expected),
+                "argv={argv:?}: expected {expected:?} in {err}"
+            );
+        }
+    }
 }

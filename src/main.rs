@@ -7,7 +7,7 @@ mod mcp;
 mod unix_files;
 
 #[cfg(feature = "mcp-preview")]
-const ESI_OPTIONS: &str = "\n       Append --esi-remember SLOT [--esi-check-on-start] after --esi-registration PATH for remembered read-only access.";
+const ESI_OPTIONS: &str = "\n       After --esi-registration PATH, pass any of --esi-remember SLOT, --esi-push-on-demand, --esi-review-minutes N, --esi-push-minutes N (once each, any order; overrides require --esi-push-on-demand) and optionally --esi-check-on-start last (requires --esi-remember).";
 #[cfg(not(feature = "mcp-preview"))]
 const ESI_OPTIONS: &str = "";
 
