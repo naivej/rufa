@@ -143,8 +143,7 @@ def main():
         check_linkage(release / name)
     subprocess.run([sys.executable, "-B", "tools/test_package.py"], check=True)
     cargo("test")
-    cargo("test", "--lib", "--", "--ignored", "--exact",
-          "catalog::database::packaged_sqlite_excludes_unused_virtual_tables")
+    cargo("test", "--test", "packaged_sqlite", "--", "--ignored")
     cargo("test", "--lib", "preview::live_client::tests::", "--", "--ignored", "--test-threads=1")
     check_profiles()
     cargo("test", "--bin", "rufa", "native_provider_fallback", "--", "--ignored")
