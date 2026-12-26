@@ -289,24 +289,10 @@ fn is_standard_missile(id: TypeId) -> bool {
 // Keep all charge types for damage channels. For totals the standard missiles
 // have identical fitting requirements, base damage and Kestrel bonuses.
 fn group_magazines(rows: &mut [Vec<Option<TypeId>>], columns: &[LocalColumn]) {
-    let show_mix = columns.iter().any(|column| {
-        matches!(
-            column,
-            LocalColumn::PaperDpsEm
-                | LocalColumn::PaperDpsThermal
-                | LocalColumn::PaperDpsKinetic
-                | LocalColumn::PaperDpsExplosive
-                | LocalColumn::PaperDpsPure
-                | LocalColumn::PaperVolleyHpEm
-                | LocalColumn::PaperVolleyHpThermal
-                | LocalColumn::PaperVolleyHpKinetic
-                | LocalColumn::PaperVolleyHpExplosive
-                | LocalColumn::PaperVolleyHpPure
-        )
-    });
+    let totals_only = columns.iter().all(LocalColumn::ignores_damage_type);
     // Keep each unrecognized charge at the original position for diagnostics.
     for row in rows {
-        if !show_mix && row.iter().all(|id| id.is_some_and(is_standard_missile)) {
+        if totals_only && row.iter().all(|id| id.is_some_and(is_standard_missile)) {
             row.fill(Some(SCOURGE));
         } else if row
             .iter()

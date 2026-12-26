@@ -15,6 +15,24 @@ use std::sync::{Arc, OnceLock};
 use tokio_util::sync::CancellationToken;
 
 impl LocalColumn {
+    // A new column must opt in before it can collapse distinct damage types.
+    pub(super) fn ignores_damage_type(&self) -> bool {
+        matches!(
+            self,
+            Self::PaperDps
+                | Self::PaperVolleyHp
+                | Self::CpuFreeTf
+                | Self::PowergridFreeMw
+                | Self::CalibrationFree
+                | Self::DroneBayFreeM3
+                | Self::CargoFreeM3
+                | Self::MaxSpeedMPerS
+                | Self::EffectiveShieldRepairHpPerS
+                | Self::EffectiveSustainedShieldRepairHpPerS
+                | Self::EffectiveArmorRepairHpPerS
+        )
+    }
+
     fn value(self, fit: &crate::Evaluation) -> Option<f64> {
         use crate::Resource;
         let free = |resource| {
