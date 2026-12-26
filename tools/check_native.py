@@ -2,6 +2,7 @@
 
 import argparse
 from contextlib import closing
+from hashlib import sha256
 import os
 from pathlib import Path
 import pickle
@@ -77,6 +78,17 @@ def check_profiles():
               env=env | {"RUFA_RECOVERY_TEST_SEED": str(recovery)})
 
 
+def local_source_key(root):
+    """Refine's version alone can stay the same across different pinned commits."""
+    digest = sha256()
+    inputs = [root / name for name in ("Cargo.toml", "Cargo.lock", "build.rs", "pyfa_adapter/launcher.py")]
+    inputs.extend(sorted(p for p in (root / "src").rglob("*") if p.is_file()))
+    for path in inputs:
+        digest.update(path.relative_to(root).as_posix().encode() + b"\0")
+        digest.update(sha256(path.read_bytes()).digest())
+    return digest.hexdigest()
+
+
 def build():
     # Optimize across crate boundaries for the two distribution artifacts.
     # Leave normal development, test and Cargo release builds parallel.
@@ -89,7 +101,21 @@ def build():
         env = os.environ | {"RUFA_TOOL_OUTPUT": work}
         cargo("test", "--bin", "rufa", "mcp::tool_catalog::round_trip_tool_definitions",
               "--", "--exact", env=env)
+        # The verified database is available in the native release workflow.
+        # A source-only build can still prepare this selection on first use.
+        if env.get("RUFA_EVE_DB"):
+            env["RUFA_LOCAL_INPUTS"] = local_source_key(Path.cwd())
+            cargo("test", "--lib", "refine_data::prepared::tests::round_trip_local_source",
+                  "--", "--exact", "--ignored", env=env)
+            env["RUFA_LOCAL_SOURCE"] = str(Path(work) / "local.zst")
         cargo("rustc", *release, "--bin", "rufa", "--", "--cfg", "rufa_bundled_tools", env=env)
+        if "RUFA_LOCAL_SOURCE" in env:
+            if env["RUFA_LOCAL_INPUTS"] != local_source_key(Path.cwd()):
+                raise RuntimeError("Local source inputs changed during the build")
+            binary = install_names(sys.platform)[1]
+            executable = Path(env.get("CARGO_TARGET_DIR", "target")) / "release" / binary
+            if executable.read_bytes().count(Path(env["RUFA_LOCAL_SOURCE"]).read_bytes()) != 1:
+                raise RuntimeError("The executable must embed exactly one local source")
     cargo("rustc", *release, "--features", "mcp-preview", "--lib", "--crate-type", "cdylib")
 
 
@@ -97,7 +123,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-only", action="store_true", help="Build the two package binaries without running the native suite")
     args = parser.parse_args()
-    os.environ.pop("ZSTD_SYS_USE_PKG_CONFIG", None)
+    for key in ("ZSTD_SYS_USE_PKG_CONFIG", "RUFA_LOCAL_SOURCE", "RUFA_LOCAL_INPUTS"):
+        os.environ.pop(key, None)
     os.environ["LIBSQLITE3_FLAGS"] = (os.environ.get("LIBSQLITE3_FLAGS", "") + " " + SQLITE_FLAGS).strip()
     target = TARGETS[sys.platform]
     machine, *_ = PLATFORMS[sys.platform]

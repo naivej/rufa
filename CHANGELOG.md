@@ -29,6 +29,7 @@
 - Reduce the offline source download by grouping similar files across vendored crates before compression.
 - Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
 - Expand each distinct table row once. Fitting columns share one calculation for standard light missiles in equivalent active Kestrel launchers. Full results preserve each magazine position.
+- Open the first local fit faster with Refine data prepared during the release build. Rufa still verifies your entire `eve.db` and leaves no cache files behind.
 - Prepare local and fleet data in parallel. Comparing ships across tech levels now uses one local source and one pool of reusable fits.
 - Carry over a pilot’s shared skills when comparing bare hulls and recheck the requirements of each ship.
 - Keep unchanged equipment in place when adding, removing or reordering modules on the same ship. Automatic positions and duplicate-slot errors still follow input order.

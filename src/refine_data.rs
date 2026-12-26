@@ -20,6 +20,8 @@ pub(crate) mod golem;
 mod haul;
 mod industry;
 mod mixed;
+#[cfg(all(feature = "mcp-preview", any(test, rufa_bundled_local)))]
+mod prepared;
 pub(crate) mod rupture;
 mod scout;
 mod snapshot;
@@ -1414,19 +1416,20 @@ impl ed::EveDataHandlerCore for PyfaMissileHandler {
 
 /// Creates the source used by the existing fixture replay.
 pub fn fixture_source(export: &Arc<GameData>, missile_effects: MissileEffects) -> Src {
-    make_source(export.clone(), missile_effects).expect("adapt the Pyfa parity catalog")
+    make_source(export.clone(), missile_effects, None).expect("adapt the Pyfa parity catalog")
 }
 
 fn make_source(
     export: Arc<GameData>,
     missile_effects: MissileEffects,
+    cache: Option<&refine_core::ad::AdaptedDataCacher>,
 ) -> Result<Src, CatalogError> {
     let handler = Handler(export);
     let handler = match missile_effects {
         MissileEffects::Pyfa => ed::EveDataHandler::from(PyfaMissileHandler(handler, Vec::new())),
         MissileEffects::Refine => ed::EveDataHandler::from(handler),
     };
-    Src::new(&handler, None).map_err(|error| CatalogError::Refine(format!("{error:?}")))
+    Src::new(&handler, cache).map_err(|error| CatalogError::Refine(format!("{error:?}")))
 }
 
 // Pyfa eos/effects.py defines effect behavior and active/passive timing
@@ -2443,6 +2446,18 @@ enum Selection {
 }
 
 fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, CatalogError> {
+    #[cfg(rufa_bundled_local)]
+    if matches!(selection, Selection::Local(LocalProfile::All)) {
+        return prepare_with_cache(db, selection, Some(&prepared::bundled()));
+    }
+    prepare_with_cache(db, selection, None)
+}
+
+fn prepare_with_cache(
+    db: &Snapshot,
+    selection: Selection,
+    cache: Option<&refine_core::ad::AdaptedDataCacher>,
+) -> Result<PreparedLocal, CatalogError> {
     let local = matches!(selection, Selection::Local(_));
     let catalog_profile = matches!(selection, Selection::Local(LocalProfile::Catalog));
     let (missile_graph, crossover, target_damage_graph) = match selection {
@@ -3087,7 +3102,7 @@ fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, C
     }
     let scrambler_bounds = local_catalog_effects.then(|| db.scrambler.add_dogma(&mut export));
     let export = Arc::new(export);
-    let source = make_source(export.clone(), MissileEffects::Pyfa)?;
+    let source = make_source(export.clone(), MissileEffects::Pyfa, cache)?;
     Ok(PreparedLocal {
         #[cfg(feature = "mcp-preview")]
         override_sources: fleet.then(|| OverrideSources {

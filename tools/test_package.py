@@ -15,10 +15,34 @@ import unittest
 PRODUCT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PRODUCT))
 from pyfa_adapter.launcher import install_names
-from tools import prepare
+from tools import check_native, prepare
 
 
 class PackageProperties(unittest.TestCase):
+    def test_prepared_local_source_tracks_dogma_and_dependency_changes_across_checkouts(self):
+        inputs = ["Cargo.lock", "Cargo.toml", "build.rs", "pyfa_adapter/launcher.py",
+                  "src/refine_data.rs", "src/refine_data/fleet_bursts.rs", "src/catalog_dogma.json"]
+        with TemporaryDirectory(prefix="rufa-inputs-") as root:
+            expected = None
+            for i, order in enumerate((inputs, reversed(inputs))):
+                product = Path(root) / str(i)
+                for name in order:
+                    path = product / name
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(name.encode())
+                (product / "target").mkdir()
+                (product / "target/rufa").write_text(str(i), encoding="utf-8")
+                key = check_native.local_source_key(product)
+                if expected is None:
+                    expected = key
+                self.assertEqual(expected, key)
+                for name in inputs:
+                    with self.subTest(file=name):
+                        path = product / name
+                        path.write_bytes(b"updated")
+                        self.assertNotEqual(key, check_native.local_source_key(product))
+                        path.write_bytes(name.encode())
+
     def test_large_offline_inputs_are_not_duplicated_verbatim_in_native_artifacts(self):
         release = Path(os.environ.get("RUFA_NATIVE_BUILD", PRODUCT / "target/release")).resolve()
         inputs = [PRODUCT / "pyfa_adapter/launcher.py", PRODUCT / "pyfa_adapter/runtime.json",

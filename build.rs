@@ -2,6 +2,7 @@ use std::{env, fs, path::PathBuf};
 
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(rufa_bundled_tools)");
+    println!("cargo:rustc-check-cfg=cfg(rufa_bundled_local)");
     const LAUNCHER: &str = "pyfa_adapter/launcher.py";
     println!("cargo:rerun-if-changed={LAUNCHER}");
     let launcher = fs::read_to_string(LAUNCHER).expect("read the Pyfa launcher");
@@ -81,6 +82,11 @@ pub(crate) const SOURCE_ZIP_FILES: usize = {zip_files};
 
     #[cfg(feature = "mcp-preview")]
     {
+        println!("cargo:rerun-if-env-changed=RUFA_LOCAL_SOURCE");
+        if env::var_os("RUFA_LOCAL_SOURCE").is_some() {
+            env::var("RUFA_LOCAL_INPUTS").expect("missing local source input fingerprint");
+            println!("cargo:rustc-cfg=rufa_bundled_local");
+        }
         write_installer_pin(&out, &launcher);
         write_combat_profiles(&out);
         pack_inputs(&out);
