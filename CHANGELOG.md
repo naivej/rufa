@@ -7,6 +7,7 @@
 - Label up to 128 type IDs in one `browse_catalog` call with `type_ids`. Add descriptions, traits, damage weights or Market columns for the whole list. Unknown IDs keep their positions with an explanation.
 - Compare DPS and volley damage against up to 200 extra resistance layers in one `profiles` request. Read each channel and total in input order while keeping the primary target and tank results.
 - Compare missile damage across target resistance layers in a single range, speed or signature graph. Each layer retains its own adaptive plot. Read the consecutive marker counts in `by_resistance`.
+- Request individual damage types in fitting columns, such as `paper_dps_kinetic` or `paper_volley_hp_em`, alongside totals and fitting margins.
 - Compare loadouts for one or more pilots in a single `evaluate_fits` call. Provide a base fit and rows of module, charge or implant IDs. With `candidates.pilots`, read the result or error for row `i` and pilot `j` at `variants[row_to_variant[i] + j]`. Equivalent rows share results, with up to 128 comparisons per call.
 - Sample up to 201 distances between two fleet members in one `evaluate_fits` request. Read the baseline and each swap alongside the recipient’s shield repair, capacitor transfer, neutralizer or web curve. For fighter attacks, pair each distance with a target speed to compare DPS and volley damage across the carrier’s lock limit.
 
@@ -28,7 +29,7 @@
 - Download a smaller `.tar.xz` archive on Windows, Linux and macOS. Extract it with `tar -xf` followed by the filename in the download folder.
 - Reduce the offline source download by grouping similar files across vendored crates before compression.
 - Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
-- Expand each distinct table row once. Fitting columns share one calculation for standard light missiles in equivalent active Kestrel launchers. Full results preserve each magazine position.
+- Expand each distinct table row once. Identical active Kestrel launchers share fitting columns across permutations of the same ammunition. Standard light missiles share one result when only totals are needed. Full results preserve each magazine position.
 - Open the first local fit faster with Refine data prepared during the release build. Rufa still verifies your entire `eve.db` and leaves no cache files behind.
 - Prepare local and fleet data in parallel. Comparing ships across tech levels now uses one local source and one pool of reusable fits.
 - Carry over a pilot’s shared skills when comparing bare hulls and recheck the requirements of each ship.

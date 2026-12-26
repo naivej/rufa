@@ -2,8 +2,8 @@
 //! Each row starts from the same typed fit and takes the normal validation path.
 
 use super::{
-    Fit, Issue, LocalCandidate, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES, ModuleState, Pilot,
-    TypeId, check_length, refine_data,
+    Fit, Issue, LocalCandidate, LocalColumn, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES,
+    ModuleState, Pilot, TypeId, check_length, refine_data,
 };
 use schemars::JsonSchema;
 use serde::{
@@ -234,20 +234,14 @@ impl TypeSweep {
         mut self,
         common: Option<&Pilot>,
         skill_count: usize,
-        totals_only: bool,
+        fitting_columns: Option<&[LocalColumn]>,
     ) -> Result<Sweep<impl ExactSizeIterator<Item = Arc<Fit>>>, Issue> {
         self.validate_pilots(common.is_some(), skill_count)?;
         self.validate_rows()?;
-        // The pinned standard charges have identical fitting requirements,
-        // effect and damage amount. Kestrel and pilot bonuses apply equally to
-        // each damage type. Columns report the total, never its damage split.
-        // Keep the original assignments for full fits and positional errors.
-        if totals_only && interchangeable_launchers(&self.base, &self.vary) {
-            for row in &mut self.rows {
-                if row.iter().all(|id| id.is_some_and(is_standard_missile)) {
-                    row.fill(Some(SCOURGE));
-                }
-            }
+        if let Some(columns) = fitting_columns
+            && interchangeable_launchers(&self.base, &self.vary)
+        {
+            group_magazines(&mut self.rows, columns);
         }
         let mut order = group_rows(&mut self.rows);
         let width = self.pilots.as_ref().map_or(1, Vec::len);
@@ -289,6 +283,41 @@ const SCOURGE: TypeId = 210;
 
 fn is_standard_missile(id: TypeId) -> bool {
     matches!(id, SCOURGE | 211..=213)
+}
+
+// The selected columns do not expose positions on interchangeable launchers.
+// Keep all charge types for damage channels. For totals the standard missiles
+// have identical fitting requirements, base damage and Kestrel bonuses.
+fn group_magazines(rows: &mut [Vec<Option<TypeId>>], columns: &[LocalColumn]) {
+    let show_mix = columns.iter().any(|column| {
+        matches!(
+            column,
+            LocalColumn::PaperDpsEm
+                | LocalColumn::PaperDpsThermal
+                | LocalColumn::PaperDpsKinetic
+                | LocalColumn::PaperDpsExplosive
+                | LocalColumn::PaperDpsPure
+                | LocalColumn::PaperVolleyHpEm
+                | LocalColumn::PaperVolleyHpThermal
+                | LocalColumn::PaperVolleyHpKinetic
+                | LocalColumn::PaperVolleyHpExplosive
+                | LocalColumn::PaperVolleyHpPure
+        )
+    });
+    // Keep each unrecognized charge at the original position for diagnostics.
+    for row in rows {
+        if !show_mix && row.iter().all(|id| id.is_some_and(is_standard_missile)) {
+            row.fill(Some(SCOURGE));
+        } else if row
+            .iter()
+            .flatten()
+            .all(|id| refine_data::LOCAL_LIGHT_CHARGES.contains(id))
+        {
+            // Mixed loads keep the exact charge inventory. Changing a standard
+            // type alongside a faction charge can affect the floating-point sum.
+            row.sort_unstable();
+        }
+    }
 }
 
 fn interchangeable_launchers(base: &Fit, vary: &[TypeField]) -> bool {

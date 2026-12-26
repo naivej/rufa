@@ -2385,9 +2385,12 @@ mod tests {
                     until(|| preview.scheduler.shared.state.lock().unwrap().workers == 0).await;
                     let order = result.row_to_variant.unwrap();
                     assert_eq!(order.len(), 128);
-                    if columns.is_some() {
+                    if unique == 1 {
                         assert_eq!(order, vec![0; 128]);
                         assert_eq!(result.variants.len(), 1);
+                    } else if columns.is_some() {
+                        assert!(order.into_iter().all(|index| index < result.variants.len()));
+                        assert!(result.variants.len() <= unique);
                     } else {
                         assert!(order.into_iter().eq(0..128));
                         assert_eq!(result.variants.len(), 128);
@@ -2416,6 +2419,8 @@ mod tests {
         }
         runtime().block_on(async {
             compare(None, 256).await;
+            // Four launchers with four damage types form 35 unordered mixes.
+            compare(Some(["paper_dps_em", "paper_volley_hp_kinetic"]), 35).await;
             compare(Some(["paper_dps", "cpu_free_tf"]), 1).await;
         });
     }

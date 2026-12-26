@@ -24,7 +24,17 @@ impl LocalColumn {
         };
         match self {
             Self::PaperDps => Some(fit.paper_dps.total),
+            Self::PaperDpsEm => Some(fit.paper_dps.em),
+            Self::PaperDpsThermal => Some(fit.paper_dps.thermal),
+            Self::PaperDpsKinetic => Some(fit.paper_dps.kinetic),
+            Self::PaperDpsExplosive => Some(fit.paper_dps.explosive),
+            Self::PaperDpsPure => Some(fit.paper_dps.pure),
             Self::PaperVolleyHp => Some(fit.paper_volley_hp.total),
+            Self::PaperVolleyHpEm => Some(fit.paper_volley_hp.em),
+            Self::PaperVolleyHpThermal => Some(fit.paper_volley_hp.thermal),
+            Self::PaperVolleyHpKinetic => Some(fit.paper_volley_hp.kinetic),
+            Self::PaperVolleyHpExplosive => Some(fit.paper_volley_hp.explosive),
+            Self::PaperVolleyHpPure => Some(fit.paper_volley_hp.pure),
             Self::CpuFreeTf => free(Resource::CpuTf),
             Self::PowergridFreeMw => free(Resource::PowergridMw),
             Self::CalibrationFree => free(Resource::Calibration),
@@ -327,10 +337,11 @@ impl Preview {
                 let sweep = sweep.expand(
                     request.pilot.as_ref(),
                     self.skill_index.all_skills().count(),
-                    request.columns.is_some()
-                        && matches!(request.metrics, LocalFitMetrics::Fitting)
-                        && !settings.factor_reload
-                        && settings.spool.is_none(),
+                    request.columns.as_deref().filter(|_| {
+                        matches!(request.metrics, LocalFitMetrics::Fitting)
+                            && !settings.factor_reload
+                            && settings.spool.is_none()
+                    }),
                 )?;
                 row_to_variant = Some(sweep.order);
                 pilots = sweep.pilots;

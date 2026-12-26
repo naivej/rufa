@@ -930,7 +930,8 @@ pub struct EvaluateLocalFits {
     pub pilot: Option<Pilot>,
     pub candidates: super::LocalCandidates,
     /// For fitting, shield_repair or propulsion, return only these numeric columns and diagnostics.
-    /// Values follow column order. Damage is total, free resources are capacity minus used, null means unavailable.
+    /// Values follow column order. Damage defaults to totals. Use a suffix such as _em for one channel.
+    /// Free resources are capacity minus used. Null means unavailable.
     #[schemars(length(min = 1), extend("uniqueItems" = true))]
     pub columns: Option<Vec<LocalColumn>>,
     /// Request fitting, shield repair, propulsion, tactical mode, mining, activation, warp scramblers, targeting, structure service, outgoing repairs or bay survival for qualified hulls.
@@ -947,7 +948,17 @@ pub struct EvaluateLocalFits {
 #[serde(rename_all = "snake_case")]
 pub enum LocalColumn {
     PaperDps,
+    PaperDpsEm,
+    PaperDpsThermal,
+    PaperDpsKinetic,
+    PaperDpsExplosive,
+    PaperDpsPure,
     PaperVolleyHp,
+    PaperVolleyHpEm,
+    PaperVolleyHpThermal,
+    PaperVolleyHpKinetic,
+    PaperVolleyHpExplosive,
+    PaperVolleyHpPure,
     CpuFreeTf,
     PowergridFreeMw,
     CalibrationFree,
