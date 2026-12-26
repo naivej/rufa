@@ -63,52 +63,50 @@ impl Image {
     }
 }
 
-#[derive(Default)]
-struct Slot {
-    index: Option<usize>,
-    bytes: Vec<u8>,
-}
-
-impl Slot {
-    fn load(&mut self, image: &Image, index: usize) -> io::Result<&[u8]> {
-        if self.index != Some(index) {
-            // Never leave a failed refill visible under its previous identity.
-            self.index = None;
-            let offset = index * BLOCK;
-            let size = BLOCK.min(PINNED_DB_BYTES as usize - offset);
-            self.bytes.resize(size, 0);
-            image.read(offset, &mut self.bytes)?;
-            let expected = &HASHES[32 * index..32 * (index + 1)];
-            if &Sha256::digest(&self.bytes)[..] != expected {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "eve.db changed while preparing the catalog. Retry with the pinned database.",
-                ));
-            }
-            self.index = Some(index);
-        }
-        Ok(&self.bytes)
-    }
-}
-
 struct Reader {
     image: Arc<Image>,
-    slots: [Slot; SLOTS],
+    // All cache blocks have the same lifetime. Release one contiguous
+    // allocation when preparation closes this connection.
+    bytes: Box<[u8]>,
+    resident: [Option<usize>; SLOTS],
 }
 
 impl Reader {
     fn new(image: Arc<Image>) -> Self {
         Self {
             image,
-            slots: std::array::from_fn(|_| Slot::default()),
+            bytes: vec![0; SLOTS * BLOCK].into_boxed_slice(),
+            resident: [None; SLOTS],
         }
+    }
+
+    fn block(&mut self, index: usize) -> io::Result<&[u8]> {
+        let slot = index % SLOTS;
+        let offset = index * BLOCK;
+        let size = BLOCK.min(PINNED_DB_BYTES as usize - offset);
+        let start = slot * BLOCK;
+        let bytes = &mut self.bytes[start..start + size];
+        if self.resident[slot] != Some(index) {
+            // Never leave a failed refill visible under its previous identity.
+            self.resident[slot] = None;
+            self.image.read(offset, bytes)?;
+            let expected = &HASHES[32 * index..32 * (index + 1)];
+            if &Sha256::digest(&*bytes)[..] != expected {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "eve.db changed while preparing the catalog. Retry with the pinned database.",
+                ));
+            }
+            self.resident[slot] = Some(index);
+        }
+        Ok(bytes)
     }
 
     // SQLite requests may straddle blocks, including the partial final block.
     fn copy(&mut self, mut offset: usize, mut out: &mut [MaybeUninit<u8>]) -> io::Result<()> {
         while !out.is_empty() {
             let index = offset / BLOCK;
-            let block = self.slots[index % SLOTS].load(&self.image, index)?;
+            let block = self.block(index)?;
             let bytes = &block[offset % BLOCK..];
             let n = bytes.len().min(out.len());
             out[..n].write_copy_of_slice(&bytes[..n]);

@@ -47,29 +47,50 @@ pub(crate) struct Snapshot {
     item_effects: Box<[(TypeId, i32)]>,
 }
 
+// The catalog can index the shared attributes as soon as scanning ends,
+// while the engine reads its remaining tables on the attribute connection.
+pub(crate) struct Scanned {
+    db: VerifiedDb,
+    inventory: Vec<InventoryType>,
+    pub(crate) attributes: Arc<Attributes>,
+}
+
+impl Scanned {
+    pub(crate) fn assemble(self) -> Result<Snapshot, CatalogError> {
+        Snapshot::assemble(&self.db, self.attributes, self.inventory)
+    }
+}
+
 impl Snapshot {
     pub(crate) fn load(db: &VerifiedDb) -> Result<Self, CatalogError> {
-        let (snapshot, ()) =
-            Self::with_inventory(db, |db| Ok((InventoryType::load(db, None)?, ())))?;
-        Ok(snapshot)
+        let (rows, ()) = Self::scan(db, |db| Ok((InventoryType::load(db, None)?, ())))?;
+        rows.assemble()
     }
 
-    /// The MCP reader also indexes names, translations and skills. Reuse its
-    /// ordered type rows while a second reader prepares the shared attributes.
-    pub(crate) fn with_inventory<T>(
+    /// Read the ordered type rows once for fitting, browsing and skills.
+    pub(crate) fn scan<T>(
         db: &VerifiedDb,
         read: impl FnOnce(&VerifiedDb) -> Result<(Vec<InventoryType>, T), CatalogError>,
-    ) -> Result<(Self, T), CatalogError> {
+    ) -> Result<(Scanned, T), CatalogError> {
         let reader = db.reader()?;
         std::thread::scope(|scope| {
             let attributes = std::thread::Builder::new()
                 .name("rufa-attributes".into())
-                .spawn_scoped(scope, move || Attributes::load(&reader, None))?;
+                .spawn_scoped(scope, move || {
+                    Attributes::load(&reader, None).map(|table| (reader, table))
+                })?;
             let (inventory, index) = read(db)?;
-            let attributes = attributes
+            let (db, attributes) = attributes
                 .join()
                 .map_err(|_| CatalogError::Refine("attribute preparation stopped".into()))??;
-            Ok((Self::assemble(db, attributes, inventory)?, index))
+            Ok((
+                Scanned {
+                    db,
+                    attributes: Arc::new(attributes),
+                    inventory,
+                },
+                index,
+            ))
         })
     }
 
@@ -86,15 +107,18 @@ impl Snapshot {
             ids.insert(id?);
         }
         let attributes = Attributes::load(db, Some(&ids))?;
-        Self::assemble(db, attributes, InventoryType::load(db, Some(&ids))?)
+        Self::assemble(
+            db,
+            Arc::new(attributes),
+            InventoryType::load(db, Some(&ids))?,
+        )
     }
 
     fn assemble(
         db: &Connection,
-        attributes: Attributes,
+        attributes: Arc<Attributes>,
         inventory: Vec<InventoryType>,
     ) -> Result<Self, CatalogError> {
-        let attributes = Arc::new(attributes);
         let types = Arc::new(LocalTypeCatalog::from_inventory(
             db,
             &attributes,

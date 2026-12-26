@@ -186,6 +186,73 @@ pub struct ShipGroupHull {
     pub saved_fit_count: Option<u64>,
 }
 
+/// Resolve hulls after joining the type ranges. A hull can require a skill
+/// from a different range, and the stored prerequisite order affects its race.
+#[derive(Default)]
+pub(super) struct RaceIndex {
+    hulls: Vec<Hull>,
+    skills: std::collections::HashMap<u32, i64>,
+}
+
+struct Hull {
+    id: u32,
+    structure: bool,
+    faction_id: Option<i64>,
+    race_id: Option<i64>,
+}
+
+impl RaceIndex {
+    pub(super) fn extend(&mut self, other: Self) {
+        self.hulls.extend(other.hulls);
+        self.skills.extend(other.skills);
+    }
+
+    pub(super) fn insert(
+        &mut self,
+        id: u32,
+        category: u32,
+        faction_id: Option<i64>,
+        race_id: Option<i64>,
+    ) {
+        match category {
+            6 | 65 => self.hulls.push(Hull {
+                id,
+                structure: category == 65,
+                faction_id,
+                race_id,
+            }),
+            16 => {
+                if let Some(race) = race_id.filter(|&r| r != 0) {
+                    self.skills.insert(id, race);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn finish(self, edges: &super::skill_text::SkillEdges) -> Box<[(u32, ShipRace)]> {
+        let Self { hulls, skills } = self;
+        hulls
+            .into_iter()
+            .filter_map(|hull| {
+                let race = if hull.structure {
+                    Some(ShipRace::Upwell)
+                } else if let Some(faction) = ShipRace::from_faction(hull.faction_id) {
+                    Some(faction)
+                } else {
+                    let required: Vec<_> = edges
+                        .prerequisites(hull.id)
+                        .filter_map(|id| skills.get(&id).copied())
+                        .collect();
+                    ShipRace::from_skill_races(&required)
+                        .or_else(|| hull.race_id.and_then(ShipRace::from_race_id))
+                };
+                race.map(|race| (hull.id, race))
+            })
+            .collect()
+    }
+}
+
 pub(super) struct ShipGroups {
     root: ShipGroupPage,
     groups: BTreeMap<i64, ShipGroupPage>,
@@ -290,7 +357,8 @@ impl ShipGroups {
         })
     }
 
-    pub(super) fn load_races(db: &Connection) -> Result<Box<[(u32, ShipRace)]>, CatalogError> {
+    #[cfg(test)]
+    fn load_races(db: &Connection) -> Result<Box<[(u32, ShipRace)]>, CatalogError> {
         // Visit the ship and structure groups first so SQLite uses invtypes' group index.
         let mut hull_query = db.prepare(
             "SELECT t.typeID, g.categoryID, t.factionID, t.raceID, t.reqskills
@@ -572,31 +640,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ship_races_follow_faction_and_preserve_required_skill_order() {
-        let db = Connection::open_in_memory().unwrap();
-        db.execute_batch(
-            r#"
-            CREATE TABLE invgroups (groupID INTEGER PRIMARY KEY, categoryID INTEGER);
-            CREATE TABLE invtypes (
-                typeID INTEGER PRIMARY KEY, groupID INTEGER, typeName TEXT,
-                factionID INTEGER, raceID INTEGER, reqskills TEXT
-            );
-            INSERT INTO invgroups VALUES (25, 6), (1657, 65), (257, 16);
-            INSERT INTO invtypes VALUES
-                (1, 25, 'Angel', NULL, 4, '{"900":1,"800":1}'),
-                (2, 25, 'Serpentis', NULL, 4, '{"800":1,"900":1}'),
-                (3, 25, 'Jove', 500017, 16, '{"700":1,"600":1}'),
-                (4, 25, 'Caldari', 500001, 4, '{"900":1,"800":1}'),
-                (5, 1657, 'Upwell', 500001, 4, NULL),
-                (6, 25, 'Raceless', NULL, NULL, NULL),
-                (700, 257, 'Generic skill', NULL, 0, NULL),
-                (800, 257, 'Gallente skill', NULL, 8, NULL),
-                (900, 257, 'Minmatar skill', NULL, 2, NULL);
-            "#,
-        )
-        .unwrap();
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn indexed_hull_races_match_every_database_row_in_skill_order() {
+        let path = std::path::PathBuf::from(std::env::var_os("RUFA_EVE_DB").unwrap());
+        let db = crate::catalog::open_verified(&path).unwrap();
+        let catalog = Preview::open(&path).unwrap().browse_index;
         assert_eq!(
-            ShipGroups::load_races(&db).unwrap().as_ref(),
+            catalog.ship_groups.races,
+            ShipGroups::load_races(&db).unwrap()
+        );
+    }
+
+    #[test]
+    fn ship_races_follow_faction_and_preserve_required_skill_order() {
+        let mut sources = RaceIndex::default();
+        let mut edges = super::super::skill_text::SkillEdges::default();
+        for (id, skills) in [
+            (1, r#"{"900":1,"800":1}"#),
+            (2, r#"{"800":1,"900":1}"#),
+            (3, r#"{"700":1,"600":1}"#),
+            (4, r#"{"900":1,"800":1}"#),
+        ] {
+            edges.insert(id, false, Some(skills), None).unwrap();
+        }
+        sources.insert(1, 6, None, Some(4));
+        sources.insert(2, 6, None, Some(4));
+        sources.insert(3, 6, Some(500017), Some(16));
+        sources.insert(4, 6, Some(500001), Some(4));
+        sources.insert(5, 65, Some(500001), Some(4));
+        sources.insert(6, 6, None, None);
+        let mut other = RaceIndex::default();
+        other.insert(700, 16, None, Some(0));
+        other.insert(800, 16, None, Some(8));
+        other.insert(900, 16, None, Some(2));
+        sources.extend(other);
+        assert_eq!(
+            sources.finish(&edges).as_ref(),
             [
                 (1, ShipRace::Angel),
                 (2, ShipRace::Serpentis),

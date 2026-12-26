@@ -2,63 +2,21 @@
 //! Item Stats and skills. Merge by ID range, independent of worker order.
 
 use super::{
-    ADDITION_SLOT_QUERY, BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, LANGUAGES, MARKET,
-    MISSING_META_LEVEL, MarketTree, ReplacementIndex, ShipGroups, SkillEdges, Translation,
-    effective_group, market_publication,
+    BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, LANGUAGES, MARKET, MISSING_META_LEVEL,
+    MarketTree, ReplacementIndex, ShipGroups, SkillEdges, Translation, effective_group,
+    market_publication,
 };
 use crate::preview::{
     item_text::{ItemText, Table, TextBuilder},
-    ship_groups::ShipRace,
+    ship_groups::RaceIndex,
 };
 use crate::{
     TypeId,
-    catalog::{CatalogError, VerifiedDb},
+    catalog::{Attributes, CatalogError, VerifiedDb},
     refine_cargo::InventoryType,
 };
 use rusqlite::Connection;
 use std::{collections::HashMap, sync::Arc};
-
-pub(in crate::preview) struct Reference {
-    implant_slots: HashMap<u32, i64>,
-    booster_slots: HashMap<u32, f64>,
-    cargo_container_capacities: HashMap<u32, f64>,
-    races: Box<[(u32, ShipRace)]>,
-    traits: Table,
-}
-
-impl Reference {
-    pub(in crate::preview) fn load(db: &Connection) -> Result<Self, CatalogError> {
-        let mut slot_query = db.prepare(ADDITION_SLOT_QUERY)?;
-        let mut implant_slots = HashMap::new();
-        let mut booster_slots = HashMap::new();
-        let mut slots = slot_query.query([])?;
-        while let Some(row) = slots.next()? {
-            let type_id: u32 = row.get(0)?;
-            let slot: f64 = row.get(2)?;
-            if row.get::<_, u32>(1)? == 331 {
-                implant_slots.insert(type_id, slot as i64);
-            } else {
-                booster_slots.insert(type_id, slot);
-            }
-        }
-        // BaseName appends capacity for cargo, secure, audit-log and freight containers.
-        let mut container_query = db.prepare(
-            "SELECT t.typeID, a.value FROM invtypes t
-             JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 38
-             WHERE t.groupID IN (12, 340, 448, 649) AND a.value != 0",
-        )?;
-        let cargo_container_capacities = container_query
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            implant_slots,
-            booster_slots,
-            cargo_container_capacities,
-            races: ShipGroups::load_races(db)?,
-            traits: Table::traits(db)?,
-        })
-    }
-}
 
 // Keep each language independently accessible after closing the verified
 // database. LazyLock drops the compressed bytes once a block is expanded.
@@ -112,6 +70,7 @@ struct Types {
     localized_text: Vec<NameBlock>,
     replacements: Vec<(u32, String)>,
     skills: SkillEdges,
+    races: RaceIndex,
     descriptions: Table,
 }
 impl Types {
@@ -122,7 +81,8 @@ impl Types {
                 t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr,
                 t.typeName_ja, t.typeName_ko, t.typeName_ru, t.typeName_zh, t.replacements,
                 t.metaLevel, t.iconID, t.reqskills, CASE WHEN g.categoryID=16 THEN t.requiredfor END,
-                t.typeDescription, t.typeDescription_fr,t.typeDescription_ja,t.typeDescription_ko,t.typeDescription_ru,t.typeDescription_zh
+                t.typeDescription, t.typeDescription_fr,t.typeDescription_ja,t.typeDescription_ko,t.typeDescription_ru,t.typeDescription_zh,
+                 t.factionID, t.raceID
              FROM invtypes t JOIN invgroups g USING(groupID) WHERE t.typeID BETWEEN ? AND ?
              ORDER BY t.typeID",
         )?;
@@ -131,6 +91,7 @@ impl Types {
         let mut meta_levels = Vec::new();
         let mut icon_ids = Vec::new();
         let mut skills = SkillEdges::default();
+        let mut races = RaceIndex::default();
         let mut inventory = Vec::new();
         let mut localized_names = Vec::new();
         let mut names = NameBuilder::default();
@@ -148,6 +109,9 @@ impl Types {
             // pilot validation still needs the edges of any unnamed skill.
             if name.is_some() || kind.category == 16 {
                 skills.insert(kind.id, kind.category == 16, text(16)?, text(17)?)?;
+                if matches!(kind.category, 6 | 16 | 65) {
+                    races.insert(kind.id, kind.category.into(), row.get(24)?, row.get(25)?);
+                }
             }
             let Some(name) = name else { continue };
             let item = CatalogItem {
@@ -198,6 +162,7 @@ impl Types {
             localized_text: names.blocks,
             replacements: replacement_rows,
             skills,
+            races,
             descriptions: descriptions.finish(),
         })
     }
@@ -218,26 +183,42 @@ impl Inventory {
             .saturating_sub(3)
             .clamp(1, 6) as u32;
         let max: TypeId = db.query_row("SELECT max(typeID) FROM invtypes", [], |r| r.get(0))?;
-        let width = max.div_ceil(count);
+        // Rows vary greatly in text size and some ID ranges are sparse. Let
+        // each reader take another range as soon as it finishes the last one.
+        let width = max.div_ceil(count * 4).max(1);
+        let next = std::sync::atomic::AtomicU32::new(0);
+        let scan = |reader: &VerifiedDb| -> Result<Vec<_>, CatalogError> {
+            let mut parts = Vec::new();
+            loop {
+                let step = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                if step >= count * 4 {
+                    return Ok(parts);
+                }
+                let start = if step == 0 { 0 } else { step * width + 1 };
+                let end = (step + 1).saturating_mul(width);
+                parts.push((step, Types::load(reader, [start, end])?));
+            }
+        };
         let mut parts = std::thread::scope(|scope| -> Result<_, CatalogError> {
             let mut jobs = Vec::new();
-            for i in 1..count {
+            for _ in 1..count {
                 let reader = db.reader()?;
-                let range = [i * width + 1, (i + 1).saturating_mul(width)];
                 jobs.push(
                     std::thread::Builder::new()
                         .name("rufa-inventory".into())
-                        .spawn_scoped(scope, move || Types::load(&reader, range))?,
+                        .spawn_scoped(scope, move || scan(&reader))?,
                 );
             }
-            let mut parts = vec![Types::load(db, [0, width])?];
+            let mut parts = scan(db)?;
             for job in jobs {
-                parts.push(job.join().map_err(|_| {
+                parts.extend(job.join().map_err(|_| {
                     CatalogError::Refine("catalog inventory preparation stopped".into())
                 })??);
             }
             Ok(parts)
         })?;
+        parts.sort_unstable_by_key(|(position, _)| *position);
+        let mut parts: Vec<_> = parts.into_iter().map(|(_, part)| part).collect();
         // Refine consumes the full set, including any unnamed rows.
         let mut inventory = Vec::with_capacity(parts.iter().map(|part| part.inventory.len()).sum());
         for part in &mut parts {
@@ -249,7 +230,8 @@ impl Inventory {
     pub(in crate::preview) fn index(
         self,
         db: &Connection,
-        tables: Reference,
+        traits: Table,
+        attributes: &Attributes,
     ) -> Result<CatalogIndexes, CatalogError> {
         let count = self.0.iter().map(|part| part.items.len()).sum();
         let blocks = self
@@ -265,6 +247,7 @@ impl Inventory {
         let mut localized_text = Vec::with_capacity(blocks);
         let mut replacement_rows = Vec::new();
         let mut skills = SkillEdges::default();
+        let mut races = RaceIndex::default();
         let mut descriptions = Vec::new();
         for mut part in self.0 {
             // Rebase each reader's block IDs without copying any text.
@@ -280,15 +263,36 @@ impl Inventory {
             meta_levels.extend(part.meta_levels);
             icon_ids.extend(part.icon_ids);
             skills.extend(part.skills);
+            races.extend(part.races);
             replacement_rows.extend(part.replacements);
             descriptions.push(part.descriptions);
         }
-        let text = ItemText::new(descriptions, tables.traits);
+        let text = ItemText::new(descriptions, traits);
+        let mut implant_slots = HashMap::new();
+        let mut booster_slots = HashMap::new();
+        let mut cargo_container_capacities = HashMap::new();
         let mut ship_indices = Vec::new();
         let mut skills_by_name = Vec::new();
         let mut variation_groups: HashMap<u32, Vec<u32>> = HashMap::new();
         let mut command_burst_ids = Vec::new();
         for (index, item) in items.iter().enumerate() {
+            // Reuse the same attributes as fitting and Item Compare.
+            let id = item.type_id;
+            if item.group_id == 303 {
+                if let Some(slot) = attributes.value(id, 1087) {
+                    booster_slots.insert(id, slot);
+                }
+            } else if item.category_id == 20
+                && let Some(slot) = attributes.value(id, 331)
+            {
+                implant_slots.insert(id, slot as i64);
+            }
+            // BaseName appends capacity for cargo, secure, audit-log and freight containers.
+            if matches!(item.group_id, 12 | 340 | 448 | 649)
+                && let Some(capacity) = attributes.value(id, 38).filter(|&v| v != 0.0)
+            {
+                cargo_container_capacities.insert(id, capacity);
+            }
             // Pyfa's Command Fits menu uses the raw Command Burst group.
             if item.group_id == 1770 {
                 command_burst_ids.push(i64::from(item.type_id));
@@ -333,7 +337,7 @@ impl Inventory {
                 .map(|&index| &items[index])
                 .filter(|item| market_publication(item, false))
                 .map(|item| (effective_group(item).0, item)),
-            tables.races,
+            races.finish(&skills),
         )?;
         let browse = BrowseIndex {
             market_search: Default::default(),
@@ -353,9 +357,9 @@ impl Inventory {
             replacements: ReplacementIndex::load(db, replacement_rows)?,
             variation_edges,
             variation_groups,
-            implant_slots: tables.implant_slots,
-            booster_slots: tables.booster_slots,
-            cargo_container_capacities: tables.cargo_container_capacities,
+            implant_slots,
+            booster_slots,
+            cargo_container_capacities,
             command_burst_ids,
         };
         let skills = skills.finish(db, &browse)?;

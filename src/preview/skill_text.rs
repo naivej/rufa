@@ -153,6 +153,14 @@ pub(super) struct SkillEdges {
 }
 
 impl SkillEdges {
+    pub(super) fn prerequisites(&self, id: TypeId) -> impl Iterator<Item = TypeId> + '_ {
+        self.requirements
+            .get(&id)
+            .into_iter()
+            .flatten()
+            .map(|&(skill, _)| skill)
+    }
+
     pub(super) fn extend(&mut self, other: Self) {
         self.skills.extend(other.skills);
         self.requirements.extend(other.requirements);

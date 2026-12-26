@@ -22,6 +22,37 @@ struct Builder {
 }
 
 impl Builder {
+    // A table scan avoids a separate SQLite index lookup for every attribute.
+    // The dump is nearly grouped already. Sort only the runs, keeping physical
+    // row order within each type even if it appears in multiple runs.
+    fn group(&mut self) -> Result<(), CatalogError> {
+        if self.starts.is_sorted_by_key(|(id, _)| *id) {
+            return Ok(());
+        }
+        let end = u32::try_from(self.entries.len())
+            .map_err(|_| CatalogError::Capacity("attribute rows"))?;
+        let mut runs: Vec<_> = self
+            .starts
+            .iter()
+            .enumerate()
+            .map(|(i, &(id, start))| {
+                let stop = self.starts.get(i + 1).map_or(end, |row| row.1);
+                (id, start, stop)
+            })
+            .collect();
+        runs.sort_unstable_by_key(|&(id, start, _)| (id, start));
+        let entries = std::mem::replace(&mut self.entries, Vec::with_capacity(end as usize));
+        self.starts.clear();
+        for (id, start, stop) in runs {
+            if self.starts.last().is_none_or(|row| row.0 != id) {
+                self.starts.push((id, self.entries.len() as u32));
+            }
+            self.entries
+                .extend_from_slice(&entries[start as usize..stop as usize]);
+        }
+        Ok(())
+    }
+
     fn append(&mut self, mut rows: rusqlite::Rows<'_>) -> Result<(), CatalogError> {
         while let Some(row) = rows.next()? {
             let id = row.get(0)?;
@@ -65,10 +96,10 @@ impl Attributes {
                 data.append(query.query([id])?)?;
             }
         } else {
-            let mut query = db.prepare(
-                "SELECT typeID, attributeID, value FROM dgmtypeattribs ORDER BY typeID, rowid",
-            )?;
+            let mut query =
+                db.prepare("SELECT typeID, attributeID, value FROM dgmtypeattribs ORDER BY rowid")?;
             data.append(query.query([])?)?;
+            data.group()?;
         }
         Ok(Self {
             starts: data.starts.into_boxed_slice(),
@@ -99,4 +130,30 @@ impl Attributes {
         self.for_type(id)
             .find_map(|(key, value)| (key == attr).then_some(value))
     }
+}
+
+#[cfg(test)]
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn catalog_attributes_retain_every_type_value_bit_and_row_order() {
+    let path = std::env::var_os("RUFA_EVE_DB").unwrap();
+    let db = crate::catalog::open_verified(std::path::Path::new(&path)).unwrap();
+    let data = Attributes::load(&db, None).unwrap();
+    let mut actual = data.starts.iter().flat_map(|&(id, _)| {
+        data.for_type(id)
+            .map(move |(key, value)| (id, key, value.to_bits()))
+    });
+    let mut query = db
+        .prepare("SELECT typeID, attributeID, value FROM dgmtypeattribs ORDER BY typeID, rowid")
+        .unwrap();
+    let mut rows = query.query([]).unwrap();
+    while let Some(row) = rows.next().unwrap() {
+        let expected = (
+            row.get(0).unwrap(),
+            row.get(1).unwrap(),
+            row.get::<_, f64>(2).unwrap().to_bits(),
+        );
+        assert_eq!(actual.next(), Some(expected));
+    }
+    assert!(actual.next().is_none());
 }

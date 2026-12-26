@@ -327,18 +327,6 @@ struct MarketOverrides {
 // distinct from zero without widening the index used by Item Compare.
 const MISSING_META_LEVEL: u8 = u8::MAX;
 
-// Filter item groups before looking up each type and attribute through the composite index.
-const ADDITION_SLOT_QUERY: &str = "
-    SELECT t.typeID, a.attributeID, a.value FROM invtypes t
-    JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 1087
-    WHERE t.groupID = 303 AND a.value IS NOT NULL
-    UNION ALL
-    SELECT t.typeID, a.attributeID, a.value FROM invtypes t
-    JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 331
-    WHERE t.groupID IN (
-        SELECT groupID FROM invgroups WHERE categoryID = 20 AND groupID != 303
-    ) AND a.value IS NOT NULL";
-
 static MARKET: LazyLock<MarketOverrides> = LazyLock::new(|| {
     serde_json::from_str(include_str!("pyfa_market.json"))
         .expect("valid pinned Pyfa Market overrides")
@@ -542,7 +530,7 @@ impl NameIndex {
 
 #[path = "catalog/inventory.rs"]
 mod inventory;
-pub(super) use inventory::{Inventory, Reference};
+pub(super) use inventory::Inventory;
 
 pub(super) struct CatalogIndexes {
     pub text: super::item_text::ItemText,
@@ -1501,36 +1489,12 @@ mod tests {
         }
     }
 
-    // Guards the startup query with the same bundled SQLite and verified bytes as the server.
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
-    fn addition_slots_use_indexed_attribute_lookups_with_identical_rows() {
-        let path =
-            PathBuf::from(env::var_os("RUFA_EVE_DB").expect("Set RUFA_EVE_DB to pinned eve.db"));
+    fn indexed_slots_and_container_capacities_match_every_database_row() {
+        let path = PathBuf::from(env::var_os("RUFA_EVE_DB").unwrap());
         let db = crate::catalog::open_verified(&path).unwrap();
-        let mut explain = db
-            .prepare(&format!("EXPLAIN QUERY PLAN {ADDITION_SLOT_QUERY}"))
-            .unwrap();
-        let steps: Vec<String> = explain
-            .query_map([], |row| row.get(3))
-            .unwrap()
-            .collect::<Result<_, _>>()
-            .unwrap();
-        assert!(
-            steps.iter().all(|step| !step.starts_with("SCAN a")),
-            "slot query scanned dgmtypeattribs: {steps:?}"
-        );
-        assert_eq!(
-            steps
-                .iter()
-                .filter(|step| {
-                    step.starts_with("SEARCH a ") && step.contains("typeID=? AND attributeID=?")
-                })
-                .count(),
-            2,
-            "{steps:?}"
-        );
-
+        let catalog = super::super::Preview::open(&path).unwrap().browse_index;
         let read = |query| {
             let mut statement = db.prepare(query).unwrap();
             let mut rows = statement
@@ -1556,6 +1520,30 @@ mod tests {
                 (g.categoryID = 20 AND t.groupID != 303 AND a.attributeID = 331)
             )",
         );
-        assert_eq!(read(ADDITION_SLOT_QUERY), reference);
+        let mut actual: Vec<_> = catalog
+            .implant_slots
+            .iter()
+            .map(|(&id, &slot)| (id, 331, (slot as f64).to_bits()))
+            .chain(
+                catalog
+                    .booster_slots
+                    .iter()
+                    .map(|(&id, &slot)| (id, 1087, slot.to_bits())),
+            )
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, reference);
+        let capacity = read(
+            "SELECT t.typeID, a.attributeID, a.value FROM invtypes t
+             JOIN dgmtypeattribs a ON a.typeID = t.typeID AND a.attributeID = 38
+             WHERE t.groupID IN (12, 340, 448, 649) AND a.value != 0",
+        );
+        let mut actual: Vec<_> = catalog
+            .cargo_container_capacities
+            .iter()
+            .map(|(&id, &volume)| (id, 38, volume.to_bits()))
+            .collect();
+        actual.sort_unstable();
+        assert_eq!(actual, capacity);
     }
 }

@@ -440,25 +440,32 @@ impl Preview {
             let reference = std::thread::Builder::new()
                 .name("rufa-references".into())
                 .spawn_scoped(scope, move || -> Result<_, CatalogError> {
-                    let tables = catalog_browse::Reference::load(&reader)?;
+                    let traits = item_text::Table::traits(&reader)?;
                     let rules = eft::EftRules::load(&reader)?;
-                    Ok((tables, rules))
+                    Ok((traits, rules))
                 })?;
-            let (snapshot, inventory) =
-                refine_data::Snapshot::with_inventory(&db, catalog_browse::Inventory::load)?;
-            let (tables, rules) = reference.join().map_err(|_| {
+            let (scanned, inventory) =
+                refine_data::Snapshot::scan(&db, catalog_browse::Inventory::load)?;
+            let shared_attributes = Arc::clone(&scanned.attributes);
+            let fitting = std::thread::Builder::new()
+                .name("rufa-fitting".into())
+                .spawn_scoped(scope, move || -> Result<_, CatalogError> {
+                    let snapshot = Arc::new(scanned.assemble()?);
+                    let prepared = refine_data::prepare(&snapshot)?;
+                    Ok((snapshot, Arc::new(RefineEvaluator::from_prepared(prepared))))
+                })?;
+            let (traits, rules) = reference.join().map_err(|_| {
                 CatalogError::Refine("catalog reference preparation stopped".into())
             })??;
-            let indexes = inventory.index(&db, tables)?;
-            let snapshot = Arc::new(snapshot);
+            let indexes = inventory.index(&db, traits, &shared_attributes)?;
             let browse_index = indexes.browse;
             let skill_index = indexes.skills;
-            let prepared = refine_data::prepare(&snapshot)?;
-            let engine = Arc::new(RefineEvaluator::from_prepared(prepared));
-            let attributes =
-                item_attributes::AttributeIndex::load(&db, Arc::clone(&snapshot.attributes))?;
+            let attributes = item_attributes::AttributeIndex::load(&db, shared_attributes)?;
             let scrambler_clipboard = mutated_module::ScramblerClipboard::load(&db, &browse_index)?;
             let builtin_implant_sets = builtin_implant_sets::load(&db, &browse_index)?;
+            let (snapshot, engine) = fitting
+                .join()
+                .map_err(|_| CatalogError::Refine("fitting preparation stopped".into()))??;
             let catalog = EftCatalog::from_catalog(rules, &browse_index, &snapshot)?;
             let item_text = indexes.text;
             Ok(Self {
