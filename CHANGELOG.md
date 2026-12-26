@@ -17,6 +17,7 @@
 - Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
 - Reuse ships and pilots when comparing fighter squadrons or small drone bays. Reload simulations stay separate from ordinary fits.
 - Schedule local candidates together and collect their results through one queue per call. A slow row leaves other workers free to continue.
+- Reuse fitted fleet members when only the distances of repair, capacitor transfer, neutralizer or web links change.
 
 ### Fixes
 

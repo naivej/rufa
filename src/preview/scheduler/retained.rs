@@ -20,6 +20,7 @@ impl Product {
         let data = match self {
             Self::Fit(v) => size_of_val(v.as_ref()) + v.heap_bytes(),
             Self::Fleet(v) => size_of_val(v.as_ref()) + bytes(v),
+            Self::Formation(v) => size_of_val(v.as_ref()) + v.heap_bytes(),
             Self::Bombing(v) => size_of_val(v.as_ref()),
             Self::Profiles(v) => size_of_val(v.as_ref()),
             Self::Report(v) => size_of_val(v.as_ref()) + v.heap_bytes(),

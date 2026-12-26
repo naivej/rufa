@@ -38,6 +38,7 @@ use crate::{
 mod dependencies;
 pub(super) mod fighters;
 pub(super) mod outgoing;
+pub(super) mod ranges;
 pub(super) mod remote;
 
 pub(super) const MAX_SHIPS: usize = 6;
@@ -1783,6 +1784,17 @@ fn install_fleet(
     install_selected(engine, fits, levels, cancellation, |_| true)
 }
 
+fn check_cancel(cancellation: &CancellationToken) -> Result<(), EvaluationError> {
+    if cancellation.is_cancelled() {
+        return Err(EvaluationError::new(
+            "cancelled",
+            "fleet",
+            "Fleet evaluation cancelled.",
+        ));
+    }
+    Ok(())
+}
+
 fn install_selected(
     engine: &crate::RefineEvaluator,
     fits: &[Arc<Fit>],
@@ -1792,17 +1804,6 @@ fn install_selected(
 ) -> Result<(SolOwned, Vec<InstalledFleetShip>), EvaluationError> {
     let error =
         |field: String, detail: String| EvaluationError::new("refine_engine_error", field, detail);
-    let check_cancel = || {
-        if cancellation.is_cancelled() {
-            Err(EvaluationError::new(
-                "cancelled",
-                "fleet",
-                "Fleet evaluation cancelled.",
-            ))
-        } else {
-            Ok(())
-        }
-    };
     let (mut sol, skills, fighter_skills) = engine.fleet_engine();
     sol.set_sec_zone(SecZone::HiSec(SecZoneCorruption::None));
     let mut ships = Vec::with_capacity(fits.len());
@@ -1810,7 +1811,7 @@ fn install_selected(
         if !include(index) {
             continue;
         }
-        check_cancel()?;
+        check_cancel(cancellation)?;
         let field = || format!("fleet.ships[{index}]");
         let mut calc = sol.add_fit();
         let ship = calc
@@ -1898,6 +1899,67 @@ fn install_selected(
     Ok((sol, ships))
 }
 
+fn install_group(
+    engine: &crate::RefineEvaluator,
+    fits: &[Arc<Fit>],
+    levels: &[u8],
+    participants: usize,
+    group: dependencies::Group,
+    cancellation: &CancellationToken,
+) -> Result<(SolOwned, Vec<Option<InstalledFleetShip>>), EvaluationError> {
+    // Keep the original indices for issues, ordering and link endpoints.
+    // Repair copies are additional native ships, never result rows.
+    let include = |i| i >= participants || group.includes(i);
+    let (sol, installed) = install_selected(engine, fits, levels, cancellation, include)?;
+    let mut installed = installed.into_iter();
+    let ships: Vec<_> = (0..fits.len())
+        .map(|i| if include(i) { installed.next() } else { None })
+        .collect();
+    Ok((sol, ships))
+}
+
+fn attach(
+    sol: &mut SolOwned,
+    link: Link,
+    ships: &[Option<InstalledFleetShip>],
+) -> Result<(ItemId, ItemId), EvaluationError> {
+    let ship = |i: usize| ships[i].as_ref().expect("included upstream ship");
+    let (projector, recipient, range_m) = match link {
+        Link::Repair {
+            source,
+            recipient,
+            range_m,
+            ..
+        } => (ship(source).repair, recipient, range_m),
+        Link::Transfer {
+            source,
+            recipient,
+            range_m,
+        } => (ship(source).transfer, recipient, range_m),
+        Link::Web {
+            source,
+            recipient,
+            range_m,
+        } => (ship(source).web, recipient, range_m),
+        Link::Neutralizer {
+            source,
+            recipient,
+            range_m,
+        } => (ship(source).neutralizer, recipient, range_m),
+        Link::Boost { .. } | Link::GenericBoost { .. } => {
+            unreachable!("boosts use fleet membership")
+        }
+    };
+    let source = projector.expect("qualified projection source");
+    let target = ship(recipient).ship;
+    let mut module = sol.get_module(&source).expect("installed fleet module");
+    let mut projection = module.add_proj(&target).map_err(|failure| {
+        EvaluationError::new("refine_engine_error", "fleet.links", failure.to_string())
+    })?;
+    projection.set_range(PValue::from_f64_checked(range_m).expect("checked range"));
+    Ok((source, target))
+}
+
 fn calculate(
     engine: &crate::RefineEvaluator,
     mut fits: Vec<Arc<Fit>>,
@@ -1909,17 +1971,6 @@ fn calculate(
 ) -> Result<Vec<FleetMetrics>, EvaluationError> {
     let error =
         |field: String, detail: String| EvaluationError::new("refine_engine_error", field, detail);
-    let check_cancel = || {
-        if cancellation.is_cancelled() {
-            Err(EvaluationError::new(
-                "cancelled",
-                "fleet",
-                "Fleet evaluation cancelled.",
-            ))
-        } else {
-            Ok(())
-        }
-    };
     // Each copy needs a distinct native projector for diminishing returns.
     // Expand only on a cache miss. Public metrics still describe one source ship.
     let participants = fits.len();
@@ -1932,7 +1983,7 @@ fn calculate(
         } = links[index]
         {
             for _ in 1..amount {
-                check_cancel()?;
+                check_cancel(cancellation)?;
                 let copy = fits.len();
                 fits.push(Arc::clone(&fits[source]));
                 levels.push(levels[source]);
@@ -1945,58 +1996,25 @@ fn calculate(
             }
         }
     }
-    // Keep the original indices for issues, ordering and link endpoints.
-    // Repair copies are additional native ships, never result rows.
-    let include = |i| i >= participants || group.includes(i);
-    let (mut sol, installed) = install_selected(engine, &fits, &levels, cancellation, include)?;
-    let mut installed = installed.into_iter();
-    let ships: Vec<_> = (0..fits.len())
-        .map(|i| if include(i) { installed.next() } else { None })
-        .collect();
+    let (mut sol, ships) =
+        install_group(engine, &fits, &levels, participants, group, cancellation)?;
     let ship = |i: usize| ships[i].as_ref().expect("included upstream ship");
     let fits = &fits[..participants];
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
     let mut generic_boosts = vec![None; fits.len()];
     for link in links {
-        let (projector, recipient, range_m) = match link {
-            Link::Repair {
-                source,
-                recipient,
-                range_m,
-                ..
-            } => (ship(source).repair, recipient, range_m),
-            Link::Transfer {
-                source,
-                recipient,
-                range_m,
-            } => (ship(source).transfer, recipient, range_m),
-            Link::Web {
-                source,
-                recipient,
-                range_m,
-            } => (ship(source).web, recipient, range_m),
-            Link::Neutralizer {
-                source,
-                recipient,
-                range_m,
-            } => (ship(source).neutralizer, recipient, range_m),
+        match link {
             Link::GenericBoost { recipient, score } => {
                 generic_boosts[recipient] = Some(score);
-                continue;
             }
             Link::Boost { source, recipient } => {
                 boost_sources[source].insert(source);
                 boost_sources[recipient].insert(source);
-                continue;
             }
-        };
-        let mut module = sol
-            .get_module(&projector.expect("qualified projection source"))
-            .expect("installed fleet module");
-        let mut projection = module
-            .add_proj(&ship(recipient).ship)
-            .map_err(|failure| error("fleet.links".into(), failure.to_string()))?;
-        projection.set_range(PValue::from_f64_checked(range_m).expect("checked range"));
+            _ => {
+                attach(&mut sol, link, &ships)?;
+            }
+        }
     }
     // The qualified shield bursts do not modify repair strength or other
     // command burst strength. A Vulture recipient that is not an explicit
@@ -2019,7 +2037,7 @@ fn calculate(
     let mut results = vec![None; participants];
     let mut generic_sources = BTreeMap::new();
     for ((sources, _, generic), recipients) in groups {
-        check_cancel()?;
+        check_cancel(cancellation)?;
         let generic_source = if let Some(score) = generic {
             let fit_id = if let Some(&fit_id) = generic_sources.get(&score) {
                 fit_id
@@ -2068,14 +2086,8 @@ fn calculate(
             Some(group.get_fleet_id())
         };
         for index in recipients {
-            check_cancel()?;
-            let options = ShipMeasurements {
-                moros: fits[index].ship_type_id == MOROS,
-                pyfa_repairs: options.pyfa_repairs,
-                measure_web_speed: options.web_speed,
-                measure_capacitor_drain: options.capacitor_drain,
-                factor_reload: false,
-            };
+            check_cancel(cancellation)?;
+            let options = ShipMeasurements::for_fit(&fits[index], options);
             results[index] = Some(measure_ship(&mut sol, ship(index).fit, index, options)?);
         }
         if let Some(group_id) = group_id {
@@ -2090,7 +2102,19 @@ fn calculate(
         .collect())
 }
 
-#[derive(Default)]
+impl ShipMeasurements {
+    fn for_fit(fit: &Fit, options: dependencies::Options) -> Self {
+        Self {
+            moros: fit.ship_type_id == MOROS,
+            pyfa_repairs: options.pyfa_repairs,
+            measure_web_speed: options.web_speed,
+            measure_capacitor_drain: options.capacitor_drain,
+            factor_reload: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
 struct ShipMeasurements {
     moros: bool,
     pyfa_repairs: bool,

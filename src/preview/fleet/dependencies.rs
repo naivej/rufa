@@ -2,7 +2,8 @@
 //! upstream projector in the native system, even if its own result is shared.
 
 use super::{
-    Arc, Fit, FleetMetrics, FleetScenario, Issue, Link, MAX_SHIPS, Preview, calculate, content_hash,
+    Arc, Fit, FleetMetrics, FleetScenario, Issue, Link, MAX_SHIPS, Preview, calculate,
+    content_hash, ranges,
 };
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
@@ -137,24 +138,41 @@ impl Projections {
                 .filter(|&i| group.includes(i))
                 .map(|i| (self.keys[i], self.levels[i]))
                 .collect();
-            let links: Vec<_> = self
+            let mut links: Vec<_> = self
                 .links
                 .iter()
                 .copied()
                 .filter(|l| l.applies_to(group.inputs))
                 .collect();
+            let distances = ranges::separate(&mut links);
             let key = content_hash(&(group, members, &links, options), "fleet")?.into();
             let engine = Arc::clone(&preview.engine);
             let fits = self.fits.clone();
             let levels = self.levels.clone();
-            let metrics = preview
-                .scheduler
-                .evaluate_fleet(
-                    key,
-                    move |token| calculate(&engine, fits, levels, links, group, options, token),
-                    cancel,
-                )
-                .await?;
+            let metrics = if let Some(distances) = distances {
+                preview
+                    .scheduler
+                    .evaluate_ranges(
+                        key,
+                        distances,
+                        move |token| {
+                            ranges::Formation::prepare(
+                                &engine, &fits, &levels, links, group, options, token,
+                            )
+                        },
+                        cancel,
+                    )
+                    .await?
+            } else {
+                preview
+                    .scheduler
+                    .evaluate_fleet(
+                        key,
+                        move |token| calculate(&engine, fits, levels, links, group, options, token),
+                        cancel,
+                    )
+                    .await?
+            };
             if metrics.len() == count {
                 return Ok(metrics);
             }

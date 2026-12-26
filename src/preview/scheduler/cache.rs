@@ -57,7 +57,7 @@ impl Results {
     pub(super) fn get(&mut self, key: Key) -> Option<Product> {
         let history = self.history(key);
         let (product, _) = history.entries.to_back(&key)?;
-        if product.system_failed() == Some(true) {
+        if product.failed() {
             history.remove(&key);
             return None;
         }
@@ -100,16 +100,23 @@ impl Results {
                 true
             });
         }
-        if value.system_failed().is_some()
-            && let Some((&old, _)) = self
-                .other
-                .entries
-                .iter()
-                .rev()
-                .filter(|(_, (v, _))| v.system_failed().is_some())
-                .nth(MAX_SYSTEMS - 1)
-        {
-            self.other.remove(&old);
+        // Count one slot per pair of native ships. A six-ship formation
+        // replaces three pair preparations, keeping the same overall bound.
+        let mut used = value.system_slots();
+        if used > 0 {
+            let mut evict = Vec::new();
+            for (old, (v, _)) in self.other.entries.iter().rev() {
+                let cost = v.system_slots();
+                if cost > 0 {
+                    used += cost;
+                    if used > MAX_SYSTEMS {
+                        evict.push(*old);
+                    }
+                }
+            }
+            for old in evict {
+                self.other.remove(&old);
+            }
         }
         self.other.insert(key, value, cost, MAX_OTHER, OTHER_BYTES);
     }
@@ -125,18 +132,34 @@ impl Results {
 }
 
 impl Product {
-    // Some preparations keep a complete Refine system behind a lock.
-    // A panic poisons the system and forces a fresh solve on the next request.
-    fn system_failed(&self) -> Option<bool> {
+    fn system_slots(&self) -> usize {
         use super::graphs::Prepared;
-        let Self::Prepared(setup) = self else {
-            return None;
-        };
-        match setup.as_ref() {
-            Prepared::Passive(fit) => Some(fit.failed()),
-            Prepared::Remote(pair) => Some(pair.failed()),
-            Prepared::Fighters(pair) => Some(pair.failed()),
-            _ => None,
+        match self {
+            Self::Formation(fleet) => fleet.participants().div_ceil(2),
+            Self::Prepared(v)
+                if matches!(
+                    v.as_ref(),
+                    Prepared::Passive(_) | Prepared::Remote(_) | Prepared::Fighters(_)
+                ) =>
+            {
+                1
+            }
+            _ => 0,
+        }
+    }
+
+    // A panic poisons the system and forces a fresh solve on the next request.
+    fn failed(&self) -> bool {
+        use super::graphs::Prepared;
+        match self {
+            Self::Formation(fleet) => fleet.failed(),
+            Self::Prepared(v) => match v.as_ref() {
+                Prepared::Passive(fit) => fit.failed(),
+                Prepared::Remote(pair) => pair.failed(),
+                Prepared::Fighters(pair) => pair.failed(),
+                _ => false,
+            },
+            _ => false,
         }
     }
 }

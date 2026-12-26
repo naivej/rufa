@@ -15,7 +15,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::fleet::{
     FleetFit, FleetMetrics, FleetPilot, RemoteRepairGraphRequest, RemoteRepairGraphValues,
-    RemoteRepairTimeRequest, RemoteRepairTimeValues, fighters::Attack,
+    RemoteRepairTimeRequest, RemoteRepairTimeValues, fighters::Attack, ranges::Formation,
 };
 use super::model::{
     ComparisonMetrics, ComparisonRequest, Issue, LOCAL_SETTINGS, LocalFitMetrics, PilotPreset,
@@ -346,6 +346,7 @@ enum Key {
         hisec_fit_implants: bool,
     },
     Fleet([u8; 32]),
+    Formation([u8; 32]),
     RemoteGraph([u8; 32]),
     RemoteTimeGraph([u8; 32]),
     GraphSetup([u8; 32], ScenarioKey, [u8; 32]),
@@ -358,6 +359,7 @@ enum Product {
     Profiles(Arc<crate::refine_profiles::Fitted>),
     Report(Arc<crate::refine_report::FitReport>),
     Fleet(Arc<Vec<FleetMetrics>>),
+    Formation(Arc<Formation>),
     RemoteGraph(Arc<RemoteRepairGraphValues>),
     RemoteTimeGraph(Arc<RemoteRepairTimeValues>),
     Prepared(Arc<graphs::Prepared>),
@@ -1508,6 +1510,33 @@ impl Scheduler {
         Ok(view.render(result))
     }
 
+    pub(super) async fn evaluate_ranges(
+        &self,
+        setup: [u8; 32],
+        distances: Vec<f64>,
+        prepare: impl FnOnce(&CancellationToken) -> Result<Formation, EvaluationError> + Send + 'static,
+        request: &CancellationToken,
+    ) -> Result<Arc<Vec<FleetMetrics>>, Issue> {
+        let key = content_hash(&(setup, &distances), "fleet")?.into();
+        if let Some(Product::Fleet(metrics)) = self.completed(Key::Fleet(key), request)? {
+            return Ok(metrics);
+        }
+        let fitted = self
+            .schedule(Key::Formation(setup), request, move |cancel| {
+                prepare(cancel).map(|fleet| Product::Formation(Arc::new(fleet)))
+            })
+            .await?;
+        let Product::Formation(fleet) = fitted else {
+            unreachable!("formation key returns a fitted fleet")
+        };
+        self.evaluate_fleet(
+            key,
+            move |cancel| fleet.measure(&distances, cancel),
+            request,
+        )
+        .await
+    }
+
     pub(super) async fn evaluate_fleet(
         &self,
         content_key: [u8; 32],
@@ -1672,6 +1701,14 @@ impl Scheduler {
         }
     }
 
+    // A finished result can outlive its fitted inputs. Check before re-running preparation.
+    fn completed(&self, key: Key, request: &CancellationToken) -> Result<Option<Product>, Issue> {
+        if request.is_cancelled() {
+            return Err(cancelled());
+        }
+        Ok(self.shared.state.lock().unwrap().cache.get(key))
+    }
+
     async fn schedule_graph(
         &self,
         key: Key,
@@ -1681,15 +1718,8 @@ impl Scheduler {
         + Send
         + 'static,
     ) -> Result<Product, Issue> {
-        if request.is_cancelled() {
-            return Err(cancelled());
-        }
-        // A plot can outlive its fitted inputs. Check it before re-running preparation.
-        {
-            let mut state = self.shared.state.lock().unwrap();
-            if let Some(result) = state.cache.get(key) {
-                return Ok(result);
-            }
+        if let Some(result) = self.completed(key, request)? {
+            return Ok(result);
         }
         let setup_key = Key::GraphSetup(
             source.key,
@@ -2410,6 +2440,70 @@ mod tests {
             panic!("target was rejected")
         };
         (preview, workspace, revision.id, target.id)
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn fleet_range_changes_reuse_ships_until_a_pilot_or_link_changes() {
+        use super::super::DeriveResult;
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let cancel = CancellationToken::new();
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
+            let input = serde_json::from_value(json!({
+                "operation":"register", "title":"Basilisk",
+                "fit":{"ship_type_id":11985,"modules":[{"type_id":3608},{"type_id":12102}]}
+            })).unwrap();
+            let DeriveResult::Register { workspace, revision, .. } =
+                preview.derive(input, &cancel).await.unwrap() else {panic!("registration")};
+            let request = |pilot, from, to, repair, transfer| serde_json::from_value(json!({
+                "workspace":workspace,"fleet":{
+                    "ships":[{"id":"a","pilot":pilot,"revision":revision.id},
+                             {"id":"b","pilot":"all_5","revision":revision.id}],
+                    "links":[
+                        {"kind":"shield_repair","active":true,"source":from,"recipient":to,"range_m":repair},
+                        {"kind":"capacitor_transfer","active":true,"source":from,"recipient":to,"range_m":transfer}
+                    ]
+                }
+            })).unwrap();
+            let built = || preview.engine.systems_built();
+            let before = built();
+            for (i, (pilot, from, to)) in [
+                ("all_5", "a", "b"), ("all_0", "a", "b"), ("all_0", "b", "a")
+            ].into_iter().enumerate() {
+                for (repair, transfer) in [(0, 300_000), (300_000, 0), (2, 2), (300_000, 300_000)] {
+                    let input = request(pilot, from, to, repair, transfer);
+                    let result = preview.evaluate_fleet(input, &cancel).await.unwrap();
+                    let rows = serde_json::to_value(&result.variants).unwrap();
+                    let target = &rows[0]["ships"][usize::from(to == "b")]["metrics"];
+                    assert_eq!(target["remote_incoming_per_s"]["shield"].as_f64().unwrap() > 0., repair < 10);
+                    assert_eq!(target["remote_incoming_capacitor_gj_per_s"].as_f64().unwrap() > 0., transfer < 10);
+                    assert_eq!(built() - before, i + 1);
+                }
+            }
+            // Three six-ship formations would exceed the same native system
+            // budget as eight source-recipient pairs. Keep the two newest.
+            for variant in 0..6 {
+                let ships: Vec<_> = ["a", "b", "c", "d", "e", "f"].into_iter()
+                    .enumerate().map(|(index, id)| json!({
+                        "id": id, "pilot": if index == variant { "all_0" } else { "all_5" },
+                        "revision": revision.id
+                    })).collect();
+                let input = serde_json::from_value(json!({"workspace": workspace, "fleet": {
+                    "ships": ships,
+                    "links": [{"kind":"shield_repair","active":true,"source":"a","recipient":"b","range_m":5}]
+                }})).unwrap();
+                preview.evaluate_fleet(input, &cancel).await.unwrap();
+            }
+            let state = preview.scheduler.shared.state.lock().unwrap();
+            let retained: Vec<_> = state.cache.values().filter_map(|product| match product {
+                Product::Formation(fleet) => Some(fleet.participants()),
+                _ => None,
+            }).collect();
+            assert_eq!(retained, [6, 6]);
+        });
     }
 
     #[test]
