@@ -1,6 +1,7 @@
 //! Snapshot the whole batch before evaluating any of it. Failures belong to
 //! their original candidate, even when a later fit finishes first.
 
+use super::scheduler::LocalPlan as Plan;
 use super::{
     ComparisonMetrics, EvaluateLocalFits, Fit, Implementation, Issue, LOCAL_SETTINGS,
     LocalCandidate, LocalCandidates, LocalColumn, LocalEvaluationResult, LocalFitMetrics,
@@ -168,6 +169,8 @@ pub(super) struct PresetFitting {
     pub(super) reactive_armor_pattern: Option<ReactiveArmorPattern>,
 }
 
+type Measured = Result<Arc<ComparisonMetrics>, Issue>;
+
 impl Preview {
     // Reuse candidate validation and diagnostics without looking up a revision again.
     pub(super) async fn local_preset(
@@ -185,7 +188,24 @@ impl Preview {
             unknown_skill: OnceLock::new(),
         };
         let candidate = Candidate::shared_pilot(FitInput::pinned(input));
-        match self.local_candidate(0, candidate, &batch, cancel).await? {
+        let row = match self.plan_local(0, candidate, &batch, cancel)? {
+            Plan::Rejected(row) => *row,
+            Plan::Ready(job, finish) => {
+                let outcome = self
+                    .scheduler
+                    .evaluate(
+                        job.fit,
+                        job.content_key,
+                        job.pilot,
+                        super::ComparisonRequest::Fitting,
+                        cancel,
+                    )
+                    .await;
+                check_batch(cancel)?;
+                finish(outcome)
+            }
+        };
+        match row {
             LocalVariant::Complete {
                 metrics: LocalMetrics::Fitting(fit),
                 fitting_diagnostics,
@@ -276,7 +296,9 @@ impl Preview {
                 true,
             )
         })?;
-        let candidates: Box<dyn Iterator<Item = Candidate> + Send> = match request.candidates {
+        let candidates: Box<dyn ExactSizeIterator<Item = Candidate> + Send> = match request
+            .candidates
+        {
             LocalCandidates::List(list) => {
                 if request.pilot.is_none()
                     && let Some(index) = list.iter().position(|row| match row {
@@ -323,10 +345,7 @@ impl Preview {
             scheduled: OnceLock::new(),
             unknown_skill: OnceLock::new(),
         };
-        let pending = candidates
-            .enumerate()
-            .map(|(index, row)| self.local_candidate(index, row, &batch, cancellation));
-        let variants = self.ordered_variants(pending).await?;
+        let variants = self.local_rows(candidates, &batch, cancellation).await?;
         Ok(LocalEvaluationResult {
             pilot: request.pilot,
             implementation: Implementation {
@@ -340,13 +359,28 @@ impl Preview {
         })
     }
 
-    async fn local_candidate(
+    async fn local_rows(
         &self,
-        index: usize,
-        candidate: Candidate,
+        candidates: impl ExactSizeIterator<Item = Candidate>,
         batch: &Batch<'_>,
         cancellation: &CancellationToken,
-    ) -> Result<LocalVariant, Issue> {
+    ) -> Result<Vec<LocalVariant>, Issue> {
+        let alone = self.comparisons.available_permits() == super::MAX_COMPARISONS - 1;
+        let plans = candidates
+            .enumerate()
+            .map(|(index, row)| self.plan_local(index, row, batch, cancellation));
+        let result = self.scheduler.local_rows(plans, alone, cancellation).await;
+        check_batch(cancellation)?;
+        result
+    }
+
+    fn plan_local<'a>(
+        &'a self,
+        index: usize,
+        candidate: Candidate,
+        batch: &'a Batch<'_>,
+        cancellation: &CancellationToken,
+    ) -> Result<Plan<impl FnOnce(Measured) -> LocalVariant + 'a>, Issue> {
         check_batch(cancellation)?;
         let Candidate {
             pilot,
@@ -368,12 +402,12 @@ impl Preview {
             .or(batch.pilot)
             .expect("checked batch pilots");
         let failed = |pilot, issue| {
-            Ok(LocalVariant::Failed {
+            Ok(Plan::Rejected(Box::new(LocalVariant::Failed {
                 index,
                 pilot,
                 source,
                 issue,
-            })
+            })))
         };
         let targeting = matches!(metrics, LocalFitMetrics::Targeting);
         let structure_service = matches!(metrics, LocalFitMetrics::StructureService);
@@ -584,18 +618,12 @@ impl Preview {
         } else {
             schedule()
         }?;
-        let outcome = self
-            .scheduler
-            .evaluate(
-                fit.clone(),
-                fit_hash,
-                scheduled,
-                super::ComparisonRequest::Fitting,
-                cancellation,
-            )
-            .await;
-        check_batch(cancellation)?;
-        Ok(match outcome {
+        let job = scheduler::LocalJob {
+            fit: fit.clone(),
+            content_key: fit_hash,
+            pilot: scheduled,
+        };
+        Ok(Plan::Ready(job, move |outcome: Measured| match outcome {
             Ok(result) => {
                 let (metrics, mut fitting_diagnostics) = match result.as_ref() {
                     ComparisonMetrics::Mining(metrics) => {
@@ -703,6 +731,6 @@ impl Preview {
                     issue,
                 }
             }
-        })
+        }))
     }
 }

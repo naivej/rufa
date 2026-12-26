@@ -1,3 +1,5 @@
+mod batch;
+pub(super) use batch::{LocalJob, LocalPlan};
 mod cache;
 mod graphs;
 mod retained;
@@ -8,7 +10,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use tokio::sync::watch;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::fleet::{
@@ -58,6 +60,25 @@ pub(super) enum ScheduledPilot {
 }
 
 impl ScheduledPilot {
+    fn local_metrics(&self) -> Option<MetricKey> {
+        let Self::Local { metrics, .. } = self else {
+            return None;
+        };
+        Some(match metrics {
+            LocalFitMetrics::Fitting => return None,
+            LocalFitMetrics::ShieldRepair => MetricKey::LocalShieldRepair,
+            LocalFitMetrics::Propulsion => MetricKey::LocalPropulsion,
+            LocalFitMetrics::TacticalMode => MetricKey::LocalTacticalMode,
+            LocalFitMetrics::Mining => MetricKey::LocalMining,
+            LocalFitMetrics::Activation => MetricKey::LocalActivation,
+            LocalFitMetrics::WarpScramblers => MetricKey::LocalWarpScramblers,
+            LocalFitMetrics::Targeting => MetricKey::LocalTargeting,
+            LocalFitMetrics::StructureService => MetricKey::LocalStructureService,
+            LocalFitMetrics::BaySurvival => MetricKey::LocalBaySurvival,
+            LocalFitMetrics::OutgoingRepairs => MetricKey::LocalOutgoingRepairs,
+        })
+    }
+
     pub(super) fn local(
         fit: &Fit,
         mut scenario: Scenario,
@@ -443,8 +464,47 @@ impl<T> RetryInit<T> {
 
 struct Entry {
     cancel: CancellationToken,
-    result: watch::Sender<Option<Result<Product, EvaluationError>>>,
     started: Mutex<bool>,
+}
+
+type WorkResult = Result<Product, EvaluationError>;
+
+// A single call has one reply. A batch receives completions in any order
+// from all workers on the same channel, bounded by its active window.
+enum Delivery {
+    Single(oneshot::Sender<WorkResult>),
+    Batch(usize, mpsc::Sender<(usize, WorkResult)>),
+}
+
+impl Delivery {
+    fn send(self, result: WorkResult) {
+        match self {
+            Self::Single(tx) => {
+                let _ = tx.send(result);
+            }
+            Self::Batch(index, tx) => {
+                // Each pending row has exactly one slot in the batch channel.
+                // A disconnected caller can close it before this send.
+                if let Err(mpsc::error::TrySendError::Full(_)) = tx.try_send((index, result)) {
+                    unreachable!("a worker can complete its row only once");
+                }
+            }
+        }
+    }
+}
+
+enum Ticket<T> {
+    Ready(Result<Product, Issue>),
+    Pending(Waiter, T),
+}
+
+fn stopped() -> Issue {
+    Issue::new(
+        "evaluation_failed",
+        "evaluation",
+        "The evaluation worker stopped.",
+        true,
+    )
 }
 
 type Job = Box<dyn FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send>;
@@ -462,20 +522,54 @@ enum Policy {
     FinishRunning,
 }
 
+struct InFlight {
+    entry: Arc<Entry>,
+    listeners: Vec<(u64, Delivery)>,
+    next_id: u64,
+}
+
+impl InFlight {
+    fn publish(mut self, result: WorkResult) {
+        let (_, last) = self.listeners.pop().expect("a live job has subscribers");
+        for (_, listener) in self.listeners {
+            listener.send(result.clone());
+        }
+        last.send(result);
+    }
+}
+
 struct State {
     // A job stays outstanding until removed from this queue or finished on a worker.
     // Running jobs that have lost their last waiter still count towards the bound.
     queue: VecDeque<Pending>,
     workers: usize,
-    entries: HashMap<Key, (Arc<Entry>, usize)>,
+    batches: usize,
+    #[cfg(test)]
+    launches: usize,
+    entries: HashMap<Key, InFlight>,
     outstanding: usize,
     cache: cache::Results,
 }
 
 struct Shared {
     state: Mutex<State>,
+    ready: std::sync::Condvar,
     work: Arc<Work>,
     graph_work: Arc<GraphWork>,
+}
+
+// Keep the same blocking tasks available between rows. The last caller
+// releases them even if its future was dropped partway through the batch.
+struct BatchWorkers<'a>(&'a Shared);
+
+impl Drop for BatchWorkers<'_> {
+    fn drop(&mut self) {
+        let mut state = self.0.state.lock().unwrap();
+        state.batches -= 1;
+        if state.batches == 0 {
+            self.0.ready.notify_all();
+        }
+    }
 }
 
 impl Shared {
@@ -485,6 +579,9 @@ impl Shared {
         loop {
             let Pending { key, entry, work } = {
                 let mut state = self.state.lock().unwrap();
+                while state.queue.is_empty() && state.batches > 0 {
+                    state = self.ready.wait(state).unwrap();
+                }
                 let Some(pending) = state.queue.pop_front() else {
                     state.workers -= 1;
                     return;
@@ -518,14 +615,15 @@ impl Shared {
             if state
                 .entries
                 .get(&key)
-                .is_some_and(|(current, _)| Arc::ptr_eq(current, &entry))
+                .is_some_and(|job| Arc::ptr_eq(&job.entry, &entry))
             {
-                state.entries.remove(&key);
+                let job = state.entries.remove(&key).unwrap();
                 if let Some(result) = result {
                     if let Some((value, cost)) = completed {
                         state.cache.remember(key, value, cost);
                     }
-                    entry.result.send_replace(Some(result));
+                    drop(state);
+                    job.publish(result);
                 }
             }
         }
@@ -547,6 +645,11 @@ impl Drop for Scheduler {
 }
 
 impl Scheduler {
+    fn batch_workers(&self) -> BatchWorkers<'_> {
+        self.shared.state.lock().unwrap().batches += 1;
+        BatchWorkers(&self.shared)
+    }
+
     pub(super) fn new(engine: Arc<RefineEvaluator>, db: Arc<crate::refine_data::Snapshot>) -> Self {
         let engines = Arc::new(graphs::Engines::new(db.clone(), engine.clone()));
         let vedmak = RetryInit::new();
@@ -1320,10 +1423,14 @@ impl Scheduler {
             worker_limit,
             preparation: None,
             shared: Arc::new(Shared {
+                ready: std::sync::Condvar::new(),
                 state: Mutex::new(State {
                     entries: HashMap::new(),
                     queue: VecDeque::new(),
                     workers: 0,
+                    batches: 0,
+                    #[cfg(test)]
+                    launches: 0,
                     outstanding: 0,
                     cache: cache::Results::default(),
                 }),
@@ -1354,48 +1461,9 @@ impl Scheduler {
         owned_modules: Option<ModuleProjections>,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
-        let metric_key = match &pilot {
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::ShieldRepair,
-                ..
-            } => MetricKey::LocalShieldRepair,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::Propulsion,
-                ..
-            } => MetricKey::LocalPropulsion,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::TacticalMode,
-                ..
-            } => MetricKey::LocalTacticalMode,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::Mining,
-                ..
-            } => MetricKey::LocalMining,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::Activation,
-                ..
-            } => MetricKey::LocalActivation,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::WarpScramblers,
-                ..
-            } => MetricKey::LocalWarpScramblers,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::Targeting,
-                ..
-            } => MetricKey::LocalTargeting,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::StructureService,
-                ..
-            } => MetricKey::LocalStructureService,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::BaySurvival,
-                ..
-            } => MetricKey::LocalBaySurvival,
-            ScheduledPilot::Local {
-                metrics: LocalFitMetrics::OutgoingRepairs,
-                ..
-            } => MetricKey::LocalOutgoingRepairs,
-            _ => MetricKey::new(&metrics, owned_modules)?,
+        let metric_key = match pilot.local_metrics() {
+            Some(key) => key,
+            None => MetricKey::new(&metrics, owned_modules)?,
         };
         let key = Key::Fit(content_key, pilot.key(), metric_key);
         if let Some(setup) = graphs::Setup::for_request(&fit, &metrics).map_err(Issue::from)? {
@@ -1791,56 +1859,23 @@ impl Scheduler {
         if request.is_cancelled() {
             return (key, Err(cancelled()));
         }
-        let (key, entry, mut receiver, start) = {
-            let mut state = self.shared.state.lock().unwrap();
-            let (key, cached) = state.lookup(key, matches!(policy, Policy::AllowSuperset));
-            if let Some(result) = cached {
-                return (key, Ok(result));
-            }
-            if let Some((entry, waiters)) = state.entries.get_mut(&key) {
-                *waiters += 1;
-                (key, entry.clone(), entry.result.subscribe(), false)
-            } else {
-                if state.outstanding >= MAX_EVALUATIONS {
-                    return (
-                        key,
-                        Err(Issue::new(
-                            "resource_limit",
-                            "evaluation",
-                            "The evaluation queue is full. Retry after work finishes.",
-                            true,
-                        )),
-                    );
-                }
-                let (sender, receiver) = watch::channel(None);
-                let entry = Arc::new(Entry {
-                    cancel: CancellationToken::new(),
-                    result: sender,
-                    started: Mutex::new(false),
-                });
-                state.entries.insert(key, (entry.clone(), 1));
-                state.outstanding += 1;
-                state.queue.push_back(Pending {
-                    key,
-                    entry: entry.clone(),
-                    work: Box::new(work),
-                });
-                let start = state.workers < self.worker_limit;
-                if start {
-                    state.workers += 1;
-                }
-                (key, entry, receiver, start)
-            }
-        };
-        let waiter = Waiter {
-            shared: self.shared.clone(),
+        let (key, ticket, launch) = self.admit(
+            &mut self.shared.state.lock().unwrap(),
             key,
-            entry: entry.clone(),
-        };
-        if start {
-            let shared = self.shared.clone();
-            tokio::task::spawn_blocking(move || shared.drain());
+            policy,
+            work,
+            || {
+                let (tx, rx) = oneshot::channel();
+                (Delivery::Single(tx), rx)
+            },
+        );
+        if launch {
+            self.launch();
         }
+        let (mut waiter, mut receiver) = match ticket {
+            Ticket::Ready(result) => return (key, result),
+            Ticket::Pending(w, r) => (w, r),
+        };
         let mut wait_for_result = false;
         let result = loop {
             tokio::select! {
@@ -1849,6 +1884,7 @@ impl Scheduler {
                     if !matches!(policy, Policy::FinishRunning) {
                         break Err(cancelled());
                     }
+                    let entry = waiter.entry.clone();
                     let started = entry.started.lock().unwrap();
                     if !*started {
                         // Unsubscribe before a queued worker can announce its start.
@@ -1857,17 +1893,86 @@ impl Scheduler {
                     }
                     wait_for_result = true;
                 }
-                changed = receiver.changed() => {
-                    if changed.is_err() {
-                        break Err(Issue::new("evaluation_failed", "evaluation", "The evaluation worker stopped.", true));
-                    }
-                    if let Some(result) = receiver.borrow_and_update().clone() {
-                        break result.map_err(Issue::from);
-                    }
+                reply = &mut receiver => {
+                    waiter.delivered = true;
+                    break reply.map_err(|_| stopped()).and_then(|result| result.map_err(Issue::from));
                 }
             }
         };
         (key, result)
+    }
+
+    fn launch(&self) {
+        let shared = self.shared.clone();
+        tokio::task::spawn_blocking(move || shared.drain());
+    }
+
+    fn admit<T>(
+        &self,
+        state: &mut State,
+        key: Key,
+        policy: Policy,
+        work: impl FnOnce(&CancellationToken) -> Result<Product, EvaluationError> + Send + 'static,
+        reply: impl FnOnce() -> (Delivery, T),
+    ) -> (Key, Ticket<T>, bool) {
+        use std::collections::hash_map::Entry as Slot;
+        let (key, cached) = state.lookup(key, matches!(policy, Policy::AllowSuperset));
+        if let Some(value) = cached {
+            return (key, Ticket::Ready(Ok(value)), false);
+        }
+        let mut start = false;
+        let job = match state.entries.entry(key) {
+            Slot::Occupied(slot) => slot.into_mut(),
+            Slot::Vacant(_) if state.outstanding >= MAX_EVALUATIONS => {
+                let issue = Issue::new(
+                    "resource_limit",
+                    "evaluation",
+                    "The evaluation queue is full. Retry after work finishes.",
+                    true,
+                );
+                return (key, Ticket::Ready(Err(issue)), false);
+            }
+            Slot::Vacant(slot) => {
+                let entry = Arc::new(Entry {
+                    cancel: CancellationToken::new(),
+                    started: Mutex::new(false),
+                });
+                state.queue.push_back(Pending {
+                    key,
+                    entry: entry.clone(),
+                    work: Box::new(work),
+                });
+                state.outstanding += 1;
+                if state.batches > 0 {
+                    self.shared.ready.notify_one();
+                }
+                start = state.workers < self.worker_limit;
+                if start {
+                    state.workers += 1;
+                    #[cfg(test)]
+                    {
+                        state.launches += 1;
+                    }
+                }
+                slot.insert(InFlight {
+                    entry,
+                    listeners: Vec::with_capacity(1),
+                    next_id: 0,
+                })
+            }
+        };
+        let (listener, receiver) = reply();
+        let id = job.next_id;
+        job.next_id += 1;
+        job.listeners.push((id, listener));
+        let waiter = Waiter {
+            id,
+            delivered: false,
+            shared: self.shared.clone(),
+            key,
+            entry: job.entry.clone(),
+        };
+        (key, Ticket::Pending(waiter, receiver), start)
     }
 }
 
@@ -1882,6 +1987,8 @@ fn cancelled() -> Issue {
 
 // Also detaches a waiter when its future is dropped by the transport.
 struct Waiter {
+    id: u64,
+    delivered: bool,
     shared: Arc<Shared>,
     key: Key,
     entry: Arc<Entry>,
@@ -1889,12 +1996,15 @@ struct Waiter {
 
 impl Drop for Waiter {
     fn drop(&mut self) {
+        if self.delivered {
+            return;
+        }
         let mut state = self.shared.state.lock().unwrap();
-        if let Some((entry, waiters)) = state.entries.get_mut(&self.key)
-            && Arc::ptr_eq(entry, &self.entry)
+        if let Some(job) = state.entries.get_mut(&self.key)
+            && Arc::ptr_eq(&job.entry, &self.entry)
         {
-            *waiters -= 1;
-            if *waiters == 0 {
+            job.listeners.retain(|(id, _)| *id != self.id);
+            if job.listeners.is_empty() {
                 state.entries.remove(&self.key);
                 self.entry.cancel.cancel();
                 if let Some(i) = state
@@ -2017,6 +2127,60 @@ mod tests {
             assert_eq!(error.code, "cancelled");
             gate.open();
             assert_eq!(calls.load(Ordering::SeqCst), TEST_WORKERS);
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn independent_local_candidates_share_live_rows_after_a_subscriber_disconnects() {
+        runtime().block_on(async {
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
+            let (scheduler, calls, gate) = blocked_scheduler();
+            preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
+            let preview = Arc::new(preview);
+            let shared = &preview.scheduler.shared;
+            let start = || {
+                let preview = preview.clone();
+                let candidate = serde_json::json!({"fit":{"ship_type_id":602,"modules":[]}});
+                let input = serde_json::from_value(serde_json::json!({
+                    "pilot":{"default_skill_level":5,"skill_levels":{}},
+                    "candidates":vec![candidate;128]
+                }))
+                .unwrap();
+                tokio::spawn(async move {
+                    preview
+                        .evaluate_local(input, &CancellationToken::new())
+                        .await
+                })
+            };
+            let waiters = || {
+                shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .entries
+                    .values()
+                    .map(|job| job.listeners.len())
+                    .sum::<usize>()
+            };
+            let first = start();
+            until(|| calls.load(Ordering::SeqCst) == 1 && waiters() > 1).await;
+            let joined = start();
+            until(|| waiters() > batch::WINDOW).await;
+            first.abort();
+            assert!(first.await.unwrap_err().is_cancelled());
+            until(|| waiters() == 1).await;
+            gate.open();
+            let rows = joined.await.unwrap().unwrap();
+            assert_eq!(rows.variants.len(), 128);
+            assert!(
+                rows.variants
+                    .iter()
+                    .all(|r| matches!(r, super::super::LocalVariant::Complete { .. }))
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            until(|| shared.state.lock().unwrap().workers == 0).await;
         });
     }
 
@@ -2181,7 +2345,15 @@ mod tests {
                         "columns":["paper_dps","cpu_free_tf"]
                     }))
                     .unwrap();
+                    let launched = || preview.scheduler.shared.state.lock().unwrap().launches;
+                    let before = launched();
                     let result = preview.evaluate_local(input, &cancel).await.unwrap();
+                    let starts = launched() - before;
+                    assert!(
+                        starts <= preview.scheduler.worker_limit,
+                        "started {starts} blocking tasks in a single sweep"
+                    );
+                    until(|| preview.scheduler.shared.state.lock().unwrap().workers == 0).await;
                     assert_eq!(result.variants.len(), 128);
                     for row in result.variants {
                         let row = serde_json::to_value(row).unwrap();
@@ -3155,7 +3327,7 @@ mod tests {
                     .unwrap()
                     .entries
                     .values()
-                    .any(|(_, n)| *n == 2)
+                    .any(|job| job.listeners.len() == 2)
             })
             .await;
             first_token.cancel();
@@ -3254,7 +3426,7 @@ mod tests {
                     .unwrap()
                     .entries
                     .values()
-                    .any(|(_, n)| *n == 2)
+                    .any(|job| job.listeners.len() == 2)
             })
             .await;
             gate.open();
@@ -3393,7 +3565,7 @@ mod tests {
                     .unwrap()
                     .entries
                     .values()
-                    .any(|(_, n)| *n == 2)
+                    .any(|job| job.listeners.len() == 2)
             })
             .await;
             first_token.cancel();
@@ -3857,7 +4029,7 @@ mod tests {
                         .unwrap()
                         .entries
                         .values()
-                        .any(|(_, n)| *n == 2)
+                        .any(|job| job.listeners.len() == 2)
                         || calls.load(Ordering::SeqCst) > 1
                 })
                 .await;
@@ -4056,7 +4228,7 @@ mod tests {
                         .unwrap()
                         .entries
                         .values()
-                        .any(|(_, n)| *n == 2)
+                        .any(|job| job.listeners.len() == 2)
                 })
                 .await;
                 if !fail_after_join {

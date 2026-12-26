@@ -77,7 +77,7 @@ enum TypeField {
 }
 
 impl TypeSweep {
-    pub(super) fn fits(self) -> Result<impl Iterator<Item = Fit>, Issue> {
+    pub(super) fn fits(self) -> Result<impl ExactSizeIterator<Item = Fit>, Issue> {
         let Self { base, vary, rows } = self;
         if vary.is_empty() {
             return Err(invalid(
