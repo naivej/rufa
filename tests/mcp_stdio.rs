@@ -934,10 +934,55 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 let rediscovered: Value = serde_json::from_str(&line).unwrap();
                 assert_eq!(rediscovered["id"], 4);
                 assert_eq!(rediscovered["result"], list["result"]);
+                check_discovery_during_dispatch(&mut input, &mut output, &meta, &list["result"]);
             }
         }
         drop(input);
         assert!(child.wait().unwrap().success());
+    }
+}
+
+// Releasing the catalog on dispatch must never change an in-flight
+// discovery reply, even when the requests finish in a different order.
+fn check_discovery_during_dispatch(
+    input: &mut impl Write,
+    output: &mut impl BufRead,
+    meta: &Value,
+    catalog: &Value,
+) {
+    for position in 0..3 {
+        let first = 5 + position * 3;
+        let mut pending: std::collections::BTreeSet<_> = (first..first + 3).collect();
+        for &id in &pending {
+            let request = if id == first + position {
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{
+                    "_meta": meta, "name":"evaluate_fits","arguments":{
+                        "pilot":{"default_skill_level":5,"skill_levels":{}},
+                        "candidates":[{"fit":{"ship_type_id":602,"modules":[]}}]
+                    }
+                }})
+            } else {
+                json!({"jsonrpc":"2.0","id":id,"method":"tools/list","params":{"_meta":meta}})
+            };
+            writeln!(input, "{request}").unwrap();
+        }
+        input.flush().unwrap();
+        while !pending.is_empty() {
+            let mut line = String::new();
+            assert!(output.read_line(&mut line).unwrap() > 0);
+            let reply: Value = serde_json::from_str(&line).unwrap();
+            let id = reply["id"].as_u64().unwrap();
+            assert!(pending.remove(&id), "unexpected or repeated response {id}");
+            let result = &reply["result"];
+            if id == first + position {
+                assert_eq!(
+                    result["structuredContent"]["variants"][0]["outcome"],
+                    "complete"
+                );
+            } else {
+                assert!(result == catalog, "discovery changed for request {id}");
+            }
+        }
     }
 }
 

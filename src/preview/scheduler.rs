@@ -2210,43 +2210,50 @@ mod tests {
         runtime().block_on(async {
             let db = std::env::var_os("RUFA_EVE_DB").unwrap();
             let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
-            let gate = TestGate(Arc::new((Mutex::new(false), Condvar::new())));
-            let blocked = gate.0.clone();
-            let finished = Arc::new(AtomicUsize::new(0));
-            let counter = finished.clone();
-            preview.scheduler = Scheduler::with_work(move |fit, _, _, _| {
-                if fit.ship_type_id == 602 {
-                    let (lock, condition) = &*blocked;
-                    let mut open = lock.lock().unwrap();
-                    while !*open {
-                        open = condition.wait(open).unwrap();
+            for position in [0, 1, batch::WINDOW / 2, batch::WINDOW - 1, batch::WINDOW] {
+                let gate = TestGate(Arc::new((Mutex::new(false), Condvar::new())));
+                let blocked = gate.0.clone();
+                let finished = Arc::new(AtomicUsize::new(0));
+                let counter = finished.clone();
+                preview.scheduler = Scheduler::with_work(move |fit, _, _, _| {
+                    if fit.ship_type_id == 602 {
+                        let (lock, condition) = &*blocked;
+                        let mut open = lock.lock().unwrap();
+                        while !*open {
+                            open = condition.wait(open).unwrap();
+                        }
                     }
+                    counter.fetch_add(1, Ordering::SeqCst);
+                    Ok(result())
+                });
+                // The blocked row must not keep later windows from being submitted.
+                let mut candidates = [
+                    602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698, 3514,
+                    12733,
+                ]
+                .map(|ship| {
+                    serde_json::json!({
+                        "fit": {"ship_type_id": ship, "modules": []},
+                        "pilot": {"default_skill_level": 5, "skill_levels": {}}
+                    })
+                });
+                candidates.swap(0, position);
+                let input =
+                    serde_json::from_value(serde_json::json!({"candidates": candidates})).unwrap();
+                let token = CancellationToken::new();
+                let (rows, ()) = tokio::join!(
+                    preview.evaluate_local(input, &token),
+                    async {
+                        until(|| finished.load(Ordering::SeqCst) == candidates.len() - 1).await;
+                        gate.open();
+                    }
+                );
+                let variants = rows.unwrap().variants;
+                assert_eq!(variants.len(), candidates.len());
+                for (i, row) in variants.iter().enumerate() {
+                    assert!(matches!(row, super::super::LocalVariant::Complete { index, .. } if *index == i));
                 }
-                counter.fetch_add(1, Ordering::SeqCst);
-                Ok(result())
-            });
-            // The blocked row must not keep later windows from being submitted.
-            let candidates = [
-                602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698, 3514,
-                12733,
-            ]
-            .map(|ship| {
-                serde_json::json!({
-                    "fit": {"ship_type_id": ship, "modules": []},
-                    "pilot": {"default_skill_level": 5, "skill_levels": {}}
-                })
-            });
-            let input =
-                serde_json::from_value(serde_json::json!({"candidates": candidates})).unwrap();
-            let work = tokio::spawn(async move {
-                preview
-                    .evaluate_local(input, &CancellationToken::new())
-                    .await
-            });
-            until(|| finished.load(Ordering::SeqCst) == candidates.len() - 1).await;
-            gate.open();
-            let result = work.await.unwrap().unwrap();
-            assert_eq!(result.variants.len(), candidates.len());
+            }
         });
     }
 
