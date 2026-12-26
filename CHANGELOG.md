@@ -16,6 +16,7 @@
 - Reduce peak startup memory by keeping the most recently used database blocks within 768 KiB per reader, down from 2 MiB.
 - Load tool definitions on the first discovery request and send their bundled JSON directly. Sessions that skip discovery avoid loading the schemas.
 - Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
+- Show only the revision sources and fields available to each capture, file import and purchase workflow. This trims another 33 KB from default discovery.
 - Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.
 - Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
 - Expand each distinct table row once. Fitting columns share one calculation for standard light missiles in equivalent active Kestrel launchers. Full results preserve each magazine position.

@@ -99,7 +99,7 @@ fn adapt_push_tool(tool: &mut rmcp::model::Tool) -> bool {
 #[cfg(any(test, not(rufa_bundled_tools)))]
 pub(super) fn publish(router: &mut super::ToolRouter<super::Server>, push_enabled: bool) {
     for route in router.map.values_mut() {
-        publish_tool(&mut route.attr, push_enabled);
+        output::specialize(&mut route.attr, push_enabled);
         publish_schema(&mut route.attr.input_schema, true);
         if let Some(output) = &mut route.attr.output_schema {
             publish_schema(output, false);
@@ -133,120 +133,7 @@ fn publish_schema(shared: &mut std::sync::Arc<rmcp::model::JsonObject>, input: b
 }
 
 #[cfg(any(test, not(rufa_bundled_tools)))]
-fn publish_tool(tool: &mut rmcp::model::Tool, push_enabled: bool) {
-    let Some(output) = &mut tool.output_schema else {
-        return;
-    };
-    if tool.name == "get_esi_connection" && !push_enabled {
-        let root = std::sync::Arc::make_mut(output);
-        if let Some(variants) = root
-            .get_mut("anyOf")
-            .and_then(serde_json::Value::as_array_mut)
-        {
-            for variant in variants {
-                if let Some(properties) = variant
-                    .get_mut("properties")
-                    .and_then(serde_json::Value::as_object_mut)
-                {
-                    properties.remove("push_on_demand");
-                    properties.remove("active_reviews");
-                }
-            }
-        }
-        if let Some(definitions) = root
-            .get_mut("$defs")
-            .and_then(serde_json::Value::as_object_mut)
-        {
-            definitions.remove("ActiveReviewSummary");
-            definitions.remove("ReviewPhase");
-        }
-    }
-    let Some(definitions) = std::sync::Arc::make_mut(output)
-        .get_mut("$defs")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    // Both readers page through market items, but only the saved grid
-    // can carry override rows and only catalog browsing offers shortcuts.
-    match tool.name.as_ref() {
-        "browse_catalog" => {
-            definitions.get_mut("MarketItemPage").unwrap()["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("attribute_overrides");
-            definitions.get_mut("MarketMember").unwrap()["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("overrides");
-            for name in ["OverridePage", "UnresolvedOverride", "SavedOverride"] {
-                definitions.remove(name);
-            }
-        }
-        "read_attribute_overrides" => {
-            let page = definitions.get_mut("MarketItemPage").unwrap();
-            let properties = page["properties"].as_object_mut().unwrap();
-            properties.remove("fit_charges");
-            properties.remove("shortcuts");
-            page["required"]
-                .as_array_mut()
-                .unwrap()
-                .push("attribute_overrides".into());
-            let member = definitions.get_mut("MarketMember").unwrap();
-            member["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("direct_member");
-            member["required"]
-                .as_array_mut()
-                .unwrap()
-                .push("overrides".into());
-            definitions.remove("FitMarketCharges");
-        }
-        _ => {}
-    }
-    if !definitions.contains_key("Issue") {
-        return;
-    }
-    let fit = matches!(
-        tool.name.as_ref(),
-        "derive_fit" | "import_fit_files" | "evaluate_fits"
-    );
-    let save = matches!(tool.name.as_ref(), "save_fit" | "recover_save_receipt");
-    for (field, definition, applicable) in [
-        ("conflict", "ReplacementConflict", save),
-        ("mutation_clamp", "MutationClamp", fit),
-        ("fitting_limit", "FittingLimit", fit),
-    ] {
-        if !applicable
-            && let Some(properties) = definitions
-                .get_mut("Issue")
-                .and_then(|issue| issue.get_mut("properties"))
-                .and_then(serde_json::Value::as_object_mut)
-            && properties.remove(field).is_some()
-        {
-            definitions.remove(definition);
-        }
-    }
-    // Sources and candidates carry fitting diagnostics. Legacy revision and fleet rows use plain issues.
-    if tool.name == "evaluate_fits" {
-        let mut comparison = definitions["Issue"].clone();
-        let properties = comparison["properties"].as_object_mut().unwrap();
-        properties.remove("mutation_clamp");
-        properties.remove("fitting_limit");
-        definitions.insert("ComparisonIssue".into(), comparison);
-        for name in ["Variant", "FleetVariant"] {
-            for variant in definitions.get_mut(name).unwrap()["oneOf"]
-                .as_array_mut()
-                .unwrap()
-            {
-                if let Some(issue) = variant.pointer_mut("/properties/issue") {
-                    *issue = serde_json::json!({"$ref":"#/$defs/ComparisonIssue"});
-                }
-            }
-        }
-    }
-}
+mod output;
 
 // The release packer encodes complete, named tool definitions. Discovery
 // needs no schema tree. Readers can finish sending a list after dispatch
@@ -380,7 +267,22 @@ include!(concat!(env!("RUFA_TOOL_OUTPUT"), "/routers.rs"));
 #[cfg(test)]
 #[test]
 fn desktop_discovery_keeps_live_saves_and_omits_offline_only_writes() {
-    for tool in Server::desktop_router().list_all() {
+    let mut desktop = Server::desktop_router();
+    publish(&mut desktop, false);
+    for tool in desktop.list_all() {
+        if tool.name == "capture_live_fit" {
+            let definitions = &tool.output_schema.as_ref().unwrap()["$defs"];
+            let sources = definitions["RevisionOrigin"]["oneOf"].as_array().unwrap();
+            assert_eq!(sources.len(), 1);
+            assert_eq!(sources[0]["properties"]["kind"]["const"], "live");
+            let view = &definitions["RevisionView"]["properties"];
+            for field in ["projected_modules", "implant_context"] {
+                assert!(view.get(field).is_some());
+            }
+            for field in ["notes", "propulsion_context", "projected_fighters"] {
+                assert!(view.get(field).is_none());
+            }
+        }
         assert!(advertised(&tool.name, false, true));
         assert!(!advertised(&tool.name, false, false));
         assert!(!advertised(&tool.name, true, false));
