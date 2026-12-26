@@ -29,6 +29,7 @@
 
 ### Fixes
 
+- Keep saved-fit pages readable when a damaged title or note occurs on the following page. The cursor checks only whether a later ID exists.
 - Advertise pilot skill levels from 0 through 5 in evaluation and skill import. A rejected candidate still reports the value it received.
 
 ## 0.1.4

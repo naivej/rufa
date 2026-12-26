@@ -1942,12 +1942,54 @@ pub(super) fn saved_ship_counts(
         .map_err(db_error)
 }
 
-pub(super) const SAVED_FIT_SCAN_LIMIT: usize = 1000;
+const SAVED_FIT_SCAN_LIMIT: usize = 1000;
+
+/// A page ends at the result limit or the raw scan limit, whichever comes first.
+/// Confirm the cursor with an ID seek in the same snapshot. Decoding a lookahead
+/// title or notes could make this page fail on a damaged fit in the next one.
+pub(super) struct SavedFitWindow {
+    remaining: usize,
+    pub scanned: usize,
+    boundary: Option<i64>,
+}
+
+impl SavedFitWindow {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            remaining: limit,
+            scanned: 0,
+            boundary: None,
+        }
+    }
+
+    pub fn advance(&mut self, id: i64, included: bool) -> bool {
+        self.scanned += 1;
+        self.remaining -= usize::from(included);
+        if self.remaining == 0 || self.scanned == SAVED_FIT_SCAN_LIMIT {
+            self.boundary = Some(id);
+            return false;
+        }
+        true
+    }
+
+    pub fn next_after_id(&self, db: &Connection) -> Result<Option<i64>, Issue> {
+        let Some(id) = self.boundary else {
+            return Ok(None);
+        };
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM fits WHERE ID > ?1)",
+            [id],
+            |row| Ok(row.get::<_, bool>(0)?.then_some(id)),
+        )
+        .map_err(db_error)
+    }
+}
 
 fn saved_fit_window_sql(columns: &str, after_id: Option<i64>) -> String {
     let op = if after_id.is_some() { ">" } else { ">=" };
-    let limit = SAVED_FIT_SCAN_LIMIT + 1;
-    format!("SELECT {columns} FROM fits WHERE fits.ID {op} ?1 ORDER BY fits.ID LIMIT {limit}")
+    format!(
+        "SELECT {columns} FROM fits WHERE fits.ID {op} ?1 ORDER BY fits.ID LIMIT {SAVED_FIT_SCAN_LIMIT}"
+    )
 }
 
 pub(super) struct SavedFitLabel {
@@ -2293,7 +2335,7 @@ mod tests {
         for start in [None, Some(0), Some(513), Some(975)] {
             for limit in [1, 4, 16] {
                 // An indexed seek can stop at the first hit for each fit. Reading
-                // 1,001 IDs up front exceeds this budget even for a one-row page.
+                // 1,000 IDs up front exceeds this budget even for a one-row page.
                 limit_sql_steps(&db, 1500 + 150 * limit);
                 let mut seen = 0;
                 let result = scan_saved_fit_headers(&db, start, Some(&[499, 6205]), |id, row| {
@@ -2317,7 +2359,7 @@ mod tests {
                 db.execute_batch("CREATE INDEX ix_modules_fitID ON modules(fitID)")
                     .unwrap();
             }
-            for (filter, expected) in [(&[77][..], 0), (&[6205, 6205], 7), (&[499, 6205], 1001)] {
+            for (filter, expected) in [(&[77][..], 0), (&[6205, 6205], 7), (&[499, 6205], 1000)] {
                 // Bound SQLite work, independent of machine speed. One pass over
                 // 13,013 modules fits comfortably in a million VM instructions.
                 limit_sql_steps(&db, 1_000_000);
@@ -2330,7 +2372,7 @@ mod tests {
                 });
                 db.progress_handler(0, None::<fn() -> bool>).unwrap();
                 assert!(result.is_ok(), "indexed={indexed} {filter:?} {result:?}");
-                assert_eq!((scanned, hits), (1001, expected));
+                assert_eq!((scanned, hits), (1000, expected));
             }
         }
     }

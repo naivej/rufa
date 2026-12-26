@@ -412,55 +412,51 @@ impl Attachment {
             unresolved_name_matches: 0,
             invalid_hull_fit_ids: Vec::new(),
         };
-        let mut last = None;
-        self.read_saved_fit_page(Some(cancellation), |db| {
-            profile_storage::scan_saved_fit_labels(db, request.after_id, |row| {
-                if page.scanned == profile_storage::SAVED_FIT_SCAN_LIMIT
-                    || page.items.len() + page.invalid_hull_fit_ids.len() == request.limit
-                {
-                    page.next_after_id = last;
+        let mut window = profile_storage::SavedFitWindow::new(request.limit);
+        let mut include = |row: profile_storage::SavedFitLabel| {
+            // The chooser resolves every known stored type, including unpublished and non-ship types.
+            let resolved = row
+                .ship_type_id
+                .and_then(|id| u32::try_from(id).ok())
+                .and_then(|id| {
+                    catalog
+                        .saved_fit_type_name(id, language)
+                        .map(|name| (id, name))
+                });
+            let Some((ship_type_id, ship_name)) = resolved else {
+                page.invalid_hull_fit_ids.push(row.fit_id);
+                return true;
+            };
+            let ship_name_short = pyfa_short_name(ship_name);
+
+            if !tokens.is_empty() {
+                let title = row.name.as_deref().unwrap_or("").to_lowercase();
+                let hull = ship_name.to_lowercase();
+                let short = ship_name_short.to_lowercase();
+                if !tokens.iter().all(|token| {
+                    title.contains(token) || hull.contains(token) || short.contains(token)
+                }) {
+                    page.unresolved_name_matches += usize::from(row.name_oversize);
                     return false;
                 }
-                page.scanned += 1;
-                last = Some(row.fit_id);
-
-                // The chooser resolves every known stored type, including unpublished and non-ship types.
-                let resolved = row
-                    .ship_type_id
-                    .and_then(|id| u32::try_from(id).ok())
-                    .and_then(|id| {
-                        catalog
-                            .saved_fit_type_name(id, language)
-                            .map(|name| (id, name))
-                    });
-                let Some((ship_type_id, ship_name)) = resolved else {
-                    page.invalid_hull_fit_ids.push(row.fit_id);
-                    return true;
-                };
-                let ship_name_short = pyfa_short_name(ship_name);
-
-                if !tokens.is_empty() {
-                    let title = row.name.as_deref().unwrap_or("").to_lowercase();
-                    let hull = ship_name.to_lowercase();
-                    let short = ship_name_short.to_lowercase();
-                    if !tokens.iter().all(|token| {
-                        title.contains(token) || hull.contains(token) || short.contains(token)
-                    }) {
-                        page.unresolved_name_matches += usize::from(row.name_oversize);
-                        return true;
-                    }
-                }
-                page.items.push(AddFitChoice {
-                    fit_id: row.fit_id,
-                    name: row.name,
-                    name_oversize: row.name_oversize,
-                    ship_type_id,
-                    ship_name: ship_name.to_owned(),
-                    ship_name_short: ship_name_short.into_owned(),
-                });
-                true
-            })
+            }
+            page.items.push(AddFitChoice {
+                fit_id: row.fit_id,
+                name: row.name,
+                name_oversize: row.name_oversize,
+                ship_type_id,
+                ship_name: ship_name.to_owned(),
+                ship_name_short: ship_name_short.into_owned(),
+            });
+            true
+        };
+        page.next_after_id = self.read_saved_fit_page(Some(cancellation), |db| {
+            profile_storage::scan_saved_fit_labels(db, request.after_id, |row| {
+                window.advance(row.fit_id, include(row))
+            })?;
+            window.next_after_id(db)
         })?;
+        page.scanned = window.scanned;
         Ok(page)
     }
 
@@ -499,60 +495,49 @@ impl Attachment {
             .collect();
         let mut items = Vec::new();
         let mut invalid_hull_fit_ids = module_ids.is_some().then(Vec::new);
-        let mut scanned = 0;
         let mut unresolved_name_matches = 0;
-        let mut last = None;
-        let mut more = false;
-        self.read_saved_fit_page(cancellation, |db| {
+        let mut window = profile_storage::SavedFitWindow::new(request.limit);
+        let mut include = |mut row: SavedFit| {
+            if request
+                .ship_type_id
+                .is_some_and(|id| Some(id) != row.ship_type_id)
+            {
+                return false;
+            }
+            row.ship_name = row
+                .catalog_type(catalog)
+                .filter(|item| matches!(item.category_id, 6 | 65))
+                .map(|item| item.name.to_string());
+            let name = row.name.as_deref().unwrap_or("").to_lowercase();
+            let ship = row.ship_name.as_deref().unwrap_or("").to_lowercase();
+            if tokens.iter().all(|t| name.contains(t) || ship.contains(t)) {
+                if row.ship_name.is_none()
+                    && let Some(invalid) = &mut invalid_hull_fit_ids
+                {
+                    invalid.push(row.fit_id);
+                } else {
+                    items.push(row);
+                }
+                true
+            } else {
+                unresolved_name_matches += usize::from(row.name_oversize);
+                false
+            }
+        };
+        let next_after_id = self.read_saved_fit_page(cancellation, |db| {
             profile_storage::scan_saved_fit_headers(
                 db,
                 request.after_id,
                 module_ids.as_deref(),
-                |fit_id, row| {
-                    let invalid_count = invalid_hull_fit_ids.as_ref().map_or(0, Vec::len);
-                    if scanned == profile_storage::SAVED_FIT_SCAN_LIMIT
-                        || items.len() + invalid_count == request.limit
-                    {
-                        more = true;
-                        return false;
-                    }
-                    scanned += 1;
-                    last = Some(fit_id);
-                    let Some(mut row) = row else {
-                        return true;
-                    };
-                    if request
-                        .ship_type_id
-                        .is_some_and(|id| Some(id) != row.ship_type_id)
-                    {
-                        return true;
-                    }
-                    row.ship_name = row
-                        .catalog_type(catalog)
-                        .filter(|item| matches!(item.category_id, 6 | 65))
-                        .map(|item| item.name.to_string());
-                    let name = row.name.as_deref().unwrap_or("").to_lowercase();
-                    let ship = row.ship_name.as_deref().unwrap_or("").to_lowercase();
-                    if tokens.iter().all(|t| name.contains(t) || ship.contains(t)) {
-                        if row.ship_name.is_none()
-                            && let Some(invalid) = &mut invalid_hull_fit_ids
-                        {
-                            invalid.push(fit_id);
-                        } else {
-                            items.push(row);
-                        }
-                    } else if row.name_oversize {
-                        unresolved_name_matches += 1;
-                    }
-                    true
-                },
-            )
+                |fit_id, row| window.advance(fit_id, row.is_some_and(&mut include)),
+            )?;
+            window.next_after_id(db)
         })?;
         Ok(SavedFitPage {
             source_state: "persisted",
             items,
-            next_after_id: if more { last } else { None },
-            scanned,
+            next_after_id,
+            scanned: window.scanned,
             unresolved_name_matches,
             invalid_hull_fit_ids,
         })
