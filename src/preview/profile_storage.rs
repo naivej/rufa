@@ -2116,11 +2116,11 @@ pub(super) fn scan_saved_fit_headers(
     if module_ids == Some(&[]) {
         return Ok(());
     }
-    let start = after_id.unwrap_or(i64::MIN);
-    let mut query = db
-        .prepare(&saved_fit_window_sql(SAVED_FIT_HEADER_COLUMNS, after_id))
-        .map_err(db_error)?;
     let Some(ids) = module_ids else {
+        let start = after_id.unwrap_or(i64::MIN);
+        let mut query = db
+            .prepare(&saved_fit_window_sql(SAVED_FIT_HEADER_COLUMNS, after_id))
+            .map_err(db_error)?;
         let headers = query
             .query_map((start, SAVED_FIT_STORED_BYTES), saved_fit_header)
             .map_err(db_error)?;
@@ -2133,37 +2133,83 @@ pub(super) fn scan_saved_fit_headers(
         return Ok(());
     };
 
-    // Let SQLite use Pyfa's modules.fitID index when present. Without it
-    // this is still a single scan, never a scan per fit. Only IDs from the
-    // current window can be retained, including for out-of-order modules.
-    let window = saved_fit_window_sql("fits.ID", after_id);
-    let mut modules = db
+    // Read only IDs until a module matches. A prepared primary-key lookup
+    // avoids loading titles and notes for skipped fits in the same snapshot.
+    let mut headers = db
         .prepare(&format!(
-            "SELECT DISTINCT fitID FROM modules WHERE fitID IN ({window})
-         AND itemID IN (SELECT value FROM json_each(?2))"
+            "SELECT {SAVED_FIT_HEADER_COLUMNS} FROM fits WHERE ID=?1"
         ))
         .map_err(db_error)?;
-    let ids = serde_json::to_string(ids).expect("numeric module IDs serialize");
-    let mut hits = modules
-        .query_map((start, ids), |row| row.get::<_, i64>(0))
-        .map_err(db_error)?;
+    scan_module_matches(db, after_id, ids, |id, matched| {
+        let header = matched
+            .then(|| headers.query_row((id, SAVED_FIT_STORED_BYTES), saved_fit_header))
+            .transpose()?;
+        Ok(visit(id, header))
+    })
+    .map_err(db_error)
+}
+
+/// Visit the raw ID window, including misses so the cursor never skips a fit.
+fn scan_module_matches(
+    db: &Connection,
+    after_id: Option<i64>,
+    ids: &[i64],
+    mut visit: impl FnMut(i64, bool) -> rusqlite::Result<bool>,
+) -> rusqlite::Result<()> {
+    let start = after_id.unwrap_or(i64::MIN);
+    // ?1 is the cursor, even when it follows the module list in the SQL.
+    let slots = (2..=ids.len() + 1)
+        .map(|position| format!("?{position}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let parameters = rusqlite::params_from_iter(std::iter::once(&start).chain(ids));
+    let indexed: bool = db.query_row(
+        "SELECT EXISTS (
+            SELECT 1 FROM pragma_index_list('modules') AS idx
+            JOIN pragma_index_xinfo(idx.name) AS col ON col.seqno = 0
+            WHERE idx.name='ix_modules_fitID' COLLATE NOCASE AND NOT idx.partial
+              AND col.name='fitID' COLLATE NOCASE AND col.coll='BINARY'
+        )",
+        [],
+        |row| row.get(0),
+    )?;
+    if indexed {
+        // With Pyfa's index both loops stop early: one matching module per
+        // fit and no scans past the visitor's requested prefix of the page.
+        let columns = format!(
+            "fits.ID, EXISTS (
+            SELECT 1 FROM modules INDEXED BY ix_modules_fitID
+            WHERE fitID=fits.ID AND itemID IN ({slots})
+        )"
+        );
+        let mut query = db.prepare(&saved_fit_window_sql(&columns, after_id))?;
+        let mut rows = query.query(parameters)?;
+        while let Some(row) = rows.next()? {
+            if !visit(row.get(0)?, row.get(1)?)? {
+                break;
+            }
+        }
+        return Ok(());
+    }
+
+    // A profile without Pyfa's index still gets one pass through modules.
+    // Filter items before testing window membership. Accept unordered hits
+    // and retain only distinct fit IDs from this page.
+    let window = saved_fit_window_sql("fits.ID", after_id);
+    let mut modules = db.prepare(&format!(
+        "SELECT DISTINCT fitID FROM modules WHERE itemID IN ({slots}) AND fitID IN ({window})"
+    ))?;
+    let mut hits = modules.query_map(parameters, |row| row.get::<_, i64>(0))?;
     let mut matched = HashSet::new();
-    let mut rows = query
-        .query((start, SAVED_FIT_STORED_BYTES))
-        .map_err(db_error)?;
-    while let Some(row) = rows.next().map_err(db_error)? {
-        let id = row.get(0).map_err(db_error)?;
-        // A dense first page can finish without reading all later modules.
+    let mut query = db.prepare(&window)?;
+    let mut rows = query.query([start])?;
+    while let Some(row) = rows.next()? {
+        let id = row.get(0)?;
         while !matched.contains(&id) {
             let Some(hit) = hits.next() else { break };
-            matched.insert(hit.map_err(db_error)?);
+            matched.insert(hit?);
         }
-        let header = matched
-            .contains(&id)
-            .then(|| saved_fit_header(row))
-            .transpose()
-            .map_err(db_error)?;
-        if !visit(id, header) {
+        if !visit(id, matched.contains(&id))? {
             break;
         }
     }
@@ -2212,13 +2258,7 @@ mod tests {
         time::{SystemTime, UNIX_EPOCH},
     };
 
-    #[test]
-    fn module_filter_work_is_linear_even_without_a_fit_id_index() {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        };
-
+    fn module_search_profile() -> Connection {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch(
             "CREATE TABLE fits (ID INTEGER PRIMARY KEY, name TEXT, shipID INTEGER, notes TEXT,
@@ -2230,6 +2270,48 @@ mod tests {
              FROM fits f CROSS JOIN (SELECT ID FROM fits LIMIT 13) ORDER BY f.ID DESC;",
         )
         .unwrap();
+        db
+    }
+
+    fn limit_sql_steps(db: &Connection, budget: usize) {
+        let mut remaining = budget;
+        db.progress_handler(
+            100,
+            Some(move || {
+                remaining = remaining.saturating_sub(100);
+                remaining == 0
+            }),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_dense_module_page_reads_only_the_requested_index_prefix() {
+        let db = module_search_profile();
+        db.execute_batch("CREATE INDEX ix_modules_fitID ON modules(fitID)")
+            .unwrap();
+        for start in [None, Some(0), Some(513), Some(975)] {
+            for limit in [1, 4, 16] {
+                // An indexed seek can stop at the first hit for each fit. Reading
+                // 1,001 IDs up front exceeds this budget even for a one-row page.
+                limit_sql_steps(&db, 1500 + 150 * limit);
+                let mut seen = 0;
+                let result = scan_saved_fit_headers(&db, start, Some(&[499, 6205]), |id, row| {
+                    seen += 1;
+                    assert_eq!(id, start.unwrap_or(0) + seen as i64);
+                    assert_eq!(row.unwrap().fit_id, id);
+                    seen < limit
+                });
+                db.progress_handler(0, None::<fn() -> bool>).unwrap();
+                assert!(result.is_ok(), "after={start:?}, limit={limit}, {result:?}");
+                assert_eq!(seen, limit);
+            }
+        }
+    }
+
+    #[test]
+    fn module_filter_work_is_linear_even_without_a_fit_id_index() {
+        let db = module_search_profile();
         for indexed in [false, true] {
             if indexed {
                 db.execute_batch("CREATE INDEX ix_modules_fitID ON modules(fitID)")
@@ -2238,13 +2320,7 @@ mod tests {
             for (filter, expected) in [(&[77][..], 0), (&[6205, 6205], 7), (&[499, 6205], 1001)] {
                 // Bound SQLite work, independent of machine speed. One pass over
                 // 13,013 modules fits comfortably in a million VM instructions.
-                let calls = Arc::new(AtomicUsize::new(0));
-                let count = calls.clone();
-                db.progress_handler(
-                    1000,
-                    Some(move || count.fetch_add(1, Ordering::Relaxed) >= 1000),
-                )
-                .unwrap();
+                limit_sql_steps(&db, 1_000_000);
                 let (mut scanned, mut hits) = (0, 0);
                 let result = scan_saved_fit_headers(&db, None, Some(filter), |id, row| {
                     scanned += 1;
