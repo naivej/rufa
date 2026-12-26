@@ -922,7 +922,7 @@ impl ComparisonRequest {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct EvaluateLocalFits {
-    /// Optional common pilot. Each candidate must supply a pilot or inherit this one.
+    /// A candidate inherits this pilot or supplies its own. Omit it when using candidates.pilots.
     /// A candidate's pilot replaces the entire common pilot, including all skill levels.
     /// Supply at most one entry per skill in the game catalog.
     #[serde(default, deserialize_with = "present")]
@@ -990,7 +990,7 @@ pub struct ModuleSpoolCycles(#[schemars(range(max = 31))] pub Option<u32>);
 #[serde(transparent)]
 pub struct ProjectedSpoolCycles(#[schemars(range(max = 15))] pub Option<u32>);
 
-fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+pub(super) fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
     T::deserialize(deserializer).map(Some)
@@ -1089,7 +1089,11 @@ impl<'de> Deserialize<'de> for LocalCandidate {
 
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct LocalEvaluationResult {
-    /// Pilot used by every row without its own pilot.
+    /// For a table with multiple pilots, these apply in order to each row.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = super::MAX_LOCAL_CANDIDATES))]
+    pub pilots: Option<Vec<Pilot>>,
+    /// Single shared pilot unless a candidate specifies its own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pilot: Option<Pilot>,
     pub implementation: Implementation,
@@ -1097,7 +1101,8 @@ pub struct LocalEvaluationResult {
     pub columns: Option<Vec<LocalColumn>>,
     /// Comparison defaults. Activation and targeting report effective security. Rupture fitting and bay_survival report incoming damage weights per candidate. Cyclone shield repair echoes explicit incoming damage weights.
     pub settings: Settings,
-    /// For a type ID table, one zero-based index into variants per input row, including failures.
+    /// First variant index for each table row, including failures. With candidates.pilots,
+    /// pilot j for row i is variants[row_to_variant[i] + j].
     /// Equivalent rows can share a variant. For a candidate list, read variants directly in input order.
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schemars(length(min = 1, max = super::MAX_LOCAL_CANDIDATES))]

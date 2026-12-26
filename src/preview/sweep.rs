@@ -2,8 +2,8 @@
 //! Each row starts from the same typed fit and takes the normal validation path.
 
 use super::{
-    Fit, Issue, LocalCandidate, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES, ModuleState, TypeId,
-    refine_data,
+    Fit, Issue, LocalCandidate, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES, ModuleState, Pilot,
+    TypeId, check_length, refine_data,
 };
 use schemars::JsonSchema;
 use serde::{
@@ -13,7 +13,10 @@ use serde::{
         value::{MapAccessDeserializer, SeqAccessDeserializer},
     },
 };
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged, inline)]
@@ -58,13 +61,21 @@ impl<'de> Deserialize<'de> for LocalCandidates {
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct TypeSweep {
-    /// Shared inline fit. Supply one pilot for the batch.
+    /// Shared inline fit.
     base: Fit,
+    /// Compare each row under these pilots in order. Omit the outer pilot.
+    /// Up to 128 distinct row and pilot combinations after grouping equivalent rows.
+    #[serde(default, deserialize_with = "super::model::present")]
+    #[schemars(
+        with = "Vec<Pilot>", default, skip_serializing_if = "Option::is_none",
+        length(min = 1, max = MAX_LOCAL_CANDIDATES)
+    )]
+    pilots: Option<Vec<Pilot>>,
     /// Zero-based array positions in base.modules or base.implants, independent of slot_index.
     #[schemars(length(min = 1), extend("uniqueItems" = true))]
     vary: Vec<TypeField>,
     /// One type ID per field in vary order. Only charge_at accepts null to unload a charge.
-    /// Each row starts from base. Read row i at variants[row_to_variant[i]].
+    /// Each row starts from base. Its first result is variants[row_to_variant[i]].
     #[schemars(length(min = 1, max = MAX_LOCAL_CANDIDATES))]
     rows: Vec<Vec<Option<TypeId>>>,
 }
@@ -93,15 +104,46 @@ fn group_rows(rows: &mut Vec<Vec<Option<TypeId>>>) -> Vec<usize> {
     order
 }
 
+pub(super) struct Sweep<I> {
+    pub order: Vec<usize>,
+    pub pilots: Option<Vec<Pilot>>,
+    pub fits: I,
+}
+
 impl TypeSweep {
-    pub(super) fn fits(
-        self,
-        totals_only: bool,
-    ) -> Result<(Vec<usize>, impl ExactSizeIterator<Item = Fit>), Issue> {
+    fn validate_pilots(&self, shared: bool, skill_count: usize) -> Result<(), Issue> {
+        let Some(pilots) = &self.pilots else {
+            if !shared {
+                return Err(Issue::new(
+                    "missing_pilot",
+                    "pilot",
+                    "Supply a shared pilot or a list in candidates.pilots.",
+                    false,
+                ));
+            }
+            return Ok(());
+        };
+        if shared {
+            return Err(invalid("pilot", "Use either pilot or candidates.pilots."));
+        }
+        check_length("candidates.pilots", pilots.len(), MAX_LOCAL_CANDIDATES)?;
+        if let Some(i) = pilots
+            .iter()
+            .position(|p| p.skill_levels.len() > skill_count)
+        {
+            return Err(Issue::new(
+                "invalid_count",
+                format!("candidates.pilots[{i}].skill_levels"),
+                "This pilot has more skill entries than the game catalog.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    fn validate_rows(&self) -> Result<(), Issue> {
         let Self {
-            base,
-            vary,
-            mut rows,
+            base, vary, rows, ..
         } = self;
         if vary.is_empty() {
             return Err(invalid(
@@ -138,12 +180,15 @@ impl TypeSweep {
                 }
             }
         }
-        // Prevent a single large input from multiplying into many retained
-        // fits. Use the same budget as a batch of fully specified candidates.
-        let size = serde_json::to_vec(&base)
+        Ok(())
+    }
+
+    fn check_size(&self, submitted: usize, count: usize) -> Result<(), Issue> {
+        let fit_bytes = serde_json::to_vec(&self.base)
             .map_err(|e| invalid("candidates.base", e.to_string()))?
             .len();
-        if size.saturating_mul(rows.len()) > MAX_INPUT_LINE_BYTES {
+        let base_bytes = fit_bytes.saturating_mul(submitted);
+        if base_bytes > MAX_INPUT_LINE_BYTES {
             return Err(Issue::new(
                 "resource_limit",
                 "candidates.rows",
@@ -151,19 +196,73 @@ impl TypeSweep {
                 false,
             ));
         }
+        let Some(pilots) = &self.pilots else {
+            return Ok(());
+        };
+        if count > MAX_LOCAL_CANDIDATES {
+            return Err(Issue::new(
+                "resource_limit",
+                "candidates.pilots",
+                format!(
+                    "These {} distinct rows and {} pilots need {count} comparisons. Split them into batches of at most {MAX_LOCAL_CANDIDATES}.",
+                    self.rows.len(),
+                    pilots.len()
+                ),
+                false,
+            ));
+        }
+        // Normalization can copy a shared fit and an adjusted scenario can
+        // copy its pilot. Bound both even if the engine can usually share them.
+        let pilot_bytes = serde_json::to_vec(pilots)
+            .map_err(|e| invalid("candidates.pilots", e.to_string()))?
+            .len();
+        let expanded = fit_bytes
+            .saturating_mul(count.max(submitted))
+            .saturating_add(pilot_bytes.saturating_mul(self.rows.len()));
+        if expanded > MAX_INPUT_LINE_BYTES {
+            return Err(Issue::new(
+                "resource_limit",
+                "candidates.pilots",
+                "Split the rows so repeated fits and pilots use at most 256 KiB of JSON.",
+                false,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn expand(
+        mut self,
+        common: Option<&Pilot>,
+        skill_count: usize,
+        totals_only: bool,
+    ) -> Result<Sweep<impl ExactSizeIterator<Item = Arc<Fit>>>, Issue> {
+        self.validate_pilots(common.is_some(), skill_count)?;
+        self.validate_rows()?;
         // The pinned standard charges have identical fitting requirements,
         // effect and damage amount. Kestrel and pilot bonuses apply equally to
         // each damage type. Columns report the total, never its damage split.
         // Keep the original assignments for full fits and positional errors.
-        if totals_only && interchangeable_launchers(&base, &vary) {
-            for row in &mut rows {
+        if totals_only && interchangeable_launchers(&self.base, &self.vary) {
+            for row in &mut self.rows {
                 if row.iter().all(|id| id.is_some_and(is_standard_missile)) {
                     row.fill(Some(SCOURGE));
                 }
             }
         }
-        let order = group_rows(&mut rows);
-        let fits = rows.into_iter().map(move |row| {
+        let mut order = group_rows(&mut self.rows);
+        let width = self.pilots.as_ref().map_or(1, Vec::len);
+        let count = self.rows.len() * width;
+        self.check_size(order.len(), count)?;
+        for first in &mut order {
+            *first *= width;
+        }
+        let Self {
+            base,
+            vary,
+            rows,
+            pilots,
+        } = self;
+        let mut expanded = rows.into_iter().flat_map(move |row| {
             let mut fit = base.clone();
             for (&field, id) in vary.iter().zip(row) {
                 match field {
@@ -174,9 +273,15 @@ impl TypeSweep {
                     }
                 }
             }
-            fit
+            std::iter::repeat_n(Arc::new(fit), width)
         });
-        Ok((order, fits))
+        // The scheduler needs an exact count before taking the first window.
+        let fits = (0..count).map(move |_| expanded.next().expect("one fit per assignment"));
+        Ok(Sweep {
+            order,
+            pilots,
+            fits,
+        })
     }
 }
 

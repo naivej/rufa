@@ -297,6 +297,7 @@ impl Preview {
             )
         })?;
         let mut row_to_variant = None;
+        let mut pilots = None;
         let candidates: Box<dyn ExactSizeIterator<Item = Candidate> + Send> = match request
             .candidates
         {
@@ -323,37 +324,41 @@ impl Preview {
                 Box::new(rows.into_iter())
             }
             LocalCandidates::Sweep(sweep) => {
-                if request.pilot.is_none() {
-                    return Err(Issue::new(
-                        "missing_pilot",
-                        "pilot",
-                        "Set a shared pilot for the type ID table.",
-                        false,
-                    ));
-                }
-                let (positions, fits) = sweep.fits(
+                let sweep = sweep.expand(
+                    request.pilot.as_ref(),
+                    self.skill_index.all_skills().count(),
                     request.columns.is_some()
                         && matches!(request.metrics, LocalFitMetrics::Fitting)
                         && !settings.factor_reload
                         && settings.spool.is_none(),
                 )?;
-                row_to_variant = Some(positions);
+                row_to_variant = Some(sweep.order);
+                pilots = sweep.pilots;
                 Box::new(
-                    fits.map(|fit| Candidate::shared_pilot(Ok(FitInput::inline(Arc::new(fit))))),
+                    sweep
+                        .fits
+                        .map(|fit| Candidate::shared_pilot(Ok(FitInput::inline(fit)))),
                 )
             }
         };
-        let batch = Batch {
-            pilot: request.pilot.as_ref(),
+        // Rows cycle through the same pilots. Validate and prepare each
+        // common scenario once, independent of the order workers finish.
+        let batch = |pilot| Batch {
+            pilot,
             settings,
             metrics: request.metrics,
             columns: request.columns.as_deref(),
             scheduled: OnceLock::new(),
             unknown_skill: OnceLock::new(),
         };
-        let variants = self.local_rows(candidates, &batch, cancellation).await?;
+        let batches = match &pilots {
+            Some(pilots) => pilots.iter().map(|p| batch(Some(p))).collect(),
+            None => vec![batch(request.pilot.as_ref())],
+        };
+        let variants = self.local_rows(candidates, &batches, cancellation).await?;
         Ok(LocalEvaluationResult {
             pilot: request.pilot,
+            pilots,
             implementation: Implementation {
                 coverage: "guarded local fitting families",
                 validation_status: "qualified maintained family cases including Thanatos fighter mobility and reload",
@@ -369,13 +374,13 @@ impl Preview {
     async fn local_rows(
         &self,
         candidates: impl ExactSizeIterator<Item = Candidate>,
-        batch: &Batch<'_>,
+        batches: &[Batch<'_>],
         cancellation: &CancellationToken,
     ) -> Result<Vec<LocalVariant>, Issue> {
         let alone = self.comparisons.available_permits() == super::MAX_COMPARISONS - 1;
-        let plans = candidates
-            .enumerate()
-            .map(|(index, row)| self.plan_local(index, row, batch, cancellation));
+        let plans = candidates.enumerate().map(|(index, row)| {
+            self.plan_local(index, row, &batches[index % batches.len()], cancellation)
+        });
         let result = self.scheduler.local_rows(plans, alone, cancellation).await;
         check_batch(cancellation)?;
         result
