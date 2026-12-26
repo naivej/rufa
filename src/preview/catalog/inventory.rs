@@ -2,9 +2,9 @@
 //! Item Stats and skills. Merge by ID range, independent of worker order.
 
 use super::{
-    BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, LANGUAGES, MARKET, MISSING_META_LEVEL,
-    MarketTree, ReplacementIndex, ShipGroups, SkillEdges, Translation, effective_group,
-    market_publication,
+    BOOSTER_GROUP, BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, IMPLANT_CATEGORY,
+    LANGUAGES, MARKET, MISSING_META_LEVEL, MarketTree, ReplacementIndex, ShipGroups, SkillEdges,
+    Translation, effective_group, market_publication,
 };
 use crate::preview::{
     item_text::{ItemText, Table, TextBuilder},
@@ -17,6 +17,9 @@ use crate::{
 };
 use rusqlite::Connection;
 use std::{collections::HashMap, sync::Arc};
+
+const BOOSTER_SLOT: u16 = 1087;
+const IMPLANT_SLOT: u16 = 331;
 
 // Keep each language independently accessible after closing the verified
 // database. LazyLock drops the compressed bytes once a block is expanded.
@@ -278,12 +281,12 @@ impl Inventory {
         for (index, item) in items.iter().enumerate() {
             // Reuse the same attributes as fitting and Item Compare.
             let id = item.type_id;
-            if item.group_id == 303 {
-                if let Some(slot) = attributes.value(id, 1087) {
+            if item.group_id == BOOSTER_GROUP {
+                if let Some(slot) = attributes.value(id, BOOSTER_SLOT) {
                     booster_slots.insert(id, slot);
                 }
-            } else if item.category_id == 20
-                && let Some(slot) = attributes.value(id, 331)
+            } else if item.category_id == IMPLANT_CATEGORY
+                && let Some(slot) = attributes.value(id, IMPLANT_SLOT)
             {
                 implant_slots.insert(id, slot as i64);
             }

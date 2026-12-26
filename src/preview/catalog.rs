@@ -326,6 +326,8 @@ struct MarketOverrides {
 // The verified catalog's stored levels range from 0 to 17. Keep missing
 // distinct from zero without widening the index used by Item Compare.
 const MISSING_META_LEVEL: u8 = u8::MAX;
+const IMPLANT_CATEGORY: u32 = 20;
+const BOOSTER_GROUP: u32 = 303;
 
 static MARKET: LazyLock<MarketOverrides> = LazyLock::new(|| {
     serde_json::from_str(include_str!("pyfa_market.json"))
@@ -1169,7 +1171,7 @@ impl BrowseIndex {
             let groups: std::collections::BTreeSet<_> = parents
                 .iter()
                 .filter_map(|item| {
-                    matches!(item.category_id, 18 | 20 | 87).then_some(item.group_id)
+                    matches!(item.category_id, 18 | IMPLANT_CATEGORY | 87).then_some(item.group_id)
                 })
                 .collect();
             for group in groups {
@@ -1216,7 +1218,7 @@ impl BrowseIndex {
         }
         if let Some(first) = parents
             .first()
-            .filter(|_| parents.iter().all(|item| item.group_id == 303))
+            .filter(|_| parents.iter().all(|item| item.group_id == BOOSTER_GROUP))
         {
             // The pinned booster groups each have one explicit slot. Cerebral
             // Accelerators also has forced slot-four rows; its observed batch
@@ -1269,7 +1271,7 @@ impl BrowseIndex {
             .and_then(|id| self.item(id))
             .unwrap_or(item);
         let mut family = self.variation_candidates(&[parent]);
-        if item.group_id == 303 {
+        if item.group_id == BOOSTER_GROUP {
             self.trim_booster_variations(&mut family, item.type_id, item.market_group_id);
         } else if let Some(stem) = implant_stem(item) {
             self.trim_implant_variations(&mut family, &stem);
@@ -1301,7 +1303,7 @@ impl BrowseIndex {
 }
 
 fn implant_stem(item: &CatalogItem) -> Option<String> {
-    if item.category_id == 20 && item.group_id != 303 {
+    if item.category_id == IMPLANT_CATEGORY && item.group_id != BOOSTER_GROUP {
         let fragment = IMPLANT_NAME_FRAGMENTS
             .iter()
             .find(|fragment| item.name.contains(fragment.as_str()))?;

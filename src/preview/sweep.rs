@@ -60,7 +60,8 @@ pub struct TypeSweep {
     /// Zero-based array positions in base.modules or base.implants, independent of slot_index.
     #[schemars(length(min = 1), extend("uniqueItems" = true))]
     vary: Vec<TypeField>,
-    /// One type ID per field in vary order. Null unloads a charge. Each row starts from base.
+    /// One type ID per field in vary order. Only charge_at accepts null to unload a charge.
+    /// Each row starts from base.
     #[schemars(length(min = 1, max = MAX_LOCAL_CANDIDATES))]
     rows: Vec<Vec<Option<TypeId>>>,
 }
