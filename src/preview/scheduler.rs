@@ -1514,10 +1514,11 @@ impl Scheduler {
         &self,
         setup: [u8; 32],
         distances: Vec<f64>,
+        sweep: Option<super::fleet::sweep::Sweep>,
         prepare: impl FnOnce(&CancellationToken) -> Result<Formation, EvaluationError> + Send + 'static,
         request: &CancellationToken,
     ) -> Result<Arc<Vec<FleetMetrics>>, Issue> {
-        let key = content_hash(&(setup, &distances), "fleet")?.into();
+        let key = content_hash(&(setup, &distances, &sweep), "fleet")?.into();
         if let Some(Product::Fleet(metrics)) = self.completed(Key::Fleet(key), request)? {
             return Ok(metrics);
         }
@@ -1531,7 +1532,7 @@ impl Scheduler {
         };
         self.evaluate_fleet(
             key,
-            move |cancel| fleet.measure(&distances, cancel),
+            move |cancel| fleet.measure(&distances, sweep.as_ref(), cancel),
             request,
         )
         .await

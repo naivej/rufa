@@ -19,7 +19,14 @@ impl Product {
         // native systems behind Prepared are opaque and limited by count.
         let data = match self {
             Self::Fit(v) => size_of_val(v.as_ref()) + v.heap_bytes(),
-            Self::Fleet(v) => size_of_val(v.as_ref()) + bytes(v),
+            Self::Fleet(v) => {
+                size_of_val(v.as_ref())
+                    + bytes(v)
+                    + v.iter()
+                        .filter_map(|m| m.by_range.as_ref())
+                        .map(|v| v.retained_bytes())
+                        .sum::<usize>()
+            }
             Self::Formation(v) => size_of_val(v.as_ref()) + v.heap_bytes(),
             Self::Bombing(v) => size_of_val(v.as_ref()),
             Self::Profiles(v) => size_of_val(v.as_ref()),

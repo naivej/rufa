@@ -5,6 +5,7 @@
 ### Features
 
 - Compare up to 128 loadouts in one `evaluate_fits` call with a shared fit, a pilot and rows of module, charge or implant type IDs. Rows retain their own validation results and input order.
+- Sample up to 201 distances between two fleet members in one `evaluate_fits` request. Read the baseline and each swap alongside the recipient’s shield repair, capacitor transfer, neutralizer or web curve.
 
 ### Improvements
 

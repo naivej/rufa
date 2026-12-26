@@ -18,6 +18,7 @@
 - **Range vs. time graphs:** Keep axes, units, marker ranges and target settings explicit. A range graph can inherit a captured target and resistances, while a time graph expects resolved values explicitly.
 - **Saved Pyfa graph switches:** When reproducing Pyfa's Damage Stats or Application Profile, carry the profile's saved switches from `inspect_pyfa_preferences` explicitly — omitted drone or resistance controls can differ from Pyfa defaults.
 - **Projected revisions:** Keep an unprojected parent revision for local edits, exports and saving — projected revisions cannot be saved.
+- Vary one directed pair with `fleet.range_sweep` and read `metrics.by_range` on the recipient. Keep the other links and the baseline distances fixed.
 - **Fleet swaps:** Check spool, reload, range, impedance and diminishing returns before attributing a fleet difference to a hull or module swap.
 
 ## Prices and MultiBuy

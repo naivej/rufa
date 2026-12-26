@@ -26,22 +26,42 @@ pub(super) fn separate(links: &mut [Link]) -> Option<Vec<f64>> {
     Some(
         links
             .iter_mut()
-            .map(|link| {
-                let (Link::Web { range_m, .. }
-                | Link::Repair { range_m, .. }
-                | Link::Transfer { range_m, .. }
-                | Link::Neutralizer { range_m, .. }) = link
-                else {
-                    unreachable!("only ranged links remain")
-                };
-                std::mem::take(range_m)
-            })
+            .map(|link| std::mem::take(distance(link)))
             .collect(),
     )
 }
 
+fn distance(link: &mut Link) -> &mut f64 {
+    match link {
+        Link::Web { range_m, .. }
+        | Link::Repair { range_m, .. }
+        | Link::Transfer { range_m, .. }
+        | Link::Neutralizer { range_m, .. } => range_m,
+        _ => unreachable!("only ranged links have bindings"),
+    }
+}
+
 type Recipient = (usize, FitId, ShipMeasurements);
-type Binding = (ItemId, ItemId);
+pub(super) struct Binding {
+    pub(super) link: Link,
+    pub(super) source: ItemId,
+    pub(super) target: ItemId,
+}
+
+impl Binding {
+    pub(super) fn restore(&self, sol: &mut SolOwned) {
+        let mut link = self.link;
+        self.set_range(sol, *distance(&mut link));
+    }
+
+    pub(super) fn set_range(&self, sol: &mut SolOwned, range_m: f64) {
+        sol.get_module(&self.source)
+            .expect("installed projector")
+            .get_proj(&self.target)
+            .expect("installed projection")
+            .set_range(PValue::from_f64_checked(range_m).expect("qualified distance"));
+    }
+}
 
 pub(in crate::preview) struct Formation {
     system: Mutex<SolOwned>,
@@ -86,6 +106,7 @@ impl Formation {
     pub(in crate::preview) fn measure(
         &self,
         distances: &[f64],
+        sweep: Option<&super::sweep::Sweep>,
         cancel: &CancellationToken,
     ) -> Result<Vec<FleetMetrics>, EvaluationError> {
         check_cancel(cancel)?;
@@ -98,21 +119,26 @@ impl Formation {
         })?;
         // Reapply every distance, including after an interrupted evaluation.
         assert_eq!(distances.len(), self.bindings.len());
-        for ((source, target), &range_m) in self.bindings.iter().zip(distances) {
+        for (binding, &range_m) in self.bindings.iter().zip(distances) {
             check_cancel(cancel)?;
-            sol.get_module(source)
-                .expect("installed projector")
-                .get_proj(target)
-                .expect("installed projection")
-                .set_range(PValue::from_f64_checked(range_m).expect("qualified distance"));
+            binding.set_range(&mut sol, range_m);
         }
-        self.recipients
-            .iter()
-            .map(|&(index, fit, options)| {
-                check_cancel(cancel)?;
-                measure_ship(&mut sol, fit, index, options)
-            })
-            .collect()
+        let mut metrics = Vec::with_capacity(self.recipients.len());
+        for &(index, fit, options) in &self.recipients {
+            check_cancel(cancel)?;
+            metrics.push(measure_ship(&mut sol, fit, index, options)?);
+        }
+        if let Some(sweep) = sweep {
+            let (position, &(_, fit, options)) = self
+                .recipients
+                .iter()
+                .enumerate()
+                .find(|(_, (i, _, _))| *i == sweep.recipient)
+                .expect("measured recipient");
+            metrics[position].by_range =
+                Some(sweep.sample(&mut sol, &self.bindings, fit, options, cancel)?);
+        }
+        Ok(metrics)
     }
 
     pub(in crate::preview) fn failed(&self) -> bool {

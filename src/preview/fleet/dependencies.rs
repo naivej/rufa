@@ -31,7 +31,7 @@ impl FleetScenario {
 }
 
 impl Link {
-    fn endpoints(&self) -> (Option<usize>, usize) {
+    pub(super) fn endpoints(&self) -> (Option<usize>, usize) {
         match *self {
             Self::Web {
                 source, recipient, ..
@@ -121,6 +121,13 @@ pub(super) struct Projections {
     pub(super) levels: Vec<u8>,
     pub(super) links: Vec<Link>,
     pub(super) options: Options,
+    pub(super) sweep: Option<super::sweep::Sweep>,
+}
+
+pub(super) struct Measurements {
+    pub(super) group: Group,
+    pub(super) options: Options,
+    pub(super) sweep: Option<super::sweep::Sweep>,
 }
 
 impl Projections {
@@ -145,16 +152,23 @@ impl Projections {
                 .filter(|l| l.applies_to(group.inputs))
                 .collect();
             let distances = ranges::separate(&mut links);
-            let key = content_hash(&(group, members, &links, options), "fleet")?.into();
+            let sweep = self
+                .sweep
+                .as_ref()
+                .filter(|s| group.measures(s.recipient))
+                .cloned();
+            let layout = (group, members, &links, options);
             let engine = Arc::clone(&preview.engine);
             let fits = self.fits.clone();
             let levels = self.levels.clone();
             let metrics = if let Some(distances) = distances {
+                let key = content_hash(&layout, "fleet")?.into();
                 preview
                     .scheduler
                     .evaluate_ranges(
                         key,
                         distances,
+                        sweep,
                         move |token| {
                             ranges::Formation::prepare(
                                 &engine, &fits, &levels, links, group, options, token,
@@ -164,11 +178,17 @@ impl Projections {
                     )
                     .await?
             } else {
+                let key = content_hash(&(layout, &sweep), "fleet")?.into();
+                let measurements = Measurements {
+                    group,
+                    options,
+                    sweep,
+                };
                 preview
                     .scheduler
                     .evaluate_fleet(
                         key,
-                        move |token| calculate(&engine, fits, levels, links, group, options, token),
+                        move |token| calculate(&engine, fits, levels, links, measurements, token),
                         cancel,
                     )
                     .await?

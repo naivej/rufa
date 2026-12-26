@@ -5,8 +5,7 @@ use std::{
 
 use refine_core::{
     AddMode, FitId, ItemCommon, ItemId, ModuleState as RefineState, PValue, SecZone,
-    SecZoneCorruption, SkillLevel, SolOwned, UnitInterval,
-    stats::{StatCapDeltaSrcKinds, StatCritOptions},
+    SecZoneCorruption, SkillLevel, SolOwned, stats::StatCritOptions,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -37,9 +36,13 @@ use crate::{
 
 mod dependencies;
 pub(super) mod fighters;
+mod incoming;
 pub(super) mod outgoing;
 pub(super) mod ranges;
 pub(super) mod remote;
+pub(super) mod sweep;
+
+use sweep::{FleetRangeSweep, FleetRangeValues};
 
 pub(super) const MAX_SHIPS: usize = 6;
 pub(super) const MAX_LINKS: usize = 8;
@@ -66,6 +69,8 @@ pub struct FleetScenario {
     #[serde(default)]
     #[schemars(length(max = MAX_SWAPS))]
     pub swaps: Vec<FleetSwap>,
+    /// Keep the baseline and add by_range totals on one recipient for every successful variant.
+    pub range_sweep: Option<FleetRangeSweep>,
 }
 
 /// A pinned Pyfa Remote Repairs average range curve for one Basilisk.
@@ -326,6 +331,8 @@ pub struct FleetEvaluation {
     /// Requested amounts that Pyfa removes or caps, indexed into links.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projection_adjustments: Vec<ProjectionAdjustment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub range_sweep: Option<FleetRangeSweep>,
     pub variants: Vec<FleetVariant>,
 }
 
@@ -393,6 +400,8 @@ pub struct FleetShipResult {
 
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FleetMetrics {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_range: Option<Box<FleetRangeValues>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outgoing_fighter_damage: Option<FleetFighterDamage>,
     /// Effective ship maximum speed after incoming webs, for the directed web workflow.
@@ -1364,6 +1373,7 @@ impl Preview {
     ) -> Result<FleetEvaluation, Issue> {
         let mut fleet = request.fleet;
         let endpoints = fleet.check_request()?;
+        let sweep = fleet.sweep(&endpoints)?;
         let fighter_reload = fleet.links.iter().find_map(|link| match link {
             FleetLink::FighterAttack { factor_reload, .. } => Some(*factor_reload),
             _ => None,
@@ -1500,7 +1510,10 @@ impl Preview {
                     capacitor_drain: measure_capacitor_drain,
                     pyfa_repairs: fits.iter().any(|fit| matches!(fit.ship_type_id, ZARMAZD | MOROS) || is_hull_repair_source(fit)),
                 };
-                dependencies::Projections { fits, keys, levels, links, options }
+                if let Some(plan) = &sweep {
+                    plan.check_recipient(&fits)?;
+                }
+                dependencies::Projections { fits, keys, levels, links, options, sweep: sweep.clone() }
                     .evaluate(self, swap_targets, cancellation).await
             }
             .await;
@@ -1570,6 +1583,7 @@ impl Preview {
             },
             projection_adjustments: projection_adjustments(&fleet.links),
             links: fleet.links,
+            range_sweep: fleet.range_sweep,
             variants,
         })
     }
@@ -1922,7 +1936,7 @@ fn attach(
     sol: &mut SolOwned,
     link: Link,
     ships: &[Option<InstalledFleetShip>],
-) -> Result<(ItemId, ItemId), EvaluationError> {
+) -> Result<ranges::Binding, EvaluationError> {
     let ship = |i: usize| ships[i].as_ref().expect("included upstream ship");
     let (projector, recipient, range_m) = match link {
         Link::Repair {
@@ -1957,7 +1971,11 @@ fn attach(
         EvaluationError::new("refine_engine_error", "fleet.links", failure.to_string())
     })?;
     projection.set_range(PValue::from_f64_checked(range_m).expect("checked range"));
-    Ok((source, target))
+    Ok(ranges::Binding {
+        link,
+        source,
+        target,
+    })
 }
 
 fn calculate(
@@ -1965,10 +1983,14 @@ fn calculate(
     mut fits: Vec<Arc<Fit>>,
     mut levels: Vec<u8>,
     mut links: Vec<Link>,
-    group: dependencies::Group,
-    options: dependencies::Options,
+    request: dependencies::Measurements,
     cancellation: &CancellationToken,
 ) -> Result<Vec<FleetMetrics>, EvaluationError> {
+    let dependencies::Measurements {
+        group,
+        options,
+        sweep,
+    } = request;
     let error =
         |field: String, detail: String| EvaluationError::new("refine_engine_error", field, detail);
     // Each copy needs a distinct native projector for diminishing returns.
@@ -2002,6 +2024,7 @@ fn calculate(
     let fits = &fits[..participants];
     let mut boost_sources = vec![BTreeSet::new(); fits.len()];
     let mut generic_boosts = vec![None; fits.len()];
+    let mut bindings = Vec::new();
     for link in links {
         match link {
             Link::GenericBoost { recipient, score } => {
@@ -2012,7 +2035,10 @@ fn calculate(
                 boost_sources[recipient].insert(source);
             }
             _ => {
-                attach(&mut sol, link, &ships)?;
+                let binding = attach(&mut sol, link, &ships)?;
+                if sweep.is_some() {
+                    bindings.push(binding);
+                }
             }
         }
     }
@@ -2088,7 +2114,20 @@ fn calculate(
         for index in recipients {
             check_cancel(cancellation)?;
             let options = ShipMeasurements::for_fit(&fits[index], options);
-            results[index] = Some(measure_ship(&mut sol, ship(index).fit, index, options)?);
+            let mut metrics = measure_ship(&mut sol, ship(index).fit, index, options)?;
+            if let Some(plan) = sweep.as_ref().filter(|s| s.recipient == index) {
+                metrics.by_range = Some(plan.sample(
+                    &mut sol,
+                    &bindings,
+                    ship(index).fit,
+                    options,
+                    cancellation,
+                )?);
+                for binding in &bindings {
+                    binding.restore(&mut sol);
+                }
+            }
+            results[index] = Some(metrics);
         }
         if let Some(group_id) = group_id {
             sol.get_fleet(&group_id).expect("installed fleet").remove();
@@ -2163,56 +2202,21 @@ fn measure_ship(
             )
             .dps,
     );
-    let threshold = UnitInterval::from_f64_clamped(0.25);
-    let incoming = if pyfa_repairs {
-        stats.get_stat_rps_pyfa(Default::default(), threshold)
-    } else {
-        stats.get_stat_rps(Default::default(), threshold)
-    }
-    .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
+    let repairs = incoming::repairs(&mut stats, index, pyfa_repairs)?;
     Ok(FleetMetrics {
+        by_range: None,
         outgoing_fighter_damage: None,
-        max_speed_m_per_s: if measure_web_speed {
-            Some(
-                stats
-                    .get_stat_speed()
-                    .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
-                    .into_f64(),
-            )
-        } else {
-            None
-        },
+        max_speed_m_per_s: measure_web_speed
+            .then(|| incoming::speed(&mut stats, index))
+            .transpose()?,
         hp,
         resonance,
         paper_dps,
-        remote_incoming_capacitor_gj_per_s: stats
-            .get_stat_cap_delta(
-                StatCapDeltaSrcKinds::new(false)
-                    .with_incoming_transfers(true)
-                    .with_uncapped_incoming_transfers(true)
-                    .with_exact_incoming_transfer_resistance(moros),
-                Default::default(),
-                &[],
-            )
-            .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?
-            .into_f64(),
-        remote_capacitor_drain_gj_per_s: if measure_capacitor_drain {
-            let debit = stats
-                .get_stat_cap_delta(
-                    StatCapDeltaSrcKinds::new(false).with_incoming_neuts(true),
-                    Default::default(),
-                    &[],
-                )
-                .map_err(|failure| error(format!("fleet.ships[{index}]"), failure.to_string()))?;
-            Some((-debit.into_f64()).max(0.0))
-        } else {
-            None
-        },
-        remote_incoming_per_s: LayerValues {
-            shield: incoming.shield.remote_penalized.into_f64(),
-            armor: incoming.armor.remote_penalized.into_f64(),
-            hull: incoming.hull.remote_penalized.into_f64(),
-        },
+        remote_incoming_capacitor_gj_per_s: incoming::transfer(&mut stats, index, moros)?,
+        remote_capacitor_drain_gj_per_s: measure_capacitor_drain
+            .then(|| incoming::drain(&mut stats, index))
+            .transpose()?,
+        remote_incoming_per_s: repairs,
         siege: if let Some((repair, assistance, capacitor)) = impedance {
             Some(SiegeAssistance {
                 remote_repair_impedance: repair,
@@ -2416,8 +2420,11 @@ mod tests {
                 fits.to_vec(),
                 vec![5, 5, 5],
                 links.to_vec(),
-                dependencies::groups(fits.len(), links, 0)[0],
-                dependencies::Options::default(),
+                dependencies::Measurements {
+                    group: dependencies::groups(fits.len(), links, 0)[0],
+                    options: dependencies::Options::default(),
+                    sweep: None,
+                },
                 &cancel,
             )
             .unwrap();
