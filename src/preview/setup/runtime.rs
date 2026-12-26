@@ -272,6 +272,7 @@ impl Installer<'_> {
                 "pip",
                 "--isolated",
                 "--disable-pip-version-check",
+                "--no-cache-dir",
                 "install",
                 "--no-input",
                 "--no-compile",
