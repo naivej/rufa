@@ -11,6 +11,11 @@
 - Read evaluation arguments directly from the MCP request and encode successful tools once. Multi-view analyses reuse the bytes checked against the 2 MiB limit.
 - Start fitting sooner by reading type attributes in storage order, sharing them with the catalog and preparing the fitting engine while the catalog indexes names and skills.
 - Load tool definitions on the first discovery request and send their bundled JSON directly. Sessions that skip discovery avoid loading the schemas.
+- Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
+
+### Fixes
+
+- Advertise pilot skill levels from 0 through 5 in evaluation and skill import. A rejected candidate still reports the value it received.
 
 ## 0.1.4
 

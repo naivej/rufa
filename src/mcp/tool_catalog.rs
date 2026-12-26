@@ -100,6 +100,35 @@ fn adapt_push_tool(tool: &mut rmcp::model::Tool) -> bool {
 pub(super) fn publish(router: &mut super::ToolRouter<super::Server>, push_enabled: bool) {
     for route in router.map.values_mut() {
         publish_tool(&mut route.attr, push_enabled);
+        publish_schema(&mut route.attr.input_schema, true);
+        if let Some(output) = &mut route.attr.output_schema {
+            publish_schema(output, false);
+        }
+    }
+}
+
+#[cfg(any(test, not(rufa_bundled_tools)))]
+fn publish_schema(shared: &mut std::sync::Arc<rmcp::model::JsonObject>, input: bool) {
+    use schemars::transform::{RestrictFormats, Transform};
+
+    // JSON Schema clients can reject implementation-specific formats such
+    // as uint32 and double. Preserve the type and validation keywords.
+    let root = std::sync::Arc::make_mut(shared);
+    let mut schema = schemars::Schema::from(std::mem::take(root));
+    RestrictFormats::default().transform(&mut schema);
+    *root = std::mem::take(schema.as_object_mut().unwrap());
+
+    // Failed candidates echo the original pilot, including invalid levels.
+    if input && let Some(pilot) = root.get_mut("$defs").and_then(|defs| defs.get_mut("Pilot")) {
+        let fields = &mut pilot["properties"];
+        fields["default_skill_level"]["maximum"] = 5.into();
+        for level in fields["skill_levels"]["patternProperties"]
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+        {
+            level["maximum"] = 5.into();
+        }
     }
 }
 
