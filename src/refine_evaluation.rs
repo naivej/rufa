@@ -2017,6 +2017,7 @@ impl RefineEvaluator {
             && !golem
             && !breacher
             && !tengu_assembly
+            && (fit.fighters.is_empty() || qualified_fighter)
             && helios_slots.is_none()
             && pacifier_security.is_none()
             && scenario.target_hp.is_none())
@@ -2027,6 +2028,7 @@ impl RefineEvaluator {
             extra: &extra_skills,
             local: self.local,
             rocket_family,
+            fighter_reload,
         })
         .filter(refit::Layout::ordinary);
         let (mut sol, mut previous) = match layout.as_ref().and_then(|plan| self.refits.take(plan))
@@ -2078,6 +2080,9 @@ impl RefineEvaluator {
             calculation
         };
         let calculation_id = calculation.get_fit_id();
+        let install_drones = previous
+            .as_ref()
+            .is_none_or(|last| last.prepare_bays(&mut calculation, &fit.drones));
         if let CalculationRequest::Fitting(Some(profile)) = request {
             calculation.set_reactive_incoming_dps(Some(profile));
         }
@@ -2286,11 +2291,13 @@ impl RefineEvaluator {
             modules.push(resolved);
         }
         let mut drone_row_ids = Vec::new();
-        refine_drones::add(
-            &mut calculation,
-            &fit.drones,
-            bay_survival.then_some(&mut drone_row_ids),
-        )?;
+        if install_drones {
+            refine_drones::add(
+                &mut calculation,
+                &fit.drones,
+                bay_survival.then_some(&mut drone_row_ids),
+            )?;
+        }
 
         #[cfg(feature = "mcp-preview")]
         if let CalculationRequest::BaySurvival(is_cancelled) = request {

@@ -67,6 +67,65 @@ fn repeated_refits_keep_their_own_charge_state_and_pilot_without_rebuilding_the_
 }
 
 #[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn changing_squadrons_or_drone_stacks_matches_a_fresh_ship_in_each_mode() {
+    let db = env::var_os("RUFA_EVE_DB").unwrap();
+    let evaluator = RefineEvaluator::open_local(&db).unwrap();
+    let mut cases = Vec::new();
+    // A stowed squadron must lose its deployed effects. Reload uses a
+    // different Refine system, even when the rest of the fit is identical.
+    for reload in [false, true] {
+        for (count, active, effects) in [
+            (6, true, vec![6431, 6465]),
+            (2, false, vec![6441]),
+            (1, true, vec![]),
+        ] {
+            let mut stacks = vec![
+                json!({"type_id":23059,"quantity":count,"active":active,"active_effect_ids":effects}),
+            ];
+            if count == 2 {
+                stacks.push(json!({"type_id":23059,"quantity":4,"active":true}));
+            }
+            cases.push((json!({"ship_type_id":23911,"fighters":stacks}), reload, 5));
+        }
+    }
+    for (count, launched, level) in [(1, 1, 5), (7, 3, 0), (5, 5, 5), (7, 1, 5)] {
+        cases.push((
+            json!({"ship_type_id":645, "drones":[
+                {"type_id":2454,"quantity":count,"active_quantity":launched}
+            ]}),
+            false,
+            level,
+        ));
+    }
+    let references = cases
+        .into_iter()
+        .map(|(input, reload, level)| {
+            let fit: Fit = serde_json::from_value(input).unwrap();
+            let scenario: Scenario = serde_json::from_value(json!({
+                "pilot":{"default_skill_level":level,"skill_levels":{}},
+                "factor_reload":reload,"damage_pattern":[25,25,25,25],
+                "implant_source":"fit","spool":{"kind":"spool_scale","amount":1},
+                "system_security":"hisec"
+            }))
+            .unwrap();
+            let cold = RefineEvaluator::open_local(&db).unwrap();
+            let result = serde_json::to_value(cold.evaluate(&fit, &scenario).unwrap()).unwrap();
+            (fit, scenario, result)
+        })
+        .collect::<Vec<_>>();
+    for stride in [1, 3, 7, 9] {
+        for i in 0..references.len() {
+            let (fit, scenario, expected) = &references[(i * stride) % references.len()];
+            // The scheduler uses this entry point after its result-cache miss.
+            let result = evaluator.evaluate_fitting(fit, scenario).unwrap();
+            assert_eq!(&serde_json::to_value(result).unwrap(), expected);
+        }
+    }
+    assert_eq!(evaluator.systems_built(), 3);
+}
+
+#[test]
 fn eft_shield_rig_tank_support_keeps_other_rigs_outside_scope() {
     let scenario = serde_json::from_value(json!({
         "pilot": {"default_skill_level": 5, "skill_levels": {}},

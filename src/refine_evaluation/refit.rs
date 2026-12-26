@@ -13,7 +13,7 @@ use super::{
     EvaluationError, Fit, Module, RefineFit, ResolvedModule, TypeId, from_item_id, refine_data,
     skill_level,
 };
-use crate::{FitImplant, Pilot};
+use crate::{DroneStack, FitImplant, Pilot};
 
 // One ready system per active worker at most. Periodically retire even a
 // popular layout, bounding the item IDs and internal history it can accrue.
@@ -29,15 +29,18 @@ pub(super) struct Layout<'a> {
     pub skills: &'a [TypeId],
     pub extra: &'a BTreeSet<TypeId>,
     pub rocket_family: bool,
+    pub fighter_reload: bool,
     pub local: bool,
 }
 
 impl Layout<'_> {
     pub fn ordinary(&self) -> bool {
         let fit = self.fit;
-        (1..=64).contains(&fit.modules.len())
-            && fit.fighters.is_empty()
-            && fit.drones.is_empty()
+        !(fit.modules.is_empty() && fit.drones.is_empty() && fit.fighters.is_empty())
+            && fit.modules.len() <= 64
+            // Keep large bays and mutated items out of the retained systems.
+            && fit.drones.iter().all(|row| row.mutation.is_none())
+            && fit.drones.iter().map(|row| u64::from(row.quantity)).sum::<u64>() <= 32
             && fit.boosters.is_empty()
             && fit.mode_type_id.is_none()
             && fit.implants.len() <= 16
@@ -57,6 +60,9 @@ pub(super) struct Installed {
     pub uses: usize,
     hull: TypeId,
     rocket_family: bool,
+    fighter_reload: bool,
+    had_fighters: bool,
+    drones: Vec<DroneStack>,
     selected: Vec<TypeId>,
     extra: BTreeSet<TypeId>,
     preset: Option<u8>,
@@ -73,6 +79,7 @@ impl Installed {
     fn matches(&self, layout: &Layout<'_>) -> bool {
         self.hull == layout.fit.ship_type_id
             && self.rocket_family == layout.rocket_family
+            && self.fighter_reload == layout.fighter_reload
             && self.selected == layout.skills
             && self.extra == *layout.extra
             && self.modules.len() == layout.fit.modules.len()
@@ -108,6 +115,25 @@ impl Installed {
             }
         }
         Ok(())
+    }
+
+    // Return true if the caller must install drones. Recreate squadrons
+    // in input order so each effective ability is read from the right row.
+    pub fn prepare_bays(&self, fit: &mut RefineFit<'_>, drones: &[DroneStack]) -> bool {
+        if self.had_fighters {
+            let mut old = fit.iter_fighters();
+            while let Some(fighter) = old.next() {
+                fighter.remove();
+            }
+        }
+        if self.drones == drones {
+            return false;
+        }
+        let mut old = fit.iter_drones();
+        while let Some(drone) = old.next() {
+            drone.remove();
+        }
+        true
     }
 
     pub fn refresh_implants(&self, fit: &mut RefineFit<'_>, implants: &[FitImplant]) -> bool {
@@ -163,6 +189,9 @@ impl Pool {
             uses,
             hull: layout.fit.ship_type_id,
             rocket_family: layout.rocket_family,
+            fighter_reload: layout.fighter_reload,
+            had_fighters: !layout.fit.fighters.is_empty(),
+            drones: layout.fit.drones.clone(),
             selected: layout.skills.to_owned(),
             extra: layout.extra.clone(),
             preset: layout
