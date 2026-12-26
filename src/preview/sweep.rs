@@ -60,9 +60,9 @@ pub struct TypeSweep {
     /// Zero-based array positions in base.modules or base.implants, independent of slot_index.
     #[schemars(length(min = 1), extend("uniqueItems" = true))]
     vary: Vec<TypeField>,
-    /// One type ID per field in vary order. Each row starts from base.
+    /// One type ID per field in vary order. Null unloads a charge. Each row starts from base.
     #[schemars(length(min = 1, max = MAX_LOCAL_CANDIDATES))]
-    rows: Vec<Vec<TypeId>>,
+    rows: Vec<Vec<Option<TypeId>>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, JsonSchema, PartialEq)]
@@ -97,11 +97,21 @@ impl TypeSweep {
                 ));
             }
         }
-        if let Some(index) = rows.iter().position(|row| row.len() != vary.len()) {
-            return Err(invalid(
-                format!("candidates.rows[{index}]"),
-                "Supply one type ID for each field in vary order.",
-            ));
+        for (index, row) in rows.iter().enumerate() {
+            if row.len() != vary.len() {
+                return Err(invalid(
+                    format!("candidates.rows[{index}]"),
+                    "Supply one type ID for each field in vary order.",
+                ));
+            }
+            for (column, (field, id)) in vary.iter().zip(row).enumerate() {
+                if id.is_none() && !matches!(field, TypeField::Charge(_)) {
+                    return Err(invalid(
+                        format!("candidates.rows[{index}][{column}]"),
+                        "Only charge_at accepts null. Supply a type ID for a module or implant.",
+                    ));
+                }
+            }
         }
         // Prevent a single large input from multiplying into many retained
         // fits. Use the same budget as a batch of fully specified candidates.
@@ -120,9 +130,11 @@ impl TypeSweep {
             let mut fit = base.clone();
             for (&field, id) in vary.iter().zip(row) {
                 match field {
-                    TypeField::Charge(i) => fit.modules[i].charge_type_id = Some(id),
-                    TypeField::Module(i) => fit.modules[i].type_id = id,
-                    TypeField::Implant(i) => fit.implants[i].type_id = id,
+                    TypeField::Charge(i) => fit.modules[i].charge_type_id = id,
+                    TypeField::Module(i) => fit.modules[i].type_id = id.expect("validated module"),
+                    TypeField::Implant(i) => {
+                        fit.implants[i].type_id = id.expect("validated implant")
+                    }
                 }
             }
             fit
