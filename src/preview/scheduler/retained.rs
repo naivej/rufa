@@ -13,6 +13,20 @@ fn optional<T>(rows: &Option<Vec<T>>) -> usize {
     rows.as_ref().map_or(0, bytes)
 }
 
+impl crate::Damage<Vec<f64>> {
+    fn heap_bytes(&self) -> usize {
+        let Self {
+            em,
+            thermal,
+            kinetic,
+            explosive,
+            pure,
+            total,
+        } = self;
+        bytes(em) + bytes(thermal) + bytes(kinetic) + bytes(explosive) + bytes(pure) + bytes(total)
+    }
+}
+
 impl Product {
     pub(super) fn retained_bytes(&self) -> usize {
         // Allow for the index, list links and Arc alongside the key. The
@@ -120,7 +134,12 @@ impl Metrics {
             Self::BoosterEffects(v) => size_of_val(v.as_ref()),
             Self::C5Pulsar(v) => size_of_val(v.as_ref()),
             Self::Bombing(v) => size_of_val(v.as_ref()),
-            Self::Profiles(v) => size_of_val(v.as_ref()),
+            Self::Profiles(v) => {
+                size_of_val(v.as_ref())
+                    + v.by_resistance.as_deref().map_or(0, |sweep| {
+                        size_of_val(sweep) + sweep.dps.heap_bytes() + sweep.volley_hp.heap_bytes()
+                    })
+            }
             Self::IncomingEcm(v) => {
                 bytes(&v.projected_fighters)
                     + v.projected_fighters

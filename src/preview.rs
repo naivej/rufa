@@ -3533,6 +3533,21 @@ impl Preview {
         if let ComparisonRequest::ApplicationProfile(application_profile) = &request.metrics {
             application_profile.validate().map_err(Issue::from)?;
         }
+        if let ComparisonRequest::Profiles {
+            resistance_sweep, ..
+        } = &request.metrics
+        {
+            if resistance_sweep.len() > crate::refine_profiles::MAX_EXTRA_LAYERS {
+                return Err(Issue::new(
+                    "resource_limit",
+                    "metrics.resistance_sweep",
+                    "Use at most 200 additional target layers.",
+                    false,
+                ));
+            }
+            crate::refine_profiles::validate_layers(resistance_sweep, "invalid_target_profile")
+                .map_err(Issue::from)?;
+        }
         if let ComparisonRequest::MissileGraph(missile_graph) = &request.metrics {
             missile_graph
                 .validate_for(request.revisions.len() * request.pilots.len())
@@ -4957,6 +4972,7 @@ impl Revision {
             }
             ComparisonRequest::Profiles {
                 profiles,
+                resistance_sweep,
                 include_ship_geometry,
             } => {
                 let resolved = profiles.resolve(saved, "metrics.incoming_damage_weights")?;
@@ -4967,6 +4983,7 @@ impl Revision {
                             target: Some(resolved.target),
                         },
                         include_ship_geometry,
+                        resistance_sweep,
                     },
                     resolved,
                 )

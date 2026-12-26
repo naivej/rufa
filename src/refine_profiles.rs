@@ -53,16 +53,36 @@ impl TargetProfile {
     pub(crate) fn refine_resists(
         self,
     ) -> Result<refine_core::stats::StatResistsLayer, EvaluationError> {
-        let [em, thermal, kinetic, explosive] = self
-            .check()?
-            .resistances
-            .map(refine_core::UnitInterval::from_f64_clamped);
-        Ok(refine_core::stats::StatResistsLayer {
-            em,
-            thermal,
-            kinetic,
-            explosive,
-        })
+        Ok(layer(self.check()?.resistances))
+    }
+}
+
+pub(crate) const MAX_EXTRA_LAYERS: usize = 200;
+
+pub(crate) fn validate_layers(
+    layers: &[[f64; 4]],
+    code: &'static str,
+) -> Result<(), EvaluationError> {
+    if let Some(index) = layers
+        .iter()
+        .position(|layer| layer.iter().any(|v| !(0.0..=1.0).contains(v)))
+    {
+        return Err(EvaluationError::new(
+            code,
+            format!("metrics.resistance_sweep[{index}]"),
+            "Supply four finite resistance fractions from 0 through 1.",
+        ));
+    }
+    Ok(())
+}
+
+fn layer(values: [f64; 4]) -> refine_core::stats::StatResistsLayer {
+    let [em, thermal, kinetic, explosive] = values.map(refine_core::UnitInterval::from_f64_clamped);
+    refine_core::stats::StatResistsLayer {
+        em,
+        thermal,
+        kinetic,
+        explosive,
     }
 }
 
@@ -80,11 +100,22 @@ impl Fitted {
     pub(crate) fn against(
         &self,
         target: refine_core::stats::StatResistsLayer,
+        layers: &[[f64; 4]],
     ) -> ProfileEvaluation {
         use crate::refine_evaluation::paper_damage;
 
         let resisted = self.damage.after_target_resists(target);
+        let by_resistance = (!layers.is_empty()).then(|| {
+            let mut sweep = ProfileDamageSweep::default();
+            for &resistances in layers {
+                let result = self.damage.after_target_resists(layer(resistances));
+                sweep.dps.push(paper_damage(&result.dps));
+                sweep.volley_hp.push(paper_damage(&result.volley));
+            }
+            Box::new(sweep)
+        });
         ProfileEvaluation {
+            by_resistance,
             tank: self.tank.clone(),
             paper_dps: paper_damage(&self.damage.dps),
             paper_volley_hp: paper_damage(&self.damage.volley),
@@ -103,9 +134,29 @@ pub struct ProfileEvaluation {
     pub paper_volley_hp: Damage,
     pub dps_after_target_resists: Damage,
     pub volley_hp_after_target_resists: Damage,
+    /// Damage after each extra target layer. Each channel and total follows resistance_sweep order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub by_resistance: Option<Box<ProfileDamageSweep>>,
     /// Physical values of the evaluated fit, independently of the selected target profile.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub ship_geometry: Option<ShipGeometry>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, schemars::JsonSchema)]
+pub struct ProfileDamageSweep {
+    pub dps: Damage<Vec<f64>>,
+    pub volley_hp: Damage<Vec<f64>>,
+}
+
+impl Damage<Vec<f64>> {
+    fn push(&mut self, value: Damage) {
+        self.em.push(value.em);
+        self.thermal.push(value.thermal);
+        self.kinetic.push(value.kinetic);
+        self.explosive.push(value.explosive);
+        self.pure.push(value.pure);
+        self.total.push(value.total);
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]

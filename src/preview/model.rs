@@ -884,6 +884,11 @@ pub enum ComparisonRequest {
     Profiles {
         #[serde(flatten)]
         profiles: CombatProfileRequest,
+        /// Up to 200 extra target resistance layers in EM, thermal, kinetic, explosive order.
+        /// Read the matching DPS and volley columns in metrics.by_resistance.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        #[schemars(length(max = crate::refine_profiles::MAX_EXTRA_LAYERS))]
+        resistance_sweep: Vec<[f64; 4]>,
         /// Include the fitted ship's Damage Stats speed, radius and signature for qualified Kestrels.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         include_ship_geometry: bool,

@@ -122,7 +122,7 @@ pub use refine_missile_graph::{
     MissileTimeGraphEvaluation, MissileTimeGraphRequest,
 };
 #[cfg(feature = "mcp-preview")]
-pub use refine_profiles::{ProfileEvaluation, ShipGeometry, TargetProfile};
+pub use refine_profiles::{ProfileDamageSweep, ProfileEvaluation, ShipGeometry, TargetProfile};
 #[cfg(feature = "refine-engine")]
 pub use refine_scenario::{CapacitorEvaluation, CapacitorOutcome, NosferatuCapacitor};
 #[cfg(feature = "mcp-preview")]

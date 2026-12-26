@@ -243,6 +243,7 @@ impl MetricKey {
             ComparisonRequest::Profiles {
                 profiles,
                 include_ship_geometry,
+                ..
             } => Self::Profiles {
                 incoming: crate::refine_tank::normalized_damage_weights(
                     profiles
@@ -355,19 +356,24 @@ impl Product {
 enum FitView {
     Direct,
     Bombing(Vec<crate::refine_bombing::EnvironmentEffect>),
-    Target(refine_core::stats::StatResistsLayer),
+    Target(refine_core::stats::StatResistsLayer, Vec<[f64; 4]>),
 }
 
 impl FitView {
-    fn for_request(metrics: &ComparisonRequest) -> Result<Self, Issue> {
+    fn for_request(metrics: &mut ComparisonRequest) -> Result<Self, Issue> {
         Ok(match metrics {
             ComparisonRequest::Bombing(options) => Self::Bombing(options.environment.clone()),
-            ComparisonRequest::Profiles { profiles, .. } => Self::Target(
+            ComparisonRequest::Profiles {
+                profiles,
+                resistance_sweep,
+                ..
+            } => Self::Target(
                 profiles
                     .target
                     .unwrap_or_default()
                     .refine_resists()
                     .map_err(Issue::from)?,
+                std::mem::take(resistance_sweep),
             ),
             _ => Self::Direct,
         })
@@ -379,8 +385,8 @@ impl FitView {
             (Self::Bombing(environment), Product::Bombing(fitted)) => Arc::new(
                 ComparisonMetrics::Bombing(Box::new(fitted.table(&environment))),
             ),
-            (Self::Target(target), Product::Profiles(fitted)) => Arc::new(
-                ComparisonMetrics::Profiles(Box::new(fitted.against(target))),
+            (Self::Target(target, layers), Product::Profiles(fitted)) => Arc::new(
+                ComparisonMetrics::Profiles(Box::new(fitted.against(target, &layers))),
             ),
             _ => unreachable!("fit key and request must agree"),
         }
@@ -1037,6 +1043,7 @@ impl Scheduler {
                 if let ComparisonRequest::Profiles {
                     profiles,
                     include_ship_geometry,
+                    ..
                 } = metrics
                 {
                     let (mut scenario, captured) = match &pilot {
@@ -1440,7 +1447,7 @@ impl Scheduler {
         fit: Arc<Fit>,
         content_key: [u8; 32],
         pilot: ScheduledPilot,
-        metrics: ComparisonRequest,
+        mut metrics: ComparisonRequest,
         owned_modules: Option<ModuleProjections>,
         request: &CancellationToken,
     ) -> Result<Arc<ComparisonMetrics>, Issue> {
@@ -1460,7 +1467,7 @@ impl Scheduler {
                 .render_graph_with_key(key, source, metrics, request)
                 .await;
         }
-        let view = FitView::for_request(&metrics)?;
+        let view = FitView::for_request(&mut metrics)?;
         let fallback = metric_key
             .accepts_superset()
             .then(|| (fit.clone(), pilot.clone(), metrics.clone()));
@@ -2948,7 +2955,8 @@ mod tests {
                             metrics: serde_json::from_value(json!({
                                 "kind":"profiles", "include_ship_geometry":geometry,
                                 "incoming_damage_weights":weights,
-                                    "target":{"resistances":[0,0,resistance,0]}
+                                "target":{"resistances":[0,0,resistance,0]},
+                                "resistance_sweep":[[1,0,resistance,1],[0,0,1,0],[1,1,0,1]]
                             }))
                             .unwrap(),
                         };
@@ -2965,6 +2973,10 @@ mod tests {
                                 .unwrap();
                             assert!(paper > 0.);
                             assert!((resisted - paper * (1. - resistance)).abs() < 1e-10);
+                            assert_eq!(
+                                metrics["by_resistance"]["dps"]["total"],
+                                json!([resisted, 0., paper])
+                            );
                         }
                     }
                 }

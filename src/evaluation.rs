@@ -130,13 +130,13 @@ pub struct ResolvedModule {
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp-preview", derive(schemars::JsonSchema))]
-pub struct Damage {
-    pub em: f64,
-    pub thermal: f64,
-    pub kinetic: f64,
-    pub explosive: f64,
-    pub pure: f64,
-    pub total: f64,
+pub struct Damage<T = f64> {
+    pub em: T,
+    pub thermal: T,
+    pub kinetic: T,
+    pub explosive: T,
+    pub pure: T,
+    pub total: T,
 }
 
 impl Damage {
@@ -970,8 +970,8 @@ mod tests {
             "modules": [],
             "missing_skills": {},
             "fitting_issues": [],
-            "paper_dps": Damage::default(),
-            "paper_volley_hp": Damage::default(),
+            "paper_dps": Damage::<f64>::default(),
+            "paper_volley_hp": Damage::<f64>::default(),
             "effective_shield_repair_hp_per_s": 100.0,
             "effective_sustained_shield_repair_hp_per_s": 50.0
         });

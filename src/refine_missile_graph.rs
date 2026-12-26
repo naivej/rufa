@@ -82,17 +82,7 @@ fn validate_sweep(layers: &[[f64; 4]], variants: usize) -> Result<(), Evaluation
             "Use at most 64 curves across all revisions and pilots, counting each base layer.",
         ));
     }
-    if let Some(index) = layers
-        .iter()
-        .position(|layer| layer.iter().any(|v| !(0.0..=1.0).contains(v)))
-    {
-        return Err(EvaluationError::new(
-            "invalid_graph_target",
-            format!("metrics.resistance_sweep[{index}]"),
-            "Supply four finite resistance fractions from 0 through 1.",
-        ));
-    }
-    Ok(())
+    crate::refine_profiles::validate_layers(layers, "invalid_graph_target")
 }
 
 impl MissileGraphRequest {
