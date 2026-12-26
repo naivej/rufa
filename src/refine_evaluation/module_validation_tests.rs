@@ -136,6 +136,77 @@ fn magazine_state_and_skill_changes_in_sparse_and_implicit_racks_match_fresh_shi
 
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
+fn refitting_across_bare_hulls_never_keeps_the_previous_ships_skills() {
+    let db = env::var_os("RUFA_EVE_DB").unwrap();
+    let evaluator = RefineEvaluator::open_local(&db).unwrap();
+    let mut control = RefineEvaluator::open_local(&db).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(json!({
+        "pilot": {"default_skill_level": 5, "skill_levels": {}},
+        "factor_reload": false, "damage_pattern": [25, 25, 25, 25],
+        "implant_source": "fit", "spool": {"kind":"spool_scale", "amount":1},
+        "system_security": "hisec"
+    }))
+    .unwrap();
+    let mut hulls: Vec<_> = evaluator.bare_skills.keys().copied().collect();
+    hulls.sort_unstable_by_key(|id| id.wrapping_mul(2654435761));
+    let mut compared = 0_usize;
+    let switches = [
+        (602, 0),
+        (621, 5),
+        (602, 5),
+        (621, 0),
+        (602, 5),
+        (621, 3),
+        (602, 5),
+    ];
+    for (id, level) in hulls
+        .iter()
+        .chain(hulls.iter().rev())
+        .map(|&id| (id, 5))
+        .chain(switches)
+    {
+        scenario.pilot.default_skill_level = level;
+        scenario.pilot.skill_levels.clear();
+        if level == 0 && id == 602 {
+            scenario.pilot.skill_levels.insert(3319, 5);
+        }
+        let fit: Fit = serde_json::from_value(json!({"ship_type_id":id})).unwrap();
+        control.refits = Default::default();
+        let expected = control.evaluate_fitting(&fit, &scenario);
+        let actual = evaluator.evaluate_fitting(&fit, &scenario);
+        match (expected, actual) {
+            (Ok(reference), Ok(value)) => {
+                assert_eq!(
+                    serde_json::to_value(reference).unwrap(),
+                    serde_json::to_value(value).unwrap(),
+                    "hull {id}"
+                );
+                compared += 1;
+            }
+            (Err(reference), Err(error))
+                if level != 5 && id == 621 && error.code == "unsupported_scenario" =>
+            {
+                assert_eq!(
+                    (reference.code, reference.field, reference.detail),
+                    (error.code, error.field, error.detail),
+                    "hull {id}"
+                )
+            }
+            (reference, actual) => panic!("hull {id}: {reference:?} vs {actual:?}"),
+        }
+    }
+    assert!(compared >= 2 * hulls.len() + switches.len() - 2);
+    // Retire each system after 256 uses. The Tengu, Tempest and Helios
+    // require separate preparation in each pass over the pinned hulls.
+    let built = evaluator.systems_built();
+    assert!(
+        built <= compared.div_ceil(super::refit::MAX_USES) + 6,
+        "{built} systems for {compared} hulls"
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
 fn changing_squadrons_or_drone_stacks_matches_a_fresh_ship_in_each_mode() {
     let db = env::var_os("RUFA_EVE_DB").unwrap();
     let evaluator = RefineEvaluator::open_local(&db).unwrap();

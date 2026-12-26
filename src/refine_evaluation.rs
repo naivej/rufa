@@ -2144,7 +2144,11 @@ impl RefineEvaluator {
             }
         }
         let skills = if let Some(last) = &mut previous {
-            last.update_pilot(&mut calculation, &scenario.pilot, default_level)?;
+            last.prepare_pilot_and_hull(
+                &mut calculation,
+                layout.as_ref().expect("reusable layout"),
+                default_level,
+            )?;
             std::mem::take(&mut last.skills)
         } else {
             selected_skills

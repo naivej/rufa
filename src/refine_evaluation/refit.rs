@@ -10,15 +10,15 @@ use std::{
 use refine_core::{FitId, ItemCommon, ItemId, Lender, SkillLevel, SolOwned};
 
 use super::{
-    EvaluationError, Fit, Module, RefineFit, ResolvedModule, TypeId, from_item_id, refine_data,
-    skill_level,
+    EvaluationError, Fit, Module, RefineFit, ResolvedModule, TypeId, engine_error, from_item_id,
+    refine_data, skill_level,
 };
 use crate::{DroneStack, FitImplant, Pilot};
 
 // One ready system per active worker at most. Periodically retire even a
 // popular layout, bounding the item IDs and internal history it can accrue.
 const MAX_READY: usize = 4;
-const MAX_USES: usize = 256;
+pub(super) const MAX_USES: usize = 256;
 
 #[derive(Default)]
 pub(super) struct Pool(Mutex<VecDeque<(Box<SolOwned>, Installed)>>);
@@ -34,9 +34,22 @@ pub(super) struct Layout<'a> {
 }
 
 impl Layout<'_> {
+    // Only a bare fitting has no installed effects or extra skill family
+    // to reconcile when replacing the ship. Cargo is measured separately.
+    fn bare(&self) -> bool {
+        self.local
+            && self.fit.modules.is_empty()
+            && self.fit.drones.is_empty()
+            && self.fit.fighters.is_empty()
+            && self.fit.implants.is_empty()
+            && self.extra.is_empty()
+            && !self.fighter_reload
+            && !self.rocket_family
+    }
+
     pub fn ordinary(&self) -> bool {
         let fit = self.fit;
-        !(fit.modules.is_empty() && fit.drones.is_empty() && fit.fighters.is_empty())
+        (self.bare() || !fit.modules.is_empty() || !fit.drones.is_empty() || !fit.fighters.is_empty())
             && fit.modules.len() <= 64
             // Keep large bays and mutated items out of the retained systems.
             && fit.drones.iter().all(|row| row.mutation.is_none())
@@ -59,6 +72,7 @@ pub(super) struct Installed {
     pub modules: Vec<InstalledModule>,
     pub uses: usize,
     hull: TypeId,
+    bare: bool,
     rocket_family: bool,
     fighter_reload: bool,
     had_fighters: bool,
@@ -96,22 +110,48 @@ impl Installed {
                 })
     }
 
-    pub fn update_pilot(
-        &self,
+    pub fn prepare_pilot_and_hull(
+        &mut self,
         fit: &mut RefineFit<'_>,
-        pilot: &Pilot,
+        layout: &Layout<'_>,
         default: SkillLevel,
     ) -> Result<(), EvaluationError> {
-        if pilot.skill_levels.is_empty() && self.preset == Some(pilot.default_skill_level) {
+        if self.hull != layout.fit.ship_type_id {
+            fit.set_ship(refine_data::item_id(layout.fit.ship_type_id), None, None);
+        }
+        let pilot = layout.pilot;
+        let same_levels =
+            pilot.skill_levels.is_empty() && self.preset == Some(pilot.default_skill_level);
+        let changed = self.selected != layout.skills;
+        if same_levels && !changed {
             return Ok(());
         }
-        // The system already holds the previous levels. Visit only the skills
-        // selected for this ship, even when a saved character supplies them all.
-        let mut skills = fit.iter_skills();
-        while let Some(mut skill) = skills.next() {
-            let level = skill_level(pilot, from_item_id(skill.get_type_id())?, default)?;
-            if skill.get_level() != level {
-                skill.set_level(level);
+        // Remove every skill excluded from the next hull before updating
+        // the common levels. Only bare hulls can change selection.
+        {
+            let mut skills = fit.iter_skills();
+            while let Some(mut skill) = skills.next() {
+                let id = from_item_id(skill.get_type_id())?;
+                if changed && layout.skills.binary_search(&id).is_err() {
+                    self.skills.remove(&skill.get_item_id());
+                    skill.remove();
+                } else if !same_levels {
+                    let level = skill_level(pilot, id, default)?;
+                    if skill.get_level() != level {
+                        skill.set_level(level);
+                    }
+                }
+            }
+        }
+        if changed {
+            for &id in layout.skills {
+                if self.selected.binary_search(&id).is_err() {
+                    let level = skill_level(pilot, id, default)?;
+                    let skill = fit
+                        .add_skill(refine_data::item_id(id), level)
+                        .map_err(|error| engine_error("scenario.pilot", error))?;
+                    self.skills.insert(skill.get_item_id());
+                }
             }
         }
         Ok(())
@@ -153,7 +193,14 @@ impl Pool {
     // on errors or unwinding, including partially applied module changes.
     pub fn take(&self, layout: &Layout<'_>) -> Option<(Box<SolOwned>, Installed)> {
         let mut ready = self.0.lock().unwrap();
-        let index = ready.iter().position(|(_, state)| state.matches(layout))?;
+        let index = ready
+            .iter()
+            .position(|(_, state)| state.matches(layout))
+            .or_else(|| {
+                ready
+                    .iter()
+                    .position(|(_, state)| state.bare && layout.bare())
+            })?;
         ready.remove(index)
     }
 
@@ -188,6 +235,7 @@ impl Pool {
             modules,
             uses,
             hull: layout.fit.ship_type_id,
+            bare: layout.bare(),
             rocket_family: layout.rocket_family,
             fighter_reload: layout.fighter_reload,
             had_fighters: !layout.fit.fighters.is_empty(),
