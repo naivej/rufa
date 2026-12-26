@@ -68,6 +68,74 @@ fn repeated_refits_keep_their_own_charge_state_and_pilot_without_rebuilding_the_
 
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
+fn magazine_state_and_skill_changes_in_sparse_and_implicit_racks_match_fresh_ships() {
+    let db = env::var_os("RUFA_EVE_DB").unwrap();
+    let evaluator = RefineEvaluator::open_local(&db).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(json!({
+        "pilot": {"default_skill_level": 5, "skill_levels": {}},
+        "factor_reload": false, "damage_pattern": [25, 25, 25, 25],
+        "implant_source": "fit", "spool": {"kind":"spool_scale", "amount":1},
+        "system_security": "hisec"
+    }))
+    .unwrap();
+    // Reuse the verified data but build a completely new native ship for
+    // each control. Bypass the recent-result cache on both evaluators.
+    let mut control = RefineEvaluator::open_local(&db).unwrap();
+    let mut fresh = |fit: &Fit, scenario: &Scenario| {
+        control.refits = Default::default();
+        control.evaluate_fitting(fit, scenario)
+    };
+    for explicit in [false, true] {
+        let mut fit: Fit = serde_json::from_value(json!({"ship_type_id":602,"modules":[
+            {"type_id":499, "charge_type_id":210}, {"type_id":499}, {"type_id":377}
+        ]}))
+        .unwrap();
+        if explicit {
+            fit.modules[0].slot_index = Some(3);
+            fit.modules[1].slot_index = Some(0);
+        }
+        for (step, charge) in [Some(210), None, Some(211), Some(212), None, Some(213)]
+            .into_iter()
+            .enumerate()
+        {
+            fit.modules[0].charge_type_id = charge;
+            fit.modules[1].charge_type_id = Some(213 - (step % 4) as u32);
+            fit.modules[1].state = Some(
+                [
+                    crate::ModuleState::Offline,
+                    crate::ModuleState::Active,
+                    crate::ModuleState::Overheated,
+                    crate::ModuleState::Online,
+                ][step % 4],
+            );
+            scenario.pilot.default_skill_level = if step % 2 == 0 { 5 } else { 0 };
+            let warm = evaluator.evaluate_fitting(&fit, &scenario).unwrap();
+            let expected = fresh(&fit, &scenario).unwrap();
+            assert_eq!(
+                serde_json::to_value(warm).unwrap(),
+                serde_json::to_value(expected).unwrap()
+            );
+        }
+        for bad in [222, 999999] {
+            let good = fit.modules[0].charge_type_id;
+            fit.modules[0].charge_type_id = Some(bad);
+            let warm = evaluator.evaluate_fitting(&fit, &scenario).unwrap_err();
+            let expected = fresh(&fit, &scenario).unwrap_err();
+            assert_eq!(
+                (warm.code, warm.field, warm.detail),
+                (expected.code, expected.field, expected.detail)
+            );
+            fit.modules[0].charge_type_id = good;
+            assert_eq!(
+                serde_json::to_value(evaluator.evaluate_fitting(&fit, &scenario).unwrap()).unwrap(),
+                serde_json::to_value(fresh(&fit, &scenario).unwrap()).unwrap()
+            );
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
 fn changing_squadrons_or_drone_stacks_matches_a_fresh_ship_in_each_mode() {
     let db = env::var_os("RUFA_EVE_DB").unwrap();
     let evaluator = RefineEvaluator::open_local(&db).unwrap();
