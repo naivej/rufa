@@ -89,11 +89,11 @@ pub(super) enum RowOrder {
 
 impl RowOrder {
     fn group(rows: &mut Vec<Vec<Option<TypeId>>>) -> Self {
-        let mut first = HashMap::with_capacity(rows.len());
+        let mut unique_indices = HashMap::with_capacity(rows.len());
         let mut order = Vec::with_capacity(rows.len());
         rows.retain(|row| {
-            let next = first.len();
-            let index = *first.entry(row.clone()).or_insert(next);
+            let next = unique_indices.len();
+            let index = *unique_indices.entry(row.clone()).or_insert(next);
             order.push(index);
             index == next
         });
