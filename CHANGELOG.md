@@ -40,6 +40,7 @@
 
 ### Fixes
 
+- Keep space for canceled evaluations that are still finishing so a burst of new comparisons can start without spurious queue errors.
 - Require exactly one item selector in catalog discovery. Clients can detect mixed selectors and misspelled options before sending a request.
 - Bound new catalog scans during bursts of distinct requests. Cached and matching requests still succeed while excess searches receive a retryable error.
 - Keep saved-fit pages readable when a damaged title or note occurs on the following page. The cursor checks only whether a later ID exists.

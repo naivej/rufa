@@ -14,13 +14,11 @@ use crate::{
     preview::{LocalVariant, MAX_COMPARISONS},
 };
 
-// Leave room in the shared queue for other comparisons to make progress.
-pub(super) const WINDOW: usize = super::MAX_EVALUATIONS / 2;
-
-// Reserve a first row for every comparison. Local, revision, fleet and
-// multi-view batches share only the remaining slots. The queue still
-// accounts separately for jobs finishing after cancellation.
-pub(super) const SPARE_ROWS: usize = super::MAX_EVALUATIONS - MAX_COMPARISONS;
+// Each comparison has a first row. A dropped caller releases its permits
+// immediately, but its running jobs can still occupy every worker. Never
+// lend those slots until the scheduler has room for both sets of jobs.
+pub(super) const SPARE_ROWS: usize = super::MAX_EVALUATIONS - MAX_COMPARISONS - super::MAX_WORKERS;
+pub(super) const WINDOW: usize = 1 + SPARE_ROWS;
 
 pub(in crate::preview) struct Window<'a> {
     comparisons: &'a Semaphore,
@@ -33,7 +31,8 @@ impl Window<'_> {
     // revisit the fair share as other calls come and go.
     pub(in crate::preview) fn refill(&mut self, pending: usize, limit: usize) -> usize {
         let active = (MAX_COMPARISONS - self.comparisons.available_permits()).max(1);
-        let goal = (SPARE_ROWS / active)
+        let goal = SPARE_ROWS
+            .div_ceil(active)
             .min(limit.saturating_sub(1))
             .max(pending.saturating_sub(1));
         let held = self.held.num_permits();

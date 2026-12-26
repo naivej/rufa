@@ -27,6 +27,7 @@ use crate::{EvaluationError, Fit, RefineEvaluator, Scenario};
 
 // These bounds include work that has lost all waiters but is still running.
 pub(super) const MAX_EVALUATIONS: usize = 32;
+const MAX_WORKERS: usize = 4;
 #[cfg(test)]
 const TEST_WORKERS: usize = 2;
 pub(super) const MAX_CACHED_RESULTS: usize = cache::LIMIT;
@@ -659,7 +660,7 @@ impl Scheduler {
         // increased peak memory without improving throughput.
         let worker_limit = std::thread::available_parallelism()
             .map_or(1, usize::from)
-            .min(4);
+            .min(MAX_WORKERS);
         let mut scheduler = Self::with_work_and_graphs(
             worker_limit,
             move |fit, pilot, metrics, owned_modules, cancellation| {
@@ -2189,17 +2190,16 @@ mod tests {
                     .map(|job| job.listeners.len())
                     .sum::<usize>()
             };
-            let first = start(vec![602; 128]);
-            until(|| calls.load(Ordering::SeqCst) == 1 && waiters() == batch::WINDOW).await;
+            let first = start(vec![602; batch::SPARE_ROWS]);
+            until(|| calls.load(Ordering::SeqCst) == 1 && waiters() == batch::SPARE_ROWS).await;
+            // The first call has left one spare slot for the second.
             let joined = start(vec![602; 128]);
-            // The first batch holds 15 spare slots. The second comparison
-            // has its baseline slot and can borrow the remaining spare.
-            let second = 1 + batch::SPARE_ROWS - (batch::WINDOW - 1);
-            until(|| waiters() == batch::WINDOW + second).await;
+            let second = 2;
+            until(|| waiters() == batch::SPARE_ROWS + second).await;
             // No spare slots remain. The last call joins the same slow
             // calculation and needs a slot for its second, independent row.
             let late = start(vec![602, 587]);
-            until(|| waiters() == batch::WINDOW + second + 1).await;
+            until(|| waiters() == batch::SPARE_ROWS + second + 1).await;
             first.abort();
             assert!(first.await.unwrap_err().is_cancelled());
             // A returned slot must wake the late batch without waiting for
@@ -2235,51 +2235,83 @@ mod tests {
         runtime().block_on(async {
             let db = std::env::var_os("RUFA_EVE_DB").unwrap();
             let mut preview = Preview::open(std::path::Path::new(&db)).unwrap();
-            let (scheduler, _, gate) = blocked_scheduler();
-            preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
-            let shared = &preview.scheduler.shared;
-            let cancel = CancellationToken::new();
-            let ships = [
-                602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698, 3514,
-            ];
-            let calls = (0..MAX_COMPARISONS).map(|i| {
-                // Distinct pilots for the first two windows. Later calls
-                // each start at a different hull before reusing shared work.
-                let level = match i {
-                    0 => 5,
-                    1 => 3,
-                    _ => 0,
-                };
-                let mut order = ships;
-                order.rotate_left(i);
-                let candidates = order.map(|id| json!({"fit": {"ship_type_id": id}}));
-                let input = serde_json::from_value(json!({
-                    "pilot": {"default_skill_level": level, "skill_levels": {}},
-                    "candidates": candidates
-                }))
-                .unwrap();
-                preview.evaluate_local(input, &cancel)
-            });
-            let (results, ()) = tokio::join!(biased;
-                join_all(calls),
-                async {
-                    until(|| shared.state.lock().unwrap().outstanding == MAX_EVALUATIONS).await;
-                    assert_eq!(preview.comparisons.available_permits(), 0);
-                    gate.open();
+            for abandoned in 0..=MAX_WORKERS {
+                let (scheduler, started, gate) = blocked_scheduler();
+                preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
+                preview.scheduler.worker_limit = MAX_WORKERS;
+                let shared = &preview.scheduler.shared;
+                let cancel = CancellationToken::new();
+                let ships = [
+                    602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698,
+                    3514,
+                ];
+                if abandoned > 0 {
+                    // Hold the old jobs on their workers after their canceled
+                    // comparison has released its row and comparison permits.
+                    let token = CancellationToken::new();
+                    let candidates: Vec<_> = ships[..abandoned]
+                        .iter()
+                        .map(|id| json!({"fit": {"ship_type_id": id}}))
+                        .collect();
+                    let input = serde_json::from_value(json!({
+                        "pilot": {"default_skill_level": 2, "skill_levels": {}},
+                        "candidates": candidates
+                    }))
+                    .unwrap();
+                    let (canceled, ()) =
+                        tokio::join!(preview.evaluate_local(input, &token), async {
+                            until(|| started.load(Ordering::SeqCst) == abandoned).await;
+                            token.cancel();
+                        });
+                    assert_eq!(canceled.unwrap_err().code, "cancelled");
+                    assert_eq!(shared.state.lock().unwrap().outstanding, abandoned);
                 }
-            );
-            for rows in results {
-                let variants = rows.unwrap().variants;
-                assert_eq!(variants.len(), ships.len());
-                for (i, row) in variants.iter().enumerate() {
-                    assert!(matches!(row, LocalVariant::Complete { index, .. } if *index == i));
+                let calls = (0..MAX_COMPARISONS).map(|i| {
+                    // Distinct pilots for the first two windows. Later calls
+                    // each start at a different hull before reusing shared work.
+                    let level = match i {
+                        0 => 5,
+                        1 => 3,
+                        _ => 0,
+                    };
+                    let mut order = ships;
+                    order.rotate_left(i);
+                    let candidates = order.map(|id| json!({"fit": {"ship_type_id": id}}));
+                    let input = serde_json::from_value(json!({
+                        "pilot": {"default_skill_level": level, "skill_levels": {}},
+                        "candidates": candidates
+                    }))
+                    .unwrap();
+                    preview.evaluate_local(input, &cancel)
+                });
+                let (results, ()) = tokio::join!(biased;
+                    join_all(calls),
+                    async {
+                        let admitted = MAX_COMPARISONS + batch::SPARE_ROWS;
+                        until(|| {
+                            shared.state.lock().unwrap().outstanding
+                                == admitted + abandoned
+                        }).await;
+                        assert_eq!(preview.comparisons.available_permits(), 0);
+                        gate.open();
+                    }
+                );
+                for rows in results {
+                    let variants = rows.unwrap().variants;
+                    assert_eq!(variants.len(), ships.len());
+                    for (i, row) in variants.iter().enumerate() {
+                        assert!(
+                            matches!(row, LocalVariant::Complete { index, .. } if *index == i),
+                            "{abandoned} abandoned jobs: {row:?}"
+                        );
+                    }
                 }
+                assert_eq!(preview.comparisons.available_permits(), MAX_COMPARISONS);
+                assert_eq!(
+                    preview.scheduler.spare_rows.available_permits(),
+                    batch::SPARE_ROWS
+                );
             }
-            assert_eq!(preview.comparisons.available_permits(), MAX_COMPARISONS);
-            assert_eq!(
-                preview.scheduler.spare_rows.available_permits(),
-                batch::SPARE_ROWS
-            );
         });
     }
 
