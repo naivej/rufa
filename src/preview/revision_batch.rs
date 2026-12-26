@@ -85,17 +85,33 @@ impl Preview {
             cancel,
         };
         let pilots = &request.pilots;
-        let pending = (0..revisions.len() * pilots.len()).map(|position| {
-            let index = position / pilots.len();
-            let input = revisions[index].as_deref();
-            batch.row(
-                index,
-                request.revisions[index],
-                input,
+        let pair = |position: usize| {
+            (
+                request.revisions[position / pilots.len()],
                 pilots[position % pilots.len()],
             )
+        };
+        let mut repeats = Vec::new();
+        let pending = (0..revisions.len() * pilots.len()).filter_map(|position| {
+            let index = position / pilots.len();
+            let input = revisions[index].as_deref();
+            let (revision, pilot) = pair(position);
+            // Missing revisions carry their own input index in the error path.
+            if input.is_some()
+                && let Some(first) = (0..position).find(|&p| pair(p) == (revision, pilot))
+            {
+                repeats.push((position, first));
+                return None;
+            }
+            Some(batch.row(index, revision, input, pilot))
         });
-        self.ordered_variants(pending).await
+        let mut rows = self.ordered_variants(pending).await?;
+        // Insert repeats in input order so each first occurrence is already
+        // at its original position. Large rendered metrics stay shared by Arc.
+        for (position, first) in repeats {
+            rows.insert(position, rows[first].clone());
+        }
+        Ok(rows)
     }
 }
 

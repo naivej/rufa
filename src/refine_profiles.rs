@@ -53,7 +53,7 @@ impl TargetProfile {
     pub(crate) fn refine_resists(
         self,
     ) -> Result<refine_core::stats::StatResistsLayer, EvaluationError> {
-        Ok(layer(self.check()?.resistances))
+        Ok(resistance_layer(self.check()?.resistances))
     }
 }
 
@@ -76,7 +76,7 @@ pub(crate) fn validate_layers(
     Ok(())
 }
 
-fn layer(values: [f64; 4]) -> refine_core::stats::StatResistsLayer {
+fn resistance_layer(values: [f64; 4]) -> refine_core::stats::StatResistsLayer {
     let [em, thermal, kinetic, explosive] = values.map(refine_core::UnitInterval::from_f64_clamped);
     refine_core::stats::StatResistsLayer {
         em,
@@ -108,7 +108,9 @@ impl Fitted {
         let by_resistance = (!layers.is_empty()).then(|| {
             let mut sweep = ProfileDamageSweep::default();
             for &resistances in layers {
-                let result = self.damage.after_target_resists(layer(resistances));
+                let result = self
+                    .damage
+                    .after_target_resists(resistance_layer(resistances));
                 sweep.dps.push(paper_damage(&result.dps));
                 sweep.volley_hp.push(paper_damage(&result.volley));
             }

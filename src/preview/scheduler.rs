@@ -2936,6 +2936,67 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn repeated_rows_share_the_rendered_profile_and_preserve_missing_indices() {
+        use super::super::{EvaluateFits, Variant};
+        use serde_json::json;
+        runtime().block_on(async {
+            let (preview, workspace, id) = capacitor_workspace().await;
+            let cancel = CancellationToken::new();
+            for count in [0, 1, 200] {
+                let layers: Vec<_> = (0..count)
+                    .map(|n| [0., 0., f64::from(n) / 200., 0.])
+                    .collect();
+                for pilots in [
+                    [PilotPreset::All0, PilotPreset::All5, PilotPreset::All0],
+                    [PilotPreset::All5, PilotPreset::All5, PilotPreset::All5],
+                ] {
+                    let result = preview
+                        .evaluate(
+                            EvaluateFits {
+                                workspace,
+                                revisions: vec![id, u64::MAX, id, u64::MAX, id],
+                                pilots: pilots.to_vec(),
+                                metrics: serde_json::from_value(json!({
+                                    "kind": "profiles", "resistance_sweep": layers,
+                                }))
+                                .unwrap(),
+                            },
+                            &cancel,
+                        )
+                        .await
+                        .unwrap();
+                    assert_eq!(result.variants.len(), 15);
+                    let mut seen = std::collections::HashMap::new();
+                    for (index, row) in result.variants.iter().enumerate() {
+                        let pilot = pilots[index % 3];
+                        let input = index / 3;
+                        match row {
+                            Variant::Failed { issue, .. } => {
+                                assert_eq!(input % 2, 1);
+                                assert_eq!(issue.field, format!("revisions[{input}]"));
+                            }
+                            Variant::Complete {
+                                pilot: actual,
+                                metrics,
+                                ..
+                            } => {
+                                assert_eq!(input % 2, 0);
+                                assert_eq!(*actual, pilot);
+                                let first = seen.entry(pilot).or_insert(metrics);
+                                assert!(
+                                    Arc::ptr_eq(first, metrics),
+                                    "rendered identical rows twice"
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
     fn profile_resistance_sweeps_reuse_one_fit_per_damage_pattern_pilot_and_geometry() {
         use super::super::EvaluateFits;
         use serde_json::json;

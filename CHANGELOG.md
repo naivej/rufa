@@ -11,6 +11,7 @@
 
 ### Improvements
 
+- Reuse complete measurements for repeated revisions and pilots in the same comparison, including large resistance sweeps. Keep the original row order and error positions.
 - Read evaluation arguments directly from the MCP request and encode successful tools once. Multi-view analyses reuse the bytes checked against the 2 MiB limit.
 - Start fitting sooner by reading type attributes in storage order, sharing them with the catalog and preparing the fitting engine while the catalog indexes names and skills.
 - Stop saved-fit module searches when the page is full on indexed profiles. Read titles and notes only for matching fits.

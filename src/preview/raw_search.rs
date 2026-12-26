@@ -55,6 +55,45 @@ struct Query {
     positions: OnceLock<Arc<[usize]>>,
 }
 
+impl Query {
+    fn matches(&self, language: Option<usize>, needle: &str) -> bool {
+        self.language == language && self.needle == needle
+    }
+}
+
+impl Queries {
+    fn start_or_join(
+        &mut self,
+        language: Option<usize>,
+        needle: String,
+    ) -> Result<Arc<Query>, Issue> {
+        if let Some(running) = self
+            .active
+            .iter()
+            .filter_map(Weak::upgrade)
+            .find(|q| q.matches(language, &needle))
+        {
+            return Ok(running);
+        }
+        self.active.retain(|q| q.strong_count() > 0);
+        if self.active.len() == MAX_ACTIVE {
+            return Err(Issue::new(
+                "resource_limit",
+                "text",
+                "This catalog view is busy. Retry after a search completes.",
+                true,
+            ));
+        }
+        let query = Arc::new(Query {
+            language,
+            needle,
+            positions: OnceLock::new(),
+        });
+        self.active.push(Arc::downgrade(&query));
+        Ok(query)
+    }
+}
+
 impl MatchCache {
     pub(super) fn find(
         &self,
@@ -64,33 +103,14 @@ impl MatchCache {
     ) -> Result<Arc<[usize]>, Issue> {
         let query = {
             let mut cache = self.0.lock().expect("raw catalog matches");
-            let same = |q: &Arc<Query>| q.language == language && q.needle == needle;
+            let same = |q: &Arc<Query>| q.matches(language, &needle);
             if let Some(pos) = cache.recent.iter().position(same) {
                 let query = cache.recent.remove(pos).unwrap();
                 let matches = Arc::clone(query.positions.get().expect("completed scan"));
                 cache.recent.push_front(query);
                 return Ok(matches);
             }
-            if let Some(running) = cache.active.iter().filter_map(Weak::upgrade).find(same) {
-                running
-            } else {
-                cache.active.retain(|q| q.strong_count() > 0);
-                if cache.active.len() == MAX_ACTIVE {
-                    return Err(Issue::new(
-                        "resource_limit",
-                        "text",
-                        "This catalog view is busy. Retry after a search completes.",
-                        true,
-                    ));
-                }
-                let query = Arc::new(Query {
-                    language,
-                    needle,
-                    positions: OnceLock::new(),
-                });
-                cache.active.push(Arc::downgrade(&query));
-                query
-            }
+            cache.start_or_join(language, needle)?
         };
         let result = Arc::clone(query.positions.get_or_init(|| scan(&query.needle)));
         // Only the first returning subscriber publishes this result. A later
@@ -216,7 +236,7 @@ mod tests {
             let ready = cache
                 .find(language, "ready".into(), |_| Arc::from([19]))
                 .unwrap();
-            let (cached, rejected) = std::thread::scope(|scope| {
+            let (cached, rejected, joined) = std::thread::scope(|scope| {
                 let mut workers = Vec::new();
                 for index in 0..8 {
                     let cache = &cache;
@@ -236,9 +256,24 @@ mod tests {
                 }
                 let hit = cache.find(language, "ready".into(), |_| Arc::from([]));
                 let denied = cache.find(language, "deferred".into(), |_| Arc::from([42]));
+                // Hold each subscription while the worker is blocked, independent
+                // of thread scheduling. Every one must see the original answer.
+                let joined: Vec<_> = (0..8)
+                    .map(|index| {
+                        cache
+                            .0
+                            .lock()
+                            .unwrap()
+                            .start_or_join(language, format!("query{index}"))
+                            .unwrap()
+                    })
+                    .collect();
                 drop(workers);
-                (hit, denied)
+                (hit, denied, joined)
             });
+            for (index, query) in joined.iter().enumerate() {
+                assert_eq!(&**query.positions.get().unwrap(), &[index]);
+            }
             assert!(Arc::ptr_eq(&ready, &cached.unwrap()));
             let error = rejected.unwrap_err();
             assert_eq!(error.code, "resource_limit");

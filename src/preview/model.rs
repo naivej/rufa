@@ -2099,7 +2099,7 @@ pub enum ComparisonMetrics {
     ApplicationProfile(crate::ApplicationProfileEvaluation),
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum Variant {
     Complete {
