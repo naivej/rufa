@@ -2,9 +2,9 @@
 //! Item Stats and skills. Merge by ID range, independent of worker order.
 
 use super::{
-    BOOSTER_GROUP, BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, IMPLANT_CATEGORY,
-    LANGUAGES, MARKET, MISSING_META_LEVEL, MarketTree, ReplacementIndex, ShipGroups, SkillEdges,
-    effective_group, market_publication,
+    BOOSTER_GROUP, BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, Choices,
+    IMPLANT_CATEGORY, LANGUAGES, MARKET, MISSING_META_LEVEL, MarketTree, ReplacementIndex,
+    ShipGroups, SkillEdges, effective_group, market_publication,
     translations::{NameBlock, NameBuilder},
 };
 use crate::preview::{
@@ -289,11 +289,12 @@ impl Inventory {
         let browse = BrowseIndex {
             market_search: Default::default(),
             raw_search: Default::default(),
+            translated_search: Default::default(),
             names: Arc::new(CatalogNames::new(items, localized_text, self.hasher)),
             meta_levels: meta_levels.into_boxed_slice(),
-            ship_indices,
+            ships: Choices::new(ship_indices),
             skills_by_name: skills_by_name.into_boxed_slice(),
-            skills_by_group: skills_by_group.into_boxed_slice(),
+            skills_by_group: Choices::new(skills_by_group),
             ship_groups,
             market_tree,
             category_names: db

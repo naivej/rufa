@@ -15,7 +15,7 @@ use super::{
     Issue,
     catalog_browse::{CatalogItem, GameDataLanguage},
     market_jargon::{self, Dictionary},
-    raw_search::RawSearch,
+    raw_search::EnglishSearch,
 };
 
 const CANDIDATE_LIMIT: usize = 100;
@@ -275,7 +275,7 @@ impl MarketSearch {
         language: GameDataLanguage,
         text: &str,
         jargon: Option<&Dictionary>,
-        raw: &RawSearch,
+        english: impl FnOnce() -> &'a EnglishSearch,
         name: impl Fn(usize) -> Option<&'a str>,
         cancellation: &CancellationToken,
     ) -> SearchResult {
@@ -290,11 +290,12 @@ impl MarketSearch {
                 matching.len() < CANDIDATE_LIMIT
             };
             if let Some((first, rest)) = query.english.split_first() {
-                let indices = raw.find_english(first);
+                let raw = english();
+                let indices = raw.find(first);
                 for &index in indices.iter() {
                     check_cancelled(cancellation)?;
                     if self.candidates.binary_search(&index).is_err()
-                        || rest.iter().any(|word| !raw.english(index).contains(word))
+                        || rest.iter().any(|word| !raw.name(index).contains(word))
                     {
                         continue;
                     }
@@ -907,10 +908,17 @@ mod tests {
             })
         };
         let cancellation = CancellationToken::new();
-        let raw = RawSearch::new(search.candidates.iter().map(|&i| name(i).unwrap()));
+        let raw = EnglishSearch::new(search.candidates.iter().map(|&i| name(i).unwrap()));
         let scan = |term| {
             search
-                .scan(GameDataLanguage::En, term, None, &raw, name, &cancellation)
+                .scan(
+                    GameDataLanguage::En,
+                    term,
+                    None,
+                    || &raw,
+                    name,
+                    &cancellation,
+                )
                 .unwrap()
         };
         assert_eq!(

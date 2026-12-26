@@ -12,7 +12,7 @@ use super::market_tree::{
     BrowseMarketGroups, BrowseMarketItems, MarketGroupPage, MarketItemColumns, MarketItemPage,
     MarketMember, MarketTree, market_item_columns,
 };
-use super::raw_search::RawSearch;
+use super::raw_search::{EnglishSearch, MatchCache, TranslatedSearch};
 use super::ship_groups::ShipGroups;
 use super::{
     Issue,
@@ -289,13 +289,61 @@ pub enum InspectCatalogItem {
     },
 }
 
+// The ship browser and Character Editor each take the first 100 SQL
+// matches in their own order, before applying publication and filters.
+struct Choices {
+    rows: Box<[usize]>,
+    recent: MatchCache,
+}
+
+impl Choices {
+    fn new(rows: Vec<usize>) -> Self {
+        Self {
+            rows: rows.into(),
+            recent: MatchCache::default(),
+        }
+    }
+
+    fn find(&self, names: &CatalogNames, language: GameDataLanguage, text: &str) -> Arc<[usize]> {
+        let lang = language.translation_index();
+        // SQLite LIKE is ASCII-insensitive even in a translated catalog.
+        self.recent.find(lang, text.to_ascii_lowercase(), |needle| {
+            let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
+            self.rows
+                .iter()
+                .copied()
+                .filter(|&index| {
+                    let name = match lang {
+                        None => names.items[index].name.as_ref(),
+                        Some(language) => match names.translated(index, language) {
+                            Some(name) => name,
+                            None => return false,
+                        },
+                    };
+                    let name = if tokens.is_empty() || !name.bytes().any(|b| b.is_ascii_uppercase())
+                    {
+                        Cow::Borrowed(name)
+                    } else {
+                        Cow::Owned(name.to_ascii_lowercase())
+                    };
+                    tokens
+                        .iter()
+                        .all(|token| catalog_token_matches(&name, token))
+                })
+                .take(100)
+                .collect()
+        })
+    }
+}
+
 pub(super) struct BrowseIndex {
     names: Arc<CatalogNames>,
-    raw_search: OnceLock<RawSearch>,
+    raw_search: OnceLock<EnglishSearch>,
+    translated_search: TranslatedSearch,
     meta_levels: Box<[u8]>,
-    ship_indices: Vec<usize>,
+    ships: Choices,
     skills_by_name: Box<[usize]>,
-    skills_by_group: Box<[usize]>,
+    skills_by_group: Choices,
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,
@@ -520,9 +568,10 @@ impl BrowseIndex {
         self.skills_by_name.iter().map(|&i| &self.names.items[i])
     }
 
-    fn raw_search(&self) -> &RawSearch {
-        self.raw_search
-            .get_or_init(|| RawSearch::new(self.names.items.iter().map(|item| item.name.as_ref())))
+    fn english_search(&self) -> &EnglishSearch {
+        self.raw_search.get_or_init(|| {
+            EnglishSearch::new(self.names.items.iter().map(|item| item.name.as_ref()))
+        })
     }
 
     fn market_search(&self) -> &MarketSearch {
@@ -551,64 +600,41 @@ impl BrowseIndex {
                     })?;
             return Ok(self.market_page(&request, &matches, language, jargon));
         }
-        if matches!(request.view, CatalogView::Ships | CatalogView::Skills) {
-            let needle = request.text.to_ascii_lowercase();
-            let tokens: Vec<_> = needle.split(' ').filter(|s| !s.is_empty()).collect();
-            let matches = |&&index: &&usize| {
-                let name = match language.translation_index() {
-                    None => Cow::Borrowed(self.raw_search().english(index)),
-                    Some(language) => {
-                        let Some(name) = self.translated_name(index, language) else {
-                            return false;
-                        };
-                        if tokens.is_empty() || !name.bytes().any(|byte| byte.is_ascii_uppercase())
-                        {
-                            Cow::Borrowed(name)
-                        } else {
-                            Cow::Owned(name.to_ascii_lowercase())
-                        }
-                    }
-                };
-                tokens
-                    .iter()
-                    .all(|token| catalog_token_matches(&name, token))
-            };
-            if request.view == CatalogView::Skills {
-                let mut visible: Vec<_> = self
-                    .skills_by_group
-                    .iter()
-                    .filter(matches)
-                    .take(100)
-                    .copied()
-                    .filter(|&i| {
-                        self.names.items[i].published
-                            && request.matches_filters(&self.names.items[i])
-                    })
-                    .collect();
-                visible.sort_unstable_by_key(|&i| self.localized_name(i, language));
-                return Ok(self.localized_page(
-                    &request,
-                    visible.into_iter().map(|i| &self.names.items[i]),
-                    language,
-                ));
-            }
-            // Pyfa limits candidates before applying effective publication overrides.
-            let visible = self
-                .ship_indices
+        if request.view == CatalogView::Skills {
+            let positions = self
+                .skills_by_group
+                .find(&self.names, language, &request.text);
+            let mut visible: Vec<_> = positions
                 .iter()
-                .filter(matches)
-                .take(100)
+                .copied()
+                .filter(|&i| {
+                    let item = &self.names.items[i];
+                    item.published && request.matches_filters(item)
+                })
+                .collect();
+            visible.sort_unstable_by_key(|&i| self.localized_name(i, language));
+            return Ok(self.localized_page(
+                &request,
+                visible.into_iter().map(|i| &self.names.items[i]),
+                language,
+            ));
+        }
+        if request.view == CatalogView::Ships {
+            let positions = self.ships.find(&self.names, language, &request.text);
+            let visible = positions
+                .iter()
                 .map(|&index| &self.names.items[index])
                 .filter(|item| market_publication(item, false) && request.matches_filters(item));
             return Ok(self.localized_page(&request, visible, language));
         }
-        let names = self.names.items.iter().enumerate().map(|(index, item)| {
-            match language.translation_index() {
-                None => Some(item.name.as_ref()),
-                Some(lang) => self.translated_name(index, lang),
-            }
-        });
-        let positions = self.raw_search().find(language, &request.text, names);
+        let positions = match language.translation_index() {
+            None => self.english_search().find(&request.text),
+            Some(lang) => self.translated_search.find(
+                lang,
+                &request.text,
+                (0..self.names.items.len()).map(|index| self.translated_name(index, lang)),
+            ),
+        };
         let matches = positions
             .iter()
             .map(|&index| &self.names.items[index])
@@ -645,7 +671,7 @@ impl BrowseIndex {
             language,
             text,
             jargon,
-            self.raw_search(),
+            || self.english_search(),
             |index| match translated {
                 Some(language) => self.translated_name(index, language),
                 None => Some(self.names.items[index].name.as_ref()),
@@ -1369,6 +1395,37 @@ mod tests {
     use std::{env, path::PathBuf};
 
     use super::*;
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn only_full_english_search_indexes_all_english_names() {
+        let path = PathBuf::from(env::var_os("RUFA_EVE_DB").unwrap());
+        let catalog = super::super::Preview::open(&path).unwrap().browse_index;
+        for (view, language, text) in [
+            ("ships", "en", "kest*"),
+            ("skills", "en", "missile"),
+            ("market", "en", "re:Shield"),
+            ("market", "zh", "导弹"),
+            ("raw", "ru", "ракет"),
+            ("raw", "zh", "导弹"),
+            ("raw", "ru", "РАКЕТ"),
+            ("market", "en", "launcher"),
+            ("raw", "en", "shield"),
+        ] {
+            let request: BrowseCatalog = serde_json::from_value(serde_json::json!({
+                "view": view, "game_data_language": language, "text": text,
+            }))
+            .unwrap();
+            request.validate().unwrap();
+            let page = catalog.browse(request, None).unwrap();
+            assert!(!page.items.is_empty(), "{view} {language} {text}");
+            assert_eq!(
+                catalog.raw_search.get().is_some(),
+                matches!(text, "launcher" | "shield"),
+                "{view} {language} {text}"
+            );
+        }
+    }
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
