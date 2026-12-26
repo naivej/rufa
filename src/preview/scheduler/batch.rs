@@ -2,17 +2,61 @@
 //! stream lets any result release space for the next candidate.
 
 use std::{collections::HashMap, sync::Arc};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 use tokio_util::sync::CancellationToken;
 
 use super::{
     ComparisonMetrics, ComparisonRequest, Delivery, Issue, Key, MetricKey, Policy, Product,
     ScheduledPilot, Scheduler, State, Ticket, Waiter, cancelled,
 };
-use crate::{Fit, preview::LocalVariant};
+use crate::{
+    Fit,
+    preview::{LocalVariant, MAX_COMPARISONS},
+};
 
 // Leave room in the shared queue for other comparisons to make progress.
 pub(super) const WINDOW: usize = super::MAX_EVALUATIONS / 2;
+
+// Reserve a first row for every comparison. Local, revision, fleet and
+// multi-view batches share only the remaining slots. The queue still
+// accounts separately for jobs finishing after cancellation.
+pub(super) const SPARE_ROWS: usize = super::MAX_EVALUATIONS - MAX_COMPARISONS;
+
+pub(in crate::preview) struct Window<'a> {
+    comparisons: &'a Semaphore,
+    spare: &'a Semaphore,
+    held: SemaphorePermit<'a>,
+}
+
+impl Window<'_> {
+    // Return surplus as the batch drains. On each refill,
+    // revisit the fair share as other calls come and go.
+    pub(in crate::preview) fn refill(&mut self, pending: usize, limit: usize) -> usize {
+        let active = (MAX_COMPARISONS - self.comparisons.available_permits()).max(1);
+        let goal = (SPARE_ROWS / active)
+            .min(limit.saturating_sub(1))
+            .max(pending.saturating_sub(1));
+        let held = self.held.num_permits();
+        if goal < held {
+            drop(self.held.split(held - goal));
+        } else if goal > held {
+            let take = (goal - held).min(self.spare.available_permits());
+            if take != 0
+                && let Ok(more) = self.spare.try_acquire_many(take as u32)
+            {
+                self.held.merge(more);
+            }
+        }
+        self.held.num_permits() + 1
+    }
+
+    // With just one slow row in flight we might never get a completion to
+    // trigger a refill. Also wake when another comparison returns a slot.
+    pub(in crate::preview) async fn borrow_second_slot(&mut self) {
+        let slot = self.spare.acquire().await.expect("open row budget");
+        self.held.merge(slot);
+    }
+}
 
 pub(in crate::preview) enum LocalPlan<F> {
     Rejected(Box<LocalVariant>),
@@ -33,6 +77,17 @@ fn fit(value: Product) -> Arc<ComparisonMetrics> {
 }
 
 impl Scheduler {
+    pub(in crate::preview) fn batch_window<'a>(&'a self, comparisons: &'a Semaphore) -> Window<'a> {
+        Window {
+            comparisons,
+            spare: &self.spare_rows,
+            held: self
+                .spare_rows
+                .try_acquire_many(0)
+                .expect("open row budget"),
+        }
+    }
+
     fn admit_local(
         &self,
         state: &mut State,
@@ -63,17 +118,17 @@ impl Scheduler {
     pub(in crate::preview) async fn local_rows<F>(
         &self,
         mut candidates: impl ExactSizeIterator<Item = Result<LocalPlan<F>, Issue>>,
-        alone: bool,
+        comparisons: &Semaphore,
         cancel: &CancellationToken,
     ) -> Result<Vec<LocalVariant>, Issue>
     where
         F: FnOnce(Result<Arc<ComparisonMetrics>, Issue>) -> LocalVariant,
     {
         let count = candidates.len();
-        let window = if alone { WINDOW } else { 1 };
-        let _workers = (count > window).then(|| self.batch_workers());
+        let mut slots = self.batch_window(comparisons);
+        let _workers = (count > WINDOW).then(|| self.batch_workers());
         let mut rows = Vec::with_capacity(count);
-        let (tx, mut rx) = mpsc::channel(window);
+        let (tx, mut rx) = mpsc::channel(count.clamp(1, WINDOW));
         let mut pending: HashMap<usize, (Waiter, F)> = HashMap::new();
         let mut complete = Vec::new();
         let mut replies = Vec::new();
@@ -82,6 +137,8 @@ impl Scheduler {
             if cancel.is_cancelled() {
                 return Err(cancelled());
             }
+            let remaining = count - rows.len() + pending.len();
+            let window = slots.refill(pending.len(), remaining.min(WINDOW));
             while rows.len() < count && pending.len() + jobs.len() < window {
                 match candidates.next().expect("checked candidate count")? {
                     LocalPlan::Rejected(row) => rows.push(Some(*row)),
@@ -123,6 +180,7 @@ impl Scheduler {
             tokio::select! {
                 _ = cancel.cancelled() => return Err(cancelled()),
                 _ = rx.recv_many(&mut replies, window) => {}
+                _ = slots.borrow_second_slot(), if window == 1 && rows.len() < count => continue,
             }
             for (index, outcome) in replies.drain(..) {
                 let (mut waiter, finish) = pending.remove(&index).expect("pending candidate");

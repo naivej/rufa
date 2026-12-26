@@ -7,8 +7,8 @@ use futures_util::{TryStreamExt, stream::FuturesUnordered};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    ComparisonRequest, EvaluateFits, Issue, MAX_COMPARISONS, MAX_VARIANTS, PilotPreset, Preview,
-    Revision, RevisionSource, Variant, projected_targeting, unknown_revision,
+    ComparisonRequest, EvaluateFits, Issue, MAX_VARIANTS, PilotPreset, Preview, Revision,
+    RevisionSource, Variant, projected_targeting, unknown_revision,
 };
 
 struct Comparison<'a> {
@@ -19,35 +19,40 @@ struct Comparison<'a> {
 }
 
 impl Preview {
-    /// A single call can fill the workers. Competing calls enter one row at
-    /// a time so they share the bounded queue. Refill on *any* completion,
-    /// even when the first input is slow. Cancellation drops all waiters.
+    /// Refill on any completion, even when the first input is slow.
+    /// Cancellation drops the waiters and returns spare queue slots.
     pub(super) async fn ordered_variants<T, F: Future<Output = Result<T, Issue>>>(
         &self,
         pending: impl Iterator<Item = F>,
     ) -> Result<Vec<T>, Issue> {
-        let window = if self.comparisons.available_permits() == MAX_COMPARISONS - 1 {
-            MAX_VARIANTS
-        } else {
-            1
-        };
+        let mut window = self.scheduler.batch_window(&self.comparisons);
         let mut results = Vec::with_capacity(pending.size_hint().0);
         async fn indexed<T>(
             (i, future): (usize, impl Future<Output = Result<T, Issue>>),
         ) -> Result<(usize, T), Issue> {
             future.await.map(|row| (i, row))
         }
-        let mut jobs = pending.enumerate();
+        let mut jobs = pending.enumerate().fuse();
         let mut ready = FuturesUnordered::new();
-        for job in jobs.by_ref().take(window) {
-            ready.push(indexed(job));
-        }
-        while let Some((i, row)) = ready.try_next().await? {
-            results.resize_with(results.len().max(i + 1), || None);
-            results[i] = Some(row);
-            if let Some(job) = jobs.next() {
+        loop {
+            let limit = jobs
+                .size_hint()
+                .1
+                .unwrap_or(MAX_VARIANTS)
+                .saturating_add(ready.len());
+            let capacity = window.refill(ready.len(), limit.min(MAX_VARIANTS));
+            for job in jobs.by_ref().take(capacity - ready.len()) {
                 ready.push(indexed(job));
             }
+            let next = tokio::select! {
+                next = ready.try_next() => next?,
+                _ = window.borrow_second_slot(), if capacity == 1 && limit > 1 => continue,
+            };
+            let Some((i, row)) = next else {
+                break;
+            };
+            results.resize_with(results.len().max(i + 1), || None);
+            results[i] = Some(row);
         }
         Ok(results
             .into_iter()

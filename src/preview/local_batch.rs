@@ -406,11 +406,13 @@ impl Preview {
         batches: &[Batch<'_>],
         cancellation: &CancellationToken,
     ) -> Result<Vec<LocalVariant>, Issue> {
-        let alone = self.comparisons.available_permits() == super::MAX_COMPARISONS - 1;
         let plans = candidates.enumerate().map(|(index, row)| {
             self.plan_local(index, row, &batches[index % batches.len()], cancellation)
         });
-        let result = self.scheduler.local_rows(plans, alone, cancellation).await;
+        let result = self
+            .scheduler
+            .local_rows(plans, &self.comparisons, cancellation)
+            .await;
         check_batch(cancellation)?;
         result
     }

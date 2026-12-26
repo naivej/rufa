@@ -619,6 +619,7 @@ impl Shared {
 
 pub(super) struct Scheduler {
     pub(super) worker_limit: usize,
+    spare_rows: tokio::sync::Semaphore,
     shared: Arc<Shared>,
     preparation: Option<std::thread::JoinHandle<()>>,
 }
@@ -1411,6 +1412,7 @@ impl Scheduler {
     ) -> Self {
         Self {
             worker_limit,
+            spare_rows: tokio::sync::Semaphore::new(batch::SPARE_ROWS),
             preparation: None,
             shared: Arc::new(Shared {
                 ready: std::sync::Condvar::new(),
@@ -2160,12 +2162,15 @@ mod tests {
             preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
             let preview = Arc::new(preview);
             let shared = &preview.scheduler.shared;
-            let start = || {
+            let start = |ships: Vec<u32>| {
                 let preview = preview.clone();
-                let candidate = serde_json::json!({"fit":{"ship_type_id":602,"modules":[]}});
+                let candidates: Vec<_> = ships
+                    .into_iter()
+                    .map(|id| serde_json::json!({"fit":{"ship_type_id":id,"modules":[]}}))
+                    .collect();
                 let input = serde_json::from_value(serde_json::json!({
                     "pilot":{"default_skill_level":5,"skill_levels":{}},
-                    "candidates":vec![candidate;128]
+                    "candidates":candidates
                 }))
                 .unwrap();
                 tokio::spawn(async move {
@@ -2184,23 +2189,97 @@ mod tests {
                     .map(|job| job.listeners.len())
                     .sum::<usize>()
             };
-            let first = start();
-            until(|| calls.load(Ordering::SeqCst) == 1 && waiters() > 1).await;
-            let joined = start();
-            until(|| waiters() > batch::WINDOW).await;
+            let first = start(vec![602; 128]);
+            until(|| calls.load(Ordering::SeqCst) == 1 && waiters() == batch::WINDOW).await;
+            let joined = start(vec![602; 128]);
+            // The first batch holds 15 spare slots. The second comparison
+            // has its baseline slot and can borrow the remaining spare.
+            let second = 1 + batch::SPARE_ROWS - (batch::WINDOW - 1);
+            until(|| waiters() == batch::WINDOW + second).await;
+            // No spare slots remain. The last call joins the same slow
+            // calculation and needs a slot for its second, independent row.
+            let late = start(vec![602, 587]);
+            until(|| waiters() == batch::WINDOW + second + 1).await;
             first.abort();
             assert!(first.await.unwrap_err().is_cancelled());
-            until(|| waiters() == 1).await;
+            // A returned slot must wake the late batch without waiting for
+            // the shared calculation to finish.
+            until(|| calls.load(Ordering::SeqCst) == 2).await;
+            assert_eq!(waiters(), second + 2);
             gate.open();
-            let rows = joined.await.unwrap().unwrap();
-            assert_eq!(rows.variants.len(), 128);
-            assert!(
-                rows.variants
-                    .iter()
-                    .all(|r| matches!(r, super::super::LocalVariant::Complete { .. }))
-            );
-            assert_eq!(calls.load(Ordering::SeqCst), 1);
+            for (task, count) in [(joined, 128), (late, 2)] {
+                let rows = task.await.unwrap().unwrap();
+                assert_eq!(rows.variants.len(), count);
+                assert!(
+                    rows.variants
+                        .iter()
+                        .all(|r| matches!(r, super::super::LocalVariant::Complete { .. }))
+                );
+            }
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
             until(|| shared.state.lock().unwrap().workers == 0).await;
+            assert_eq!(
+                preview.scheduler.spare_rows.available_permits(),
+                batch::SPARE_ROWS
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn independent_local_candidates_leave_room_for_every_admitted_comparison() {
+        use super::super::{LocalVariant, MAX_COMPARISONS, Preview};
+        use futures_util::future::join_all;
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let mut preview = Preview::open(std::path::Path::new(&db)).unwrap();
+            let (scheduler, _, gate) = blocked_scheduler();
+            preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
+            let shared = &preview.scheduler.shared;
+            let cancel = CancellationToken::new();
+            let ships = [
+                602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698, 3514,
+            ];
+            let calls = (0..MAX_COMPARISONS).map(|i| {
+                // Distinct pilots for the first two windows. Later calls
+                // each start at a different hull before reusing shared work.
+                let level = match i {
+                    0 => 5,
+                    1 => 3,
+                    _ => 0,
+                };
+                let mut order = ships;
+                order.rotate_left(i);
+                let candidates = order.map(|id| json!({"fit": {"ship_type_id": id}}));
+                let input = serde_json::from_value(json!({
+                    "pilot": {"default_skill_level": level, "skill_levels": {}},
+                    "candidates": candidates
+                }))
+                .unwrap();
+                preview.evaluate_local(input, &cancel)
+            });
+            let (results, ()) = tokio::join!(biased;
+                join_all(calls),
+                async {
+                    until(|| shared.state.lock().unwrap().outstanding == MAX_EVALUATIONS).await;
+                    assert_eq!(preview.comparisons.available_permits(), 0);
+                    gate.open();
+                }
+            );
+            for rows in results {
+                let variants = rows.unwrap().variants;
+                assert_eq!(variants.len(), ships.len());
+                for (i, row) in variants.iter().enumerate() {
+                    assert!(matches!(row, LocalVariant::Complete { index, .. } if *index == i));
+                }
+            }
+            assert_eq!(preview.comparisons.available_permits(), MAX_COMPARISONS);
+            assert_eq!(
+                preview.scheduler.spare_rows.available_permits(),
+                batch::SPARE_ROWS
+            );
         });
     }
 
@@ -2210,48 +2289,53 @@ mod tests {
         runtime().block_on(async {
             let db = std::env::var_os("RUFA_EVE_DB").unwrap();
             let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
-            for position in [0, 1, batch::WINDOW / 2, batch::WINDOW - 1, batch::WINDOW] {
-                let gate = TestGate(Arc::new((Mutex::new(false), Condvar::new())));
-                let blocked = gate.0.clone();
-                let finished = Arc::new(AtomicUsize::new(0));
-                let counter = finished.clone();
-                preview.scheduler = Scheduler::with_work(move |fit, _, _, _| {
-                    if fit.ship_type_id == 602 {
-                        let (lock, condition) = &*blocked;
-                        let mut open = lock.lock().unwrap();
-                        while !*open {
-                            open = condition.wait(open).unwrap();
+            // An overlapping comparison must not force a later batch to
+            // serialize behind its first unfinished row.
+            for occupied in [0, 1, super::super::MAX_COMPARISONS - 1] {
+                let _others = preview.comparisons.try_acquire_many(occupied as u32).unwrap();
+                for position in [0, 1, batch::WINDOW / 2, batch::WINDOW - 1, batch::WINDOW] {
+                    let gate = TestGate(Arc::new((Mutex::new(false), Condvar::new())));
+                    let blocked = gate.0.clone();
+                    let finished = Arc::new(AtomicUsize::new(0));
+                    let counter = finished.clone();
+                    preview.scheduler = Scheduler::with_work(move |fit, _, _, _| {
+                        if fit.ship_type_id == 602 {
+                            let (lock, condition) = &*blocked;
+                            let mut open = lock.lock().unwrap();
+                            while !*open {
+                                open = condition.wait(open).unwrap();
+                            }
                         }
+                        counter.fetch_add(1, Ordering::SeqCst);
+                        Ok(result())
+                    });
+                    // The blocked row must not keep later windows from being submitted.
+                    let mut candidates = [
+                        602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698, 3514,
+                        12733,
+                    ]
+                    .map(|ship| {
+                        serde_json::json!({
+                            "fit": {"ship_type_id": ship, "modules": []},
+                            "pilot": {"default_skill_level": 5, "skill_levels": {}}
+                        })
+                    });
+                    candidates.swap(0, position);
+                    let input =
+                        serde_json::from_value(serde_json::json!({"candidates": candidates})).unwrap();
+                    let token = CancellationToken::new();
+                    let (rows, ()) = tokio::join!(
+                        preview.evaluate_local(input, &token),
+                        async {
+                            until(|| finished.load(Ordering::SeqCst) == candidates.len() - 1).await;
+                            gate.open();
+                        }
+                    );
+                    let variants = rows.unwrap().variants;
+                    assert_eq!(variants.len(), candidates.len());
+                    for (i, row) in variants.iter().enumerate() {
+                        assert!(matches!(row, super::super::LocalVariant::Complete { index, .. } if *index == i));
                     }
-                    counter.fetch_add(1, Ordering::SeqCst);
-                    Ok(result())
-                });
-                // The blocked row must not keep later windows from being submitted.
-                let mut candidates = [
-                    602, 587, 603, 629, 621, 620, 623, 622, 607, 645, 626, 627, 650, 583, 24698, 3514,
-                    12733,
-                ]
-                .map(|ship| {
-                    serde_json::json!({
-                        "fit": {"ship_type_id": ship, "modules": []},
-                        "pilot": {"default_skill_level": 5, "skill_levels": {}}
-                    })
-                });
-                candidates.swap(0, position);
-                let input =
-                    serde_json::from_value(serde_json::json!({"candidates": candidates})).unwrap();
-                let token = CancellationToken::new();
-                let (rows, ()) = tokio::join!(
-                    preview.evaluate_local(input, &token),
-                    async {
-                        until(|| finished.load(Ordering::SeqCst) == candidates.len() - 1).await;
-                        gate.open();
-                    }
-                );
-                let variants = rows.unwrap().variants;
-                assert_eq!(variants.len(), candidates.len());
-                for (i, row) in variants.iter().enumerate() {
-                    assert!(matches!(row, super::super::LocalVariant::Complete { index, .. } if *index == i));
                 }
             }
         });
@@ -2292,34 +2376,46 @@ mod tests {
         runtime().block_on(async {
             let (mut preview, workspace, id) = capacitor_workspace().await;
             let token = CancellationToken::new();
-            let (scheduler, calls, gate) = blocked_scheduler();
-            preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
-            let request = EvaluateFits {
-                workspace,
-                revisions: vec![id, 999, id, id],
-                pilots: vec![PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured],
-                metrics: ComparisonRequest::Fitting,
-            };
-            let work = tokio::spawn(async move { preview.evaluate(request, &token).await });
-            until(|| calls.load(Ordering::SeqCst) == TEST_WORKERS).await;
-            gate.open();
-            let result = serde_json::to_value(work.await.unwrap().unwrap()).unwrap();
-            let rows = result["variants"].as_array().unwrap();
-            assert_eq!(rows.len(), 12);
-            for (index, row) in rows.iter().enumerate() {
-                let revision = [id, 999, id, id][index / 3];
-                assert_eq!(row["revision"], revision);
-                assert_eq!(row["pilot"], ["all_0", "all_5", "captured"][index % 3]);
-                if revision == 999 {
-                    assert_eq!(row["issue"]["code"], "unknown_revision");
-                    assert_eq!(row["issue"]["field"], "revisions[1]");
-                } else if index % 3 == 2 {
-                    assert_eq!(row["outcome"], "failed");
-                } else {
-                    assert_eq!(row["outcome"], "complete");
+            for reserved in [0, batch::SPARE_ROWS] {
+                let (scheduler, calls, gate) = blocked_scheduler();
+                preview.scheduler = Arc::try_unwrap(scheduler).ok().unwrap();
+                let request = EvaluateFits {
+                    workspace,
+                    revisions: vec![id, 999, id, id],
+                    pilots: vec![PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured],
+                    metrics: ComparisonRequest::Fitting,
+                };
+                let held = preview
+                    .scheduler
+                    .spare_rows
+                    .try_acquire_many(reserved as u32)
+                    .unwrap();
+                let (work, ()) = tokio::join!(preview.evaluate(request, &token), async {
+                    if reserved == batch::SPARE_ROWS {
+                        until(|| calls.load(Ordering::SeqCst) == 1).await;
+                    }
+                    drop(held);
+                    until(|| calls.load(Ordering::SeqCst) == TEST_WORKERS).await;
+                    gate.open();
+                });
+                let result = serde_json::to_value(work.unwrap()).unwrap();
+                let rows = result["variants"].as_array().unwrap();
+                assert_eq!(rows.len(), 12);
+                for (index, row) in rows.iter().enumerate() {
+                    let revision = [id, 999, id, id][index / 3];
+                    assert_eq!(row["revision"], revision);
+                    assert_eq!(row["pilot"], ["all_0", "all_5", "captured"][index % 3]);
+                    if revision == 999 {
+                        assert_eq!(row["issue"]["code"], "unknown_revision");
+                        assert_eq!(row["issue"]["field"], "revisions[1]");
+                    } else if index % 3 == 2 {
+                        assert_eq!(row["outcome"], "failed");
+                    } else {
+                        assert_eq!(row["outcome"], "complete");
+                    }
                 }
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
             }
-            assert_eq!(calls.load(Ordering::SeqCst), 2);
         });
     }
 
