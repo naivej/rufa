@@ -35,6 +35,8 @@ pub(in crate::preview) const VERIFIER: &str = if cfg!(windows) { "rufa.exe" } el
 const INSTALL_FILES: [&str; 4] = [LIBRARY, VERIFIER, "registration.json", "launcher.py"];
 
 pub(in crate::preview) use platform::verify_install_root;
+#[cfg(windows)]
+pub(in crate::preview) use platform::{create_private_directory, private_file, trusted_path};
 
 fn validate_name(root: &Path, name: &str) -> io::Result<()> {
     let stem = name

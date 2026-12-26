@@ -35,6 +35,10 @@ fn main() {
 }};
 const PINNED_DB_BYTES: u64 = {db_bytes};
 pub const PYFA_ORACLE_SOURCE_SHA256: &str = {oracle_sha256:?};
+#[cfg(feature = \"mcp-preview\")]
+pub(crate) const SOURCE_ZIP_SHA256: &str = {zip_sha256:?};
+#[cfg(feature = \"mcp-preview\")]
+pub(crate) const SOURCE_ZIP_FILES: usize = {zip_files};
 ",
         commit = text("commit"),
         client_build = number("client_build"),
@@ -43,6 +47,8 @@ pub const PYFA_ORACLE_SOURCE_SHA256: &str = {oracle_sha256:?};
         db_sha256 = text("db_sha256"),
         db_bytes = number("db_bytes"),
         oracle_sha256 = text("oracle_source_sha256"),
+        zip_sha256 = text("source_zip_sha256"),
+        zip_files = number("source_zip_files"),
     );
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("Cargo OUT_DIR"));
     fs::write(out.join("pyfa_pin.rs"), output).expect("write compiled Pyfa pin");

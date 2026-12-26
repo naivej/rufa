@@ -1,4 +1,5 @@
 use super::*;
+use std::os::windows::fs::OpenOptionsExt;
 use std::{
     ffi::c_void,
     os::windows::{
@@ -191,7 +192,7 @@ fn check_ntfs(file: &File) -> io::Result<()> {
     Ok(())
 }
 
-fn check_acl(file: &File, user: PSID, directory: bool) -> io::Result<()> {
+fn security(file: &File) -> io::Result<(LocalDescriptor, PSID, *mut ACL)> {
     let mut owner: PSID = ptr::null_mut();
     let mut acl: *mut ACL = ptr::null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = ptr::null_mut();
@@ -210,15 +211,88 @@ fn check_acl(file: &File, user: PSID, directory: bool) -> io::Result<()> {
     if code != 0 {
         return Err(io::Error::from_raw_os_error(code as i32));
     }
-    let _descriptor = LocalDescriptor(descriptor);
-    if owner.is_null() || acl.is_null() || unsafe { EqualSid(owner, user) } == 0 {
-        return Err(invalid(
-            "Backup owner or DACL does not match the current user.",
-        ));
+    let descriptor = LocalDescriptor(descriptor);
+    if owner.is_null() || acl.is_null() {
+        return Err(invalid("Missing owner or DACL."));
+    }
+    Ok((descriptor, owner, acl))
+}
+
+pub(in crate::preview) fn private_file(path: &Path) -> io::Result<File> {
+    let user_buffer = current_user()?;
+    let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let file = open_validation(path, false)?;
+    info(&file, false)?;
+    check_acl(&file, user, false)?;
+    Ok(file)
+}
+
+pub(in crate::preview) fn trusted_path(path: &Path, directory: bool, leaf: bool) -> io::Result<()> {
+    use windows_sys::Win32::Security::Authorization::ConvertStringSidToSidW;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .access_mode(READ_CONTROL)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS)
+        .open(path)?;
+    let (_descriptor, owner, acl) = security(&file)?;
+    let user_buffer = current_user()?;
+    // SAFETY: The token buffer and the security descriptor own the SIDs for
+    // the duration of the comparisons. Do not accept a null DACL.
+    let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+    let mut system = Vec::new();
+    for sid in [
+        "S-1-3-4", // OWNER RIGHTS applies to the verified owner.
+        "S-1-5-18",
+        "S-1-5-32-544",
+        "S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464",
+    ] {
+        let mut raw = ptr::null_mut();
+        if unsafe { ConvertStringSidToSidW(wide(OsStr::new(sid))?.as_ptr(), &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        system.push(LocalDescriptor(raw));
+    }
+    let trusted = |sid: PSID| unsafe {
+        EqualSid(sid, user) != 0 || system.iter().any(|known| EqualSid(sid, known.0) != 0)
+    };
+    if !trusted(owner) {
+        return Err(invalid("Untrusted Windows owner."));
+    }
+    // Protect the path against ACL changes and deletion of children. A
+    // drive root may grant creation of unrelated siblings to ordinary users.
+    // WRITE_DAC, WRITE_OWNER and GENERIC_ALL are never safe. Also
+    // forbid DELETE_CHILD on ancestors, plus DELETE, GENERIC_WRITE and
+    // add/append rights on the actual protected directory or file.
+    let rights =
+        0x100c_0000 | if directory { 0x40 } else { 0 } | if leaf { 0x4001_0006 } else { 0 };
+    for i in 0..unsafe { (*acl).AceCount } {
+        let mut raw = ptr::null_mut();
+        if unsafe { GetAce(acl, i.into(), &mut raw) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        let ace = unsafe { &*(raw as *const ACCESS_ALLOWED_ACE) };
+        if ace.Header.AceFlags & 8 != 0 || ace.Header.AceType == 1 {
+            continue;
+        }
+        if ace.Header.AceType != 0
+            || (ace.Mask & rights != 0 && !trusted(ptr::addr_of!(ace.SidStart).cast_mut().cast()))
+        {
+            return Err(invalid(
+                "An untrusted Windows principal can modify this path.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_acl(file: &File, user: PSID, directory: bool) -> io::Result<()> {
+    let (descriptor, owner, acl) = security(file)?;
+    if unsafe { EqualSid(owner, user) } == 0 {
+        return Err(invalid("Backup owner does not match the current user."));
     }
     let mut control = 0;
     let mut revision = 0;
-    if unsafe { GetSecurityDescriptorControl(descriptor, &mut control, &mut revision) } == 0 {
+    if unsafe { GetSecurityDescriptorControl(descriptor.0, &mut control, &mut revision) } == 0 {
         return Err(io::Error::last_os_error());
     }
     if directory && control & SE_DACL_PROTECTED == 0 {
@@ -418,41 +492,18 @@ impl Drop for ManagedBackup {
     }
 }
 
-#[cfg(test)]
-fn create_private_directory(path: &Path) -> io::Result<()> {
+pub(in crate::preview) fn create_private_directory(path: &Path) -> io::Result<()> {
     use windows_sys::Win32::{
         Security::{
             Authorization::{
                 ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             },
-            SECURITY_ATTRIBUTES, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_OWNER,
-            TokenOwner,
+            SECURITY_ATTRIBUTES,
         },
         Storage::FileSystem::CreateDirectoryW,
     };
     let user_buffer = current_user()?;
     let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
-    // Elevated Windows runners can assign new files to Administrators. Exercise
-    // the same owner-only directory, lock and staging files as a desktop user.
-    // Only the test process changes its default owner, never the backup checks.
-    let mut token = ptr::null_mut();
-    // SAFETY: the handle belongs to this process and user_buffer keeps the SID alive.
-    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT, &mut token) } == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    let token = unsafe { File::from_raw_handle(token) };
-    let owner = TOKEN_OWNER { Owner: user };
-    if unsafe {
-        SetTokenInformation(
-            token.as_raw_handle(),
-            TokenOwner,
-            ptr::from_ref(&owner).cast(),
-            size_of::<TOKEN_OWNER>() as u32,
-        )
-    } == 0
-    {
-        return Err(io::Error::last_os_error());
-    }
     let mut sid_string = ptr::null_mut();
     if unsafe { ConvertSidToStringSidW(user, &mut sid_string) } == 0 {
         return Err(io::Error::last_os_error());
@@ -467,7 +518,7 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
     let sid = String::from_utf16(unsafe { std::slice::from_raw_parts(sid_string, len) })
         .map_err(|_| invalid("Invalid current user SID."))?;
     drop(sid_owner);
-    let sddl = wide(OsStr::new(&format!("D:P(A;OICI;FA;;;{sid})")))?;
+    let sddl = wide(OsStr::new(&format!("O:{sid}D:P(A;OICI;FA;;;{sid})")))?;
     let mut descriptor = ptr::null_mut();
     if unsafe {
         ConvertStringSecurityDescriptorToSecurityDescriptorW(
@@ -495,5 +546,31 @@ fn create_private_directory(path: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 pub(in crate::preview) fn provision_test_root(path: &Path) -> io::Result<()> {
+    use windows_sys::Win32::Security::{
+        SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_OWNER, TokenOwner,
+    };
+    let user_buffer = current_user()?;
+    let user = unsafe { (*(user_buffer.as_ptr() as *const TOKEN_USER)).User.Sid };
+    // Elevated Windows runners can assign new files to Administrators. Exercise
+    // the same owner-only directory, lock and staging files as a desktop user.
+    // Only the test process changes its default owner, never the backup checks.
+    let mut token = ptr::null_mut();
+    // SAFETY: the handle belongs to this process and user_buffer keeps the SID alive.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_DEFAULT, &mut token) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let token = unsafe { File::from_raw_handle(token) };
+    let owner = TOKEN_OWNER { Owner: user };
+    if unsafe {
+        SetTokenInformation(
+            token.as_raw_handle(),
+            TokenOwner,
+            ptr::from_ref(&owner).cast(),
+            size_of::<TOKEN_OWNER>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
     create_private_directory(path)
 }

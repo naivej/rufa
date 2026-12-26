@@ -281,6 +281,8 @@ def source_manifest(source, vendor, revisions, recipe_files):
         tables += ("src/preview/pyfa_market_damage_weights.json",)
     if (product / "src/pyfa_db_blocks.json").is_file():
         tables += ("src/pyfa_db_blocks.json",)
+    if (product / "pyfa_adapter/runtime.json").is_file():
+        tables += ("pyfa_adapter/runtime.json", "tools/managed_runtime.py")
     if has_item_effects(product):
         tables += ("src/preview/pyfa_item_effects.json",)
     build = ("Cargo.lock", "Cargo.toml", "LICENSE", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",

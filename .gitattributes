@@ -6,4 +6,6 @@ src/preview/pyfa_market_damage_weights.json text eol=lf
 src/preview/pyfa_market_search.json text eol=lf
 src/preview/pyfa_item_effects.json text eol=lf
 tools/prepare.py text eol=lf
+pyfa_adapter/runtime.json text eol=lf
+pyfa_adapter/launcher.py text eol=lf
 tests/fixtures/*.eft -text diff

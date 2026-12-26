@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct McpAttachProfile {
-    /// Absolute path to a Pyfa profile directory containing saveddata.db. Omit to attach the auto-detected Pyfa profile when available.
+    /// Absolute path to a Pyfa profile directory containing saveddata.db. Omit for the registered managed profile, otherwise the auto-detected Pyfa profile.
     #[serde(default)]
     save_directory: Option<String>,
 }
@@ -1368,14 +1368,14 @@ impl Server {
     }
 
     #[tool(
-        description = "Show the engine, supported inputs, metrics, resource_fields, validation status and any auto-detected Pyfa profile (detected_pyfa_profile) before evaluating fits. implementation.pyfa identifies the target Pyfa release, EVE client build and game database dump time in Unix seconds. Use resource_fields to identify the fitting resource values in each result."
+        description = "Show the engine, supported inputs, metrics, resource_fields, validation status and the default attachment path (detected_pyfa_profile, managed registration first) before evaluating fits. implementation.pyfa identifies the target Pyfa release, EVE client build and game database dump time in Unix seconds. Use resource_fields to identify the fitting resource values in each result."
     )]
     fn describe_environment(&self) -> Json<Environment> {
         Json(self.preview.describe())
     }
 
     #[tool(
-        description = "Attach a Pyfa profile by absolute save_directory, or omit save_directory to attach the auto-detected Pyfa profile (typically ~/.pyfa). Use its profile handle with browse_saved_fits or capture_fit for committed saved data, schema 51. access.mode is managed_offline for the operator's matching offline profile, managed_live for the matching desktop with negotiated capability flags, or committed_only with an issue explaining the limitation. When present, pass access.startup_language.ui_locale and game_data_language to browse_catalog with view=ship_groups. Use game_data_language alone for Market searches in browse_catalog. Reuse access.profile_generation for guarded saves or live requests. The actions recheck the registration and applicable guards."
+        description = "Attach a Pyfa profile by absolute save_directory, or omit save_directory to attach the configured managed profile or, without registration, the auto-detected profile (typically ~/.pyfa). Use its profile handle with browse_saved_fits or capture_fit for committed saved data, schema 51. access.mode is managed_offline for the operator's matching offline profile, managed_live for the matching desktop with negotiated capability flags, or committed_only with an issue explaining the limitation. When present, pass access.startup_language.ui_locale and game_data_language to browse_catalog with view=ship_groups. Use game_data_language alone for Market searches in browse_catalog. Reuse access.profile_generation for guarded saves or live requests. The actions recheck the registration and applicable guards."
     )]
     fn attach_profile(
         &self,
@@ -2043,12 +2043,7 @@ fn detect_eve_db(exe_dir: Option<&Path>) -> Result<PathBuf, Box<dyn std::error::
             "Could not determine the rufa executable directory; pass --eve-db PATH.".into(),
         );
     };
-    let candidates = [
-        dir.join("eve.db"),
-        dir.join("app").join("eve.db"),
-        dir.join("..").join("Resources").join("eve.db"),
-        dir.join("Contents").join("Resources").join("eve.db"),
-    ];
+    let candidates = rufa::preview::setup::game_candidates(dir);
     for candidate in &candidates {
         if candidate.is_file() {
             return Ok(candidate.clone());
@@ -2071,29 +2066,21 @@ fn detect_pyfa_profile(
     home_dir: Option<&Path>,
     registered: Option<&Path>,
 ) -> Option<DetectedPyfaProfile> {
-    // This is descriptive only. Attachment still checks the registration,
-    // database generation and effective capabilities before granting access.
-    let describe = |dir: PathBuf, kind| {
-        let resolved = dir.canonicalize().ok()?;
-        Some(DetectedPyfaProfile {
-            save_directory: resolved.to_str()?.to_owned(),
-            kind,
-            read_only: registered != Some(resolved.as_path()),
-        })
+    // Selection alone never authorizes writes. Attachment rechecks identity.
+    let discovered = rufa::preview::setup::profile_candidates(exe_dir, home_dir)
+        .into_iter()
+        .find(|(dir, _)| dir.join("saveddata.db").is_file())
+        .and_then(|(dir, kind)| Some((dir.canonicalize().ok()?, kind)));
+    let (path, kind) = match (registered, discovered) {
+        (Some(profile), Some((found, kind))) if profile == found => (found, kind),
+        (Some(profile), _) => (profile.to_owned(), "registered"),
+        (None, found) => found?,
     };
-    if let Some(dir) = exe_dir.filter(|dir| dir.is_absolute()) {
-        for portable in [dir.join("saveddata"), dir.join("app").join("saveddata")] {
-            if portable.join("saveddata.db").is_file() {
-                return describe(portable, "portable");
-            }
-        }
-    }
-    let home = home_dir.filter(|dir| dir.is_absolute())?;
-    let default_dir = home.join(".pyfa");
-    if default_dir.join("saveddata.db").is_file() {
-        return describe(default_dir, "default");
-    }
-    None
+    Some(DetectedPyfaProfile {
+        save_directory: path.to_str()?.to_owned(),
+        kind,
+        read_only: registered.is_none(),
+    })
 }
 
 fn parse_positive_minutes(
@@ -2658,7 +2645,11 @@ mod esi_cli_tests {
         let portable = exe_dir.join("saveddata");
         std::fs::create_dir_all(&portable).unwrap();
         std::fs::write(portable.join("saveddata.db"), b"stub").unwrap();
-        let detected = detect(Some(&registered)).unwrap();
+        let managed = detect(Some(&registered)).unwrap();
+        assert_eq!(managed.kind, "registered");
+        assert_eq!(Path::new(&managed.save_directory), registered);
+        assert!(!managed.read_only);
+        let detected = detect(None).unwrap();
         assert_eq!(detected.kind, "portable");
         assert!(detected.read_only);
         let portable = portable.canonicalize().unwrap();

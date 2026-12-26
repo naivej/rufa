@@ -58,7 +58,7 @@ fn language_option<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<
     String::deserialize(input).map(Some)
 }
 
-fn valid_locale(locale: &str) -> bool {
+pub(super) fn valid_locale(locale: &str) -> bool {
     matches!(
         locale.as_bytes(),
         [b'a'..=b'z', b'a'..=b'z', b'_', b'A'..=b'Z', b'A'..=b'Z']
@@ -246,7 +246,7 @@ fn check_runtime(path: &Path, file: &File) -> Result<(), Issue> {
     Ok(())
 }
 
-fn hold_runtime(python: &Path) -> Result<File, Issue> {
+pub(super) fn hold_runtime(python: &Path) -> Result<File, Issue> {
     #[cfg(windows)]
     return hold_windows(python, false);
     #[cfg(unix)]
@@ -272,7 +272,7 @@ fn hold_runtime(python: &Path) -> Result<File, Issue> {
     }
 }
 
-fn hash(file: &mut File) -> Result<String, Issue> {
+pub(super) fn hash(file: &mut File) -> Result<String, Issue> {
     let mut digest = Sha256::new();
     std::io::copy(file, &mut digest)
         .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
@@ -382,110 +382,137 @@ fn pump_requests<W: Write>(
     }
 }
 
+struct CheckedInstall {
+    config: Registration,
+    profile: PathBuf,
+    game_db: PathBuf,
+    held: Vec<File>,
+}
+
+pub(super) fn verify_registration(registration: &Path, expected_hash: &str) -> Result<(), Issue> {
+    checked_install(registration, expected_hash).map(drop)
+}
+
+fn checked_install(registration: &Path, expected_hash: &str) -> Result<CheckedInstall, Issue> {
+    if !registration.is_absolute()
+        || registration.file_name().and_then(|s| s.to_str()) != Some("registration.json")
+    {
+        return Err(problem(
+            "unmanaged_install",
+            "Use an absolute registered installation.",
+            false,
+        ));
+    }
+    let root = registration
+        .parent()
+        .ok_or_else(|| problem("unmanaged_install", "Missing installation root.", false))?;
+    let dir = hold(root, None)?;
+    let mut reg = hold(registration, Some(&dir))?;
+    let mut bytes = Vec::new();
+    Read::by_ref(&mut reg)
+        .take(16_385)
+        .read_to_end(&mut bytes)
+        .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
+    if bytes.len() > 16_384 || format!("{:x}", Sha256::digest(&bytes)) != expected_hash {
+        return Err(problem(
+            "unmanaged_install",
+            "Registration hash differs from trusted configuration.",
+            false,
+        ));
+    }
+    let mut config: Registration = serde_json::from_slice(&bytes)
+        .map_err(|_| problem("unmanaged_install", "Invalid registration.", false))?;
+    config.pyfa_logging.normalize()?;
+    if config
+        .pyfa_language
+        .as_deref()
+        .is_some_and(|value| !valid_locale(value))
+    {
+        return Err(problem(
+            "unmanaged_install",
+            "Use a Pyfa interface locale in xx_YY form, such as ja_JP.",
+            false,
+        ));
+    }
+    if config.version != 1
+        || config.runtime_authority != "operator_certified_private_runtime"
+        || !config.source.is_absolute()
+        || !config.game_db.is_absolute()
+        || !config.profile.is_absolute()
+        || !config.backup.is_absolute()
+        || !config.python.is_absolute()
+    {
+        return Err(problem(
+            "unmanaged_install",
+            "Registration contains unsupported paths or version.",
+            false,
+        ));
+    }
+    let mut held = vec![dir, reg];
+    let installed = [
+        (root.join(LIBRARY), &config.native_sha256),
+        (root.join(VERIFIER), &config.verifier_sha256),
+        (root.join("launcher.py"), &config.launcher_sha256),
+    ];
+    for (path, expected) in &installed {
+        let mut file = hold(path, Some(&held[0]))?;
+        if &hash(&mut file)? != *expected {
+            return Err(problem(
+                "unmanaged_install",
+                "An installation file has changed.",
+                false,
+            ));
+        }
+        held.push(file);
+    }
+    let mut python = hold_runtime(&config.python)?;
+    if hash(&mut python)? != config.python_sha256 {
+        return Err(problem(
+            "unmanaged_install",
+            "The registered Python executable has changed.",
+            false,
+        ));
+    }
+    verify_live_install(root)?;
+    let profile = config
+        .profile
+        .canonicalize()
+        .map_err(|e| problem("profile_unavailable", e.to_string(), true))?;
+    let game_db = config
+        .game_db
+        .canonicalize()
+        .map_err(|e| problem("profile_unavailable", e.to_string(), true))?;
+    #[cfg(unix)]
+    {
+        // flock is advisory. Recheck the names after hashing, immediately
+        // before dispatch, and repeat verification in the launcher.
+        let names = [root, registration]
+            .into_iter()
+            .chain(installed.iter().map(|(path, _)| path.as_path()));
+        for (path, file) in names.zip(&held) {
+            crate::unix_files::verify(path, file).map_err(install_error)?;
+        }
+        check_runtime(&config.python, &python)?;
+    }
+    held.push(python);
+    Ok(CheckedInstall {
+        config,
+        profile,
+        game_db,
+        held,
+    })
+}
+
 impl LiveClient {
     /// Verify the protected installation and start exactly its registered Pyfa.
     pub fn launch(registration: &Path, expected_hash: &str) -> Result<Self, Issue> {
-        if !registration.is_absolute()
-            || registration.file_name().and_then(|s| s.to_str()) != Some("registration.json")
-        {
-            return Err(problem(
-                "unmanaged_install",
-                "Use an absolute registered installation.",
-                false,
-            ));
-        }
-        let root = registration
-            .parent()
-            .ok_or_else(|| problem("unmanaged_install", "Missing installation root.", false))?;
-        let dir = hold(root, None)?;
-        let mut reg = hold(registration, Some(&dir))?;
-        let mut bytes = Vec::new();
-        Read::by_ref(&mut reg)
-            .take(16_385)
-            .read_to_end(&mut bytes)
-            .map_err(|e| problem("unmanaged_install", e.to_string(), false))?;
-        if bytes.len() > 16_384 || format!("{:x}", Sha256::digest(&bytes)) != expected_hash {
-            return Err(problem(
-                "unmanaged_install",
-                "Registration hash differs from trusted configuration.",
-                false,
-            ));
-        }
-        let mut config: Registration = serde_json::from_slice(&bytes)
-            .map_err(|_| problem("unmanaged_install", "Invalid registration.", false))?;
-        config.pyfa_logging.normalize()?;
-        if config
-            .pyfa_language
-            .as_deref()
-            .is_some_and(|value| !valid_locale(value))
-        {
-            return Err(problem(
-                "unmanaged_install",
-                "Use a Pyfa interface locale in xx_YY form, such as ja_JP.",
-                false,
-            ));
-        }
-        if config.version != 1
-            || config.runtime_authority != "operator_certified_private_runtime"
-            || !config.source.is_absolute()
-            || !config.game_db.is_absolute()
-            || !config.profile.is_absolute()
-            || !config.backup.is_absolute()
-            || !config.python.is_absolute()
-        {
-            return Err(problem(
-                "unmanaged_install",
-                "Registration contains unsupported paths or version.",
-                false,
-            ));
-        }
-        let mut held = vec![dir, reg];
-        let installed = [
-            (root.join(LIBRARY), &config.native_sha256),
-            (root.join(VERIFIER), &config.verifier_sha256),
-            (root.join("launcher.py"), &config.launcher_sha256),
-        ];
-        for (path, expected) in &installed {
-            let mut file = hold(path, Some(&held[0]))?;
-            if &hash(&mut file)? != *expected {
-                return Err(problem(
-                    "unmanaged_install",
-                    "An installation file has changed.",
-                    false,
-                ));
-            }
-            held.push(file);
-        }
-        let mut python = hold_runtime(&config.python)?;
-        if hash(&mut python)? != config.python_sha256 {
-            return Err(problem(
-                "unmanaged_install",
-                "The registered Python executable has changed.",
-                false,
-            ));
-        }
-        verify_live_install(root)?;
-        let profile = config
-            .profile
-            .canonicalize()
-            .map_err(|e| problem("profile_unavailable", e.to_string(), true))?;
-        let game_db = config
-            .game_db
-            .canonicalize()
-            .map_err(|e| problem("profile_unavailable", e.to_string(), true))?;
-        #[cfg(unix)]
-        {
-            // flock is advisory. Recheck the names after hashing, immediately
-            // before dispatch, and repeat verification in the launcher.
-            let names = [root, registration]
-                .into_iter()
-                .chain(installed.iter().map(|(path, _)| path.as_path()));
-            for (path, file) in names.zip(&held) {
-                crate::unix_files::verify(path, file).map_err(install_error)?;
-            }
-            check_runtime(&config.python, &python)?;
-        }
-        held.push(python);
+        let CheckedInstall {
+            config,
+            profile,
+            game_db,
+            held,
+        } = checked_install(registration, expected_hash)?;
+        let root = registration.parent().expect("checked installation root");
         let child = Command::new(&config.python)
             .arg("-I")
             .arg("-B")

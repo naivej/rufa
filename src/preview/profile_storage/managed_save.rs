@@ -177,7 +177,10 @@ pub fn inspect_profile_generation(profile: &Path) -> Result<String, Issue> {
     Ok(identity)
 }
 
-fn registration_identity(directory: &Path, registered: &str) -> Result<String, Issue> {
+pub(in crate::preview) fn registration_identity(
+    directory: &Path,
+    registered: &str,
+) -> Result<String, Issue> {
     let identity = database_generation(directory)?;
     if registered != identity && registered != predecessor_generation(&identity)? {
         return Err(changed_registration());
@@ -2768,7 +2771,7 @@ fn open_lease(path: &Path) -> Result<File, Issue> {
     Ok(file)
 }
 
-fn acquire_lease(profile: &Path) -> Result<File, Issue> {
+pub(in crate::preview) fn acquire_lease(profile: &Path) -> Result<File, Issue> {
     let file = open_lease(&profile.join(LEASE_NAME))?;
     match file.try_lock() {
         Ok(()) => {

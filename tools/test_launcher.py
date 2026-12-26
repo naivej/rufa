@@ -14,6 +14,7 @@ import tempfile
 from threading import Event, Lock, RLock
 from types import SimpleNamespace
 import unittest
+import zipfile
 from unittest.mock import Mock, patch
 
 PRODUCT = Path(__file__).resolve().parents[1]
@@ -367,7 +368,7 @@ class LauncherTests(unittest.TestCase):
         # architecture aliases and independently mismatched Python/GUI pins.
         for system, machine, port, python, orm in product(
             (*targets, "other"), ("amd64", "AMD64", "x86_64", "arm64", "i386"),
-            ("msw", "gtk3", "osx-cocoa", "gtk2", ""), ((3, 12, 12), (3, 12, 11)),
+            ("msw", "gtk3", "osx-cocoa", "gtk2", ""), ((3, 12, 12), (3, 11, 11)),
             ("2.0.51", "2.0.50"),
         ):
             expected = targets.get(system)
@@ -380,6 +381,54 @@ class LauncherTests(unittest.TestCase):
                 else:
                     with self.assertRaises(RuntimeError):
                         launcher.validate_runtime(*args)
+
+    def test_setup_source_authenticates_lockfile_and_rejects_unsafe_archives(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            archive = root / "source.zip"
+            prefix = "Pyfa-" + launcher.PYFA_PIN["commit"] + "/"
+            entries = {"pyfa.py": b"pass", "pyproject.toml": b"[project]", "uv.lock": b"locked"}
+            expected = hashlib.sha256()
+            for name, data in sorted(entries.items()):
+                expected.update(name.encode() + b"\0" + hashlib.sha256(data).digest())
+
+            def extract(files, *, bad_hash=False):
+                with zipfile.ZipFile(archive, "w") as out:
+                    for name, data in files.items():
+                        out.writestr(prefix + name, data)
+                pin = {"source_zip_files": len(entries), "source_zip_sha256":
+                       "0" * 64 if bad_hash else hashlib.sha256(archive.read_bytes()).hexdigest()}
+                dest = Path(tempfile.mkdtemp(dir=root))
+                args = SimpleNamespace(archive=archive, source=None, destination=dest, tree=expected.hexdigest())
+                with patch.dict(launcher.PYFA_PIN, pin):
+                    launcher.prepare_source(args)
+                return dest
+
+            source = extract(entries)
+            self.assertEqual((source / "uv.lock").read_bytes(), b"locked")
+            with self.assertRaisesRegex(ValueError, "digest"):
+                extract(entries, bad_hash=True)
+            for unsafe in ("../unexpected", "C:/unexpected", "bad:stream", "PYFA.PY", "con.txt"):
+                with self.assertRaisesRegex(ValueError, "Unsafe"):
+                    extract(entries | {unsafe: b"unexpected"})
+            self.assertFalse((root / "unexpected").exists())
+            (source / "uv.lock").write_bytes(b"tampered")
+            with patch.dict(launcher.PYFA_PIN, {"source_zip_files": 3}):
+                with self.assertRaisesRegex(ValueError, "uv.lock"):
+                    launcher.prepare_source(SimpleNamespace(archive=None, source=source,
+                                                           destination=root / "second", tree=expected.hexdigest()))
+            self.assertEqual((source / "uv.lock").read_bytes(), b"tampered")
+
+    def test_setup_runtime_range_and_abi(self):
+        for version in ((3, 12, 0), (3, 12, 3), (3, 12, 12), (3, 13, 1), (3, 14, 0)):
+            launcher.validate_runtime("linux", "x86_64", version, "4.3.1 gtk3 (phoenix) wxWidgets 3.3.3", "2.0.51")
+        for invalid in (dict(release="candidate"), dict(width=32), dict(implementation="pypy"),
+                        dict(debug=True), dict(free_threaded=True)):
+            with self.assertRaises(RuntimeError):
+                launcher.validate_python("linux", "x86_64", (3, 14, 0), **invalid)
+        for version in ((3, 11, 9), (3, 15, 0)):
+            with self.assertRaises(RuntimeError):
+                launcher.validate_python("linux", "x86_64", version)
 
     @unittest.skipUnless("RUFA_ADAPTER_TEST_ROOT" in os.environ, "run through the Rust native fixture")
     def test_native_worker_and_desktop_keep_their_own_sqlite_locks(self):

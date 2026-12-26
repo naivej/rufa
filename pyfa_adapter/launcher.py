@@ -151,10 +151,25 @@ def install_names(system):
     return PLATFORMS[system][2:]
 
 
-def validate_runtime(system, machine, python, wx_version, sqlalchemy):
+def validate_python(system, machine, python, *, implementation=None, release=None,
+                    debug=None, free_threaded=None, width=None):
+    import sysconfig
     expected = PLATFORMS.get(system)
-    if (not expected or machine.lower() != expected[0] or sys.maxsize != 2**63 - 1
-            or python != (3, 12, 12) or sqlalchemy != "2.0.51"
+    implementation = sys.implementation.name if implementation is None else implementation
+    release = sys.version_info.releaselevel if release is None else release
+    debug = sysconfig.get_config_var("Py_DEBUG") if debug is None else debug
+    free_threaded = sysconfig.get_config_var("Py_GIL_DISABLED") if free_threaded is None else free_threaded
+    width = ctypes.sizeof(ctypes.c_void_p) * 8 if width is None else width
+    if (not expected or machine.lower() != expected[0] or width != 64 or implementation != "cpython"
+            or release != "final" or debug or free_threaded or len(python) != 3
+            or not (3, 12, 0) <= python < (3, 15, 0)):
+        raise RuntimeError("Use standard release 64-bit CPython 3.12-3.14 for this desktop platform")
+
+
+def validate_runtime(system, machine, python, wx_version, sqlalchemy):
+    validate_python(system, machine, python)
+    expected = PLATFORMS.get(system)
+    if (sqlalchemy != "2.0.51"
             or wx_version != f"4.3.1 {expected[1]} (phoenix) wxWidgets 3.3.3"):
         raise RuntimeError("The platform, Python, wxPython or SQLAlchemy runtime differs from the registered tuple")
 
@@ -2443,7 +2458,122 @@ class UnixAdapter:
             del self.lease
 
 
+def setup_helper():
+    """Isolated setup modes never import Pyfa or acquire a profile."""
+    parser = argparse.ArgumentParser(allow_abbrev=False)
+    actions = parser.add_mutually_exclusive_group(required=True)
+    for flag in ("--probe-python", "--check-native", "--prepare-source", "--check-runtime"):
+        actions.add_argument(flag, action="store_true")
+    parser.add_argument("--source", type=Path)
+    parser.add_argument("--archive", type=Path)
+    parser.add_argument("--destination", type=Path)
+    parser.add_argument("--eve-db", type=Path)
+    parser.add_argument("--tree")
+    args = parser.parse_args()
+    validate_python(sys.platform, platform.machine(), sys.version_info[:3])
+    if args.probe_python:
+        print(f"cp3{sys.version_info.minor}")
+    elif args.check_native:
+        native = Path(__file__).with_name(install_names(sys.platform)[0])
+        library = ctypes.CDLL(str(native))
+        symbols = (NATIVE_CALLS - OPTIONAL_CALLS) | {"rufa_live_v1_acquire", "rufa_live_v1_free"}
+        if os.name == "posix":
+            symbols.add("rufa_live_v1_lease_fd")
+        for symbol in symbols:
+            getattr(library, symbol)
+    elif args.prepare_source:
+        prepare_source(args)
+    else:
+        if not verify_pin(args.source, args.eve_db):
+            raise ValueError("Expected pinned Pyfa source and eve.db")
+        import sqlalchemy
+        import wx
+        root = Path(sys.prefix).resolve()
+        if sys.prefix == sys.base_prefix or any(not Path(module.__file__).resolve().is_relative_to(root)
+                                                for module in (sqlalchemy, wx)):
+            raise ValueError("Expected private venv imports")
+        validate_runtime(sys.platform, platform.machine(), sys.version_info[:3], wx.version(), sqlalchemy.__version__)
+
+
+def prepare_source(args):
+    import zipfile
+    from contextlib import ExitStack
+    from pathlib import PureWindowsPath
+    if bool(args.archive) == bool(args.source):
+        raise ValueError("Supply one source input")
+    mib = 1024 * 1024
+    prefix = f"Pyfa-{PYFA_PIN['commit']}/"
+    count = total = 0
+    files = {}
+    seen = set()
+    with ExitStack() as stack:
+        if args.archive:
+            stream = stack.enter_context(args.archive.open("rb"))
+            if (os.fstat(stream.fileno()).st_size > 64 * mib
+                    or hashlib.file_digest(stream, "sha256").hexdigest() != PYFA_PIN["source_zip_sha256"]):
+                raise ValueError("Unexpected Pyfa archive digest or size")
+            archive = stack.enter_context(zipfile.ZipFile(stream))
+            entries = archive.infolist()
+        else:
+            entries = args.source.rglob("*")
+        for entry in entries:
+            count += 1
+            if count > 6000:
+                raise ValueError("Too many source entries")
+            if args.archive:
+                if not entry.filename.startswith(prefix) or entry.orig_filename != entry.filename:
+                    raise ValueError("Unexpected archive root")
+                name = entry.filename[len(prefix):]
+                if not name:
+                    continue
+                directory = entry.is_dir()
+                kind = stat.S_IFMT(entry.external_attr >> 16)
+                if kind and kind != (stat.S_IFDIR if directory else stat.S_IFREG):
+                    raise ValueError("Unsupported archive entry")
+            else:
+                info = entry.lstat()
+                directory = stat.S_ISDIR(info.st_mode)
+                if ((not directory and (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1))
+                        or getattr(info, "st_file_attributes", 0) & 0x400):
+                    raise ValueError("Use a clean extracted source with no aliases")
+                name = entry.relative_to(args.source).as_posix()
+            name = name.removesuffix("/")
+            if (not name or name.casefold() in seen or ":" in name or chr(92) in name
+                    or any(part in ("", ".", "..") or part.endswith((".", " "))
+                           or re.fullmatch(r"(?:aux|nul|prn|con|com[1-9]|lpt[1-9])(?:[.].*)?", part, re.I)
+                           for part in name.split("/")) or PureWindowsPath(name).drive):
+                raise ValueError("Unsafe or duplicate source path")
+            seen.add(name.casefold())
+            target = args.destination / name
+            # Python on Windows gives 0700 a *new* DACL. Inherit the private
+            # root's owner-only rule instead. The Unix helper sets umask 077.
+            if directory:
+                target.mkdir(parents=True, exist_ok=True)
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            size = 0
+            digest = hashlib.sha256()
+            with (archive.open(entry) if args.archive else entry.open("rb")) as source, target.open("xb") as output:
+                while chunk := source.read(1024 * 128):
+                    size += len(chunk)
+                    total += len(chunk)
+                    if size > 64 * mib or total > 320 * mib:
+                        raise ValueError("Pyfa source exceeds extraction limits")
+                    digest.update(chunk)
+                    output.write(chunk)
+            files[name] = digest.digest()
+    tree = hashlib.sha256()
+    for name in sorted(files):
+        tree.update(name.encode() + b"\0" + files[name])
+    if len(files) != PYFA_PIN["source_zip_files"] or tree.hexdigest() != args.tree:
+        raise ValueError("Use the exact clean Pyfa source including pyproject.toml and uv.lock")
+
+
 def main():
+    if sys.argv[1:2] and sys.argv[1] in ("--probe-python", "--check-native", "--prepare-source", "--check-runtime"):
+        if os.name == "posix":
+            os.umask(0o077)
+        return setup_helper()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--registration", required=True, type=Path)
     parser.add_argument("--registration-sha256", required=True)

@@ -1,28 +1,122 @@
 # Managed Pyfa setup
 
-By default, Rufa can already **read** your Pyfa profile (`~/.pyfa`) with no extra flags — see [README](../README.md#setup). You only need this guide if you want Rufa to **save changes back into Pyfa** or **work alongside an open Pyfa window**.
+For read-only access, use [plain Rufa](../README.md#setup). To save fits or
+share a Pyfa window, **close ordinary Pyfa** and keep it closed throughout
+managed use. Ordinary Pyfa ignores the profile lease. Try a disposable copy
+of your profile first.
 
-## Choose a mode
+## Offline saves
 
-| Mode | What it lets you do | Setup effort | While using Rufa |
-| --- | --- | --- | --- |
-| **Offline saves** | Save, copy, rename, or delete fits and update pilot skills directly in Pyfa, with automatic backups | **Easy** — two folder paths | Keep ordinary Pyfa closed |
-| **Live desktop** | Co-pilot Pyfa together: your agent sees open tabs, temporary skill tweaks and Undo/Redo history, and updates appear live in the window | **Advanced** — needs Pyfa's Python source and a private Python environment | Rufa launches its own Pyfa window (keep ordinary Pyfa closed) |
+Run this command from a terminal.
 
-Start with **Offline saves** unless you specifically want live tab visibility and co-piloting inside the Pyfa window.
+```sh
+rufa setup-offline
+```
 
-In `describe_environment`, `detected_pyfa_profile.read_only` is false when the detected directory matches the offline or live profile registered at startup. Check `attach_profile` for the current `access.mode` and capabilities. If the database has been replaced, the attachment can fall back to `committed_only`.
+Paste the printed `rufa` server entry into your MCP client and restart it.
+Offline setup needs the Rufa binary, the matching `eve.db` and an existing
+schema 51 profile. Setup works without Python or network access.
+Rufa backs up the profile before each managed write.
 
-## Before you start (both modes)
+## Live desktop
 
-Test on a copy of your Pyfa profile first, and keep ordinary Pyfa closed while Rufa has write access — ordinary Pyfa does not check Rufa's lock file.
+Keep the executable, native library and `launcher.py` together from one
+trusted release archive. A single binary copied into Pyfa needs the other
+two files for live setup. Check the archive before extracting it. Setup
+checks the launcher and required native symbols. Different builds can
+export the same symbols.
+
+Install standard 64-bit release CPython 3.12, 3.13 or 3.14 with the usual GIL.
+The setup workflow has been replayed on Windows x64 for all three minors.
+Native Linux and macOS setup qualification is pending. Run the command
+below, paste the complete server entry and restart the MCP client. Rufa
+starts a shared Pyfa window when the server starts.
+
+```sh
+rufa setup-live
+```
+
+First setup downloads pinned Pyfa source and packages. It uses an installed
+Python, creates a private virtual environment and installs hash-checked
+requirements with uv if available, otherwise venv and pip. A failed installer
+reports the error. Setup never installs Python or operating system packages.
+Keep the private installation under your own control.
+
+- Use `--python PATH` to select the interpreter. Windows Store aliases cannot
+  serve as the interpreter. Use `--pyfa-source PATH` for a clean, exact
+  extraction of the pinned source ZIP. Package installation may still need
+  the network.
+- For an interface language override, use `--locale ja_JP` or another
+  available language. Setup checks the compiled catalog in `locale` beside
+  `eve.db` against the matching Pyfa Windows archive.
+- Linux uses the pinned GTK3 wheel built for Ubuntu 22.04. If a shared library
+  such as libtiff is missing, check the diagnostic. With a compiler, GTK3
+  development headers and wx build prerequisites installed, explicitly retry
+  with `--wx-source` to build the pinned wxPython source locally.
+
+## Paths and access
+
+Use absolute paths for overrides. Setup looks for `eve.db` beside the
+executable, in `app` or in the macOS Resources directory. Use `--eve-db PATH`
+for a separate Pyfa installation. Setup looks for `saveddata.db` in
+`saveddata`, `app/saveddata` and then `~/.pyfa`. Use `--profile PATH` to
+supply another profile directory. A schema 50 profile requires live mode.
+Only the leased desktop startup can migrate it after a verified backup.
+
+The default `--backup` and `--install` directories are `backups` and `live`
+under the following locations.
+
+| System | Private storage |
+| --- | --- |
+| Windows | `%LOCALAPPDATA%\Rufa` |
+| Linux | `$XDG_DATA_HOME/rufa` or `$HOME/.local/share/rufa` |
+| macOS | `$HOME/Library/Application Support/Rufa` |
+
+Use separate private local directories outside Pyfa. Keep backups on the
+profile's volume and allow about 1 GiB for them. Setup creates missing private
+roots and the one-byte `rufa-profile.lease`, preserving existing permissions
+and backups. On Unix use owner-only profile and lease permissions. On Windows
+use private NTFS storage. If a lease is busy, stop the managed client and
+desktop before retrying. Leave the lease in place.
+
+The managed registration becomes the default for `attach_profile({})` even
+after moving the executable. Check `describe_environment.detected_pyfa_profile`
+for the selected path and `attach_profile` for `access.mode`. An explicit
+`save_directory` selects another profile read-only. A changed database may
+also lose managed access. Setup leaves the MCP client configuration untouched.
+Use `--json` for status, warnings or structured failure details. Copy only
+the server entry into your client.
+
+## Refresh and recovery
+
+After updating Rufa or a system Python patch, stop the managed client and
+desktop. From the current extracted release run the following command, adding
+`--install PATH` if you chose a custom base.
+
+```sh
+rufa setup-live --refresh
+```
+
+Replace the complete MCP entry and restart the client. Refresh verifies the
+old registration, installed files and database identity, then publishes a
+separate release using the existing source and environment offline. Keep
+previous releases while any client references them. A changed Python minor,
+Pyfa pin, replaced database, modified environment or manually edited
+registration requires a fresh private `--install` or the manual procedure.
+
+Repeat an identical setup to reprint its entry. Failed staging leaves the
+previous published configuration in place. Inspect the listed paths before
+removing unreferenced staging files. Preserve active releases, shared
+runtimes, profiles, leases and backups.
+
+## Manual setup
 
 1. Pick your local Pyfa profile folder (the folder containing `saveddata.db`, e.g. `~/.pyfa` or a copy) and create a separate, private owner-only backup folder outside it on the same local drive (allow ~1 GiB for automatic backups).
 2. Create a 1-byte lock file named `rufa-profile.lease` next to `saveddata.db` if it is not already there (leave any existing lease or backup files alone):
-   - **Windows (PowerShell):** `[IO.File]::WriteAllBytes("C:\path\to\pyfa-profile\rufa-profile.lease", [byte[]]@(0))`
-   - **macOS / Linux:** `printf '\0' > /path/to/pyfa-profile/rufa-profile.lease`
+   - In PowerShell set `$path` to the lease path and run `$stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew)`, then `try { $stream.WriteByte(0) } finally { $stream.Dispose() }`.
+   - On macOS or Linux run `(umask 077 && set -C && printf '\0' > /path/to/pyfa-profile/rufa-profile.lease)`.
 
-## Offline saves
+### Offline saves
 
 Add your profile and backup folders to `"args"` in the MCP config from [README](../README.md#setup):
 
@@ -36,7 +130,7 @@ Add your profile and backup folders to `"args"` in the MCP config from [README](
 
 Restart your MCP client and ask your agent to inspect or save a fit — Rufa backs up `saveddata.db` automatically before every change.
 
-## Live desktop
+### Live desktop
 
 Live mode launches a managed Pyfa window from Pyfa's Python source so Rufa can see your open tabs and live edits.
 
@@ -84,7 +178,7 @@ Live mode launches a managed Pyfa window from Pyfa's Python source so Rufa can s
 
    Whenever you edit `registration.json` (for example after a Pyfa database upgrade updates `profile_generation`), recompute `--registration-sha256` and restart your MCP client.
 
-### Optional desktop settings
+#### Optional desktop settings
 
 You can add these optional keys to `registration.json`:
 

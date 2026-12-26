@@ -74,6 +74,7 @@ mod saved_browser;
 mod saved_fit_search;
 mod scheduler;
 mod search;
+pub mod setup;
 mod ship_groups;
 mod skill_text;
 mod tengu;

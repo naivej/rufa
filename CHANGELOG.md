@@ -4,6 +4,9 @@
 
 ### Features
 
+- Prepare offline saves with `rufa setup-offline` or a shared Pyfa desktop with `rufa setup-live`. Refresh an existing setup offline with `rufa setup-live --refresh`.
+- Accept standard CPython 3.12 through 3.14 while keeping Pyfa's SQLAlchemy and wxPython pins. Managed servers now default to the registered profile even when another profile is auto-detected.
+
 - Add zero-config setup: drop `rufa` into your Pyfa folder and run `rufa mcp` with no flags to auto-detect `eve.db`, read-only Pyfa profiles, and built-in EVE Online (ESI) sign-in (with `--no-esi`, `--esi-session-only`, `--no-esi-push`, and `--esi-registration` overrides).
 - Add browser-approved, one-time Tranquility fitting push batches using an isolated write-only EVE authorization per review while keeping remembered connections read-only.
 - Display reviewed fittings in copyable EFT format inside 1-click expandable tabs with a Copy EFT button and live send progress.

@@ -7,7 +7,7 @@ mod mcp;
 mod unix_files;
 
 #[cfg(feature = "mcp-preview")]
-const ESI_OPTIONS: &str = "\n       Omit --eve-db to auto-detect eve.db beside rufa or in app/eve.db (drop rufa into your Pyfa folder).\n       Built-in EVE SSO (remembered read-only slot \"default\" + one-time fitting push) is enabled by default.\n       Optional ESI flags: --no-esi, --esi-session-only, --no-esi-push, --esi-registration PATH, --esi-remember SLOT, --esi-push-on-demand, --esi-review-minutes N, --esi-push-minutes N, and --esi-check-on-start last.";
+const ESI_OPTIONS: &str = "\n       rufa setup-offline [--help]  Prepare managed saves with ordinary Pyfa closed.\n       rufa setup-live [--refresh] [--help]  Prepare a private managed desktop.\n       Omit --eve-db to auto-detect eve.db beside rufa or in app/eve.db (drop rufa into your Pyfa folder).\n       Built-in EVE SSO (remembered read-only slot \"default\" + one-time fitting push) is enabled by default.\n       Optional ESI flags: --no-esi, --esi-session-only, --no-esi-push, --esi-registration PATH, --esi-remember SLOT, --esi-push-on-demand, --esi-review-minutes N, --esi-push-minutes N, and --esi-check-on-start last.";
 #[cfg(not(feature = "mcp-preview"))]
 const ESI_OPTIONS: &str = "";
 
@@ -17,6 +17,12 @@ fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);
 
     let command = args.next();
+    #[cfg(feature = "mcp-preview")]
+    if let Some(mode @ ("setup-live" | "setup-offline")) =
+        command.as_deref().and_then(std::ffi::OsStr::to_str)
+    {
+        return rufa::preview::setup::run(mode, args);
+    }
     #[cfg(feature = "mcp-preview")]
     if command.as_deref() == Some(std::ffi::OsStr::new("inspect-profile-generation")) {
         let (Some(profile), None) = (args.next(), args.next()) else {

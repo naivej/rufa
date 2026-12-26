@@ -35,7 +35,9 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
    Ask your agent to connect EVE, inspect saved fits or send a fit to Tranquility — Rufa gives you a local link to log in and authorize on EVE Online.
 
-If you keep `rufa` outside your Pyfa folder, add `"--eve-db", "/path/to/eve.db"` to `"args"`. For optional EVE (ESI) flags or a custom CCP app, see [EVE account setup](docs/esi-setup.md); for saving changes to Pyfa (live desktop or offline `saveddata.db`), see [Managed Pyfa setup](docs/managed-pyfa.md).
+For **offline saves**, close ordinary Pyfa, run `rufa setup-offline` and use the printed server entry. For a **shared desktop**, keep all files from one extracted release together and run `rufa setup-live` with a compatible Python installation. See [Managed Pyfa setup](docs/managed-pyfa.md) for prerequisites, paths and refresh.
+
+If you keep `rufa` outside your Pyfa folder, add `"--eve-db", "/path/to/eve.db"` to `"args"`. For optional EVE (ESI) flags or a custom CCP app, see [EVE account setup](docs/esi-setup.md).
 
 ## License
 
