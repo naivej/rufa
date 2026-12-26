@@ -2446,6 +2446,7 @@ impl Preview {
         let mut changes = Vec::with_capacity(edits.len());
         let mut warnings = Vec::new();
         let mut checked_hash = Some(original.content_hash);
+        let mut last_deployment = None;
         let mut last_drone_addition = None;
         let mut only_booster_variations = true;
         let only_mutations = edits
@@ -3092,6 +3093,12 @@ impl Preview {
                 } else {
                     powergrid_limits::issue(metrics, || format!("edits[{index}].state"))
                 };
+                if drone_launch && fit.ship_type_id == refine_drones::HELIOS {
+                    last_deployment = Some(drone_stacks::HeliosDeployment {
+                        fit_hash,
+                        bandwidth_issue: issue.clone(),
+                    });
+                }
                 if let Some(issue) = issue {
                     if enforce_rufa_limits {
                         return Err(issue);
@@ -3246,7 +3253,14 @@ impl Preview {
             crate::refine_fitted_ammunition::check_caracal(&fit, false).map_err(Issue::from)?;
         }
         let fitting_diagnostics = self
-            .refresh_fitting_diagnostics(original, &fit, fit_hash, &warnings, cancellation)
+            .refresh_fitting_diagnostics(
+                original,
+                &fit,
+                fit_hash,
+                &warnings,
+                last_deployment,
+                cancellation,
+            )
             .await?;
         let updated = Revision {
             parent: base,
@@ -3279,9 +3293,24 @@ impl Preview {
         fit: &Arc<Fit>,
         fit_hash: [u8; 32],
         warnings: &[Issue],
+        last_deployment: Option<drone_stacks::HeliosDeployment>,
         cancellation: &CancellationToken,
     ) -> Result<Arc<[Issue]>, Issue> {
-        let mut diag: Vec<Issue> = warnings.to_vec();
+        // Helios warnings describe each launch. Only the final deployment can
+        // have a bandwidth diagnostic, and a stowed Hobgoblin cannot have one.
+        let mut diag = if let Some(drone) = drone_stacks::helios_drone(fit) {
+            if drone.active_quantity == 0 {
+                return Ok(Arc::default());
+            }
+            if let Some(check) = last_deployment
+                && check.fit_hash == fit_hash
+            {
+                return Ok(check.bandwidth_issue.into_iter().collect());
+            }
+            Vec::new()
+        } else {
+            warnings.to_vec()
+        };
         let push_unique = |list: &mut Vec<Issue>, issue: Issue| {
             if !list.iter().any(|existing| existing.code == issue.code) {
                 list.push(issue);
@@ -8131,7 +8160,7 @@ mod tests {
         let mut preview = Preview::open(Path::new(&database)).unwrap();
         let evaluations = Arc::new(AtomicUsize::new(0));
         let worker_evaluations = evaluations.clone();
-        preview.scheduler = Scheduler::with_work(move |_, _, _, _| {
+        let stopped = Scheduler::with_work(move |_, _, _, _| {
             worker_evaluations.fetch_add(1, Ordering::Relaxed);
             Err(crate::EvaluationError::new(
                 "local_engine_unavailable",
@@ -8139,6 +8168,7 @@ mod tests {
                 "Test evaluator unavailable",
             ))
         });
+        let normal = std::mem::replace(&mut preview.scheduler, stopped);
         let runtime = tokio::runtime::Runtime::new().unwrap();
         runtime.block_on(async {
             let cancellation = CancellationToken::new();
@@ -8174,20 +8204,42 @@ mod tests {
                 assert!(issue.retryable && issue.fitting_limit.is_none());
             }
             assert_eq!(evaluations.load(Ordering::Relaxed), 2);
-            for active_quantity in [1, 0] {
-                let DeriveResult::Edit { revision: child, warnings, .. } = preview.derive(
-                    DeriveFit::Edit {
-                        workspace, base: revision.id, enforce_rufa_limits: true,
-                        edits: FitEdits::Typed(vec![FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity }]),
-                    },
-                    &cancellation,
-                ).await.unwrap() else { panic!("expected the permitted child"); };
-                assert_eq!(child.parent, Some(revision.id));
-                assert_eq!(child.drones[0].active_quantity, active_quantity);
-                assert!(warnings.is_empty());
-                let workspaces = preview.lock().unwrap();
-                let stored = workspaces.revision(workspace, child.id, "revision").unwrap();
-                assert_eq!(stored.content_hash.as_slice(), content_hash(stored.fit.as_ref(), "fit").unwrap().as_slice());
+            let toggle = |base, enforce_rufa_limits, values: &[u32]| DeriveFit::Edit {
+                workspace, base, enforce_rufa_limits,
+                edits: FitEdits::Typed(values.iter().map(|&active_quantity|
+                    FitEdit::SetDroneActiveQuantity { stack_index: 0, active_quantity }
+                ).collect()),
+            };
+            for source in [revision, partial] {
+                for enforce in [true, false] {
+                    for active in [1, 0] {
+                        let DeriveResult::Edit { revision: child, warnings, .. } = preview
+                            .derive(toggle(source.id, enforce, &[active]), &cancellation)
+                            .await.unwrap() else { panic!("expected the permitted child"); };
+                        assert_eq!(child.parent, Some(source.id));
+                        assert_eq!(child.drones[0].active_quantity, active);
+                        assert!(warnings.is_empty());
+                        let workspaces = preview.lock().unwrap();
+                        let stored = workspaces.revision(workspace, child.id, "revision").unwrap();
+                        assert_eq!(stored.content_hash.as_slice(), content_hash(stored.fit.as_ref(), "fit").unwrap().as_slice());
+                        assert_eq!(stored.fitting_diagnostics.len(), active as usize);
+                    }
+                }
+            }
+
+            // An override records every bad launch, even when the final edit repairs it.
+            preview.scheduler = normal;
+            for steps in [&[0, 1][..], &[0, 1, 0], &[0, 1, 0, 1, 0]] {
+                let DeriveResult::Edit { revision: child, warnings, .. } = preview
+                    .derive(toggle(revision.id, false, steps), &cancellation)
+                    .await.unwrap() else { panic!("expected an override"); };
+                assert_eq!(warnings.len(), steps.len() / 2);
+                assert!(warnings.iter().all(|w| w.code == "drone_bandwidth_exceeded"));
+                let ws = preview.lock().unwrap();
+                let stored = ws.revision(workspace, child.id, "revision").unwrap();
+                let diagnostics = &stored.fitting_diagnostics;
+                assert_eq!(diagnostics.len(), usize::from(steps.last() == Some(&1)));
+                assert!(diagnostics.iter().all(|i| i.code == "drone_bandwidth_exceeded"));
             }
             assert_eq!(evaluations.load(Ordering::Relaxed), 2);
         });

@@ -481,7 +481,12 @@ pub(super) fn set_active_quantity(
     })
 }
 
-pub(super) fn observed_stack(fit: &Fit) -> Option<&DroneStack> {
+pub(super) struct HeliosDeployment {
+    pub fit_hash: [u8; 32],
+    pub bandwidth_issue: Option<Issue>,
+}
+
+pub(super) fn helios_drone(fit: &Fit) -> Option<&DroneStack> {
     match (fit.ship_type_id, fit.drones.as_slice()) {
         (
             refine_drones::HELIOS,
@@ -490,12 +495,16 @@ pub(super) fn observed_stack(fit: &Fit) -> Option<&DroneStack> {
                     mutation: None,
                     type_id: refine_drones::HOBGOBLIN_I,
                     quantity: 1,
-                    active_quantity: 1,
+                    active_quantity: 0 | 1,
                 },
             ],
         ) => Some(stack),
         _ => None,
     }
+}
+
+pub(super) fn observed_stack(fit: &Fit) -> Option<&DroneStack> {
+    helios_drone(fit).filter(|stack| stack.active_quantity == 1)
 }
 
 pub(super) fn bandwidth_issue(

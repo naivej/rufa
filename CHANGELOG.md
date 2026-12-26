@@ -40,6 +40,7 @@
 
 ### Fixes
 
+- Stowing the Helios travel drone clears its bandwidth diagnostic even when the evaluator is unavailable. A later launch replaces any earlier failure. Each overridden launch still reports its own warning.
 - Keep space for canceled evaluations that are still finishing so a burst of new comparisons can start without spurious queue errors.
 - Require exactly one item selector in catalog discovery. Clients can detect mixed selectors and misspelled options before sending a request.
 - Bound new catalog scans during bursts of distinct requests. Cached and matching requests still succeed while excess searches receive a retryable error.
