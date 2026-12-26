@@ -79,18 +79,99 @@ pub(crate) const SOURCE_ZIP_FILES: usize = {zip_files};
     }
     fs::write(out.join("db_blocks.bin"), digest_bytes).expect("write game database hashes");
 
-    // Leave the pinned, independently regenerated JSON intact in source releases.
-    // Only the native application needs the full set of optional catalog views.
     #[cfg(feature = "mcp-preview")]
-    for (directory, table) in [
-        ("src", "catalog_dogma"),
-        ("src/preview", "pyfa_item_effects"),
-        ("src/preview", "pyfa_market_item_attributes"),
+    {
+        write_installer_pin(&out, &launcher);
+        write_combat_profiles(&out);
+        pack_inputs(&out);
+    }
+}
+
+#[cfg(feature = "mcp-preview")]
+fn write_installer_pin(out: &std::path::Path, launcher: &str) {
+    use sha2::{Digest, Sha256};
+
+    let runtime = fs::read("pyfa_adapter/runtime.json").expect("read Python runtime pin");
+    let pin = format!(
+        r#"pub(super) const LAUNCHER_LEN: u64 = {};
+pub(super) const LAUNCHER_SHA256: &str = "{:x}";
+pub(super) const RUNTIME_SHA256: &str = "{:x}";
+"#,
+        launcher.len(),
+        Sha256::digest(launcher.as_bytes()),
+        Sha256::digest(runtime),
+    );
+    fs::write(out.join("installer_pin.rs"), pin).expect("write installer pin");
+}
+
+// Both the executable and the Pyfa library look up these profiles by ID.
+// Compile sorted slices so neither needs a JSON parser and two maps for them.
+#[cfg(feature = "mcp-preview")]
+fn write_combat_profiles(out: &std::path::Path) {
+    use std::{collections::BTreeMap, fmt::Write};
+
+    const INPUT: &str = "src/pyfa_builtin_combat_profiles.json";
+    println!("cargo:rerun-if-changed={INPUT}");
+    let mut profiles: serde_json::Value =
+        serde_json::from_slice(&fs::read(INPUT).expect("read builtin combat profiles"))
+            .expect("parse builtin combat profiles");
+    let damage: BTreeMap<i64, (String, [f64; 4])> =
+        serde_json::from_value(profiles["damage"].take()).expect("damage patterns");
+    let targets: BTreeMap<i64, (String, serde_json::Value)> =
+        serde_json::from_value(profiles["targets"].take()).expect("targets");
+
+    let mut rows = String::from("pub(super) static DAMAGE: &[(i64, &str, [f64; 4])] = &[\n");
+    for (id, (name, weights)) in damage {
+        writeln!(rows, "({id}, {name:?}, {weights:?}),").unwrap();
+    }
+    // A 31.8% resistance is a literal Pyfa value, unrelated to 1/pi.
+    rows.push_str("];\n#[allow(clippy::approx_constant)]\npub(super) static TARGETS: &[(i64, &str, TargetProfile)] = &[\n");
+    for (id, (name, mut profile)) in targets {
+        let resistances: [f64; 4] = serde_json::from_value(profile["resistances"].take()).unwrap();
+        let speed = profile["speed_m_per_s"].as_f64().unwrap();
+        let radius = profile["radius_m"].as_f64().unwrap();
+        let signature: Option<f64> =
+            serde_json::from_value(profile["signature_radius_m"].take()).unwrap();
+        let hp: Option<f64> = serde_json::from_value(profile["hp"].take()).unwrap();
+        writeln!(rows, "({id}, {name:?}, TargetProfile {{ resistances: {resistances:?}, \
+            speed_m_per_s: {speed:?}, signature_radius_m: {signature:?}, radius_m: {radius:?}, hp: {hp:?} }}),").unwrap();
+    }
+    rows.push_str("];\n");
+    fs::write(out.join("combat_profiles.rs"), rows).expect("write builtin combat profiles");
+}
+
+// Preserve the independently regenerated inputs in source releases. Only the
+// native application packs them, and it opens each view on demand.
+#[cfg(feature = "mcp-preview")]
+fn pack_inputs(out: &std::path::Path) {
+    let pack = |path: &std::path::Path| {
+        println!("cargo:rerun-if-changed={}", path.display());
+        let data = fs::read(path).expect("read bundled input");
+        assert!(
+            data.len() <= 4 * 1024 * 1024,
+            "bundled input too large: {}",
+            path.display()
+        );
+        let block = zstd::bulk::compress(&data, 16).expect("compress bundled input");
+        let name = PathBuf::from(path.file_stem().unwrap()).with_extension("zst");
+        fs::write(out.join(name), block).expect("write bundled input");
+    };
+    for path in [
+        "pyfa_adapter/runtime.json",
+        "src/preview/pyfa_item_effects.json",
+        "src/preview/pyfa_market_item_attributes.json",
+        "src/preview/pyfa_market_damage_weights.json",
+        "src/preview/pyfa_market_search.json",
+        "src/preview/pyfa_port_aliases.tsv",
     ] {
-        let input = format!("{directory}/{table}.json");
-        println!("cargo:rerun-if-changed={input}");
-        let data = fs::read(input).expect("read catalog table");
-        let block = lz4_flex::block::compress_prepend_size(&data);
-        fs::write(out.join(format!("{table}.lz4")), block).expect("write packed catalog table");
+        pack(path.as_ref());
+    }
+    println!("cargo:rerun-if-changed=src/refine_data/catalog.rs");
+    for entry in fs::read_dir("src").expect("list dogma tables") {
+        let path = entry.expect("dogma path").path();
+        let name = path.file_name().unwrap().to_string_lossy();
+        if name.starts_with("catalog_") && name.ends_with("dogma.json") {
+            pack(&path);
+        }
     }
 }

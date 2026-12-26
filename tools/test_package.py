@@ -19,6 +19,20 @@ from tools import prepare
 
 
 class PackageProperties(unittest.TestCase):
+    def test_large_offline_inputs_are_not_duplicated_verbatim_in_native_artifacts(self):
+        release = Path(os.environ.get("RUFA_NATIVE_BUILD", PRODUCT / "target/release")).resolve()
+        inputs = [PRODUCT / "pyfa_adapter/launcher.py", PRODUCT / "pyfa_adapter/runtime.json",
+                  PRODUCT / "src/preview/pyfa_port_aliases.tsv",
+                  *(PRODUCT / "src").glob("catalog*dogma.json"),
+                  *(PRODUCT / "src").glob("pyfa_builtin*.json"),
+                  *(PRODUCT / "src/preview").glob("pyfa*.json")]
+        for name in install_names(sys.platform):
+            data = (release / name).read_bytes()
+            for path in inputs:
+                if path.stat().st_size >= 16 * 1024:
+                    with self.subTest(artifact=name, asset=path.name):
+                        self.assertEqual(data.find(path.read_bytes()), -1)
+
     def test_matching_source_is_relocatable_and_independent_of_checkout_times(self):
         files = {"rufa/.cargo/config.toml": b"[source.vendored-sources]\ndirectory='vendor'\n",
                  "refine/LICENSE": b"preserve the original line endings\r\n",

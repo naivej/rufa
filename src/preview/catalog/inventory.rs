@@ -35,7 +35,7 @@ struct Types {
 }
 impl Types {
     fn load(db: &Connection, range: [u32; 2], hasher: &RandomState) -> Result<Self, CatalogError> {
-        let mut descriptions = TextBuilder::default();
+        let mut descriptions = TextBuilder::new()?;
         let mut query = db.prepare(
             "SELECT t.typeID, g.categoryID, t.groupID, COALESCE(t.published, 0), t.typeName,
                 t.marketGroupID, t.metaGroupID, t.variationParentTypeID, t.typeName_fr,
@@ -109,11 +109,11 @@ impl Types {
             items,
             meta_levels,
             icon_ids,
-            localized_text: names.finish(),
+            localized_text: names.finish()?,
             replacements: replacement_rows,
             skills,
             races,
-            descriptions: descriptions.finish(),
+            descriptions: descriptions.finish()?,
         })
     }
 }

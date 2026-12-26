@@ -1,11 +1,9 @@
-use std::{collections::BTreeMap, ops::Bound};
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
     Issue, Preview,
-    combat_profiles::{CombatProfileRequest, SavedCombatProfiles, builtins},
+    combat_profiles::{CombatProfileRequest, DAMAGE, SavedCombatProfiles, TARGETS},
     profile_storage::{combat_target, combat_weights, db_error},
     profiles::Attachment,
 };
@@ -73,12 +71,9 @@ impl Preview {
                 ("persisted", attachment.combat_profile_entries(&request)?)
             }
             None => {
-                let data = builtins();
                 let entries = match request.kind {
-                    CombatProfileKind::DamagePatterns => {
-                        builtin_page(&data.damage, &request, damage)
-                    }
-                    CombatProfileKind::Targets => builtin_page(&data.targets, &request, target),
+                    CombatProfileKind::DamagePatterns => builtin_page(DAMAGE, &request, damage),
+                    CombatProfileKind::Targets => builtin_page(TARGETS, &request, target),
                 };
                 ("built_in", entries)
             }
@@ -130,19 +125,22 @@ pub(super) fn finite_values(values: &CombatProfileRequest) -> bool {
 }
 
 fn builtin_page<T: Copy>(
-    rows: &BTreeMap<i64, (String, T)>,
+    rows: &[(i64, &str, T)],
     request: &BrowseCombatProfiles,
     values: fn(T) -> CombatProfileRequest,
 ) -> Vec<CombatProfileEntry> {
-    let end = request.after_id.map_or(Bound::Unbounded, Bound::Excluded);
-    rows.range((Bound::Unbounded, end))
+    let end = request
+        .after_id
+        .map_or(rows.len(), |id| rows.partition_point(|row| row.0 < id));
+    rows[..end]
+        .iter()
         .rev()
         .take(request.limit + 1)
-        .map(|(&id, (name, row))| CombatProfileEntry {
+        .map(|&(id, name, row)| CombatProfileEntry {
             id,
-            name: Some(name.clone()),
+            name: Some(name.to_owned()),
             name_oversize: false,
-            values: Some(values(*row)),
+            values: Some(values(row)),
             issues: Vec::new(),
         })
         .collect()

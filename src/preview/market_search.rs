@@ -34,7 +34,10 @@ struct StockSearch {
 }
 
 static STOCK: LazyLock<StockSearch> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("pyfa_market_search.json")).expect("valid pinned Market data")
+    crate::catalog::packed_table(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/pyfa_market_search.zst"
+    )))
 });
 
 pub(super) fn is_bundled_key(key: &str) -> bool {

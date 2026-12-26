@@ -68,7 +68,14 @@ pub(super) fn supports_rig(hull: TypeId, id: TypeId) -> bool {
 
 // Combined Pyfa service.conversions.all, verified by the file matrix pilot.
 static PORT_ALIASES: LazyLock<HashMap<&'static str, &'static str>> = LazyLock::new(|| {
-    include_str!("pyfa_port_aliases.tsv")
+    static NAMES: LazyLock<String> = LazyLock::new(|| {
+        String::from_utf8(crate::catalog::packed_bytes(include_bytes!(concat!(
+            env!("OUT_DIR"),
+            "/pyfa_port_aliases.zst"
+        ))))
+        .expect("Pyfa alias names")
+    });
+    NAMES
         .lines()
         .map(|line| line.split_once('\t').expect("verified Pyfa alias"))
         .collect()

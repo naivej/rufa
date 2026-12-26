@@ -185,12 +185,12 @@ impl SessionTools {
 
     fn definitions<'a>(&self, shared: &'a Definitions) -> &'a Catalog {
         shared.get_or_init(|| {
-            let data = include_bytes!(concat!(env!("RUFA_TOOL_OUTPUT"), "/tools.lz4"));
+            let data = include_bytes!(concat!(env!("RUFA_TOOL_OUTPUT"), "/tools.zst"));
             let mut tools = unpack(data);
             if self.push_enabled {
                 tools.extend(unpack(include_bytes!(concat!(
                     env!("RUFA_TOOL_OUTPUT"),
-                    "/push_tools.lz4"
+                    "/push_tools.zst"
                 ))));
             }
             tools.retain(|name, _| self.handlers.get(name).is_some());
@@ -239,7 +239,7 @@ impl SessionTools {
 
 #[cfg(any(test, rufa_bundled_tools))]
 fn unpack(data: &[u8]) -> Catalog {
-    let bytes = lz4_flex::block::decompress_size_prepended(data).expect("bundled tool catalog");
+    let bytes = zstd::bulk::decompress(data, 4 * 1024 * 1024).expect("bundled tool catalog");
     serde_json::from_slice(&bytes).expect("bundled tool definitions")
 }
 
@@ -358,7 +358,7 @@ fn round_trip_tool_definitions() {
             .iter()
             .map(|t| (t.name.as_ref(), t))
             .collect::<std::collections::BTreeMap<&str, _>>();
-        let packed = lz4_flex::block::compress_prepend_size(&serde_json::to_vec(&by_name).unwrap());
+        let packed = zstd::bulk::compress(&serde_json::to_vec(&by_name).unwrap(), 16).unwrap();
         let decoded = unpack(&packed);
         assert_eq!(decoded.len(), tools.len());
         for tool in tools {
@@ -453,8 +453,8 @@ fn round_trip_tool_definitions() {
     let packed_push = pack(&push_tools);
 
     if let Some(directory) = output {
-        fs::write(directory.join("tools.lz4"), packed).unwrap();
-        fs::write(directory.join("push_tools.lz4"), packed_push).unwrap();
+        fs::write(directory.join("tools.zst"), packed).unwrap();
+        fs::write(directory.join("push_tools.zst"), packed_push).unwrap();
         fs::write(directory.join("routers.rs"), routes).unwrap();
     }
 }

@@ -35,9 +35,13 @@ pub struct Build {
 include!(concat!(env!("OUT_DIR"), "/pyfa_pin.rs"));
 
 #[cfg(feature = "mcp-preview")]
+pub(crate) fn packed_bytes(bytes: &[u8]) -> Vec<u8> {
+    zstd::bulk::decompress(bytes, 4 * 1024 * 1024).expect("compiled input")
+}
+
+#[cfg(feature = "mcp-preview")]
 pub(crate) fn packed_table<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> T {
-    let data = lz4_flex::block::decompress_size_prepended(bytes).expect("compiled catalog table");
-    serde_json::from_slice(&data).expect("valid pinned catalog data")
+    serde_json::from_slice(&packed_bytes(bytes)).expect("valid pinned catalog data")
 }
 
 #[derive(Debug, Error)]

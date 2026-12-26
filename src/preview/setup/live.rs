@@ -101,7 +101,7 @@ fn stage(ctx: &mut Context, base: &Path, exe: &Path) -> Result<(String, PathBuf)
         file.sync_all()?;
         drop(file);
         if name == LAUNCHER
-            && files::read(&target, runtime::LAUNCHER.len() as u64)? != runtime::LAUNCHER
+            && hash(&files::read(&target, runtime::LAUNCHER_LEN)?) != runtime::LAUNCHER_SHA256
         {
             return Err(error(
                 "launcher_mismatch",
@@ -178,7 +178,8 @@ fn hash(bytes: &[u8]) -> String {
 }
 
 fn checked_previous(state: &Active, dir: &Path, root: &Path) -> Result<Value> {
-    if state.version != 1 || state.pin != runtime::pin() || fs::read_dir(dir)?.count() != 4 {
+    if state.version != 1 || state.pin != runtime::RUNTIME_SHA256 || fs::read_dir(dir)?.count() != 4
+    {
         return Err(changed());
     }
     managed_save::verify_live_install(dir)?;
@@ -389,7 +390,7 @@ pub(super) fn prepare(ctx: &mut Context, opts: &Options, exe: &Path) -> Result<E
         release,
         runtime,
         registration: String::new(),
-        pin: runtime::pin(),
+        pin: runtime::RUNTIME_SHA256.to_owned(),
         manifest: hash(&manifest),
         python,
         paths,

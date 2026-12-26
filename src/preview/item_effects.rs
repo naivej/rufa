@@ -32,7 +32,7 @@ struct ItemEffects {
 static ITEM_EFFECTS: LazyLock<ItemEffects> = LazyLock::new(|| {
     crate::catalog::packed_table(include_bytes!(concat!(
         env!("OUT_DIR"),
-        "/pyfa_item_effects.lz4"
+        "/pyfa_item_effects.zst"
     )))
 });
 

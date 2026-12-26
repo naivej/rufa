@@ -93,7 +93,7 @@ impl NameBuilder {
                 && *name != english
                 && text.len() + name.len() > usize::from(u16::MAX)
             {
-                self.flush();
+                self.flush()?;
                 break;
             }
         }
@@ -118,10 +118,9 @@ impl NameBuilder {
         Ok(())
     }
 
-    fn flush(&mut self) {
-        use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
+    fn flush(&mut self) -> Result<(), CatalogError> {
         if self.rows.is_empty() {
-            return;
+            return Ok(());
         }
         let first_row = self
             .blocks
@@ -130,12 +129,16 @@ impl NameBuilder {
         self.aliases.sort_unstable();
         // Only an exact comparison or a display request needs the text. Drop
         // compressed bytes once expanded and keep stable addresses for readers.
-        let text = std::array::from_fn(|i| {
-            let text = &mut self.pending[i];
-            let packed = compress_prepend_size(text.as_bytes()).into_boxed_slice();
+        let mut compressor = zstd::bulk::Compressor::new(1)?;
+        let mut packed: [Box<[u8]>; LANGUAGES] = Default::default();
+        for (out, text) in packed.iter_mut().zip(&mut self.pending) {
+            *out = compressor.compress(text.as_bytes())?.into_boxed_slice();
             text.clear();
+        }
+        let text = packed.map(|block| {
             Text::new(Box::new(move || {
-                let bytes = decompress_size_prepended(&packed).expect("snapshot names");
+                let bytes = zstd::bulk::decompress(&block, usize::from(u16::MAX))
+                    .expect("in-memory snapshot names");
                 String::from_utf8(bytes)
                     .expect("UTF-8 snapshot names")
                     .into_boxed_str()
@@ -147,11 +150,12 @@ impl NameBuilder {
             rows: std::mem::take(&mut self.rows).into_boxed_slice(),
             aliases: std::mem::take(&mut self.aliases).into_boxed_slice(),
         });
+        Ok(())
     }
 
-    pub(super) fn finish(mut self) -> Vec<NameBlock> {
-        self.flush();
-        self.blocks
+    pub(super) fn finish(mut self) -> Result<Vec<NameBlock>, CatalogError> {
+        self.flush()?;
+        Ok(self.blocks)
     }
 }
 
@@ -173,7 +177,7 @@ mod tests {
                 &names.hasher,
             )
             .unwrap();
-        names.text = builder.finish();
+        names.text = builder.finish().unwrap();
         assert_eq!(names.translated(0, 0), None);
         assert_eq!(names.translated(0, 1), Some(""));
         assert_eq!(names.translated(0, 2), Some("Kestrel"));

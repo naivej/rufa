@@ -8,7 +8,7 @@ license = "AGPL-3.0-or-later"
 [features]
 default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "serde_json/raw_value", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:futures-util", "dep:getrandom", "dep:hashbrown", "dep:hashlink", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:lz4_flex", "dep:memchr", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
+mcp-preview = ["refine-engine", "serde_json/raw_value", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:futures-util", "dep:getrandom", "dep:hashbrown", "dep:hashlink", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:memchr", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:sha2", "dep:simdutf8", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "dep:zstd", "rusqlite/backup", "rusqlite/hooks"]
 
 # Keep development accounts separate from the release's opt-in slots.
 esi-development-vault = ["mcp-preview"]
@@ -24,7 +24,6 @@ hyper = { version = "1.12", default-features = false, features = ["http1", "serv
 hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"], optional = true }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"], optional = true }
 refine-core = { git = "https://github.com/naivej/refine", rev = "489604fedc820e5739456716ce0def318a1eb8c9", optional = true }
-lz4_flex = { version = "0.12.3", default-features = false, features = ["std", "safe-encode", "safe-decode", "checked-decode"], optional = true }
 memchr = { version = "2", optional = true }
 regex = { version = "1.13.1", optional = true }
 regex-syntax = { version = "0.8.11", optional = true }
@@ -36,11 +35,13 @@ schemars = { version = "1", optional = true }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"
+simdutf8 = { version = "0.1.5", optional = true }
 thiserror = "2"
 tokio = { version = "1", features = ["rt-multi-thread"], optional = true }
 tokio-util = { version = "0.7", optional = true }
 uuid = { version = "1", features = ["v4"], optional = true }
 zeroize = { version = "1.9", optional = true }
+zstd = { version = "=0.14.5", features = ["vendored"], default-features = false, optional = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { version = "0.2", optional = true }
@@ -67,8 +68,9 @@ security-framework = { version = "3.7", optional = true }
 windows-sys = { version = "0.61", optional = true, features = ["Win32_Foundation", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_Registry", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_UI_Shell"] }
 
 [build-dependencies]
-lz4_flex = { version = "0.12.3", default-features = false, features = ["std", "safe-encode"], optional = true }
-serde_json = "1"
+zstd = { version = "=0.14.5", features = ["vendored"], default-features = false, optional = true }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+sha2 = { version = "0.10", optional = true }
 
 # Keep Refine's effect-table initialization within the Windows main-thread stack.
 [profile.dev.package.refine-core]
@@ -85,8 +87,11 @@ opt-level = 3
 [profile.release.package.libsqlite3-sys]
 opt-level = 3
 
-[profile.release.package.lz4_flex]
+[profile.release.package.zstd-sys]
 opt-level = 3
 
 [profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.simdutf8]
 opt-level = 3

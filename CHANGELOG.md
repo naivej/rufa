@@ -16,6 +16,8 @@
 - Search just the ships or skills in the selected view. Reuse recent raw matches when switching languages or paging through results.
 - Look up translated item and skill names without unpacking every language on the first unfamiliar name or typo.
 - Reduce peak startup memory by keeping the most recently used database blocks within 768 KiB per reader, down from 2 MiB.
+- Keep descriptions and traits in all six languages in under 8 MiB on the pinned catalog. Inspecting one field reads at most one compressed block.
+- Compile Pyfa’s built-in combat profiles into sorted tables shared by browsing and saved-fit selection. Pack optional data and the MCP schemas into the executable and check the launcher against its build-time digest.
 - Load tool definitions on the first discovery request and send their bundled JSON directly. Sessions that skip discovery avoid loading the schemas.
 - Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
 - Show only the revision sources and fields available to each capture, file import and purchase workflow. This trims another 33 KB from default discovery.

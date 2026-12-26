@@ -13,11 +13,7 @@ use std::{
     time::Duration,
 };
 
-const INPUTS: &[u8] = include_bytes!("../../../pyfa_adapter/runtime.json");
-pub(super) const LAUNCHER: &[u8] = include_bytes!("../../../pyfa_adapter/launcher.py");
-pub(super) fn pin() -> String {
-    format!("{:x}", Sha256::digest(INPUTS))
-}
+include!(concat!(env!("OUT_DIR"), "/installer_pin.rs"));
 
 #[derive(Deserialize)]
 struct Inputs {
@@ -310,7 +306,9 @@ pub(super) fn provision(
     launcher: &Path,
     game: &Path,
 ) -> Result<Python> {
-    let inputs: Inputs = serde_json::from_slice(INPUTS)?;
+    let inputs: Inputs = serde_json::from_slice(&crate::catalog::packed_bytes(include_bytes!(
+        concat!(env!("OUT_DIR"), "/runtime.zst")
+    )))?;
     if inputs.commit != PYFA_BUILD.pyfa_commit {
         return Err(error(
             "stale_runtime",

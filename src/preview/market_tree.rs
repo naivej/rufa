@@ -213,7 +213,7 @@ struct MarketItemAttributes {
 static ITEM_ATTRIBUTES: LazyLock<MarketItemAttributes> = LazyLock::new(|| {
     crate::catalog::packed_table(include_bytes!(concat!(
         env!("OUT_DIR"),
-        "/pyfa_market_item_attributes.lz4"
+        "/pyfa_market_item_attributes.zst"
     )))
 });
 

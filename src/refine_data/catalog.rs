@@ -54,28 +54,33 @@ struct RawModifier {
     args: BTreeMap<String, serde_json::Value>,
 }
 
-impl CatalogDogma {
-    pub(super) fn open() -> Self {
+macro_rules! dogma {
+    ($name:literal) => {{
         #[cfg(feature = "mcp-preview")]
         {
             crate::catalog::packed_table(include_bytes!(concat!(
                 env!("OUT_DIR"),
-                "/catalog_dogma.lz4"
+                "/",
+                $name,
+                ".zst"
             )))
         }
         #[cfg(not(feature = "mcp-preview"))]
         {
-            serde_json::from_str(include_str!("../catalog_dogma.json"))
-                .expect("valid pinned catalog metadata")
+            serde_json::from_str(include_str!(concat!("../", $name, ".json")))
+                .expect(concat!("valid pinned ", $name))
         }
+    }};
+}
+
+impl CatalogDogma {
+    pub(super) fn open() -> Self {
+        dogma!("catalog_dogma")
     }
 
     pub(super) fn open_target_damage() -> Self {
-        let mut graph: Self = serde_json::from_str(include_str!("../catalog_ishtar_dogma.json"))
-            .expect("valid pinned Ishtar graph metadata");
-        let stormbringer: Self =
-            serde_json::from_str(include_str!("../catalog_stormbringer_dogma.json"))
-                .expect("valid pinned Stormbringer graph metadata");
+        let mut graph: Self = dogma!("catalog_ishtar_dogma");
+        let stormbringer: Self = dogma!("catalog_stormbringer_dogma");
         graph.effects.extend(stormbringer.effects);
         graph.defaults.extend(stormbringer.defaults);
         graph.modules.extend(stormbringer.modules);
@@ -83,30 +88,23 @@ impl CatalogDogma {
     }
 
     pub(super) fn open_vedmak_damage() -> Self {
-        serde_json::from_str(include_str!("../catalog_vedmak_dogma.json"))
-            .expect("valid pinned Vedmak graph metadata")
+        dogma!("catalog_vedmak_dogma")
     }
 
     pub(super) fn open_local() -> Self {
-        let mut local: Self = serde_json::from_str(include_str!("../catalog_tengu_dogma.json"))
-            .expect("valid pinned Tengu catalog metadata");
-        let procurer: Self = serde_json::from_str(include_str!("../catalog_procurer_dogma.json"))
-            .expect("valid pinned Procurer catalog metadata");
+        let mut local: Self = dogma!("catalog_tengu_dogma");
+        let procurer: Self = dogma!("catalog_procurer_dogma");
         local.effects.extend(procurer.effects);
         local.defaults.extend(procurer.defaults);
         local.modules.extend(procurer.modules);
-        let golem: Self = serde_json::from_str(include_str!("../catalog_golem_dogma.json"))
-            .expect("valid pinned Golem catalog metadata");
+        let golem: Self = dogma!("catalog_golem_dogma");
         local.effects.extend(golem.effects);
         local.defaults.extend(golem.defaults);
-        let pacifier: Self = serde_json::from_str(include_str!("../catalog_pacifier_dogma.json"))
-            .expect("valid pinned Pacifier tank metadata");
+        let pacifier: Self = dogma!("catalog_pacifier_dogma");
         local.effects.extend(pacifier.effects);
-        let confessor: Self = serde_json::from_str(include_str!("../catalog_confessor_dogma.json"))
-            .expect("valid pinned Confessor stance metadata");
+        let confessor: Self = dogma!("catalog_confessor_dogma");
         local.effects.extend(confessor.effects);
-        let tholos: Self = serde_json::from_str(include_str!("../catalog_tholos_dogma.json"))
-            .expect("valid pinned Tholos catalog metadata");
+        let tholos: Self = dogma!("catalog_tholos_dogma");
         local.effects.extend(tholos.effects);
         local.defaults.extend(tholos.defaults);
         local.modules.extend(tholos.modules);
@@ -115,9 +113,7 @@ impl CatalogDogma {
 
     #[cfg(feature = "mcp-preview")]
     pub(super) fn include_activation(&mut self) {
-        let activation: Self =
-            serde_json::from_str(include_str!("../catalog_activation_dogma.json"))
-                .expect("valid pinned Bifrost and Orca catalog metadata");
+        let activation: Self = dogma!("catalog_activation_dogma");
         self.effects.extend(activation.effects);
         self.defaults.extend(activation.defaults);
         self.modules.extend(activation.modules);
@@ -125,9 +121,7 @@ impl CatalogDogma {
 
     #[cfg(feature = "mcp-preview")]
     pub(super) fn include_structure_targeting(&mut self) {
-        let mut structure: Self =
-            serde_json::from_str(include_str!("../catalog_structure_targeting_dogma.json"))
-                .expect("valid pinned Astrahus targeting metadata");
+        let mut structure: Self = dogma!("catalog_structure_targeting_dogma");
         // Pyfa treats these shipID modifiers as structure effects. Refine
         // distinguishes the domains, so use its structure location.
         for effect_id in [6409, 6565, 7021] {
@@ -145,22 +139,18 @@ impl CatalogDogma {
 
     #[cfg(feature = "mcp-preview")]
     pub(super) fn include_structure_service(&mut self) {
-        let service: Self =
-            serde_json::from_str(include_str!("../catalog_structure_service_dogma.json"))
-                .expect("valid pinned Standup Manufacturing Plant I metadata");
+        let service: Self = dogma!("catalog_structure_service_dogma");
         self.effects.extend(service.effects);
         self.defaults.extend(service.defaults);
     }
 
     pub(super) fn include_bay_survival(&mut self) {
-        let bay: Self = serde_json::from_str(include_str!("../catalog_bay_survival_dogma.json"))
-            .expect("valid pinned bay survivability metadata");
+        let bay: Self = dogma!("catalog_bay_survival_dogma");
         self.effects.extend(bay.effects);
     }
 
     pub(super) fn include_blue_pill(&mut self) {
-        let booster: Self = serde_json::from_str(include_str!("../catalog_blue_pill_dogma.json"))
-            .expect("valid pinned booster catalog metadata");
+        let booster: Self = dogma!("catalog_blue_pill_dogma");
         self.effects.extend(booster.effects);
         self.defaults.extend(booster.defaults);
         self.modules.extend(booster.modules);
@@ -168,15 +158,13 @@ impl CatalogDogma {
     }
 
     pub(super) fn include_c5_pulsar(&mut self) {
-        let pulsar: Self = serde_json::from_str(include_str!("../catalog_c5_pulsar_dogma.json"))
-            .expect("valid pinned Class 5 Pulsar metadata");
+        let pulsar: Self = dogma!("catalog_c5_pulsar_dogma");
         self.effects.extend(pulsar.effects);
     }
 
     #[cfg(feature = "mcp-preview")]
     pub(super) fn include_incoming_ecm(&mut self) {
-        let ecm: Self = serde_json::from_str(include_str!("../catalog_incoming_ecm_dogma.json"))
-            .expect("valid pinned drone, Scarab and gravimetric skill metadata");
+        let ecm: Self = dogma!("catalog_incoming_ecm_dogma");
         self.effects.extend(ecm.effects);
         self.defaults.extend(ecm.defaults);
     }

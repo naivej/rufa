@@ -5,12 +5,13 @@
 use std::sync::Arc;
 
 use crate::{CatalogError, TypeId};
-use lz4_flex::block::{compress_prepend_size, decompress_size_prepended};
 use rusqlite::Connection;
+use rusqlite::types::{FromSqlError, ValueRef};
 
-// Keep random inspection inexpensive. A single larger field still fits in
-// its own block, up to the u16 length limit.
-const TARGET_BLOCK: usize = 32 * 1024;
+// Bound the work to inspect a single description or trait. An individual
+// longer field gets its own block up to the u16 length limit.
+const TARGET_BLOCK: usize = 20 * 1024;
+const MAX_BLOCK: usize = u16::MAX as usize;
 
 #[derive(Clone, Copy)]
 struct Location {
@@ -21,10 +22,42 @@ struct Location {
 
 type Translations = [Option<Location>; 6];
 
+// Pack each language into one buffer. Small independent blocks keep
+// random reads cheap without retaining thousands of separate allocations.
 #[derive(Default)]
+struct Blocks {
+    data: Vec<u8>,
+    ends: Vec<u32>,
+}
+
+impl Blocks {
+    fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> Result<(), CatalogError> {
+        self.data.extend_from_slice(bytes);
+        self.ends.push(
+            u32::try_from(self.data.len())
+                .map_err(|_| CatalogError::Capacity("item text buffer"))?,
+        );
+        Ok(())
+    }
+
+    fn get(&self, index: usize) -> &[u8] {
+        let start = if index == 0 {
+            0
+        } else {
+            self.ends[index - 1] as usize
+        };
+        &self.data[start..self.ends[index] as usize]
+    }
+}
+
 pub(super) struct TextBuilder {
+    compressor: zstd::bulk::Compressor<'static>,
     entries: Vec<(TypeId, Translations)>,
-    blocks: [Vec<Box<[u8]>>; 6],
+    blocks: [Blocks; 6],
     pending: [Vec<u8>; 6],
     // Many adjacent variants have identical descriptions. Keep the most
     // recent location of each byte length within the open language block.
@@ -33,7 +66,7 @@ pub(super) struct TextBuilder {
 
 pub(super) struct Table {
     entries: Box<[(TypeId, Translations)]>,
-    blocks: [Vec<Box<[u8]>>; 6],
+    blocks: [Blocks; 6],
 }
 
 pub(super) struct ItemText {
@@ -63,6 +96,16 @@ impl ItemText {
 }
 
 impl TextBuilder {
+    pub(super) fn new() -> Result<Self, CatalogError> {
+        Ok(Self {
+            compressor: zstd::bulk::Compressor::new(1)?,
+            entries: Vec::new(),
+            blocks: Default::default(),
+            pending: Default::default(),
+            recent: Default::default(),
+        })
+    }
+
     pub(super) fn append(
         &mut self,
         row: &rusqlite::Row<'_>,
@@ -70,12 +113,13 @@ impl TextBuilder {
     ) -> Result<(), CatalogError> {
         let mut translations = [None; 6];
         for (language, location) in translations.iter_mut().enumerate() {
-            let Some(value) = row
-                .get_ref(first + language)?
-                .as_str_or_null()
-                .map_err(rusqlite::Error::from)?
-            else {
-                continue;
+            // These columns dominate the bytes in the inventory scan. Validate
+            // UTF-8 in bulk, preserving SQLite's text and null distinction.
+            let value = match row.get_ref(first + language)? {
+                ValueRef::Text(bytes) => simdutf8::compat::from_utf8(bytes)
+                    .map_err(|error| rusqlite::Error::from(FromSqlError::other(error)))?,
+                ValueRef::Null => continue,
+                _ => return Err(rusqlite::Error::from(FromSqlError::InvalidType).into()),
             };
             let len =
                 u16::try_from(value.len()).map_err(|_| CatalogError::Capacity("item text"))?;
@@ -94,7 +138,7 @@ impl TextBuilder {
             }
             let used = self.pending[language].len();
             if used > 0 && used + size > TARGET_BLOCK {
-                self.flush(language);
+                self.flush(language)?;
             }
             let buffer = &mut self.pending[language];
             *location = Some(Location {
@@ -112,21 +156,24 @@ impl TextBuilder {
         Ok(())
     }
 
-    fn flush(&mut self, language: usize) {
+    fn flush(&mut self, language: usize) -> Result<(), CatalogError> {
         let buffer = &mut self.pending[language];
-        self.blocks[language].push(compress_prepend_size(buffer).into_boxed_slice());
+        self.blocks[language].push(&self.compressor.compress(buffer)?)?;
         buffer.clear();
+        Ok(())
     }
-    pub(super) fn finish(mut self) -> Table {
+
+    pub(super) fn finish(mut self) -> Result<Table, CatalogError> {
         for language in 0..6 {
             if !self.pending[language].is_empty() {
-                self.flush(language);
+                self.flush(language)?;
             }
+            self.blocks[language].data.shrink_to_fit();
         }
-        Table {
+        Ok(Table {
             entries: self.entries.into_boxed_slice(),
             blocks: self.blocks,
-        }
+        })
     }
 }
 
@@ -145,13 +192,13 @@ impl Table {
         sql: &str,
         params: impl rusqlite::Params,
     ) -> Result<Self, CatalogError> {
-        let mut builder = TextBuilder::default();
+        let mut builder = TextBuilder::new()?;
         let mut query = db.prepare(sql)?;
         let mut rows = query.query(params)?;
         while let Some(row) = rows.next()? {
             builder.append(row, 1)?;
         }
-        Ok(builder.finish())
+        builder.finish()
     }
 
     fn get(&self, id: TypeId, language: usize) -> Option<Arc<str>> {
@@ -164,8 +211,8 @@ impl Table {
         if location.len == 0 {
             return Some(Arc::from(""));
         }
-        let block = &self.blocks[language][usize::from(location.block)];
-        let bytes = decompress_size_prepended(block).expect("in-memory catalog block");
+        let block = self.blocks[language].get(usize::from(location.block));
+        let bytes = zstd::bulk::decompress(block, MAX_BLOCK).expect("in-memory catalog block");
         let start = usize::from(location.start);
         let text = std::str::from_utf8(&bytes[start..start + usize::from(location.len)])
             .expect("catalog text validated on load");
@@ -178,12 +225,62 @@ mod tests {
     use super::*;
 
     #[test]
+    #[ignore = "requires the pinned Pyfa eve.db"]
+    fn every_language_of_item_descriptions_and_traits_fits_in_eight_mib() {
+        let path = std::path::PathBuf::from(std::env::var_os("RUFA_EVE_DB").unwrap());
+        let text = super::super::Preview::open(&path).unwrap().item_text;
+        let mut bytes = text.descriptions.capacity() * size_of::<Table>();
+        for table in text.descriptions.iter().chain([&text.traits]) {
+            bytes += size_of_val(&*table.entries);
+            for blocks in &table.blocks {
+                bytes += blocks.ends.capacity() * size_of::<u32>();
+                bytes += blocks.data.capacity();
+            }
+        }
+        eprintln!("catalog text buffers retained {bytes} bytes");
+        assert!(
+            bytes <= 8 * 1024 * 1024,
+            "catalog text buffers retained {bytes} bytes"
+        );
+    }
+
+    #[test]
+    fn reject_invalid_text_before_publishing_any_language() {
+        let db = Connection::open_in_memory().unwrap();
+        for column in 0..6 {
+            for bad in [
+                "X'61'",
+                "CAST(X'c328' AS TEXT)",
+                "CAST(X'f09f' AS TEXT)",
+                "42",
+            ] {
+                let mut fields = ["'valid'"; 6];
+                fields[column] = bad;
+                let sql = format!("SELECT 1, {}", fields.join(", "));
+                assert!(
+                    matches!(Table::load(&db, &sql, []), Err(CatalogError::Sql(_))),
+                    "{sql}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn duplicate_descriptions_share_storage_but_equal_lengths_do_not_confuse_values() {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE strings (id INTEGER PRIMARY KEY, text TEXT)")
             .unwrap();
         let mut values = vec![None, Some(String::new())];
-        for len in [17, 400, 5_000, 30_000, 65_535] {
+        for len in [
+            17,
+            400,
+            5_000,
+            TARGET_BLOCK - 1,
+            TARGET_BLOCK,
+            TARGET_BLOCK + 1,
+            30_000,
+            MAX_BLOCK,
+        ] {
             let a = "a".repeat(len);
             let b = "b".repeat(len);
             for text in [&a, &b, &a] {
@@ -209,9 +306,13 @@ mod tests {
         }
         // Each repeated 65535-byte value occupies one block.
         assert_eq!(
-            table.blocks[0]
-                .iter()
-                .filter(|block| decompress_size_prepended(block).unwrap().len() == 65_535)
+            (0..table.blocks[0].len())
+                .filter(
+                    |&i| zstd::bulk::decompress(table.blocks[0].get(i), MAX_BLOCK)
+                        .unwrap()
+                        .len()
+                        == 65_535
+                )
                 .count(),
             3
         );

@@ -387,8 +387,10 @@ type ItemDamageWeights = (u32, [f64; 4]);
 // The Market attribute generator records Pyfa's raw values in type ID order.
 // Parse on the first opt-in lookup to avoid scanning dogma on startup.
 static ITEM_DAMAGE_WEIGHTS: LazyLock<Box<[ItemDamageWeights]>> = LazyLock::new(|| {
-    serde_json::from_str(include_str!("pyfa_market_damage_weights.json"))
-        .expect("valid pinned Pyfa Market damage weights")
+    crate::catalog::packed_table(include_bytes!(concat!(
+        env!("OUT_DIR"),
+        "/pyfa_market_damage_weights.zst"
+    )))
 });
 
 pub(super) fn item_damage_weights(type_id: u32) -> Option<[f64; 4]> {

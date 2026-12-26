@@ -296,7 +296,7 @@ def source_manifest(source, vendor, revisions, recipe_files):
               "src/preview/pyfa_market_search.json", "src/preview/pyfa_port_aliases.tsv",
               "src/preview/pyfa_replacements.json")
     # The current recipe can package a development pin from before this projection.
-    if 'include_str!("pyfa_market_damage_weights.json")' in (product / "src/preview/catalog.rs").read_text(encoding="utf-8"):
+    if (product / "src/preview/pyfa_market_damage_weights.json").is_file():
         tables += ("src/preview/pyfa_market_damage_weights.json",)
     if (product / "src/pyfa_db_blocks.json").is_file():
         tables += ("src/pyfa_db_blocks.json",)

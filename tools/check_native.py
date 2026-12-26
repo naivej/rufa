@@ -40,7 +40,7 @@ def check_linkage(path):
     command = ["ldd"] if sys.platform == "linux" else ["otool", "-L"]
     links = subprocess.check_output([*command, path], text=True)
     print(links, flush=True)
-    if any(name in links for name in ("not found", "libssl.", "libcrypto.", "libdbus-", "libsecret-")):
+    if any(name in links for name in ("not found", "libssl.", "libcrypto.", "libzstd.", "libdbus-", "libsecret-")):
         raise RuntimeError(f"Unexpected native runtime dependency for {path.name}")
 
 
@@ -97,6 +97,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-only", action="store_true", help="Build the two package binaries without running the native suite")
     args = parser.parse_args()
+    os.environ.pop("ZSTD_SYS_USE_PKG_CONFIG", None)
     os.environ["LIBSQLITE3_FLAGS"] = (os.environ.get("LIBSQLITE3_FLAGS", "") + " " + SQLITE_FLAGS).strip()
     target = TARGETS[sys.platform]
     machine, *_ = PLATFORMS[sys.platform]
