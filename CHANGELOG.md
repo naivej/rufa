@@ -14,7 +14,7 @@
 - Load tool definitions on the first discovery request and send their bundled JSON directly. Sessions that skip discovery avoid loading the schemas.
 - Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
 - Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.
-- Reuse complete fitting batches across calls. Recent fittings and graph samples have separate memory budgets, so scanning loadouts keeps expensive graph preparations available.
+- Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
 - Reuse ships and pilots when comparing fighter squadrons or small drone bays. Reload simulations stay separate from ordinary fits.
 
 ### Fixes

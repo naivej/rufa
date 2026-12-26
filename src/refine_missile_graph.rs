@@ -287,6 +287,10 @@ pub(crate) struct MissileInputs {
 }
 
 impl MissileInputs {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        self.damage.capacity() * size_of::<Option<StatDmgApplied>>()
+    }
+
     pub(crate) fn render_range(
         &self,
         request: &MissileGraphRequest,

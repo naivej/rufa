@@ -1,5 +1,6 @@
 mod cache;
 mod graphs;
+mod retained;
 mod reuse;
 
 use std::{
@@ -506,6 +507,11 @@ impl Shared {
                         ))
                     })
             });
+            // Walk nested result data before taking the queue lock.
+            let completed = result
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .map(|value| (value.clone(), value.retained_bytes()));
             let mut state = self.state.lock().unwrap();
             state.outstanding -= 1;
             // A replacement can have the same key after every waiter left.
@@ -516,8 +522,8 @@ impl Shared {
             {
                 state.entries.remove(&key);
                 if let Some(result) = result {
-                    if let Ok(value) = &result {
-                        state.cache.remember(key, value.clone());
+                    if let Some((value, cost)) = completed {
+                        state.cache.remember(key, value, cost);
                     }
                     entry.result.send_replace(Some(result));
                 }
@@ -3656,15 +3662,43 @@ mod tests {
     }
 
     #[test]
+    fn oversized_fleet_buffers_are_returned_once_without_displacing_a_hot_fleet() {
+        runtime().block_on(async {
+            let scheduler = Scheduler::with_work(|_, _, _, _| Ok(result()));
+            let cancel = CancellationToken::new();
+            let measure = |key, capacity| {
+                scheduler.evaluate_fleet(
+                    [key; 32],
+                    move |_| Ok(Vec::with_capacity(capacity)),
+                    &cancel,
+                )
+            };
+            let control = measure(0, 8).await.unwrap();
+            let oversized = 1024 * 1024 / size_of::<FleetMetrics>() + 1;
+            for key in 1..=4 {
+                let first = measure(key, oversized * key as usize).await.unwrap();
+                assert!(first.capacity() >= oversized);
+                assert!(!Arc::ptr_eq(
+                    &first,
+                    &measure(key, oversized).await.unwrap()
+                ));
+                assert!(Arc::ptr_eq(&control, &measure(0, 8).await.unwrap()));
+            }
+        });
+    }
+
+    #[test]
     fn plot_memory_pressure_evicts_old_samples_without_discarding_fits() {
         runtime().block_on(async {
             let scheduler = Scheduler::with_work(|_, _, request, _| {
                 let ComparisonRequest::Capacitor { trace, .. } = request else {
                     return Ok(result());
                 };
-                let start = trace.unwrap().starting_cap_gj;
+                let trace = trace.unwrap();
+                let start = trace.starting_cap_gj;
                 // Spare allocation is retained even if only one event occurred.
-                let mut events = Vec::with_capacity(if start == 9.0 { 65537 } else { 8192 });
+                let large = start == 9.0 || trace.through_s > 1.0;
+                let mut events = Vec::with_capacity(if large { 65537 } else { 8000 });
                 events.push((0.0, start));
                 Ok(Arc::new(ComparisonMetrics::Capacitor(
                     crate::CapacitorEvaluation {
@@ -3698,6 +3732,8 @@ mod tests {
                 &trace(9).await.unwrap(),
                 &trace(9).await.unwrap()
             ));
+            // An uncacheable superset must leave the usable shorter trace in place.
+            run(capacitor_request(0.0, Some(2.0))).await.unwrap();
             assert!(Arc::ptr_eq(&hot, &trace(0).await.unwrap()));
             assert!(Arc::ptr_eq(
                 &control,

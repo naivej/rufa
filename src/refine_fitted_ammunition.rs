@@ -107,6 +107,36 @@ pub enum FittedHighSlots {
     Caracal([Option<FittedLauncher>; CARACAL_HIGH_SLOTS as usize]),
 }
 
+impl FittedHighSlots {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        let slots: &[_] = match self {
+            Self::Kestrel(slots) => slots,
+            Self::Caracal(slots) => slots,
+        };
+        slots
+            .iter()
+            .flatten()
+            .flat_map(|launcher| {
+                [
+                    launcher.modified_attributes.as_deref(),
+                    launcher
+                        .magazine
+                        .as_ref()
+                        .and_then(|m| m.modified_attributes.as_deref()),
+                ]
+            })
+            .flatten()
+            .map(|attrs| {
+                size_of_val(attrs)
+                    + attrs
+                        .iter()
+                        .map(|a| a.modifiers.capacity() * size_of::<modifiers::SkillModifier>())
+                        .sum::<usize>()
+            })
+            .sum()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub struct FittedLauncher {
     pub type_id: TypeId,

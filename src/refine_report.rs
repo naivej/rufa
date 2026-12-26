@@ -33,6 +33,27 @@ pub(crate) struct FitReport {
     pub efs: Option<Value>,
 }
 
+impl FitReport {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        // The report builds a shallow EFS tree from fitted data. Include
+        // nested weapons and an estimate for each JSON map entry.
+        fn tree(value: &Value) -> usize {
+            match value {
+                Value::String(s) => s.capacity(),
+                Value::Array(rows) => {
+                    rows.capacity() * size_of::<Value>() + rows.iter().map(tree).sum::<usize>()
+                }
+                Value::Object(map) => map
+                    .iter()
+                    .map(|(key, v)| size_of::<(String, Value)>() + 32 + key.capacity() + tree(v))
+                    .sum(),
+                Value::Null | Value::Bool(_) | Value::Number(_) => 0,
+            }
+        }
+        self.efs.as_ref().map_or(0, tree)
+    }
+}
+
 pub(crate) fn measure(
     fit: &mut Fit<'_>,
     options: ReportOptions,

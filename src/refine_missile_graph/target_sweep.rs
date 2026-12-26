@@ -366,6 +366,11 @@ impl MissileGraphEvaluator {
 }
 
 impl TargetInputs {
+    pub(crate) fn heap_bytes(&self) -> usize {
+        // Allow for empty buckets and control bytes as well as occupied rows.
+        self.damage.capacity() * (size_of::<(u64, StatDmgApplied)>() + 1) * 8 / 7
+    }
+
     pub(crate) fn render(
         &self,
         request: &MissileTargetGraphRequest,

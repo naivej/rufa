@@ -1,19 +1,18 @@
 //! Store comparison results by workload. A batch of quick refits should not
 //! evict the fitted systems and plots that are expensive to prepare again.
 
-use super::{ComparisonMetrics as Metrics, Key, MetricKey, Product};
+use super::{Key, MetricKey, Product};
 use hashlink::LinkedHashMap;
-use std::mem::size_of;
 
 const MAX_FITS: usize = 512;
 const MAX_OTHER: usize = 64;
 const MAX_SYSTEMS: usize = 8;
 pub(super) const LIMIT: usize = MAX_FITS + MAX_OTHER;
 
-// Limit retained fitting data and variable-length samples independently.
+// Budget fit and non-fit results separately, including reserved capacity.
 // Opaque engine preparations have a separate hard count limit.
 const FIT_BYTES: usize = 1024 * 1024;
-const SAMPLE_BYTES: usize = 1024 * 1024;
+const OTHER_BYTES: usize = 1024 * 1024;
 
 #[derive(Default)]
 pub(super) struct Results {
@@ -35,9 +34,6 @@ impl History {
     }
 
     fn insert(&mut self, key: Key, value: Product, cost: usize, limit: usize, budget: usize) {
-        if cost > budget {
-            return;
-        }
         if let Some((_, old)) = self.entries.insert(key, (value, cost)) {
             self.bytes -= old;
         }
@@ -77,10 +73,16 @@ impl Results {
             .copied()
     }
 
-    pub(super) fn remember(&mut self, key: Key, value: Product) {
+    pub(super) fn remember(&mut self, key: Key, value: Product, cost: usize) {
         if matches!(key, Key::Fit(_, _, MetricKey::Fitting)) {
-            let cost = value.fitting_bytes();
-            self.fits.insert(key, value, cost, MAX_FITS, FIT_BYTES);
+            if cost <= FIT_BYTES {
+                self.fits.insert(key, value, cost, MAX_FITS, FIT_BYTES);
+            }
+            return;
+        }
+        // An oversized result is still delivered to its subscribers. It
+        // must not evict any reusable prefix or prepared system.
+        if cost > OTHER_BYTES {
             return;
         }
         // Keep the longest successful trace at each starting charge even
@@ -109,8 +111,7 @@ impl Results {
         {
             self.other.remove(&old);
         }
-        let cost = value.sample_bytes();
-        self.other.insert(key, value, cost, MAX_OTHER, SAMPLE_BYTES);
+        self.other.insert(key, value, cost, MAX_OTHER, OTHER_BYTES);
     }
 
     #[cfg(test)]
@@ -120,84 +121,6 @@ impl Results {
             .values()
             .chain(self.other.entries.values())
             .map(|(p, _)| p)
-    }
-}
-
-// Count allocated vector capacity, including spare space, without encoding a
-// second copy or walking every sample while holding the scheduler lock.
-fn bytes<T>(rows: &Vec<T>) -> usize {
-    rows.capacity() * size_of::<T>()
-}
-
-fn optional<T>(rows: &Option<Vec<T>>) -> usize {
-    rows.as_ref().map_or(0, bytes)
-}
-
-impl Product {
-    fn fitting_bytes(&self) -> usize {
-        let Self::Fit(result) = self else {
-            return FIT_BYTES + 1;
-        };
-        let Metrics::Fitting(fit) = result.as_ref() else {
-            return FIT_BYTES + 1;
-        };
-        // Estimate tree nodes, Arc and map overhead and fixed-size optional
-        // readouts. The lists can vary even for fits with identical racks.
-        size_of::<Key>()
-            + size_of::<Metrics>()
-            + 256
-            + (fit.resources.len() + fit.missing_skills.len()) * 48
-            + bytes(&fit.modules)
-            + bytes(&fit.fitting_issues)
-            + fit
-                .fitting_issues
-                .iter()
-                .map(String::capacity)
-                .sum::<usize>()
-            + bytes(&fit.warp_scramblers)
-            + fit.propulsion.as_ref().map_or(0, |p| bytes(&p.modules))
-            + bytes(&fit.fighter_squadrons)
-            + fit
-                .fighter_squadrons
-                .iter()
-                .map(|s| bytes(&s.active_effect_ids) + bytes(&s.effective_active_effect_ids))
-                .sum::<usize>()
-    }
-
-    fn sample_bytes(&self) -> usize {
-        match self {
-            Self::RemoteGraph(v) => bytes(&v.points),
-            Self::RemoteTimeGraph(v) => bytes(&v.markers) + optional(&v.plot),
-            Self::Fit(result) => match result.as_ref() {
-                Metrics::Capacitor(v) => optional(&v.events),
-                Metrics::Graph(v) => bytes(&v.points) + optional(&v.markers) + optional(&v.plot),
-                Metrics::LockGraph(v) => bytes(&v.points),
-                Metrics::EcmBurstGraph(v) => bytes(&v.points),
-                Metrics::MobilityGraph(v) => bytes(&v.points),
-                Metrics::EwarGraph(v) => bytes(&v.points),
-                Metrics::MissileGraph(v) => bytes(&v.points),
-                Metrics::TargetDamageGraph(v) => bytes(&v.points),
-                Metrics::SpoolTimeGraph(v) => bytes(&v.points),
-                Metrics::FighterRangeGraph(v) => bytes(&v.points) + optional(&v.plot_points),
-                Metrics::MissileTargetGraph(v) => bytes(&v.markers) + optional(&v.plot),
-                Metrics::MissileTimeGraph(v) => bytes(&v.markers) + optional(&v.plot),
-                Metrics::WarpGraph(v) => bytes(&v.markers) + optional(&v.plot),
-                Metrics::ApplicationProfile(v) => {
-                    bytes(&v.markers)
-                        + optional(&v.segment)
-                        + optional(&v.marker_ammunition)
-                        + optional(&v.transitions)
-                        + optional(&v.segments)
-                        + v.segments
-                            .iter()
-                            .flatten()
-                            .map(|s| bytes(&s.points))
-                            .sum::<usize>()
-                }
-                _ => 0,
-            },
-            _ => 0,
-        }
     }
 }
 
