@@ -69,7 +69,7 @@ impl Layout<'_> {
 pub(super) struct Installed {
     pub fit_id: FitId,
     pub skills: HashSet<ItemId>,
-    pub modules: Vec<InstalledModule>,
+    modules: Vec<InstalledModule>,
     pub uses: usize,
     hull: TypeId,
     bare: bool,
@@ -96,18 +96,48 @@ impl Installed {
             && self.fighter_reload == layout.fighter_reload
             && self.selected == layout.skills
             && self.extra == *layout.extra
-            && self.modules.len() == layout.fit.modules.len()
-            && self
-                .modules
-                .iter()
-                .zip(&layout.fit.modules)
-                .all(|(old, new)| {
-                    old.requested.slot_index == new.slot_index
-                        && (old.requested.type_id == new.type_id
-                            || refine_data::find_module(new.type_id, layout.local).is_some_and(
-                                |spec| refine_data::slot_for_rack(spec.rack) == old.resolved.slot,
-                            ))
-                })
+    }
+
+    pub fn prepare_modules(
+        &mut self,
+        sol: &mut SolOwned,
+        layout: &Layout<'_>,
+    ) -> Result<(), EvaluationError> {
+        // As long as the rack and slot choices match, each implicit position
+        // resolves exactly as before. After that prefix, appends depend on
+        // every preceding slot. Only an explicitly numbered rack can keep
+        // matching items further down the list.
+        let keep = self
+            .modules
+            .iter()
+            .zip(&layout.fit.modules)
+            .take_while(|(old, new)| {
+                old.requested.slot_index == new.slot_index
+                    && (old.requested.type_id == new.type_id
+                        || refine_data::find_module(new.type_id, layout.local).is_some_and(
+                            |spec| refine_data::slot_for_rack(spec.rack) == old.resolved.slot,
+                        ))
+            })
+            .count();
+        let rest = &layout.fit.modules[keep..];
+        let numbered = rest.iter().all(|m| m.slot_index.is_some());
+        for i in (keep..self.modules.len()).rev() {
+            if numbered && rest.contains(&self.modules[i].requested) {
+                continue;
+            }
+            let removed = self.modules.swap_remove(i);
+            sol.get_module(&removed.id)
+                .map_err(|error| engine_error("fit.modules", error))?
+                .remove(refine_core::RemoveMode::Free);
+        }
+        Ok(())
+    }
+
+    pub fn module(&self, index: usize, requested: &Module) -> Option<&InstalledModule> {
+        if requested.slot_index.is_none() {
+            return self.modules.get(index);
+        }
+        self.modules.iter().find(|old| old.requested == *requested)
     }
 
     pub fn prepare_pilot_and_hull(

@@ -136,6 +136,81 @@ fn magazine_state_and_skill_changes_in_sparse_and_implicit_racks_match_fresh_shi
 
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
+fn rack_edits_keep_unaffected_fittings_and_match_fresh_ships_in_input_order() {
+    let db = env::var_os("RUFA_EVE_DB").unwrap();
+    let evaluator = RefineEvaluator::open_local(&db).unwrap();
+    let mut control = RefineEvaluator::open_local(&db).unwrap();
+    let mut scenario: Scenario = serde_json::from_value(json!({
+        "pilot": {"default_skill_level": 5, "skill_levels": {}},
+        "factor_reload": false, "damage_pattern": [25, 25, 25, 25],
+        "implant_source": "fit", "spool": {"kind":"spool_scale", "amount":1},
+        "system_security": "hisec"
+    }))
+    .unwrap();
+    let original: Fit = serde_json::from_value(json!({"ship_type_id":602,"modules":[
+        {"type_id":499,"slot_index":2,"charge_type_id":210},
+        {"type_id":377,"slot_index":1}, {"type_id":12274,"slot_index":0},
+        {"type_id":499,"slot_index":0,"charge_type_id":211},
+        {"type_id":399,"slot_index":3}, {"type_id":2046,"slot_index":1},
+        {"type_id":499,"slot_index":3,"charge_type_id":212},
+        {"type_id":499,"slot_index":1,"charge_type_id":213}
+    ]}))
+    .unwrap();
+    for step in 1..256 {
+        let mask = (step * 83) % 256;
+        let mut fit = original.clone();
+        fit.modules = original
+            .modules
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| mask & (1 << i) != 0)
+            .map(|(_, m)| m.clone())
+            .collect();
+        if step % 3 == 0 {
+            fit.modules.reverse();
+        }
+        // Exercise transitions within and between numbered, mixed and
+        // automatic slots. A trailing automatic slot can leave a gap.
+        let numbered = match step % 6 {
+            0 | 1 => 0,
+            2 | 3 => fit.modules.len() / 2,
+            _ => fit.modules.len(),
+        };
+        for module in &mut fit.modules[numbered..] {
+            module.slot_index = None;
+        }
+        scenario.pilot.default_skill_level = if step % 4 == 0 { 0 } else { 5 };
+        control.refits = Default::default();
+        let expected = control.evaluate_fitting(&fit, &scenario).unwrap();
+        let actual = evaluator.evaluate_fitting(&fit, &scenario).unwrap();
+        assert_eq!(
+            serde_json::to_value(actual).unwrap(),
+            serde_json::to_value(expected).unwrap(),
+            "changed output after editing the rack at step {step}"
+        );
+    }
+    assert_eq!(evaluator.systems_built(), 1);
+    // The fourth module stays unchanged. A new first module taking its
+    // position must still cause the error on the fourth row.
+    evaluator.evaluate_fitting(&original, &scenario).unwrap();
+    let mut bad = original.clone();
+    bad.modules[0].slot_index = bad.modules[3].slot_index;
+    let error = evaluator.evaluate_fitting(&bad, &scenario).unwrap_err();
+    assert_eq!(
+        (error.code, error.field.as_str()),
+        ("duplicate_slot", "fit.modules[3].slot_index")
+    );
+    control.refits = Default::default();
+    let fixed = evaluator.evaluate_fitting(&original, &scenario).unwrap();
+    let fresh = control.evaluate_fitting(&original, &scenario).unwrap();
+    assert_eq!(
+        serde_json::to_value(fixed).unwrap(),
+        serde_json::to_value(fresh).unwrap()
+    );
+}
+
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
 fn refitting_across_bare_hulls_never_keeps_the_previous_ships_skills() {
     let db = env::var_os("RUFA_EVE_DB").unwrap();
     let evaluator = RefineEvaluator::open_local(&db).unwrap();

@@ -31,6 +31,7 @@
 - Expand each distinct table row once. Fitting columns share one calculation for standard light missiles in equivalent active Kestrel launchers. Full results preserve each magazine position.
 - Prepare local and fleet data in parallel. Comparing ships across tech levels now uses one local source and one pool of reusable fits.
 - Carry over a pilot’s shared skills when comparing bare hulls and recheck the requirements of each ship.
+- Keep unchanged equipment in place when adding, removing or reordering modules on the same ship. Automatic positions and duplicate-slot errors still follow input order.
 - Reuse ships and pilots when comparing fighter squadrons or small drone bays. Reload simulations stay separate from ordinary fits.
 - Schedule local candidates together and collect their results through one queue per call. A slow row leaves other workers free to continue.
 - Reuse fitted fleet members when only the distances of repair, capacitor transfer, neutralizer or web links change.

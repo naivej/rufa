@@ -2073,7 +2073,8 @@ impl RefineEvaluator {
             .target_hp
             .map(|hp| refine_breacher::add_target(&mut sol, hp))
             .transpose()?;
-        let mut calculation = if let Some(last) = &previous {
+        let mut calculation = if let Some(last) = &mut previous {
+            last.prepare_modules(&mut sol, layout.as_ref().expect("reusable layout"))?;
             sol.get_fit(&last.fit_id)
                 .map_err(|e| engine_error("fit", e))?
         } else {
@@ -2194,11 +2195,14 @@ impl RefineEvaluator {
                 continue;
             }
             let slotted;
-            let module = if let Some(last) = &previous {
-                let installed = &last.modules[index];
+            let module = if let Some(installed) = previous
+                .as_ref()
+                .and_then(|last| last.module(index, module))
+            {
                 let resolved = &installed.resolved;
-                if installed.requested == *module {
-                    occupied.insert((resolved.slot, resolved.slot_index.expect("ordinary rack")));
+                if installed.requested == *module
+                    && occupied.insert((resolved.slot, resolved.slot_index.expect("ordinary rack")))
+                {
                     modules.push(resolved.clone());
                     module_ids.push(installed.id);
                     continue;
