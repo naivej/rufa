@@ -79,6 +79,11 @@ pub struct MissileTargetGraphRequest {
     /// EM, thermal, kinetic and explosive resistance fractions. Defaults to zero.
     #[serde(default)]
     pub target_resistances: [f64; 4],
+    /// Extra EM, thermal, kinetic and explosive layers. At most 64 curves including
+    /// the base layer across all revisions and pilots. Read by_resistance in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 63))]
+    pub resistance_sweep: Vec<[f64; 4]>,
     pub axis: MissileTargetAxis,
     pub series: MissileTimeSeries,
     /// Up to 201 strictly increasing values in the axis unit. Their physical values must be 0 through 10000.
@@ -98,10 +103,11 @@ pub struct MissileTargetGraphRequest {
 }
 
 impl MissileTargetGraphRequest {
-    pub(crate) fn validate(&self) -> Result<(), EvaluationError> {
+    pub(crate) fn validate_for(&self, variants: usize) -> Result<(), EvaluationError> {
         MissileGraphRequest {
             target: Some(self.target),
             target_resistances: Some(self.target_resistances),
+            resistance_sweep: Vec::new(),
             ranges_m: vec![self.distance_m.unwrap_or_default()],
             ignore_lock_range: self.ignore_lock_range,
         }
@@ -158,7 +164,7 @@ impl MissileTargetGraphRequest {
                 "Supply a held speed only for a signature sweep, from 0 through 10000 m/s after percentage conversion.",
             ));
         }
-        Ok(())
+        super::validate_sweep(&self.resistance_sweep, variants)
     }
 }
 
@@ -174,6 +180,18 @@ pub struct MissileTargetGraphEvaluation {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_signature_m: Option<f64>,
     pub markers: Vec<(f64, f64)>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plot: Option<Vec<(f64, f64)>>,
+    /// Additional curves in resistance_sweep order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_resistance: Vec<MissileTargetCurve>,
+}
+
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct MissileTargetCurve {
+    /// Each (count, value) covers the next count consecutive samples.
+    pub markers: Vec<(usize, f64)>,
+    /// The adaptive plot uses its own coordinates for this target layer.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub plot: Option<Vec<(f64, f64)>>,
 }
@@ -227,7 +245,7 @@ impl MissileTargetGraphRequest {
     }
 
     pub(crate) fn setup(&self) -> Result<TargetSetup, EvaluationError> {
-        self.validate()?;
+        self.validate_for(1)?;
         let base = self.axis.base(self.target);
         Ok(TargetSetup {
             target: self.target,
@@ -406,35 +424,53 @@ impl TargetInputs {
                     })
             })
             .transpose()?;
-        let resists = missile_resists(request.target_resistances);
-        let sample = |value: f64| -> Result<f64, EvaluationError> {
-            check_cancelled(cancelled)?;
-            if self.damage.is_empty() || time_factor == Some(0.) {
-                return Ok(0.);
-            }
-            let hit = &self.damage[&value.to_bits()];
-            let (dps, volley) = super::after_resists(hit, resists);
-            Ok(match (request.series, time_factor) {
-                (_, Some(factor)) => volley * factor,
-                (MissileTimeSeries::Dps, None) => dps,
-                (MissileTimeSeries::Volley | MissileTimeSeries::Damage, None) => volley,
-            })
+        let render = |layer| {
+            let resists = missile_resists(layer);
+            let sample = |value: f64| -> Result<f64, EvaluationError> {
+                check_cancelled(cancelled)?;
+                if self.damage.is_empty() || time_factor == Some(0.) {
+                    return Ok(0.);
+                }
+                let hit = &self.damage[&value.to_bits()];
+                let (dps, volley) = super::after_resists(hit, resists);
+                Ok(match (request.series, time_factor) {
+                    (_, Some(factor)) => volley * factor,
+                    (MissileTimeSeries::Dps, None) => dps,
+                    (MissileTimeSeries::Volley | MissileTimeSeries::Damage, None) => volley,
+                })
+            };
+            let markers = request
+                .samples
+                .iter()
+                .map(|&x| Ok((x, sample(axis.to_physical(x, base))?)))
+                .collect::<Result<Vec<_>, EvaluationError>>()?;
+            let plot = request
+                .physical_plot()
+                .map(|range| {
+                    let mut points = Vec::new();
+                    smooth_plot(range, sample, |x, y| {
+                        points.push((axis.display_value(x, base), y))
+                    })?;
+                    Ok::<_, EvaluationError>(points)
+                })
+                .transpose()?;
+            Ok::<_, EvaluationError>((markers, plot))
         };
-        let markers = request
-            .samples
+        let (markers, plot) = render(request.target_resistances)?;
+        // Full mitigation or a timing cutoff can remove subdivisions. Keep
+        // Pyfa's adaptive coordinates for each layer independently.
+        let by_resistance = request
+            .resistance_sweep
             .iter()
-            .map(|&x| Ok((x, sample(axis.to_physical(x, base))?)))
-            .collect::<Result<Vec<_>, EvaluationError>>()?;
-        let plot = request
-            .physical_plot()
-            .map(|range| {
-                let mut points = Vec::new();
-                smooth_plot(range, sample, |x, y| {
-                    points.push((axis.display_value(x, base), y))
-                })?;
-                Ok::<_, EvaluationError>(points)
+            .map(|&layer| {
+                let (samples, plot) = render(layer)?;
+                let markers = samples
+                    .chunk_by(|a, b| a.1 == b.1)
+                    .map(|run| (run.len(), run[0].1))
+                    .collect();
+                Ok::<_, EvaluationError>(MissileTargetCurve { markers, plot })
             })
-            .transpose()?;
+            .collect::<Result<_, _>>()?;
         Ok(MissileTargetGraphEvaluation {
             x_unit: axis.unit(),
             y_unit: if matches!(request.series, MissileTimeSeries::Dps) {
@@ -449,6 +485,7 @@ impl TargetInputs {
             target_signature_m: axis.is_speed().then_some(target.signature_m),
             markers,
             plot,
+            by_resistance,
         })
     }
 }

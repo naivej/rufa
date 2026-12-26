@@ -12,7 +12,7 @@ pub(crate) use application_profile::{
 };
 pub(crate) use target_sweep::{MAX_TARGET_AXIS, TargetInputs, TargetSetup};
 pub use target_sweep::{
-    MissileTargetAxis, MissileTargetGraphEvaluation, MissileTargetGraphRequest,
+    MissileTargetAxis, MissileTargetCurve, MissileTargetGraphEvaluation, MissileTargetGraphRequest,
 };
 
 use crate::time_graph::{TimeGraphError, missile_damage_time_graph};
@@ -59,6 +59,11 @@ pub struct MissileGraphRequest {
     )]
     #[schemars(with = "[f64; 4]")]
     pub target_resistances: Option<[f64; 4]>,
+    /// Extra EM, thermal, kinetic and explosive layers. At most 64 curves including
+    /// the base layer across all revisions and pilots. Read by_resistance in this order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(length(max = 63))]
+    pub resistance_sweep: Vec<[f64; 4]>,
     pub ignore_lock_range: bool,
 }
 
@@ -69,8 +74,33 @@ fn present_value<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     T::deserialize(d).map(Some)
 }
 
+fn validate_sweep(layers: &[[f64; 4]], variants: usize) -> Result<(), EvaluationError> {
+    if (layers.len() + 1).saturating_mul(variants) > 64 {
+        return Err(EvaluationError::new(
+            "resource_limit",
+            "metrics.resistance_sweep",
+            "Use at most 64 curves across all revisions and pilots, counting each base layer.",
+        ));
+    }
+    if let Some(index) = layers
+        .iter()
+        .position(|layer| layer.iter().any(|v| !(0.0..=1.0).contains(v)))
+    {
+        return Err(EvaluationError::new(
+            "invalid_graph_target",
+            format!("metrics.resistance_sweep[{index}]"),
+            "Supply four finite resistance fractions from 0 through 1.",
+        ));
+    }
+    Ok(())
+}
+
 impl MissileGraphRequest {
     pub fn validate(&self) -> Result<(), EvaluationError> {
+        self.validate_for(1)
+    }
+
+    pub(crate) fn validate_for(&self, variants: usize) -> Result<(), EvaluationError> {
         if self.ranges_m.is_empty() || self.ranges_m.len() > 201 {
             return Err(EvaluationError::new(
                 "resource_limit",
@@ -104,7 +134,7 @@ impl MissileGraphRequest {
                 "Supply four finite resistance fractions from 0 through 1.",
             ));
         }
-        Ok(())
+        validate_sweep(&self.resistance_sweep, variants)
     }
     fn target_id(&self) -> Option<u32> {
         let t = self.target?;
@@ -124,6 +154,10 @@ pub struct MissileGraphEvaluation {
     pub source_lock_range_m: f64,
     /// Ordered (distance in m, applied DPS, applied volley) after target resistance.
     pub points: Vec<(f64, f64, f64)>,
+    /// One curve per resistance_sweep layer. Each (count, DPS, volley) covers
+    /// the next count consecutive distances in ranges_m.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub by_resistance: Vec<Vec<(usize, f64, f64)>>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, schemars::JsonSchema)]
@@ -190,6 +224,7 @@ impl MissileTimeGraphRequest {
         MissileGraphRequest {
             target: Some(self.target),
             target_resistances: Some(self.target_resistances),
+            resistance_sweep: Vec::new(),
             ranges_m: vec![self.distance_m.unwrap_or_default()],
             ignore_lock_range: self.ignore_lock_range,
         }
@@ -296,21 +331,44 @@ impl MissileInputs {
         request: &MissileGraphRequest,
         cancelled: &dyn Fn() -> bool,
     ) -> Result<MissileGraphEvaluation, EvaluationError> {
-        let resists = missile_resists(request.target_resistances.expect("resolved target layer"));
-        let mut points = Vec::with_capacity(self.damage.len());
-        for (&distance, damage) in request.ranges_m.iter().zip(&self.damage) {
-            check_range_cancelled(cancelled)?;
-            let (dps, volley) = damage
-                .as_ref()
-                .map_or((0., 0.), |shot| after_resists(shot, resists));
-            points.push((distance, dps, volley));
-        }
+        let samples = |layer| {
+            let resists = missile_resists(layer);
+            self.damage.iter().map(move |damage| {
+                check_range_cancelled(cancelled)?;
+                Ok::<_, EvaluationError>(
+                    damage
+                        .as_ref()
+                        .map_or((0., 0.), |shot| after_resists(shot, resists)),
+                )
+            })
+        };
+        let layer = request.target_resistances.expect("resolved target layer");
+        let points = request
+            .ranges_m
+            .iter()
+            .zip(samples(layer))
+            .map(|(&x, hit)| hit.map(|(dps, volley)| (x, dps, volley)))
+            .collect::<Result<_, _>>()?;
+        let by_resistance = request
+            .resistance_sweep
+            .iter()
+            .map(|&layer| {
+                let values = samples(layer).collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, EvaluationError>(
+                    values
+                        .chunk_by(|a, b| a == b)
+                        .map(|run| (run.len(), run[0].0, run[0].1))
+                        .collect(),
+                )
+            })
+            .collect::<Result<_, _>>()?;
         Ok(MissileGraphEvaluation {
             x_unit: "m",
             dps_unit: "HP/s",
             volley_unit: "HP",
             source_lock_range_m: self.lock,
             points,
+            by_resistance,
         })
     }
 

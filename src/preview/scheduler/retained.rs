@@ -150,11 +150,23 @@ impl Metrics {
             Self::EcmBurstGraph(v) => bytes(&v.points),
             Self::MobilityGraph(v) => bytes(&v.points),
             Self::EwarGraph(v) => bytes(&v.points),
-            Self::MissileGraph(v) => bytes(&v.points),
+            Self::MissileGraph(v) => {
+                bytes(&v.points)
+                    + bytes(&v.by_resistance)
+                    + v.by_resistance.iter().map(bytes).sum::<usize>()
+            }
             Self::TargetDamageGraph(v) => bytes(&v.points),
             Self::SpoolTimeGraph(v) => bytes(&v.points),
             Self::FighterRangeGraph(v) => bytes(&v.points) + optional(&v.plot_points),
-            Self::MissileTargetGraph(v) => bytes(&v.markers) + optional(&v.plot),
+            Self::MissileTargetGraph(v) => {
+                bytes(&v.markers)
+                    + optional(&v.plot)
+                    + bytes(&v.by_resistance)
+                    + v.by_resistance
+                        .iter()
+                        .map(|curve| bytes(&curve.markers) + optional(&curve.plot))
+                        .sum::<usize>()
+            }
             Self::MissileTimeGraph(v) => bytes(&v.markers) + optional(&v.plot),
             Self::WarpGraph(v) => bytes(&v.markers) + optional(&v.plot),
             Self::ApplicationProfile(v) => {

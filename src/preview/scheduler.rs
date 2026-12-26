@@ -2991,6 +2991,9 @@ mod tests {
                                 graph["samples_s"] = json!([0, 120]);
                                 graph["series"] = json!("volley");
                             }
+                            if i % 3 == 0 && kind != "missile_time_graph" {
+                                graph["resistance_sweep"] = json!([[0, 0, 1, 0], [0, 0, 0.5, 0]]);
+                            }
                             let input = EvaluateFits {
                                 workspace,
                                 revisions: vec![id],

@@ -118,8 +118,8 @@ pub use refine_incoming_targeting::IncomingTargetingEvaluation;
 pub use refine_missile_graph::{
     ApplicationProfileEvaluation, ApplicationProfileRequest, ApplicationProfileSeries,
     ApplicationTier, MissileGraphEvaluation, MissileGraphRequest, MissileTarget, MissileTargetAxis,
-    MissileTargetGraphEvaluation, MissileTargetGraphRequest, MissileTimeGraphEvaluation,
-    MissileTimeGraphRequest,
+    MissileTargetCurve, MissileTargetGraphEvaluation, MissileTargetGraphRequest,
+    MissileTimeGraphEvaluation, MissileTimeGraphRequest,
 };
 #[cfg(feature = "mcp-preview")]
 pub use refine_profiles::{ProfileEvaluation, ShipGeometry, TargetProfile};
