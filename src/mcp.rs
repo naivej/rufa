@@ -6,14 +6,14 @@ use std::{
 
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
-    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{
-        CallToolResponse, CallToolResult, ProgressNotificationParam, ServerCapabilities,
-        ServerConfig,
+    handler::server::{
+        common::FromContextPart, router::tool::ToolRouter, tool::ToolCallContext,
+        wrapper::Parameters,
     },
+    model::{ProgressNotificationParam, ServerCapabilities, ServerConfig},
     service::RequestContext,
     tool, tool_handler, tool_router,
-    transport::{async_rw::AsyncRwTransport, stdio},
+    transport::stdio,
 };
 use rufa::preview::ResolveMarketQuotes;
 use rufa::preview::{
@@ -198,7 +198,9 @@ mod public_http;
 mod skills;
 mod specialists;
 mod tool_catalog;
+mod wire;
 use specialists::*;
+use wire::Json;
 
 // Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
 const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
@@ -303,26 +305,6 @@ fn object_output<T: JsonSchema + 'static>() -> Arc<rmcp::model::JsonObject> {
     let mut schema = rmcp::handler::server::tool::schema_for_output::<T>();
     Arc::make_mut(&mut schema).insert("type".into(), "object".into());
     schema
-}
-
-// rmcp derives the output schema from Json<T>. Send the structured success
-// once. Errors use rmcp's Json wrapper to include a text diagnostic as well.
-struct Json<T>(T);
-
-impl<T: Serialize + JsonSchema + 'static> rmcp::handler::server::tool::IntoCallToolResult
-    for Json<T>
-{
-    fn into_call_tool_result(self) -> Result<CallToolResponse, rmcp::ErrorData> {
-        let value = serde_json::to_value(self.0).map_err(|error| {
-            rmcp::ErrorData::internal_error(
-                format!("Failed to serialize tool result: {error}"),
-                None,
-            )
-        })?;
-        let mut reply = CallToolResult::success(Vec::new());
-        reply.structured_content = Some(value);
-        Ok(reply.into())
-    }
 }
 
 #[derive(Deserialize)]
@@ -492,9 +474,22 @@ enum EvaluateRequest {
     Fitting(EvaluateFits),
 }
 
-impl<'de> Deserialize<'de> for EvaluateRequest {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
+impl<S> FromContextPart<ToolCallContext<'_, S>> for EvaluateRequest {
+    fn from_context_part(context: &mut ToolCallContext<S>) -> Result<Self, rmcp::ErrorData> {
+        // rmcp already owns the argument tree. Consume it directly instead of
+        // deserializing every candidate into a second tree before dispatch.
+        let arguments = context.arguments.take().unwrap_or_default();
+        Self::decode(serde_json::Value::Object(arguments)).map_err(|error| {
+            rmcp::ErrorData::invalid_params(
+                format!("failed to deserialize parameters: {error}"),
+                None,
+            )
+        })
+    }
+}
+
+impl EvaluateRequest {
+    fn decode(value: serde_json::Value) -> serde_json::Result<Self> {
         // Select and decode by the same key. Trying untagged alternatives here
         // would discard the selected request's field-level errors.
         type Decode = fn(serde_json::Value) -> serde_json::Result<EvaluateRequest>;
@@ -539,12 +534,12 @@ impl<'de> Deserialize<'de> for EvaluateRequest {
                 r#"Supply pilots, for example ["all_5"] or ["captured"] for a saved or live snapshot."#,
             ));
         }
-        decode(value).map_err(serde::de::Error::custom)
+        decode(value)
     }
 }
 
-#[derive(Serialize, JsonSchema)]
-#[serde(untagged)]
+#[derive(JsonSchema)]
+#[schemars(untagged)]
 enum EvaluateResponse {
     Sources(rufa::preview::Analysis),
     Candidates(LocalEvaluationResult),
@@ -552,6 +547,19 @@ enum EvaluateResponse {
     RemoteRepairGraph(RemoteRepairGraphEvaluation),
     RemoteRepairTimeGraph(RemoteRepairTimeEvaluation),
     Fitting(EvaluationResult),
+}
+
+impl rmcp::handler::server::tool::IntoCallToolResult for EvaluateResponse {
+    fn into_call_tool_result(self) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        match self {
+            Self::Sources(report) => Ok(wire::success(report.into_json())),
+            Self::Candidates(rows) => Json(rows).into_call_tool_result(),
+            Self::Fleet(fleet) => Json(fleet).into_call_tool_result(),
+            Self::RemoteRepairGraph(graph) => Json(graph).into_call_tool_result(),
+            Self::RemoteRepairTimeGraph(graph) => Json(graph).into_call_tool_result(),
+            Self::Fitting(fit) => Json(fit).into_call_tool_result(),
+        }
+    }
 }
 
 #[tool_router(router = remembered_esi_router)]
@@ -1839,9 +1847,9 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
     )]
     async fn evaluate_fits(
         &self,
-        Parameters(request): Parameters<EvaluateRequest>,
+        request: EvaluateRequest,
         context: RequestContext<RoleServer>,
-    ) -> Result<Json<EvaluateResponse>, rmcp::Json<Issue>> {
+    ) -> Result<EvaluateResponse, rmcp::Json<Issue>> {
         let result = match request {
             EvaluateRequest::Sources(request) => self
                 .preview
@@ -1874,7 +1882,7 @@ Use {"profile":1,"mode":"add_fits","text":"Patrol INS"} for Pyfa's Add Fit choos
                 .await
                 .map(EvaluateResponse::Fitting),
         };
-        result.map(Json).map_err(rmcp::Json)
+        result.map_err(rmcp::Json)
     }
 
     #[tool(
@@ -2401,8 +2409,7 @@ async fn serve_mcp(
         }
         _ => None,
     };
-    let transport = AsyncRwTransport::<RoleServer, _, _>::new(input, output)
-        .with_max_line_length(MAX_INPUT_LINE_BYTES);
+    let transport = wire::transport(input, output);
     let outcome = match server.serve(transport).await {
         Ok(service) => service
             .waiting()

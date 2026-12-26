@@ -175,8 +175,20 @@ impl Options {
     }
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
-pub struct Analysis {
+// Complete JSON report, already encoded within the advertised byte limit.
+#[derive(Debug, JsonSchema)]
+#[schemars(transparent)]
+pub struct Analysis(#[schemars(with = "Report")] String);
+
+impl Analysis {
+    pub fn into_json(self) -> String {
+        self.0
+    }
+}
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(inline)]
+struct Report {
     implementation: Implementation,
     pyfa_oracle_source_sha256: &'static str,
     fits: Vec<FitOutcome>,
@@ -647,7 +659,7 @@ impl Preview {
                 Measurement::Skipped { .. } => counts.skipped += 1,
             }
         }
-        let analysis = Analysis {
+        let analysis = Report {
             pyfa_oracle_source_sha256: crate::PYFA_ORACLE_SOURCE_SHA256,
             implementation: Implementation {
                 coverage: "Fitting, fitted ammunition and capacitor within each view's qualified scope",
@@ -658,16 +670,7 @@ impl Preview {
             counts,
             cells,
         };
-        let mut budget = Budget(MAX_BYTES);
-        serde_json::to_writer(&mut budget, &analysis).map_err(|_| {
-            Issue::new(
-                "resource_limit",
-                "compare",
-                "Select fewer fits or views, or project fitting fields to reduce response bytes.",
-                false,
-            )
-        })?;
-        Ok(analysis)
+        encode(&analysis).map(Analysis)
     }
 
     async fn measure_view(
@@ -753,17 +756,50 @@ fn describe(ready: Result<Ready, Issue>) -> (Option<Arc<Revision>>, Prepared) {
     }
 }
 
-// Check the serialized size without allocating a second copy of the response.
-struct Budget(usize);
+// Keep the bytes we check. Once the cap is reached no partial report is returned.
+fn encode(report: &impl Serialize) -> Result<String, Issue> {
+    let mut budget = Budget(Vec::new());
+    serde_json::to_writer(&mut budget, report).map_err(|_| {
+        Issue::new(
+            "resource_limit",
+            "compare",
+            "Select fewer fits or views, or project fitting fields to reduce response bytes.",
+            false,
+        )
+    })?;
+    Ok(String::from_utf8(budget.0).expect("serde_json writes UTF-8"))
+}
+
+struct Budget(Vec<u8>);
+
 impl std::io::Write for Budget {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self
-            .0
-            .checked_sub(bytes.len())
-            .ok_or_else(|| std::io::Error::other("response too large"))?;
+        if bytes.len() > MAX_BYTES - self.0.len() {
+            return Err(std::io::Error::other("response too large"));
+        }
+        self.0.extend_from_slice(bytes);
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bounded_reports_charge_utf8_and_json_escapes_before_publishing() {
+        for symbol in ["a", "é", "🚀", "\\", "\n", "\0"] {
+            let cost = serde_json::to_string(symbol).unwrap().len() - 2;
+            let mut body = symbol.repeat((MAX_BYTES - 2) / cost);
+            body.push_str(&"x".repeat((MAX_BYTES - 2) % cost));
+            let exact = encode(&body).unwrap();
+            assert_eq!(exact.len(), MAX_BYTES);
+            assert_eq!(serde_json::from_str::<String>(&exact).unwrap(), body);
+            body.push('a');
+            assert_eq!(encode(&body).unwrap_err().code, "resource_limit");
+        }
     }
 }

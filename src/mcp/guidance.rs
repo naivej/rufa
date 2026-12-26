@@ -162,7 +162,7 @@ mod tests {
                         } else {
                             example
                         };
-                        serde_json::from_value::<EvaluateRequest>(args).map(|_| ())
+                        EvaluateRequest::decode(args).map(|_| ())
                     }
                     _ => unreachable!(),
                 };
