@@ -2368,7 +2368,15 @@ mod tests {
                         "started {starts} blocking tasks in a single sweep"
                     );
                     until(|| preview.scheduler.shared.state.lock().unwrap().workers == 0).await;
-                    assert_eq!(result.variants.len(), 128);
+                    let order = result.row_to_variant.unwrap();
+                    assert_eq!(order.len(), 128);
+                    if columns.is_some() {
+                        assert_eq!(order, vec![0; 128]);
+                        assert_eq!(result.variants.len(), 1);
+                    } else {
+                        assert!(order.into_iter().eq(0..128));
+                        assert_eq!(result.variants.len(), 128);
+                    }
                     for row in result.variants {
                         let row = serde_json::to_value(row).unwrap();
                         assert_eq!(row["outcome"], "complete", "{row}");

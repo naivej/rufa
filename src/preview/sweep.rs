@@ -2,8 +2,8 @@
 //! Each row starts from the same typed fit and takes the normal validation path.
 
 use super::{
-    Fit, Issue, LocalCandidate, LocalVariant, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES,
-    ModuleState, TypeId, refine_data,
+    Fit, Issue, LocalCandidate, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES, ModuleState, TypeId,
+    refine_data,
 };
 use schemars::JsonSchema;
 use serde::{
@@ -64,7 +64,7 @@ pub struct TypeSweep {
     #[schemars(length(min = 1), extend("uniqueItems" = true))]
     vary: Vec<TypeField>,
     /// One type ID per field in vary order. Only charge_at accepts null to unload a charge.
-    /// Each row starts from base.
+    /// Each row starts from base. Read row i at variants[row_to_variant[i]].
     #[schemars(length(min = 1, max = MAX_LOCAL_CANDIDATES))]
     rows: Vec<Vec<Option<TypeId>>>,
 }
@@ -79,55 +79,25 @@ enum TypeField {
     Implant(usize),
 }
 
-/// For each requested row, the distinct fit that supplies its result.
-#[derive(Default)]
-pub(super) enum RowOrder {
-    #[default]
-    Input,
-    Grouped(Vec<usize>),
-}
-
-impl RowOrder {
-    fn group(rows: &mut Vec<Vec<Option<TypeId>>>) -> Self {
-        let mut unique_indices = HashMap::with_capacity(rows.len());
-        let mut order = Vec::with_capacity(rows.len());
-        rows.retain(|row| {
-            let next = unique_indices.len();
-            let index = *unique_indices.entry(row.clone()).or_insert(next);
-            order.push(index);
-            index == next
-        });
-        if rows.len() == order.len() {
-            Self::Input
-        } else {
-            Self::Grouped(order)
-        }
-    }
-
-    pub fn restore(self, variants: Vec<LocalVariant>) -> Vec<LocalVariant> {
-        let Self::Grouped(order) = self else {
-            return variants;
-        };
-        order
-            .into_iter()
-            .enumerate()
-            .map(|(index, unique)| {
-                let mut row = variants[unique].clone();
-                match &mut row {
-                    LocalVariant::Complete { index: i, .. }
-                    | LocalVariant::Failed { index: i, .. } => *i = index,
-                }
-                row
-            })
-            .collect()
-    }
+/// Retain the first occurrence of each distinct job. Every input row
+/// names its variant, including rows whose fit will fail validation.
+fn group(rows: &mut Vec<Vec<Option<TypeId>>>) -> Vec<usize> {
+    let mut unique_indices = HashMap::with_capacity(rows.len());
+    let mut order = Vec::with_capacity(rows.len());
+    rows.retain(|row| {
+        let next = unique_indices.len();
+        let index = *unique_indices.entry(row.clone()).or_insert(next);
+        order.push(index);
+        index == next
+    });
+    order
 }
 
 impl TypeSweep {
     pub(super) fn fits(
         self,
         totals_only: bool,
-    ) -> Result<(RowOrder, impl ExactSizeIterator<Item = Fit>), Issue> {
+    ) -> Result<(Vec<usize>, impl ExactSizeIterator<Item = Fit>), Issue> {
         let Self {
             base,
             vary,
@@ -192,7 +162,7 @@ impl TypeSweep {
                 }
             }
         }
-        let order = RowOrder::group(&mut rows);
+        let order = group(&mut rows);
         let fits = rows.into_iter().map(move |row| {
             let mut fit = base.clone();
             for (&field, id) in vary.iter().zip(row) {

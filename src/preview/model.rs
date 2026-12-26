@@ -1092,6 +1092,11 @@ pub struct LocalEvaluationResult {
     pub columns: Option<Vec<LocalColumn>>,
     /// Comparison defaults. Activation and targeting report effective security. Rupture fitting and bay_survival report incoming damage weights per candidate. Cyclone shield repair echoes explicit incoming damage weights.
     pub settings: Settings,
+    /// For a type ID table, one zero-based index into variants per input row, including failures.
+    /// Equivalent rows can share a variant. For a candidate list, read variants directly in input order.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = super::MAX_LOCAL_CANDIDATES))]
+    pub row_to_variant: Option<Vec<usize>>,
     pub variants: Vec<LocalVariant>,
 }
 
@@ -1101,7 +1106,7 @@ pub struct LocalRevisionReference {
     pub revision: u64,
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum LocalVariant {
     Complete {
@@ -1131,7 +1136,7 @@ pub enum LocalVariant {
     },
 }
 
-#[derive(Clone, Debug, Serialize, JsonSchema)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum LocalMetrics {
     // The local fitting path checks the variant and shares its allocation.
