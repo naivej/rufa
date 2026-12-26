@@ -378,102 +378,64 @@ static IMPLANT_NAME_FRAGMENTS: LazyLock<Vec<String>> = LazyLock::new(|| {
 });
 
 const LANGUAGES: usize = 5;
-const NAMES_PER_ITEM: usize = LANGUAGES + 1;
 
-#[derive(Clone, Copy)]
-enum Translation {
-    Missing,
-    English,
-    Text { block: u16, start: u16, len: u16 },
-}
+#[path = "catalog/translations.rs"]
+mod translations;
 
-/// A catalog row owns its canonical name. Only different translations need
-/// string storage. English takes precedence in both EFT and skill imports,
-/// so an English match needs neither the translations nor their reverse index.
 struct CatalogNames {
     items: Box<[CatalogItem]>,
-    text: Box<[inventory::NameBlock]>,
-    translations: Box<[[Translation; LANGUAGES]]>,
+    text: Vec<translations::NameBlock>,
     hasher: RandomState,
     english: OnceLock<hashbrown::HashTable<u32>>,
-    aliases: OnceLock<hashbrown::HashTable<u32>>,
 }
 
 impl CatalogNames {
     #[cfg(test)]
+    fn translation_index_bytes(&self) -> usize {
+        self.text
+            .iter()
+            .map(translations::NameBlock::index_bytes)
+            .sum()
+    }
+
+    #[cfg(test)]
     fn expanded_bytes(&self) -> usize {
         self.text
             .iter()
-            .flatten()
-            .filter_map(LazyLock::get)
-            .map(|text| text.len())
+            .map(translations::NameBlock::expanded_bytes)
             .sum()
     }
 
     fn new(
         items: Vec<CatalogItem>,
-        text: Vec<inventory::NameBlock>,
-        translations: Vec<[Translation; LANGUAGES]>,
+        text: Vec<translations::NameBlock>,
+        hasher: RandomState,
     ) -> Self {
         Self {
             items: items.into_boxed_slice(),
-            text: text.into_boxed_slice(),
-            translations: translations.into_boxed_slice(),
-            hasher: RandomState::new(),
+            text,
+            hasher,
             english: OnceLock::new(),
-            aliases: OnceLock::new(),
         }
     }
 
-    fn build_index(&self, english: bool) -> hashbrown::HashTable<u32> {
-        let count = u32::try_from(self.items.len() * NAMES_PER_ITEM).expect("pinned catalog size");
-        let capacity = if english {
-            self.items.len()
-        } else {
-            self.translations
-                .iter()
-                .flatten()
-                .filter(|t| matches!(t, Translation::Text { len: 1.., .. }))
-                .count()
-        };
-        let mut by_name = hashbrown::HashTable::with_capacity(capacity);
-        let hash = |i: &u32| {
-            self.hasher
-                .hash_one(self.indexed(*i).expect("indexed name"))
-        };
-        for i in 0..count {
-            if (i as usize).is_multiple_of(NAMES_PER_ITEM) == english
-                && let Some(name) = self.indexed(i)
-            {
-                by_name.insert_unique(self.hasher.hash_one(name), i, hash);
+    fn english_index(&self) -> &hashbrown::HashTable<u32> {
+        self.english.get_or_init(|| {
+            let mut by_name = hashbrown::HashTable::with_capacity(self.items.len());
+            let hash = |&row: &u32| self.hasher.hash_one(&self.items[row as usize].name);
+            for row in 0..u32::try_from(self.items.len()).expect("pinned catalog size") {
+                by_name.insert_unique(hash(&row), row, hash);
             }
-        }
-        by_name
-    }
-
-    // Position zero within each row is canonical. Aliases of the English
-    // string already resolve to this row through the canonical position.
-    fn indexed(&self, position: u32) -> Option<&str> {
-        let row = position as usize / NAMES_PER_ITEM;
-        let slot = position as usize % NAMES_PER_ITEM;
-        if slot == 0 {
-            return Some(&self.items[row].name);
-        }
-        match self.translations[row][slot - 1] {
-            Translation::Text { len: 1.., .. } => self.translated(row, slot - 1),
-            _ => None,
-        }
+            by_name
+        })
     }
 
     fn translated(&self, row: usize, language: usize) -> Option<&str> {
-        match self.translations[row][language] {
-            Translation::Missing => None,
-            Translation::English => Some(&self.items[row].name),
-            Translation::Text { block, start, len } => {
-                let text = &self.text[usize::from(block)][language];
-                Some(&text[usize::from(start)..][..usize::from(len)])
-            }
-        }
+        let pos = self
+            .text
+            .partition_point(|block| block.first_row <= row)
+            .checked_sub(1)?;
+        self.text[pos].get(row, language, &self.items[row].name)
     }
 }
 
@@ -485,7 +447,6 @@ pub(super) struct NameIndex {
 impl NameIndex {
     #[cfg(test)]
     pub(super) fn english_only(english: HashMap<Arc<str>, TypeId>) -> Self {
-        let rows = vec![[Translation::Missing; LANGUAGES]; english.len()];
         let items = english
             .into_iter()
             .map(|(name, type_id)| CatalogItem {
@@ -500,7 +461,7 @@ impl NameIndex {
             })
             .collect();
         Self {
-            names: Arc::new(CatalogNames::new(items, Vec::new(), rows)),
+            names: Arc::new(CatalogNames::new(items, Vec::new(), RandomState::new())),
             skills_only: false,
         }
     }
@@ -508,18 +469,28 @@ impl NameIndex {
     pub(super) fn resolve(&self, name: &str) -> Result<Option<TypeId>, Vec<TypeId>> {
         let names = &self.names;
         let hash = names.hasher.hash_one(name);
-        let matches = |&position: &u32| {
-            let item = &names.items[position as usize / NAMES_PER_ITEM];
-            ((!self.skills_only || item.category_id == 16) && names.indexed(position) == Some(name))
-                .then_some(item.type_id)
-        };
-        // Pyfa uses the first canonical row in type ID order.
-        let english = names.english.get_or_init(|| names.build_index(true));
-        if let Some(id) = english.iter_hash(hash).filter_map(matches).min() {
-            return Ok(Some(id));
+        let in_scope = |item: &CatalogItem| !self.skills_only || item.category_id == 16;
+        // Pyfa uses the first matching English row in type ID order.
+        let canonical = names
+            .english_index()
+            .iter_hash(hash)
+            .map(|&row| &names.items[row as usize])
+            .filter(|item| in_scope(item) && item.name.as_ref() == name)
+            .map(|item| item.type_id)
+            .min();
+        if canonical.is_some() {
+            return Ok(canonical);
         }
-        let aliases = names.aliases.get_or_init(|| names.build_index(false));
-        let mut ids: Vec<_> = aliases.iter_hash(hash).filter_map(matches).collect();
+        let mut ids: Vec<_> = names
+            .text
+            .iter()
+            .flat_map(|block| block.candidates(hash as u32))
+            .filter_map(|(row, language)| {
+                let item = &names.items[row];
+                (in_scope(item) && names.translated(row, language) == Some(name))
+                    .then_some(item.type_id)
+            })
+            .collect();
         ids.sort_unstable();
         ids.dedup();
         match ids.as_slice() {
@@ -1420,17 +1391,37 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa eve.db"]
-    fn fitting_only_session_does_not_allocate_name_and_search_indexes() {
+    fn fitting_only_session_keeps_translations_and_searches_lazy() {
         let path = PathBuf::from(env::var_os("RUFA_EVE_DB").unwrap());
         let catalog = super::super::Preview::open(&path).unwrap().browse_index;
+        let bytes = catalog.names.translation_index_bytes();
+        assert!(
+            bytes <= 1280 * 1024,
+            "translation indexes use {bytes} bytes"
+        );
         assert!(catalog.names.english.get().is_none());
-        assert!(catalog.names.aliases.get().is_none());
+        assert_eq!(catalog.names.expanded_bytes(), 0);
         assert!(catalog.raw_search.get().is_none());
         assert!(catalog.market_search.get().is_none());
         let index = catalog.name_index(false);
         assert_eq!(index.resolve("Kestrel"), Ok(Some(602)));
-        assert!(catalog.names.aliases.get().is_none());
-        assert_eq!(index.resolve("采矿驳船操作"), Err(vec![17940, 57207]));
+        assert_eq!(catalog.names.expanded_bytes(), 0);
+        // Even a hash collision needs at most one block per candidate.
+        for (query, expected) in [
+            ("Kestrel with a typo", Ok(None)),
+            ("采矿驳船操作", Err(vec![17940, 57207])),
+        ] {
+            let before = catalog.names.expanded_bytes();
+            let hash = catalog.names.hasher.hash_one(query) as u32;
+            let count = catalog
+                .names
+                .text
+                .iter()
+                .flat_map(|b| b.candidates(hash))
+                .count();
+            assert_eq!(index.resolve(query), expected);
+            assert!(catalog.names.expanded_bytes() - before <= count * 64 * 1024);
+        }
         assert!(catalog.raw_search.get().is_none());
         assert!(catalog.market_search.get().is_none());
     }
@@ -1456,9 +1447,17 @@ mod tests {
                     .entry(row.get::<_, String>(1).unwrap())
                     .or_insert(id);
                 for col in 1..=6 {
-                    let Some(label) = row.get::<_, Option<String>>(col).unwrap() else {
-                        continue;
-                    };
+                    let label = row.get::<_, Option<String>>(col).unwrap();
+                    if col > 1 && !skills {
+                        use GameDataLanguage::{Fr, Ja, Ko, Ru, Zh};
+                        let language = [Fr, Ja, Ko, Ru, Zh][col - 2];
+                        assert_eq!(
+                            catalog.translated_type_name(id, language),
+                            label.as_deref(),
+                            "{id} {language:?}"
+                        );
+                    }
+                    let Some(label) = label else { continue };
                     if col != 1 && label.is_empty() {
                         continue;
                     }
