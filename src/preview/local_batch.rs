@@ -192,7 +192,7 @@ impl Preview {
                 reactive_armor_pattern,
                 ..
             } => Ok(PresetFitting {
-                metrics: Arc::new(ComparisonMetrics::Fitting(*fit)),
+                metrics: fit,
                 fitting_diagnostics,
                 reactive_armor_pattern,
             }),
@@ -659,7 +659,7 @@ impl Preview {
                                 missing_skills: metrics.missing_skills.clone(),
                                 fitting_issues: metrics.fitting_issues.clone(),
                             },
-                            None => LocalMetrics::Fitting(Box::new(metrics.clone())),
+                            None => LocalMetrics::Fitting(Arc::clone(&result)),
                         };
                         (view, diagnostics)
                     }

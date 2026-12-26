@@ -1,3 +1,4 @@
+mod cache;
 mod graphs;
 mod reuse;
 
@@ -25,7 +26,7 @@ use crate::{EvaluationError, Fit, RefineEvaluator, Scenario};
 pub(super) const MAX_EVALUATIONS: usize = 32;
 #[cfg(test)]
 const TEST_WORKERS: usize = 2;
-pub(super) const MAX_CACHED_RESULTS: usize = 64;
+pub(super) const MAX_CACHED_RESULTS: usize = cache::LIMIT;
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum ScenarioKey {
@@ -467,7 +468,7 @@ struct State {
     workers: usize,
     entries: HashMap<Key, (Arc<Entry>, usize)>,
     outstanding: usize,
-    cache: VecDeque<(Key, Product)>,
+    cache: cache::Results,
 }
 
 struct Shared {
@@ -516,7 +517,7 @@ impl Shared {
                 state.entries.remove(&key);
                 if let Some(result) = result {
                     if let Ok(value) = &result {
-                        state.remember(key, value.clone());
+                        state.cache.remember(key, value.clone());
                     }
                     entry.result.send_replace(Some(result));
                 }
@@ -1318,7 +1319,7 @@ impl Scheduler {
                     queue: VecDeque::new(),
                     workers: 0,
                     outstanding: 0,
-                    cache: VecDeque::new(),
+                    cache: cache::Results::default(),
                 }),
                 work: Arc::new(work),
                 graph_work: Arc::new(graph_work),
@@ -1612,8 +1613,8 @@ impl Scheduler {
         // A plot can outlive its fitted inputs. Check it before re-running preparation.
         {
             let mut state = self.shared.state.lock().unwrap();
-            if let Some(index) = state.cache.iter().position(|(cached, _)| *cached == key) {
-                return Ok(state.touch(index));
+            if let Some(result) = state.cache.get(key) {
+                return Ok(result);
             }
         }
         let setup_key = Key::GraphSetup(
@@ -1787,8 +1788,8 @@ impl Scheduler {
         let (key, entry, mut receiver, start) = {
             let mut state = self.shared.state.lock().unwrap();
             let (key, cached) = state.lookup(key, matches!(policy, Policy::AllowSuperset));
-            if let Some(index) = cached {
-                return (key, Ok(state.touch(index)));
+            if let Some(result) = cached {
+                return (key, Ok(result));
             }
             if let Some((entry, waiters)) = state.entries.get_mut(&key) {
                 *waiters += 1;
@@ -2145,6 +2146,58 @@ mod tests {
         work
     }
 
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn independent_local_candidates_reuse_a_whole_magazine_sweep() {
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
+            let work = count_evaluations(&mut preview);
+            let modules: Vec<_> = (0..4)
+                .map(|i| json!({"type_id":499,"slot_index":i}))
+                .collect();
+            let vary: Vec<_> = (0..4).map(|i| json!({"charge_at":i})).collect();
+            let cancel = CancellationToken::new();
+            let mut first = Vec::new();
+            for level in [5, 5, 0] {
+                let before = work.load(Ordering::SeqCst);
+                let mut results = Vec::new();
+                for start in [0, 128] {
+                    let rows: Vec<_> = (start..start + 128)
+                        .map(|n| [1, 4, 16, 64].map(|stride| 210 + (n / stride) % 4))
+                        .collect();
+                    let input = serde_json::from_value(json!({
+                        "pilot":{"default_skill_level":level,"skill_levels":{}},
+                        "candidates":{"base":{"ship_type_id":602,"modules":modules},
+                                      "vary":vary,"rows":rows},
+                        "columns":["paper_dps","cpu_free_tf"]
+                    }))
+                    .unwrap();
+                    let result = preview.evaluate_local(input, &cancel).await.unwrap();
+                    assert_eq!(result.variants.len(), 128);
+                    for row in result.variants {
+                        let row = serde_json::to_value(row).unwrap();
+                        assert_eq!(row["outcome"], "complete", "{row}");
+                        results.push(row);
+                    }
+                }
+                let calls = work.load(Ordering::SeqCst) - before;
+                if first.is_empty() {
+                    assert_eq!(calls, 256);
+                    first = results;
+                } else if level == 5 {
+                    assert_eq!(results, first);
+                    assert_eq!(calls, 0, "an immediate replay must reuse both batches");
+                } else {
+                    assert_ne!(results, first);
+                    assert_eq!(calls, 256, "changing the pilot requires new calculations");
+                }
+            }
+        });
+    }
+
     async fn fighter_workspace() -> (super::super::Preview, u64, u64, u64) {
         use super::super::{DeriveResult, model::Imported};
         use serde_json::json;
@@ -2214,7 +2267,7 @@ mod tests {
             assert_eq!(variants[1],variants[2]);
             assert_ne!(variants[0]["ships"][1]["metrics"],variants[1]["ships"][1]["metrics"]);
             let state = preview.scheduler.shared.state.lock().unwrap();
-            let measured: usize = state.cache.iter().filter_map(|(_, product)| match product {
+            let measured: usize = state.cache.values().filter_map(|product| match product {
                 Product::Fleet(metrics) => Some(metrics.len()), _ => None,
             }).sum();
             // Six control results plus a new A, B and C. D only sends
@@ -3603,6 +3656,57 @@ mod tests {
     }
 
     #[test]
+    fn plot_memory_pressure_evicts_old_samples_without_discarding_fits() {
+        runtime().block_on(async {
+            let scheduler = Scheduler::with_work(|_, _, request, _| {
+                let ComparisonRequest::Capacitor { trace, .. } = request else {
+                    return Ok(result());
+                };
+                let start = trace.unwrap().starting_cap_gj;
+                // Spare allocation is retained even if only one event occurred.
+                let mut events = Vec::with_capacity(if start == 9.0 { 65537 } else { 8192 });
+                events.push((0.0, start));
+                Ok(Arc::new(ComparisonMetrics::Capacitor(
+                    crate::CapacitorEvaluation {
+                        outcome: crate::CapacitorOutcome::Depletes { duration_s: 42.0 },
+                        events: Some(events),
+                        nosferatu: None,
+                    },
+                )))
+            });
+            let cancel = CancellationToken::new();
+            let run = |metrics| {
+                scheduler.evaluate(
+                    fit(),
+                    [1; 32],
+                    ScheduledPilot::Preset(PilotPreset::All5),
+                    metrics,
+                    &cancel,
+                )
+            };
+            let trace = |i| run(capacitor_request(f64::from(i), Some(1.0)));
+            let control = run(ComparisonRequest::Fitting).await.unwrap();
+            let hot = trace(0).await.unwrap();
+            let old = trace(1).await.unwrap();
+            for i in 2..8 {
+                trace(i).await.unwrap();
+            }
+            assert!(Arc::ptr_eq(&hot, &trace(0).await.unwrap()));
+            trace(8).await.unwrap();
+            assert!(!Arc::ptr_eq(&old, &trace(1).await.unwrap()));
+            assert!(!Arc::ptr_eq(
+                &trace(9).await.unwrap(),
+                &trace(9).await.unwrap()
+            ));
+            assert!(Arc::ptr_eq(&hot, &trace(0).await.unwrap()));
+            assert!(Arc::ptr_eq(
+                &control,
+                &run(ComparisonRequest::Fitting).await.unwrap()
+            ));
+        });
+    }
+
+    #[test]
     fn shorter_capacitor_traces_are_inclusive_and_retain_only_the_longest_success_per_start() {
         runtime().block_on(async {
             let calls = Arc::new(AtomicUsize::new(0));
@@ -3643,7 +3747,17 @@ mod tests {
                 matches!(summary.as_ref(), ComparisonMetrics::Capacitor(c) if c.events.is_none())
             );
             assert_eq!(calls.load(Ordering::SeqCst), 9);
-            assert_eq!(scheduler.shared.state.lock().unwrap().cache.len(), 3);
+            assert_eq!(
+                scheduler
+                    .shared
+                    .state
+                    .lock()
+                    .unwrap()
+                    .cache
+                    .values()
+                    .count(),
+                3
+            );
             for end in [-0.5, 600.0001] {
                 assert_eq!(
                     run(capacitor_request(0., Some(end)))

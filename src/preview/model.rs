@@ -1134,7 +1134,8 @@ pub enum LocalVariant {
 #[derive(Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum LocalMetrics {
-    Fitting(Box<Evaluation>),
+    // The local fitting path checks the variant and shares its allocation.
+    Fitting(#[schemars(with = "Evaluation")] Arc<ComparisonMetrics>),
     Columns {
         /// Same order as columns. Null means unavailable.
         values: Vec<Option<f64>>,
@@ -1496,6 +1497,7 @@ pub struct Limits {
     pub comparisons_in_progress: usize,
     pub evaluations_in_progress: usize,
     pub evaluation_workers: usize,
+    /// Maximum retained results. Large fits and plot samples can reach the memory limits first.
     pub cached_evaluations: usize,
     pub cached_imports: usize,
     pub profiles: usize,

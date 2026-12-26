@@ -2054,6 +2054,7 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hashbrown 0.17.1",
+ "hashlink",
  "hyper",
  "hyper-util",
  "jsonwebtoken",

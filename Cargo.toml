@@ -8,7 +8,7 @@ license = "AGPL-3.0-or-later"
 [features]
 default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "serde_json/raw_value", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:futures-util", "dep:getrandom", "dep:hashbrown", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:lz4_flex", "dep:memchr", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
+mcp-preview = ["refine-engine", "serde_json/raw_value", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:futures-util", "dep:getrandom", "dep:hashbrown", "dep:hashlink", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:lz4_flex", "dep:memchr", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "rusqlite/backup", "rusqlite/hooks"]
 
 # Keep development accounts separate from the release's opt-in slots.
 esi-development-vault = ["mcp-preview"]
@@ -19,6 +19,7 @@ base64 = { version = "0.23", optional = true }
 futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 getrandom = { version = "0.4", optional = true }
 hashbrown = { version = "0.17.1", default-features = false, optional = true }
+hashlink = { version = "0.11.1", optional = true }
 hyper = { version = "1.12", default-features = false, features = ["http1", "server"], optional = true }
 hyper-util = { version = "0.1.21", default-features = false, features = ["service", "tokio"], optional = true }
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"], optional = true }
