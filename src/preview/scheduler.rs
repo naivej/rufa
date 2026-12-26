@@ -64,19 +64,7 @@ impl ScheduledPilot {
         let Self::Local { metrics, .. } = self else {
             return None;
         };
-        Some(match metrics {
-            LocalFitMetrics::Fitting => return None,
-            LocalFitMetrics::ShieldRepair => MetricKey::LocalShieldRepair,
-            LocalFitMetrics::Propulsion => MetricKey::LocalPropulsion,
-            LocalFitMetrics::TacticalMode => MetricKey::LocalTacticalMode,
-            LocalFitMetrics::Mining => MetricKey::LocalMining,
-            LocalFitMetrics::Activation => MetricKey::LocalActivation,
-            LocalFitMetrics::WarpScramblers => MetricKey::LocalWarpScramblers,
-            LocalFitMetrics::Targeting => MetricKey::LocalTargeting,
-            LocalFitMetrics::StructureService => MetricKey::LocalStructureService,
-            LocalFitMetrics::BaySurvival => MetricKey::LocalBaySurvival,
-            LocalFitMetrics::OutgoingRepairs => MetricKey::LocalOutgoingRepairs,
-        })
+        (*metrics != LocalFitMetrics::Fitting).then_some(MetricKey::Local(*metrics))
     }
 
     pub(super) fn local(
@@ -164,17 +152,8 @@ enum MetricKey {
     IncomingTargeting(ModuleProjections),
     OwnedIncomingTargeting(ModuleProjections),
     OwnedIncomingRepair(ModuleProjections, u64),
-    LocalShieldRepair,
-    LocalPropulsion,
+    Local(LocalFitMetrics),
     SavedPropulsion,
-    LocalTacticalMode,
-    LocalMining,
-    LocalActivation,
-    LocalWarpScramblers,
-    LocalTargeting,
-    LocalStructureService,
-    LocalOutgoingRepairs,
-    LocalBaySurvival,
     Capacitor {
         setup: [u8; 32],
         window: Option<reuse::Window>,
@@ -209,7 +188,7 @@ impl MetricKey {
             ComparisonRequest::FittedAmmunition { include_modifiers } => Self::FittedAmmunition {
                 include_modifiers: *include_modifiers,
             },
-            ComparisonRequest::ShieldRepair => Self::LocalShieldRepair,
+            ComparisonRequest::ShieldRepair => Self::Local(LocalFitMetrics::ShieldRepair),
             ComparisonRequest::Propulsion => Self::SavedPropulsion,
             ComparisonRequest::BoosterEffects | ComparisonRequest::FittedBoosterEffects => {
                 Self::BoosterEffects {
@@ -652,8 +631,11 @@ impl Scheduler {
         BatchWorkers(&self.shared)
     }
 
-    pub(super) fn new(engine: Arc<RefineEvaluator>, db: Arc<crate::refine_data::Snapshot>) -> Self {
-        let engines = Arc::new(graphs::Engines::new(db.clone(), engine.clone()));
+    pub(super) fn new(
+        db: Arc<crate::refine_data::Snapshot>,
+    ) -> Result<(Self, Arc<RefineEvaluator>), crate::CatalogError> {
+        let engines = Arc::new(graphs::Engines::new(db.clone()));
+        let primary = engines.clone();
         let vedmak = RetryInit::new();
         let target_damage = RetryInit::new();
         // Each of the two targets admits six Ishtar deployment counts and one Stormbringer fit.
@@ -674,7 +656,8 @@ impl Scheduler {
         let mut scheduler = Self::with_work_and_graphs(
             worker_limit,
             move |fit, pilot, metrics, owned_modules, cancellation| {
-                let local_evaluator = || engines.local(fit.ship_type_id);
+                let engine = engines.fleet()?;
+                let local_evaluator = || engines.local();
                 if matches!(metrics, ComparisonRequest::RackHeat {}) {
                     let preset;
                     let scenario = match &pilot {
@@ -748,7 +731,7 @@ impl Scheduler {
                     };
                     check_cancelled()?;
                     let evaluator = if include_modifiers {
-                        engine.as_ref()
+                        engine
                     } else {
                         local_evaluator()?
                     };
@@ -1325,7 +1308,7 @@ impl Scheduler {
                         }
                         LocalFitMetrics::OutgoingRepairs => {
                             return super::fleet::outgoing::evaluate(
-                                &engine,
+                                engine,
                                 fit,
                                 &scenario,
                                 cancellation,
@@ -1351,13 +1334,11 @@ impl Scheduler {
                 graph_engines.prepare(fit, pilot, setup, cancellation)
             },
         );
-        // Prepare the common Tech I hulls during discovery. Advanced hulls
-        // share a separate initializer on first use. Both use the worker
-        // budget, share racing requests and retry failed initialization.
+        // Local and fleet data are independent views of the same snapshot.
         scheduler.start_preparation(move || {
-            let _ = preparation.local(crate::refine_data::KESTREL);
+            let _ = preparation.local();
         });
-        scheduler
+        Ok((scheduler, primary.open_fleet()?.clone()))
     }
 
     // Preview opens before the async runtime. The preparation thread

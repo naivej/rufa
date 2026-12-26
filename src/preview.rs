@@ -451,8 +451,8 @@ impl Preview {
                 .name("rufa-fitting".into())
                 .spawn_scoped(scope, move || -> Result<_, CatalogError> {
                     let snapshot = Arc::new(scanned.assemble()?);
-                    let prepared = refine_data::prepare(&snapshot)?;
-                    Ok((snapshot, Arc::new(RefineEvaluator::from_prepared(prepared))))
+                    let (scheduler, engine) = Scheduler::new(snapshot.clone())?;
+                    Ok((snapshot, scheduler, engine))
                 })?;
             let (traits, rules) = reference.join().map_err(|_| {
                 CatalogError::Refine("catalog reference preparation stopped".into())
@@ -463,7 +463,7 @@ impl Preview {
             let attributes = item_attributes::AttributeIndex::load(&db, shared_attributes)?;
             let scrambler_clipboard = mutated_module::ScramblerClipboard::load(&db, &browse_index)?;
             let builtin_implant_sets = builtin_implant_sets::load(&db, &browse_index)?;
-            let (snapshot, engine) = fitting
+            let (snapshot, scheduler, engine) = fitting
                 .join()
                 .map_err(|_| CatalogError::Refine("fitting preparation stopped".into()))??;
             let catalog = EftCatalog::from_catalog(rules, &browse_index, &snapshot)?;
@@ -482,7 +482,7 @@ impl Preview {
                 jargon_reads: Arc::new(Semaphore::new(market_search::MAX_SUBSCRIBERS)),
                 profiles: Mutex::new(Profiles::default()),
                 workspaces: Mutex::new(Workspaces::default()),
-                scheduler: Scheduler::new(engine.clone(), snapshot),
+                scheduler,
                 engine,
                 comparisons: Semaphore::new(MAX_COMPARISONS),
                 searches: search::Searches::new(),

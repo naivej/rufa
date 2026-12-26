@@ -2362,29 +2362,10 @@ pub(crate) fn confessor_mode(fit: &Fit) -> TypeId {
     fit.mode_type_id.unwrap_or(CONFESSOR_MODES[0])
 }
 
-/// Standalone evaluators cover the complete local or catalog profile. In MCP
-/// each job has a known ship, so defer the other hull family until needed.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LocalProfile {
     All,
     Catalog,
-    Standard,
-    Advanced,
-}
-
-impl LocalProfile {
-    pub(crate) fn for_hull(db: &Snapshot, hull: TypeId) -> Self {
-        // The pinned database gives techLevel a default of 1.
-        if db.attributes.value(hull, 422).unwrap_or(1.0) > 1.0 {
-            Self::Advanced
-        } else {
-            Self::Standard
-        }
-    }
-
-    fn includes(self, db: &Snapshot, hull: TypeId) -> bool {
-        matches!(self, Self::All | Self::Catalog) || self == Self::for_hull(db, hull)
-    }
 }
 
 pub(crate) fn prepare_local(
@@ -2536,7 +2517,7 @@ fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, C
     let mut bare_drone = Vec::new();
     let mut industrial_drone = Vec::new();
     let mut ordinary_drone_hulls = HashSet::new();
-    if let Selection::Local(profile) = selection {
+    if local {
         let mixed_ids: Vec<_> = local_modules()
             .flat_map(|module| std::iter::once(module.id).chain(module.charges.iter().copied()))
             .chain(local_rigs())
@@ -2581,9 +2562,6 @@ fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, C
             ids.extend(&fighter_skills);
         }
         for (hull, published) in db.types.hulls() {
-            if !profile.includes(db, hull) {
-                continue;
-            }
             let mut relevant: BTreeSet<TypeId> = [3413, 3426, 3436, 24613].into_iter().collect();
             collect_required_skills(db, vec![hull], &mut relevant);
             let mut ordinary_drone = published;

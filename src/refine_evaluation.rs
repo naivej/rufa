@@ -178,6 +178,11 @@ pub struct RefineEvaluator {
 }
 
 impl RefineEvaluator {
+    #[cfg(all(test, feature = "mcp-preview"))]
+    pub(crate) fn supports_bare_hull(&self, hull: crate::TypeId) -> bool {
+        self.bare_skills.contains_key(&hull)
+    }
+
     #[cfg(test)]
     pub(crate) fn systems_built(&self) -> usize {
         self.source

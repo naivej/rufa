@@ -52,12 +52,13 @@ pub(crate) struct Snapshot {
 pub(crate) struct Scanned {
     db: VerifiedDb,
     inventory: Vec<InventoryType>,
+    item_effects: Box<[(TypeId, i32)]>,
     pub(crate) attributes: Arc<Attributes>,
 }
 
 impl Scanned {
     pub(crate) fn assemble(self) -> Result<Snapshot, CatalogError> {
-        Snapshot::assemble(&self.db, self.attributes, self.inventory)
+        Snapshot::assemble(&self.db, self.attributes, self.inventory, self.item_effects)
     }
 }
 
@@ -77,10 +78,14 @@ impl Snapshot {
             let attributes = std::thread::Builder::new()
                 .name("rufa-attributes".into())
                 .spawn_scoped(scope, move || {
-                    Attributes::load(&reader, None).map(|table| (reader, table))
+                    let table = Attributes::load(&reader, None)?;
+                    // Both ordered scans can finish while the inventory reads
+                    // the larger localized rows. Reuse this verified connection.
+                    let effects = Self::read_item_effects(&reader)?;
+                    Ok::<_, CatalogError>((reader, table, effects))
                 })?;
             let (inventory, index) = read(db)?;
-            let (db, attributes) = attributes
+            let (db, attributes, item_effects) = attributes
                 .join()
                 .map_err(|_| CatalogError::Refine("attribute preparation stopped".into()))??;
             Ok((
@@ -88,6 +93,7 @@ impl Snapshot {
                     db,
                     attributes: Arc::new(attributes),
                     inventory,
+                    item_effects,
                 },
                 index,
             ))
@@ -111,13 +117,22 @@ impl Snapshot {
             db,
             Arc::new(attributes),
             InventoryType::load(db, Some(&ids))?,
+            Self::read_item_effects(db)?,
         )
+    }
+
+    fn read_item_effects(db: &Connection) -> Result<Box<[(TypeId, i32)]>, CatalogError> {
+        Ok(db
+            .prepare("SELECT typeID,effectID FROM dgmtypeeffects ORDER BY typeID,effectID")?
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<_, _>>()?)
     }
 
     fn assemble(
         db: &Connection,
         attributes: Arc<Attributes>,
         inventory: Vec<InventoryType>,
+        item_effects: Box<[(TypeId, i32)]>,
     ) -> Result<Self, CatalogError> {
         let types = Arc::new(LocalTypeCatalog::from_inventory(
             db,
@@ -156,10 +171,6 @@ impl Snapshot {
                     },
                 ))
             })?
-            .collect::<Result<_, _>>()?;
-        let item_effects = db
-            .prepare("SELECT typeID,effectID FROM dgmtypeeffects ORDER BY typeID,effectID")?
-            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
             .collect::<Result<_, _>>()?;
         let mutated: HashSet<TypeId> = db
             .prepare("SELECT resultingTypeID FROM mutaplasmids")?

@@ -954,7 +954,7 @@ pub enum LocalColumn {
     EffectiveArmorRepairHpPerS,
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Hash, JsonSchema, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LocalFitMetrics {
     #[default]

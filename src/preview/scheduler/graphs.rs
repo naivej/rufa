@@ -224,10 +224,9 @@ impl Prepared {
 }
 
 pub(super) struct Engines {
-    fleet: Arc<RefineEvaluator>,
+    fleet: RetryInit<Arc<RefineEvaluator>>,
     db: Arc<Snapshot>,
-    standard: RetryInit<RefineEvaluator>,
-    advanced: RetryInit<RefineEvaluator>,
+    local: RetryInit<RefineEvaluator>,
     missile: RetryInit<MissileGraphEvaluator>,
 }
 
@@ -252,26 +251,35 @@ pub(super) fn missile_scenario(pilot: &ScheduledPilot) -> Result<Scenario, Evalu
 }
 
 impl Engines {
-    pub(super) fn new(db: Arc<Snapshot>, fleet: Arc<RefineEvaluator>) -> Self {
+    pub(super) fn new(db: Arc<Snapshot>) -> Self {
         Self {
-            fleet,
+            fleet: RetryInit::new(),
             db,
-            standard: RetryInit::new(),
-            advanced: RetryInit::new(),
+            local: RetryInit::new(),
             missile: RetryInit::new(),
         }
     }
 
-    pub(super) fn local(&self, hull: crate::TypeId) -> Result<&RefineEvaluator, EvaluationError> {
-        let profile = LocalProfile::for_hull(&self.db, hull);
-        let engine = if profile == LocalProfile::Advanced {
-            &self.advanced
-        } else {
-            &self.standard
-        };
-        engine
+    pub(super) fn open_fleet(&self) -> Result<&Arc<RefineEvaluator>, crate::CatalogError> {
+        self.fleet.get_or_try_init_with(
+            || {
+                crate::refine_data::prepare(&self.db)
+                    .map(|prepared| Arc::new(RefineEvaluator::from_prepared(prepared)))
+            },
+            || crate::CatalogError::Refine("fleet preparation lock is unavailable".into()),
+        )
+    }
+
+    pub(super) fn fleet(&self) -> Result<&RefineEvaluator, EvaluationError> {
+        self.open_fleet()
+            .map(Arc::as_ref)
+            .map_err(|e| unavailable(e.to_string()))
+    }
+
+    pub(super) fn local(&self) -> Result<&RefineEvaluator, EvaluationError> {
+        self.local
             .get_or_try_init(|| {
-                RefineEvaluator::from_local_snapshot(&self.db, profile)
+                RefineEvaluator::from_local_snapshot(&self.db, LocalProfile::All)
                     .map_err(|error| error.to_string())
             })
             .map_err(unavailable)
@@ -311,7 +319,7 @@ impl Engines {
                 pilot,
                 active,
             } => {
-                return fighters::Pair::fit(&self.fleet, source, target, pilot, active, cancel)
+                return fighters::Pair::fit(self.fleet()?, source, target, pilot, active, cancel)
                     .map(Prepared::Fighters);
             }
             Setup::Remote => {
@@ -320,7 +328,8 @@ impl Engines {
                     ScheduledPilot::Preset(PilotPreset::All5) => 5,
                     _ => unreachable!("fleet pilots use All 0 or All 5"),
                 };
-                return remote::Pair::fit(&self.fleet, source, level, cancel).map(Prepared::Remote);
+                return remote::Pair::fit(self.fleet()?, source, level, cancel)
+                    .map(Prepared::Remote);
             }
             Setup::Burst => "Use All 0 or All 5 for ECM Burst graphs.",
             Setup::Ewar(_) => "Use All 0 or All 5 for EWAR graphs.",
@@ -354,7 +363,7 @@ impl Engines {
             _ => None,
         }
         .ok_or_else(|| EvaluationError::new("unsupported_graph_pilot", "pilots", guidance))?;
-        let engine = self.local(fit.ship_type_id)?;
+        let engine = self.local()?;
         check()?;
         match setup {
             Setup::Burst => engine.prepare_burst(fit, &scenario).map(Prepared::Burst),
@@ -382,19 +391,13 @@ impl Engines {
 #[cfg(test)]
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
-fn local_hulls_share_one_source_per_tech_family() {
+fn local_hulls_share_one_prepared_source_across_tech_levels() {
     let path = std::env::var_os("RUFA_EVE_DB").unwrap();
     let connection = crate::catalog::open_verified(std::path::Path::new(&path)).unwrap();
     let db = Arc::new(Snapshot::load(&connection).unwrap());
-    let fleet = RefineEvaluator::from_prepared(crate::refine_data::prepare(&db).unwrap());
-    let engines = Engines::new(db.clone(), Arc::new(fleet));
-    let standard = engines.local(crate::refine_data::KESTREL).unwrap();
+    let engines = Engines::new(db.clone());
+    let local = engines.local().unwrap();
     for (hull, _) in db.types.hulls() {
-        let matching = db.attributes.value(hull, 422).unwrap_or(1.0) == 1.0;
-        assert_eq!(
-            matching,
-            std::ptr::eq(standard, engines.local(hull).unwrap()),
-            "hull {hull}"
-        );
+        assert!(local.supports_bare_hull(hull), "hull {hull}");
     }
 }
