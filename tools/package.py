@@ -1,12 +1,13 @@
 """Package a native build from an extracted source release with its notices."""
 
 import csv
+import lzma
 from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tarfile
 import tomllib
-from zipfile import ZIP_DEFLATED, ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from pyfa_adapter.launcher import install_names
@@ -54,7 +55,6 @@ def package(asset):
     product = Path.cwd()
     source = product.parent
     release = product / "target/release"
-    windows = sys.platform == "win32"
     library, binary = install_names(sys.platform)
     version = tomllib.loads((product / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
     if subprocess.check_output([release / binary, "--version"], text=True).strip() != f"rufa {version}":
@@ -66,14 +66,18 @@ def package(asset):
         shutil.copy2(path, stage)
 
     write_notices(source, stage / "THIRD_PARTY_NOTICES.txt")
-    if windows:
-        # Source tar entries use the Unix epoch. ZIP dates start in 1980.
-        with ZipFile(source.parent / f"{asset}.zip", "w", ZIP_DEFLATED, strict_timestamps=False) as archive:
-            for path in sorted(stage.rglob("*")):
-                if path.is_file():
-                    archive.write(path, path.relative_to(stage))
-    else:
-        shutil.make_archive(str(source.parent / asset), "gztar", stage)
+    # One 16 MiB dictionary lets the executable and Pyfa library share
+    # repeated code. Normalize x86 branch addresses only on x86 targets.
+    filters = [] if sys.platform == "darwin" else [{"id": lzma.FILTER_X86}]
+    filters.append({"id": lzma.FILTER_LZMA2, "preset": 7})
+    output = source.parent / f"{asset}.tar.xz"
+    with lzma.open(output, "wb", filters=filters) as stream, tarfile.open(fileobj=stream, mode="w|") as archive:
+        for name in (binary, library, "launcher.py", "LICENSE", "THIRD_PARTY_NOTICES.txt"):
+            with (stage / name).open("rb") as data:
+                member = tarfile.TarInfo(name)
+                member.size = (stage / name).stat().st_size
+                member.mode = 0o755 if name == binary else 0o644
+                archive.addfile(member, data)
 
 
 if __name__ == "__main__":

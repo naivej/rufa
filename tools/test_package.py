@@ -118,8 +118,16 @@ class PackageProperties(unittest.TestCase):
                 subprocess.run([sys.executable, "-B", PRODUCT / "tools/package.py", "asset"], cwd=app,
                                timeout=60, check=True)
                 install = root / "Rufa 合规 1"
-                archive = root / ("asset.zip" if sys.platform == "win32" else "asset.tar.gz")
-                shutil.unpack_archive(archive, install)
+                archive = root / "asset.tar.xz"
+                install.mkdir()
+                # Use the same extraction command as the installation guide.
+                subprocess.run(["tar", "-xf", Path("..") / archive.name], cwd=install, check=True, timeout=30)
+                with tarfile.open(archive, "r:xz") as bundle:
+                    self.assertCountEqual(bundle.getnames(), files.keys() | {"THIRD_PARTY_NOTICES.txt"})
+                    for member in bundle:
+                        self.assertTrue(member.isfile())
+                        self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+                        self.assertEqual(member.mode, 0o755 if member.name == binary else 0o644)
                 actual = {p.relative_to(install).as_posix() for p in install.rglob("*") if p.is_file()}
                 self.assertEqual(files.keys() | {"THIRD_PARTY_NOTICES.txt"}, actual)
                 for name, path in files.items():
