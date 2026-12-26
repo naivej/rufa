@@ -290,7 +290,9 @@ impl MarketSearch {
                 matching.len() < CANDIDATE_LIMIT
             };
             if let Some((first, rest)) = query.english.split_first() {
+                check_cancelled(cancellation)?;
                 let raw = english();
+                check_cancelled(cancellation)?;
                 let indices = raw.find(first);
                 for &index in indices.iter() {
                     check_cancelled(cancellation)?;
@@ -941,6 +943,28 @@ mod tests {
                 visits.get()
             );
         }
+    }
+
+    #[test]
+    fn a_cancelled_market_scan_stops_between_index_preparation_and_lookup() {
+        let search = MarketSearch::new(&[]);
+        let cancellation = CancellationToken::new();
+        let english = EnglishSearch::new(["shield"].into_iter());
+        let error = search
+            .scan(
+                GameDataLanguage::En,
+                "shield",
+                None,
+                || {
+                    cancellation.cancel();
+                    &english
+                },
+                |_| panic!("visited a name after cancellation"),
+                &cancellation,
+            )
+            .unwrap_err();
+        assert_eq!(error.code, "cancelled");
+        assert_eq!(english.query_count(), 0);
     }
 
     #[test]

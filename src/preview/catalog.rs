@@ -291,12 +291,12 @@ pub enum InspectCatalogItem {
 
 // The ship browser and Character Editor each take the first 100 SQL
 // matches in their own order, before applying publication and filters.
-struct Choices {
+struct SelectorCandidates {
     rows: Box<[usize]>,
     recent: MatchCache,
 }
 
-impl Choices {
+impl SelectorCandidates {
     fn new(rows: Vec<usize>) -> Self {
         Self {
             rows: rows.into(),
@@ -341,9 +341,9 @@ pub(super) struct BrowseIndex {
     raw_search: OnceLock<EnglishSearch>,
     translated_search: TranslatedSearch,
     meta_levels: Box<[u8]>,
-    ships: Choices,
+    ships: SelectorCandidates,
     skills_by_name: Box<[usize]>,
-    skills_by_group: Choices,
+    skills_by_group: SelectorCandidates,
     replacements: ReplacementIndex,
     pub(super) ship_groups: ShipGroups,
     market_tree: MarketTree,

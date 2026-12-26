@@ -52,27 +52,52 @@ impl MatchCache {
     ) -> Arc<[usize]> {
         let query = {
             let mut recent = self.0.lock().expect("raw catalog matches");
-            let query = if let Some(pos) = recent
+            if let Some(pos) = recent
                 .iter()
                 .position(|q| q.language == language && q.needle == needle)
             {
-                recent.remove(pos).unwrap()
+                let query = recent.remove(pos).unwrap();
+                recent.push_front(Arc::clone(&query));
+                if let Some(matches) = query.positions.get() {
+                    return Arc::clone(matches);
+                }
+                query
             } else {
-                Arc::new(Query {
+                let query = Arc::new(Query {
                     language,
                     needle,
                     positions: OnceLock::new(),
-                })
-            };
-            recent.push_front(Arc::clone(&query));
-            recent.truncate(8);
-            query
+                });
+                recent.push_front(Arc::clone(&query));
+                query
+            }
         };
-        Arc::clone(query.positions.get_or_init(|| scan(&query.needle)))
+        let result = Arc::clone(query.positions.get_or_init(|| scan(&query.needle)));
+        // Only completed results count towards the budget. A slow scan
+        // must stay joinable while faster, unrelated terms come and go.
+        let mut recent = self.0.lock().expect("raw catalog matches");
+        let mut completed = 1;
+        recent.retain(|entry| {
+            if Arc::ptr_eq(entry, &query) {
+                false
+            } else if entry.positions.get().is_some() {
+                completed += 1;
+                completed <= 8
+            } else {
+                Arc::strong_count(entry) > 1
+            }
+        });
+        recent.push_front(query);
+        result
     }
 }
 
 impl EnglishSearch {
+    #[cfg(test)]
+    pub(super) fn query_count(&self) -> usize {
+        self.matches.0.lock().unwrap().len()
+    }
+
     pub(super) fn new<'a>(names: impl Iterator<Item = &'a str>) -> Self {
         Self {
             names: Names::new(names.map(Some)),
@@ -166,6 +191,24 @@ impl Names {
 mod tests {
     use super::*;
     use std::sync::Barrier;
+
+    #[test]
+    fn active_scans_survive_churn_in_the_completed_result_cache() {
+        for other in [8, 9, 20] {
+            let cache = MatchCache::default();
+            let slow = cache.find(None, "slow".into(), |_| {
+                for i in 0..other {
+                    cache.find(None, format!("fast{i}"), |_| Arc::from([i]));
+                }
+                Arc::from([42])
+            });
+            let recent = cache.find(None, "slow".into(), |_| {
+                panic!("lost the last completed scan")
+            });
+            assert!(Arc::ptr_eq(&slow, &recent));
+            assert_eq!(cache.0.lock().unwrap().len(), 8);
+        }
+    }
 
     #[test]
     fn repeated_queries_share_positions_across_language_switches() {

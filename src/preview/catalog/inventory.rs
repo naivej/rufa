@@ -2,8 +2,8 @@
 //! Item Stats and skills. Merge by ID range, independent of worker order.
 
 use super::{
-    BOOSTER_GROUP, BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, Choices,
-    IMPLANT_CATEGORY, LANGUAGES, MARKET, MISSING_META_LEVEL, MarketTree, ReplacementIndex,
+    BOOSTER_GROUP, BrowseIndex, CatalogIndexes, CatalogItem, CatalogNames, IMPLANT_CATEGORY,
+    LANGUAGES, MARKET, MISSING_META_LEVEL, MarketTree, ReplacementIndex, SelectorCandidates,
     ShipGroups, SkillEdges, effective_group, market_publication,
     translations::{NameBlock, NameBuilder},
 };
@@ -292,9 +292,9 @@ impl Inventory {
             translated_search: Default::default(),
             names: Arc::new(CatalogNames::new(items, localized_text, self.hasher)),
             meta_levels: meta_levels.into_boxed_slice(),
-            ships: Choices::new(ship_indices),
+            ships: SelectorCandidates::new(ship_indices),
             skills_by_name: skills_by_name.into_boxed_slice(),
-            skills_by_group: Choices::new(skills_by_group),
+            skills_by_group: SelectorCandidates::new(skills_by_group),
             ship_groups,
             market_tree,
             category_names: db
