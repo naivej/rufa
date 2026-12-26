@@ -4,14 +4,13 @@
 
 ### Features
 
-- Add `--esi-push-on-demand` for one-time, browser-approved Tranquility fitting creation batches while keeping remembered ESI connections strictly read-only (`esi-skills.read_skills.v1` and `esi-fittings.read_fittings.v1`).
-- Request an isolated write-only grant (`esi-fittings.write_fittings.v1`) per review, discard any refresh token immediately, and bind approval to the initiating review tab using an in-memory secret digest, single-use `BroadcastChannel` receipt, rotated tab secret, and single-use action tokens.
-- Restrict `manage_esi_fittings` in push mode to `preview_post`, `post_status` and `cancel_preview` (direct `post` and all delete actions rejected locally; Thunderdome rejected in favor of EFT export). Add `push_on_demand` and `active_reviews` to `get_esi_connection({"operation":"list"})` in push mode for lost-reply recovery.
-- Add independent startup options `--esi-review-minutes N` and `--esi-push-minutes N` (positive whole numbers of minutes, defaulting to 5 minutes each) with checked arithmetic, separate fixed 5-minute sign-in cap and 5-minute post-settlement result retention, 4 MiB per-review / 16 MiB process memory budgets, duplicate payload detection, HTTP 429 `Retry-After` countdowns, and persistent in-game check acknowledgement after `outcome_unknown`.
+- Add zero-config setup: drop `rufa` into your Pyfa folder and run `rufa mcp` with no flags to auto-detect `eve.db`, read-only Pyfa profiles, and built-in EVE Online (ESI) sign-in (with `--no-esi`, `--esi-session-only`, `--no-esi-push`, and `--esi-registration` overrides).
+- Add browser-approved, one-time Tranquility fitting push batches using an isolated write-only EVE authorization per review while keeping remembered connections read-only.
+- Display reviewed fittings in copyable EFT format inside 1-click expandable tabs with a Copy EFT button and live send progress.
 
 ### Improvements
 
-- Separate Get Skills preview lifetime (`SKILL_REFRESH_PREVIEW_LIFETIME`) from browser sign-in (`ATTEMPT_LIFETIME`) and name provider HTTP connect (5 s), request (15 s), grant (25 s) and JWKS cache (300 s) limits explicitly.
+- Bind the local ESI callback listener and OS credential slot lazily so multiple MCP clients can run side by side without port or slot conflicts.
 
 ## 0.1.3.1
 

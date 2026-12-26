@@ -16,6 +16,7 @@ pub(super) enum Locations {
 }
 
 pub(super) struct PushExportInput<'a> {
+    pub ship_name: &'a str,
     pub title: &'a str,
     pub notes: &'a str,
     pub include_notes: bool,
@@ -25,6 +26,7 @@ pub(super) struct PushExportInput<'a> {
 
 pub(super) struct PushPayload {
     pub body: String,
+    pub eft_text: String,
     pub final_name: String,
     pub name_truncated: bool,
     pub description: String,
@@ -111,8 +113,10 @@ pub(super) fn export_push(
     warnings.push(
         "EVE fittings omit per-launcher loads, module activation state and pilot skills.".into(),
     );
+    let eft_text = format_eft_from_items(input.ship_name, &final_name, &items);
     Ok(PushPayload {
         body,
+        eft_text,
         final_name,
         name_truncated,
         description,
@@ -121,6 +125,66 @@ pub(super) fn export_push(
         differences,
         warnings,
     })
+}
+
+fn format_eft_from_items(ship_name: &str, final_name: &str, items: &[EsiPushItem]) -> String {
+    let clean_name: String = final_name
+        .chars()
+        .map(|c| if matches!(c, '\r' | '\n') { ' ' } else { c })
+        .collect();
+    let mut out = format!("[{ship_name}, {clean_name}]");
+
+    let mut lows = Vec::new();
+    let mut mids = Vec::new();
+    let mut highs = Vec::new();
+    let mut drones = Vec::new();
+    let mut cargo = Vec::new();
+
+    for item in items {
+        if item.flag.starts_with("LoSlot") {
+            lows.push(item.name.as_str());
+        } else if item.flag.starts_with("MedSlot") {
+            mids.push(item.name.as_str());
+        } else if item.flag.starts_with("HiSlot") {
+            highs.push(item.name.as_str());
+        } else if item.flag == "DroneBay" {
+            drones.push((item.name.as_str(), item.quantity));
+        } else if item.flag == "Cargo" {
+            cargo.push((item.name.as_str(), item.quantity));
+        }
+    }
+
+    let racks: Vec<String> = [lows, mids, highs]
+        .into_iter()
+        .filter(|rack| !rack.is_empty())
+        .map(|rack| rack.join("\n"))
+        .collect();
+    let mut has_body = false;
+    if !racks.is_empty() {
+        out.push_str("\n\n");
+        out.push_str(&racks.join("\n\n"));
+        has_body = true;
+    }
+    if !drones.is_empty() {
+        out.push_str(if has_body { "\n\n\n" } else { "\n\n" });
+        for (idx, (name, qty)) in drones.iter().enumerate() {
+            if idx != 0 {
+                out.push('\n');
+            }
+            write!(out, "{name} x{qty}").expect("writing to String cannot fail");
+        }
+        has_body = true;
+    }
+    if !cargo.is_empty() {
+        out.push_str(if has_body { "\n\n\n" } else { "\n\n" });
+        for (idx, (name, qty)) in cargo.iter().enumerate() {
+            if idx != 0 {
+                out.push('\n');
+            }
+            write!(out, "{name} x{qty}").expect("writing to String cannot fail");
+        }
+    }
+    out
 }
 
 #[allow(clippy::type_complexity)]
@@ -346,6 +410,7 @@ mod tests {
             &admitted,
             &fit,
             PushExportInput {
+                ship_name: "Kestrel",
                 title: &long_title,
                 notes: "",
                 include_notes: false,
@@ -369,6 +434,15 @@ mod tests {
         assert_eq!(omitted.items[3].flag, "Cargo");
         assert_eq!(omitted.items[3].quantity, 40);
         assert!(omitted.items[3].is_loaded_magazine);
+        assert_eq!(
+            omitted.eft_text,
+            format!(
+                "[Kestrel, {}]\n\nItem 12274\n\nItem 499\n\n\nItem 210 x25\nItem 210 x40",
+                omitted.final_name
+            )
+        );
+        assert!(!omitted.eft_text.contains("LoSlot"));
+        assert!(!omitted.eft_text.contains("HiSlot"));
         assert!(omitted.differences.iter().any(|d| d.contains("compacted")));
         assert!(
             omitted
@@ -381,6 +455,7 @@ mod tests {
             &admitted,
             &fit,
             PushExportInput {
+                ship_name: "Kestrel",
                 title: "Short",
                 notes: &long_notes,
                 include_notes: true,
@@ -394,6 +469,10 @@ mod tests {
         assert!(included.description.ends_with("..."));
         assert!(included.notes_truncated);
         assert_eq!(included.items.len(), 3);
+        assert_eq!(
+            included.eft_text,
+            "[Kestrel, Short]\n\nItem 12274\n\nItem 499\n\n\nItem 210 x25"
+        );
         assert!(
             included
                 .differences
@@ -404,6 +483,45 @@ mod tests {
             included
                 .body
                 .contains(&format!("\"description\": \"{}\"", included.description))
+        );
+    }
+
+    #[test]
+    fn format_eft_from_items_renders_drones_and_cargo_and_sanitizes_header_newlines() {
+        let items = vec![
+            EsiPushItem {
+                flag: "LoSlot0".into(),
+                type_id: 1,
+                name: "Drone Damage Amplifier II".into(),
+                quantity: 1,
+                is_loaded_magazine: false,
+            },
+            EsiPushItem {
+                flag: "MedSlot0".into(),
+                type_id: 2,
+                name: "10MN Afterburner II".into(),
+                quantity: 1,
+                is_loaded_magazine: false,
+            },
+            EsiPushItem {
+                flag: "DroneBay".into(),
+                type_id: 3,
+                name: "Hammerhead II".into(),
+                quantity: 5,
+                is_loaded_magazine: false,
+            },
+            EsiPushItem {
+                flag: "Cargo".into(),
+                type_id: 4,
+                name: "Nanite Repair Paste".into(),
+                quantity: 50,
+                is_loaded_magazine: false,
+            },
+        ];
+        let eft = format_eft_from_items("Vexor", "Line1\nLine2", &items);
+        assert_eq!(
+            eft,
+            "[Vexor, Line1 Line2]\n\nDrone Damage Amplifier II\n\n10MN Afterburner II\n\n\nHammerhead II x5\n\n\nNanite Repair Paste x50"
         );
     }
 }

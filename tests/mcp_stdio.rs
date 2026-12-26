@@ -644,6 +644,60 @@ fn stdio_session_registration_exposes_only_the_consented_esi_routes() {
         drop(input);
         assert!(child.wait().unwrap().success());
     }
+    // Default zero-config launch advertises built-in ESI + remembered + push tools without eagerly binding port 34567.
+    let mut builtin = server_command()
+        .args(["mcp", "--eve-db"])
+        .arg(pinned_database())
+        .env_remove("DBUS_SESSION_BUS_ADDRESS")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut b_in = builtin.stdin.take().unwrap();
+    let mut b_out = BufReader::new(builtin.stdout.take().unwrap());
+    writeln!(
+        b_in,
+        "{}",
+        json!({"jsonrpc":"2.0","id":1,"method":"tools/list","params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})
+    )
+    .unwrap();
+    b_in.flush().unwrap();
+    let mut b_line = String::new();
+    assert!(b_out.read_line(&mut b_line).unwrap() > 0);
+    let b_resp: Value = serde_json::from_str(&b_line).unwrap();
+    let b_tools = b_resp["result"]["tools"].as_array().unwrap();
+    for name in [
+        "begin_esi_connection",
+        "get_esi_connection",
+        "resume_esi_connection",
+        "forget_esi_connection",
+        "manage_esi_fittings",
+    ] {
+        assert!(
+            b_tools.iter().any(|t| t["name"] == name),
+            "missing built-in {name}"
+        );
+    }
+    writeln!(
+        b_in,
+        "{}",
+        json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_esi_connection","arguments":{"operation":"list"},"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","io.modelcontextprotocol/clientCapabilities":{}}}})
+    )
+    .unwrap();
+    b_in.flush().unwrap();
+    b_line.clear();
+    assert!(b_out.read_line(&mut b_line).unwrap() > 0);
+    let b_list: Value = serde_json::from_str(&b_line).unwrap();
+    assert_eq!(
+        b_list["result"]["structuredContent"]["push_on_demand"],
+        true
+    );
+    assert_eq!(
+        b_list["result"]["structuredContent"]["active_reviews"],
+        json!([])
+    );
+    drop(b_in);
+    assert!(builtin.wait().unwrap().success());
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -710,8 +764,10 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             tools.sort_unstable();
             let expected = vec![
                 "attach_profile",
+                "begin_esi_connection",
                 "browse_catalog",
                 "browse_saved_fits",
+                "cancel_esi_connection",
                 "capture_fit",
                 "clear_price_cache",
                 "derive_fit",
@@ -724,16 +780,23 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
                 "evaluate_fits",
                 "export_fit",
                 "export_fit_collection",
+                "forget_esi_connection",
+                "get_esi_connection",
                 "import_fit_files",
                 "import_skill_text",
                 "inspect_pyfa_preferences",
+                "manage_esi_fittings",
                 "plan_saved_fit_purchase",
                 "read_attribute_overrides",
                 "read_combat_profiles",
+                "read_esi_character",
                 "read_implant_sets",
                 "read_pyfa_characters",
+                "refresh_saved_character",
+                "release_esi_connection",
                 "release_workspace",
                 "resolve_market_quotes",
+                "resume_esi_connection",
                 "search_fits",
             ];
             assert_eq!(tools, expected);
@@ -889,6 +952,7 @@ fn stdio_localized_game_data_and_english_tools() {
     let mut child = server_command()
         .args(["mcp", "--eve-db"])
         .arg(pinned_database())
+        .arg("--no-esi")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

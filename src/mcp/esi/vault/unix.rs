@@ -8,7 +8,7 @@ use std::{
     io::ErrorKind,
     os::unix::{ffi::OsStrExt, fs::DirBuilderExt},
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
 };
 
 #[cfg(target_os = "linux")]
@@ -61,23 +61,27 @@ pub(super) struct Store {
     account: Account,
 }
 
+// This binding outlives individual acquisitions of the advisory lock.
+#[derive(Clone, Default)]
+pub(super) struct Selection(Arc<OnceLock<native::Identity>>);
+
 struct Account {
     name: String,
-    selected: OnceLock<native::Identity>,
+    selected: Selection,
 }
 
 impl Account {
     fn new(name: &str) -> Self {
         Self {
             name: name.to_owned(),
-            selected: OnceLock::new(),
+            selected: Selection::default(),
         }
     }
 
     // Bind on the first store operation, never during MCP configuration.
     // A different default must not receive a rotated grant or a deletion.
     fn bind(&self, current: native::Identity) -> Result<&native::Identity, Issue> {
-        let selected = self.selected.get_or_init(|| current.clone());
+        let selected = self.selected.0.get_or_init(|| current.clone());
         if selected != &current {
             return Err(unavailable());
         }
@@ -86,6 +90,10 @@ impl Account {
 }
 
 impl Store {
+    pub(super) fn use_selection(&mut self, selection: &Selection) {
+        self.account.selected = selection.clone();
+    }
+
     pub(super) fn open(root: &Path, account: &str, _: [u8; 32]) -> Result<Self, Issue> {
         let dir = unix_files::directory(root).map_err(|_| unavailable())?;
         let path = root.join(format!("{account}.lock"));

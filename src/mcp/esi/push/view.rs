@@ -12,8 +12,9 @@ use super::{
     },
 };
 
-// Reserve fixed review storage plus room for tokens, metadata and map entries.
-pub(super) const REVIEW_OVERHEAD_BYTES: usize = size_of::<PushReview>() + 1024;
+// Reserve the write token before publishing a link, even for concurrent preparations.
+pub(super) const REVIEW_OVERHEAD_BYTES: usize =
+    size_of::<PushReview>() + crate::mcp::esi::provider::MAX_TOKEN_BYTES + 1024;
 pub(super) const SETTLED_REVIEW_OVERHEAD_BYTES: usize = size_of::<PushReview>() + 512;
 pub(super) const ENTRY_RESULT_RESERVE_BYTES: usize = 256;
 pub(super) const UNRESOLVED_CHECK_OVERHEAD_BYTES: usize = 256;
@@ -239,7 +240,8 @@ fn browser_fit_view(meta: &PushEntryMeta, p: &PreparedEsiPush) -> BrowserFitView
     BrowserFitView {
         meta: meta.clone(),
         description: p.description_for_browser.clone(),
-        items: p.items.clone(),
+        eft_text: p.eft_text.clone(),
+        item_count: p.items.len(),
         differences: p.differences.clone(),
         warnings: p.warnings.clone(),
         fitting_diagnostics: p.fitting_diagnostics.clone(),

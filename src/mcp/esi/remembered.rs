@@ -2,10 +2,39 @@
 
 use super::{vault::Vault, *};
 
+enum VaultState {
+    Lazy {
+        client_id: String,
+        redirect_uri: String,
+        slot: String,
+        binding: vault::Slot,
+        open: Mutex<Option<Vault>>,
+    },
+    #[cfg(test)]
+    Fixed(Vault),
+}
+
 pub(super) struct Remembered {
-    vault: Vault,
+    vault: VaultState,
     operation: Arc<AsyncMutex<()>>,
     cancel_check: CancellationToken,
+}
+
+// Cover early returns and cancellation, including a refresh whose response was lost.
+// Check the store while we still own the operation lock.
+pub(super) struct SlotOperation<'a> {
+    esi: &'a Esi,
+    _lock: tokio::sync::MutexGuard<'a, ()>,
+}
+
+impl Drop for SlotOperation<'_> {
+    fn drop(&mut self) {
+        if self.esi.remembered_state_is_idle()
+            && let Some(remembered) = &self.esi.remembered
+        {
+            remembered.close_vault();
+        }
+    }
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -73,20 +102,83 @@ impl Remembered {
                 false,
             ));
         }
-        let vault = Vault::open(&registration.client_id, &registration.redirect_uri, slot)?;
-        Ok(Self::new(vault))
+        Ok(Self {
+            vault: VaultState::Lazy {
+                client_id: registration.client_id.clone(),
+                redirect_uri: registration.redirect_uri.clone(),
+                slot: slot.to_owned(),
+                binding: vault::Slot::default(),
+                open: Mutex::new(None),
+            },
+            operation: Arc::default(),
+            cancel_check: CancellationToken::new(),
+        })
     }
 
+    #[cfg(test)]
+    pub(super) fn in_directory(registration: &Registration, slot: &str, path: &Path) -> Self {
+        let mut remembered = Self::open(registration, slot).unwrap();
+        if let VaultState::Lazy { binding, .. } = &mut remembered.vault {
+            binding.directory = Some(path.to_owned());
+        }
+        remembered
+    }
+
+    #[cfg(test)]
     pub(super) fn new(vault: Vault) -> Self {
         Self {
-            vault,
+            vault: VaultState::Fixed(vault),
             operation: Arc::default(),
             cancel_check: CancellationToken::new(),
         }
     }
 
+    fn with_vault<R>(&self, f: impl FnOnce(&Vault) -> Result<R, Issue>) -> Result<R, Issue> {
+        match &self.vault {
+            VaultState::Lazy {
+                client_id,
+                redirect_uri,
+                slot,
+                binding,
+                open,
+            } => {
+                let mut guard = open.lock().map_err(|_| {
+                    issue(
+                        "esi_vault_unavailable",
+                        "connection",
+                        "Rufa’s remembered account store is unavailable.",
+                        false,
+                    )
+                })?;
+                if guard.is_none() {
+                    *guard = Some(binding.open(client_id, redirect_uri, slot).map_err(|_| {
+                        Issue::new(
+                            "esi_vault_unavailable",
+                            "connection",
+                            format!(
+                                "Another Rufa session is currently using remembered slot \"{slot}\", or protected storage is unavailable. Release the EVE connection in the other window, pass --esi-remember with a different slot, or restart with --esi-session-only."
+                            ),
+                            true,
+                        )
+                    })?);
+                }
+                f(guard.as_ref().expect("opened vault"))
+            }
+            #[cfg(test)]
+            VaultState::Fixed(vault) => f(vault),
+        }
+    }
+
+    pub(super) fn close_vault(&self) {
+        if let VaultState::Lazy { open, .. } = &self.vault
+            && let Ok(mut guard) = open.lock()
+        {
+            *guard = None;
+        }
+    }
+
     pub(super) fn require_empty(&self) -> Result<(), Issue> {
-        if self.vault.exists()? {
+        if self.with_vault(Vault::exists)? {
             return Err(issue(
                 "esi_remembered_grant_exists",
                 "connection",
@@ -117,30 +209,26 @@ impl Remembered {
         Ok(())
     }
 
-    pub(super) fn try_lock(&self) -> Result<tokio::sync::MutexGuard<'_, ()>, Issue> {
-        self.operation.try_lock().map_err(|_| busy())
-    }
-
     pub(super) fn save(&self, grant: &Grant) -> Result<(), Issue> {
         let token = grant.refresh_token.as_deref().ok_or_else(reauthorize)?;
         // Every store creates a new item. A late response cannot overwrite
         // another grant that appeared after consent or refresh dispatch.
-        self.vault.write(grant.identity.id, token.as_str()).map_err(|_| issue(
+        self.with_vault(|v| v.write(grant.identity.id, token.as_str())).map_err(|_| issue(
             "esi_vault_save_failed",
             "connection",
-            "EVE authorized the character but Rufa could not save the refresh grant. The connection is closed. Check access to your account’s protected storage before signing in again. Omit --esi-remember and --esi-check-on-start when restarting for session-only access.",
+            "EVE authorized the character but Rufa could not save the refresh grant. The connection is closed. Check access to your account’s protected storage before signing in again. For session-only access, restart with --esi-session-only and remove --esi-remember and --esi-check-on-start.",
             false,
         ))
     }
 
     pub(super) fn clear(&self) -> Result<bool, Issue> {
-        self.vault.clear()
+        self.with_vault(Vault::clear)
     }
 
     // Readiness caches the provider result, not an authorization to bypass
     // the selected store. Check the rotated record again before issuing a handle.
     fn confirm_ready(&self, grant: Grant) -> Result<Grant, Issue> {
-        let saved = self.vault.load()?.ok_or_else(reauthorize)?;
+        let saved = self.with_vault(Vault::load)?.ok_or_else(reauthorize)?;
         if saved.character_id != grant.identity.id
             || grant.refresh_token.as_ref() != Some(&saved.refresh_token)
         {
@@ -152,7 +240,7 @@ impl Remembered {
     // The slot lock covers cooperating processes. A user can still remove
     // or replace the item in the native store while discovery is running.
     pub(super) fn consume(&self, character_id: u64, refresh_token: &str) -> Result<(), Issue> {
-        if !self.vault.remove_if_matches(character_id, refresh_token)? {
+        if !self.with_vault(|v| v.remove_if_matches(character_id, refresh_token))? {
             return Err(reauthorize());
         }
         Ok(())
@@ -173,11 +261,22 @@ impl Esi {
         self.remembered.is_some()
     }
 
-    pub(super) async fn lock_remembered(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
-        match &self.remembered {
-            Some(remembered) => Some(remembered.operation.lock().await),
-            None => None,
-        }
+    pub(super) async fn lock_remembered(&self) -> Option<SlotOperation<'_>> {
+        let remembered = self.remembered.as_ref()?;
+        Some(SlotOperation {
+            esi: self,
+            _lock: remembered.operation.lock().await,
+        })
+    }
+
+    pub(super) fn try_lock_remembered(&self) -> Result<Option<SlotOperation<'_>>, Issue> {
+        let Some(remembered) = &self.remembered else {
+            return Ok(None);
+        };
+        Ok(Some(SlotOperation {
+            esi: self,
+            _lock: remembered.operation.try_lock().map_err(|_| busy())?,
+        }))
     }
 
     fn selected_slot(&self) -> Result<&Remembered, Issue> {
@@ -210,7 +309,7 @@ impl Esi {
         let esi = self.clone();
         let check = async move {
             let remembered = esi.remembered.as_ref().expect("selected slot");
-            let state = tokio::select! {
+            let mut state = tokio::select! {
                 biased;
                 _ = remembered.cancel_check.cancelled() => Startup::SignInRequired,
                 result = esi.refresh_saved(remembered) => match result {
@@ -218,6 +317,19 @@ impl Esi {
                     Err(error) => Startup::from_issue(&error),
                 },
             };
+            state.status();
+            if let Startup::Ready(grant) = &state {
+                let deadline = grant.expires_at - REFRESH_MARGIN;
+                let weak = Arc::downgrade(&esi);
+                tokio::spawn(async move {
+                    tokio::time::sleep_until(deadline.into()).await;
+                    if let Some(esi) = weak.upgrade() {
+                        esi.release_remembered_if_idle().await;
+                    }
+                });
+            } else {
+                remembered.close_vault();
+            }
             if let Ok(mut store) = esi.store() {
                 store.startup = Some(state);
                 // A caller that has observed readiness must be able to resume.
@@ -232,7 +344,7 @@ impl Esi {
 
     pub(crate) async fn resume(&self) -> Result<AttemptStatus, Issue> {
         let remembered = self.selected_slot()?;
-        let _operation = remembered.try_lock()?;
+        let _operation = self.try_lock_remembered()?;
         let ready = {
             let mut store = self.store()?;
             remembered.require_idle(&mut store)?;
@@ -263,7 +375,7 @@ impl Esi {
     }
 
     async fn refresh_saved(&self, remembered: &Remembered) -> Result<Grant, Issue> {
-        let saved = remembered.vault.load()?.ok_or_else(|| {
+        let saved = remembered.with_vault(Vault::load)?.ok_or_else(|| {
             issue(
                 "esi_remembered_grant_missing",
                 "connection",
@@ -302,7 +414,7 @@ impl Esi {
         let remembered = self.selected_slot()?;
         let checking = matches!(self.store()?.startup, Some(Startup::Checking));
         remembered.cancel_check.cancel();
-        let _operation = remembered.operation.lock().await;
+        let _operation = self.lock_remembered().await;
         // A pending check may already have removed the record for rotation.
         // Do not hold the connection listing lock while calling an OS service.
         let forgotten = remembered.clear()? || checking;
@@ -327,6 +439,34 @@ impl Esi {
             let _idle = connection.reads.write().await;
             *connection.tokens.lock().await = None;
         }
+        self.release_listener_if_idle_now();
         Ok(ForgetResult { forgotten })
+    }
+
+    pub(super) fn release_remembered_if_idle_try(&self) {
+        drop(self.try_lock_remembered());
+    }
+
+    pub(super) async fn release_remembered_if_idle(&self) {
+        drop(self.lock_remembered().await);
+    }
+
+    fn remembered_state_is_idle(&self) -> bool {
+        let Ok(mut store) = self.store() else {
+            return false;
+        };
+        let now = Instant::now();
+        for attempt in store.attempts.values_mut() {
+            attempt.expire(now);
+        }
+        if let Some(startup) = &mut store.startup {
+            startup.status();
+        }
+        store.connections.is_empty()
+            && !store
+                .attempts
+                .values()
+                .any(|attempt| !matches!(attempt.stage, Stage::Terminal(_)))
+            && !matches!(store.startup, Some(Startup::Checking | Startup::Ready(_)))
     }
 }

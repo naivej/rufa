@@ -734,6 +734,12 @@ impl Preview {
         self.offline_registration.is_some()
     }
 
+    pub fn offline_profile_directory(&self) -> Option<&Path> {
+        self.offline_registration
+            .as_ref()
+            .map(|reg| reg.profile_directory.as_path())
+    }
+
     pub(super) fn offline_registration_for(
         &self,
         attachment: &super::profiles::Attachment,

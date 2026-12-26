@@ -191,12 +191,14 @@ pub(super) fn sample_prepared(
     let body = format!(
         r#"{{"name": "{name}", "ship_type_id": 602, "description": "{notes}", "items": [{{"flag": "Cargo", "quantity": {cargo_qty}, "type_id": 210}}]}}"#
     );
+    let eft_text = format!("[Kestrel, {name}]\n\nScourge Light Missile x{cargo_qty}");
     PreparedEsiPush {
         workspace: ws,
         revision: rev,
         loaded_charges: cargo_qty > 0,
         include_notes: !notes.is_empty(),
         body,
+        eft_text,
         ship_type_id: 602,
         ship_name: "Kestrel".into(),
         origin: "eft".into(),
@@ -1329,8 +1331,8 @@ fn duplicate_bodies_and_memory_budgets_fail_cleanly_without_leaking_reservations
     let dup_push = Arc::new(PushManager::with_budgets(
         PushConfig::default(),
         clock.clone(),
-        16_384,
-        16_384,
+        32_768,
+        32_768,
     ));
     let dup_esi = push_service(provider.clone(), dup_push.clone());
     let (dup_conn, _) = connect_read(&dup_esi, 123);
@@ -1367,31 +1369,37 @@ fn duplicate_bodies_and_memory_budgets_fail_cleanly_without_leaking_reservations
     assert_eq!(dup_push.snapshot_bytes(), (0, 0));
     assert!(dup_push.list_active().unwrap().is_empty());
 
-    // Unused string capacity still occupies memory until the body is dropped.
-    let padded = dup_esi
-        .prepare_push_review_with(
-            &dup_push,
-            target(
-                dup_conn,
-                pilot(123, "Pilot 123"),
-                vec![PushFitInput {
-                    workspace: 1,
-                    revision: 1,
-                    loaded_charges: false,
-                    include_notes: false,
-                }],
-            ),
-            &CancellationToken::new(),
-            |_| {
-                let mut p = sample_prepared(1, 1, "Small", 0, "");
-                p.body.reserve(16_384);
-                Ok(p)
-            },
-            |_| true,
-        )
-        .unwrap_err();
-    assert_eq!(padded.code, "resource_limit");
-    assert_eq!(dup_push.snapshot_bytes(), (0, 0));
+    // Both representations retain their allocated capacity until the review closes.
+    for pad_eft in [false, true] {
+        let padded = dup_esi
+            .prepare_push_review_with(
+                &dup_push,
+                target(
+                    dup_conn,
+                    pilot(123, "Pilot 123"),
+                    vec![PushFitInput {
+                        workspace: 1,
+                        revision: 1,
+                        loaded_charges: false,
+                        include_notes: false,
+                    }],
+                ),
+                &CancellationToken::new(),
+                |_| {
+                    let mut p = sample_prepared(1, 1, "Small", 0, "");
+                    if pad_eft {
+                        p.eft_text.reserve(32_768);
+                    } else {
+                        p.body.reserve(32_768);
+                    }
+                    Ok(p)
+                },
+                |_| true,
+            )
+            .unwrap_err();
+        assert_eq!(padded.code, "resource_limit");
+        assert_eq!(dup_push.snapshot_bytes(), (0, 0));
+    }
 
     // Measure exact single-fit cost and verify exact limit succeeds while limit - 1 fails.
     let sample = sample_prepared(1, 1, "Exact", 0, "");
@@ -1399,8 +1407,8 @@ fn duplicate_bodies_and_memory_budgets_fail_cleanly_without_leaking_reservations
         let probe_push = Arc::new(PushManager::with_budgets(
             PushConfig::default(),
             clock.clone(),
-            16_384,
-            16_384,
+            32_768,
+            32_768,
         ));
         let probe_esi = push_service(provider.clone(), probe_push.clone());
         let (c, _) = connect_read(&probe_esi, 123);
@@ -1424,7 +1432,7 @@ fn duplicate_bodies_and_memory_budgets_fail_cleanly_without_leaking_reservations
             .unwrap();
         let (proc_bytes, accounted) = probe_push.snapshot_bytes();
         assert_eq!(proc_bytes, accounted);
-        let _ = sample;
+        assert!(proc_bytes >= sample.retained_bytes() + provider::MAX_TOKEN_BYTES);
         proc_bytes
     };
 
@@ -1462,7 +1470,7 @@ fn duplicate_bodies_and_memory_budgets_fail_cleanly_without_leaking_reservations
         PushConfig::default(),
         clock.clone(),
         one_fit_cost - 1,
-        16_384,
+        32_768,
     ));
     let tight_review_esi = push_service(provider.clone(), tight_review_push.clone());
     let (tc, _) = connect_read(&tight_review_esi, 123);
@@ -1492,7 +1500,7 @@ fn duplicate_bodies_and_memory_budgets_fail_cleanly_without_leaking_reservations
     let tight_proc_push = Arc::new(PushManager::with_budgets(
         PushConfig::default(),
         clock,
-        16_384,
+        32_768,
         one_fit_cost - 1,
     ));
     let tight_proc_esi = push_service(provider, tight_proc_push.clone());
@@ -1930,6 +1938,7 @@ fn interactive_push_browser_fixture() {
             .unwrap();
         let port = listener.local_addr().unwrap().port();
         let provider = Arc::new(PushFakeEve::default());
+        *provider.pause_post_index.lock().unwrap() = Some(0);
         provider.post_replies.lock().unwrap().extend([
             Ok(17),
             Err(PostFittingError::rate_limited(
@@ -1984,7 +1993,15 @@ fn interactive_push_browser_fixture() {
         let cancel_push = push.clone();
         let prep_esi = esi.clone();
         let prep_push = push.clone();
+        let sending = provider.clone();
         let router = browser::router(esi.clone())
+            .route(
+                "/test-finish-post",
+                axum::routing::post(move || async move {
+                    sending.finish_post.notify_one();
+                    StatusCode::OK
+                }),
+            )
             .route(
                 "/test-cancel/{review_id}/{char_id}",
                 axum::routing::post(
@@ -2156,6 +2173,12 @@ fn loopback_browser_routes_enforce_host_origin_csp_and_html_escaping() {
         assert!(body.contains("&lt;script&gt;evil()&lt;/script&gt;"));
         assert!(body.contains("Pilot &lt;script&gt;"));
         assert!(body.contains("One-time EVE push"));
+        assert!(body.contains("<details class=fit-tab open>"));
+        assert!(body.contains("<pre class=eft>[Kestrel, "));
+        assert!(body.contains("Copy EFT"));
+        assert!(!body.contains("LoSlot0"));
+        assert!(!body.contains("MedSlot0"));
+        assert!(!body.contains("HiSlot0"));
         assert!(body.contains("Fitting diagnostics"));
         assert!(body.contains("powergrid_exceeded: Online equipment requires 55 MW."));
 
@@ -3216,6 +3239,7 @@ fn workspace_release_reauth_denial_and_large_selection_forms() {
                             r#"{{"name":"F{}","ship_type_id":602,"description":"","items":[{{"flag":"Cargo","quantity":1,"type_id":210}}]}}"#,
                             i.revision
                         ),
+                        eft_text: format!("[K, F{}]\n\nScourge Light Missile x1", i.revision),
                         ship_type_id: 602,
                         ship_name: "K".into(),
                         origin: "eft".into(),

@@ -189,11 +189,11 @@ use model::{
 };
 pub use model::{
     AttachProfile, AttachResult, CaptureFit, CaptureResult, ComparisonMetrics, ComparisonRequest,
-    ComparisonSettings, DeriveFit, DeriveResult, Environment, EvaluateFits, EvaluateLocalFits,
-    EvaluationResult, ExportFit, ExportResult, ExportedFitFile, FittingLimit, ImportFormat, Issue,
-    LocalColumn, LocalEvaluationResult, LocalFitMetrics, LocalMetrics, MutationClamp,
-    ProfileAccess, ProjectedTargetingModule, ReactiveArmorPattern, ReleaseResult, ReleaseWorkspace,
-    SavedFitRestrictionInspection,
+    ComparisonSettings, DeriveFit, DeriveResult, DetectedPyfaProfile, Environment, EvaluateFits,
+    EvaluateLocalFits, EvaluationResult, ExportFit, ExportResult, ExportedFitFile, FittingLimit,
+    ImportFormat, Issue, LocalColumn, LocalEvaluationResult, LocalFitMetrics, LocalMetrics,
+    MutationClamp, ProfileAccess, ProjectedTargetingModule, ReactiveArmorPattern, ReleaseResult,
+    ReleaseWorkspace, SavedFitRestrictionInspection,
 };
 pub use offline_mcp::{
     CopySavedFit, DeleteSavedFit, RecoverDeletedFit, RecoverSaveReceipt, SaveFit, SaveFitRequest,
@@ -341,6 +341,7 @@ pub struct Preview {
     comparisons: Semaphore,
     searches: search::Searches,
     offline_registration: Option<offline_mcp::OfflineRegistration>,
+    detected_profile: Option<DetectedPyfaProfile>,
     library_imports: Arc<Semaphore>,
     saved_capture_reads: Arc<Semaphore>,
 }
@@ -360,6 +361,7 @@ pub struct PreparedEsiPush {
     pub loaded_charges: bool,
     pub include_notes: bool,
     pub body: String,
+    pub eft_text: String,
     pub ship_type_id: TypeId,
     pub ship_name: String,
     pub origin: String,
@@ -382,6 +384,7 @@ impl PreparedEsiPush {
             loaded_charges: _,
             include_notes: _,
             body,
+            eft_text,
             ship_type_id: _,
             ship_name,
             origin,
@@ -399,6 +402,7 @@ impl PreparedEsiPush {
         };
         size_of::<Self>()
             + body.capacity()
+            + eft_text.capacity()
             + ship_name.capacity()
             + origin.capacity()
             + final_name.capacity()
@@ -471,6 +475,7 @@ impl Preview {
                 comparisons: Semaphore::new(MAX_COMPARISONS),
                 searches: search::Searches::new(),
                 offline_registration: None,
+                detected_profile: None,
                 library_imports: Arc::new(Semaphore::new(2)),
                 saved_capture_reads: Arc::new(Semaphore::new(2)),
             })
@@ -753,9 +758,18 @@ impl Preview {
         Ok(details)
     }
 
+    pub fn set_detected_profile(&mut self, profile: Option<DetectedPyfaProfile>) {
+        self.detected_profile = profile;
+    }
+
+    pub fn detected_pyfa_profile(&self) -> Option<DetectedPyfaProfile> {
+        self.detected_profile.clone()
+    }
+
     pub fn describe(&self) -> Environment {
         Environment {
             implementation: implementation(),
+            detected_pyfa_profile: self.detected_pyfa_profile(),
             supported_hull: refine_data::KESTREL,
             modules: refine_data::MODULES
                 .iter()
@@ -1462,10 +1476,12 @@ impl Preview {
             ""
         };
         let names = self.export_names(GameDataLanguage::En);
+        let ship_name = names.display_name(revision.fit.ship_type_id).to_owned();
         let payload = esi::export_push(
             &admitted,
             &revision.fit,
             esi::PushExportInput {
+                ship_name: &ship_name,
                 title: &revision.title,
                 notes,
                 include_notes,
@@ -1489,8 +1505,9 @@ impl Preview {
             loaded_charges,
             include_notes,
             body: payload.body,
+            eft_text: payload.eft_text,
             ship_type_id: revision.fit.ship_type_id,
-            ship_name: names.display_name(revision.fit.ship_type_id).to_owned(),
+            ship_name,
             origin,
             final_name: payload.final_name,
             name_truncated: payload.name_truncated,
@@ -6942,6 +6959,17 @@ mod tests {
                             .unwrap()
                     );
                     assert_eq!(push.items.len(), if loaded { 11 } else { 10 });
+                    let unloaded =
+                        include_str!("../tests/fixtures/kestrel-insufficient-skills.eft")
+                            .trim_end()
+                            .replace("\r\n", "\n")
+                            .replace(", Scourge Light Missile", "");
+                    let cargo = if loaded {
+                        "\n\n\nScourge Light Missile x160"
+                    } else {
+                        ""
+                    };
+                    assert_eq!(push.eft_text, format!("{unloaded}{cargo}"));
                     let rounds: u64 = push
                         .items
                         .iter()
@@ -7351,6 +7379,10 @@ mod tests {
                     )
                     .unwrap();
                 assert_eq!(saved_rc_no_charges.origin, "saved_fit_3");
+                assert_eq!(
+                    saved_rc_no_charges.eft_text,
+                    "[Caracal, Saved Rocket Caracal]\n\nRocket Launcher I\nRocket Launcher I\n\n\nMjolnir Rocket x500"
+                );
                 assert_eq!(saved_rc_no_charges.description_for_browser, "");
                 assert!(!saved_rc_no_charges.body.contains("Caracal private note"));
                 assert_eq!(
@@ -7373,6 +7405,10 @@ mod tests {
                 assert_eq!(
                     saved_rc_with_charges.description_for_browser,
                     "Caracal private note"
+                );
+                assert_eq!(
+                    saved_rc_with_charges.eft_text,
+                    format!("{}\nMjolnir Rocket x74", saved_rc_no_charges.eft_text)
                 );
                 assert_eq!(
                     saved_rc_with_charges.body,
@@ -7445,6 +7481,13 @@ mod tests {
                     )
                     .unwrap();
                 assert_eq!(vexor_push_no_notes.origin, "saved_fit_2");
+                assert_eq!(
+                    vexor_push_no_notes.eft_text,
+                    concat!(
+                        "[Vexor, Committed Vexor]\n\nDamage Control I\n\n10MN Afterburner I",
+                        "\n\nDual 150mm Railgun I\n\n\nHobgoblin I x5\n\n\nAntimatter Charge M x200"
+                    )
+                );
                 assert_eq!(vexor_push_no_notes.description_for_browser, "");
                 assert!(!vexor_push_no_notes.body.contains("Vexor private note"));
                 assert!(

@@ -158,36 +158,42 @@ impl Esi {
         prepare_one: impl Fn(&PushFitInput) -> Result<PreparedEsiPush, Issue>,
         has_workspace: impl Fn(u64) -> bool,
     ) -> Result<PushReviewPreview, Issue> {
-        if self.listener_closed.is_cancelled() {
-            return Err(listener_unavailable());
+        let result = (|| {
+            let listener = self.reserve_listener()?;
+            let mut guard =
+                push.begin_preparation(target.origin_connection_id, target.character.id)?;
+            drop(listener);
+            let (entries, required_workspaces) =
+                PushManager::build_entries(&mut guard, target.inputs, cancellation, prepare_one)?;
+            if cancellation.is_cancelled() {
+                return Err(issue(
+                    "cancelled",
+                    "revision",
+                    "Preparation was cancelled before a review was published.",
+                    true,
+                ));
+            }
+            let review_id = ReviewId(Uuid::new_v4());
+            let url_token = UrlToken(Uuid::new_v4());
+            let batch = PreparedBatch {
+                review_id,
+                url_token,
+                review_url: format!("http://{}/esi/push/{url_token}", self.authority()),
+                origin_connection_id: target.origin_connection_id,
+                character: target.character,
+                entries,
+                required_workspaces,
+                authorize_form_token: Zeroizing::new(random_secret()?),
+                cancel_form_token: Zeroizing::new(random_secret()?),
+            };
+            // Lock ordering: Esi::store -> PushManager::state.
+            let store = self.store()?;
+            push.publish_batch(&store, guard, batch, cancellation, has_workspace)
+        })();
+        if result.is_err() {
+            self.release_listener_if_idle_now();
         }
-        let mut guard = push.begin_preparation(target.origin_connection_id, target.character.id)?;
-        let (entries, required_workspaces) =
-            PushManager::build_entries(&mut guard, target.inputs, cancellation, prepare_one)?;
-        if cancellation.is_cancelled() {
-            return Err(issue(
-                "cancelled",
-                "revision",
-                "Preparation was cancelled before a review was published.",
-                true,
-            ));
-        }
-        let review_id = ReviewId(Uuid::new_v4());
-        let url_token = UrlToken(Uuid::new_v4());
-        let batch = PreparedBatch {
-            review_id,
-            url_token,
-            review_url: format!("http://{}/esi/push/{url_token}", self.authority()),
-            origin_connection_id: target.origin_connection_id,
-            character: target.character,
-            entries,
-            required_workspaces,
-            authorize_form_token: Zeroizing::new(random_secret()?),
-            cancel_form_token: Zeroizing::new(random_secret()?),
-        };
-        // Lock ordering: Esi::store -> PushManager::state.
-        let store = self.store()?;
-        push.publish_batch(&store, guard, batch, cancellation, has_workspace)
+        result
     }
 
     pub(super) fn push_authorize(

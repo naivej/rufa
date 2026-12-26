@@ -2,7 +2,7 @@
 
 use std::{fmt, time::Duration};
 
-use rufa::preview::{EsiPushItem, Issue, PreparedEsiPush};
+use rufa::preview::{Issue, PreparedEsiPush};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -397,7 +397,8 @@ pub(in crate::mcp::esi) struct BrowserFitView {
     #[serde(flatten)]
     pub meta: PushEntryMeta,
     pub description: String,
-    pub items: Vec<EsiPushItem>,
+    pub eft_text: String,
+    pub item_count: usize,
     pub differences: Vec<String>,
     pub warnings: Vec<String>,
     pub fitting_diagnostics: Vec<String>,

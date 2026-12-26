@@ -1,4 +1,8 @@
-use std::{ffi::OsString, path::PathBuf, sync::Arc};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use rmcp::{
     RoleServer, ServerHandler, ServiceExt,
@@ -17,8 +21,8 @@ use rufa::preview::{
     AttributeOverrideComparison, BackupSavedFits, BrowseAddFits, BrowseCatalog,
     BrowseCombatProfiles, BrowseSavedFits, BrowseShipGroups, CaptureFit, CaptureResult,
     CatalogItemDetails, CatalogPage, CatalogView, CombatProfilePage, DamageStatsOptions, DeriveFit,
-    DeriveResult, DroneGraphPreferences, Environment, EsiPreferences, EstimateFitPrice,
-    EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
+    DeriveResult, DetectedPyfaProfile, DroneGraphPreferences, Environment, EsiPreferences,
+    EstimateFitPrice, EvaluateFits, EvaluateFleet, EvaluateLocalFits, EvaluateRemoteRepairGraph,
     EvaluateRemoteRepairTimeGraph, EvaluationResult, ExportFit, ExportResult, ExportSavedHtml,
     FitFilesImport, FleetEvaluation, GameDataLanguage, ImportFitFiles, ImportSkillText,
     ImportedSkillText, InspectCatalogItem, InspectPyfaPreferences, Issue, LocalEvaluationResult,
@@ -52,6 +56,14 @@ use rufa::preview::{
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct McpAttachProfile {
+    /// Absolute path to a Pyfa profile directory containing saveddata.db. Omit to attach the auto-detected Pyfa profile when available.
+    #[serde(default)]
+    save_directory: Option<String>,
+}
 
 #[derive(Serialize, JsonSchema)]
 struct AttachProfileResponse {
@@ -545,6 +557,7 @@ enum EvaluateResponse {
 #[tool_router(router = remembered_esi_router)]
 impl Server {
     #[tool(
+        output_schema = object_output::<esi::AttemptStatus>(),
         description = "Resume this slot's remembered EVE account without a browser. A ready startup check supplies the fresh read-only connection without another refresh. Wait while checking. If temporarily unavailable, retry later. If sign-in is required, ask the player to connect again."
     )]
     async fn resume_esi_connection(&self) -> Result<Json<esi::AttemptStatus>, rmcp::Json<Issue>> {
@@ -611,6 +624,7 @@ impl Server {
     }
 
     #[tool(
+        output_schema = object_output::<esi::AttemptStatus>(),
         description = "Cancel an unfinished EVE sign-in by its attempt handle. For a connected character, use release_esi_connection with the connection handle."
     )]
     fn cancel_esi_connection(
@@ -624,6 +638,7 @@ impl Server {
     }
 
     #[tool(
+        output_schema = object_output::<esi::ReadResult>(),
         description = "Supply the connection handle and choose resource skills, fittings, or security_status for the connected EVE character. Skills include trained and active levels. Use trained levels for fit skill requirements. Choose security_status for the unrounded EVE security status in data.security_status under the existing connection. For a supported fitting, serialize one entry from data as a JSON string for derive_fit with operation import and format esi. Check revision.notes for the fitting description when nonempty. Keep the original item flags and quantities. Named Cargo, Vexor DroneBay and Thanatos FighterBay rows can produce esi_named_cargo_preserved, esi_named_drone_bay_preserved and esi_named_fighter_bay_preserved warnings. A Thanatos can have a Drone Damage Amplifier II and carry any of the three Firbolg types in FighterBay and Cargo. Compare the imported revision with evaluate_fits using candidates at All 5. If Rufa reports esi_reauth_required, start a new EVE sign-in."
     )]
     async fn read_esi_character(
@@ -1353,19 +1368,35 @@ impl Server {
     }
 
     #[tool(
-        description = "Show the engine, supported inputs, metrics, resource_fields and validation status before evaluating fits. implementation.pyfa identifies the target Pyfa release, EVE client build and game database dump time in Unix seconds. Use resource_fields to identify the fitting resource values in each result."
+        description = "Show the engine, supported inputs, metrics, resource_fields, validation status and any auto-detected Pyfa profile (detected_pyfa_profile) before evaluating fits. implementation.pyfa identifies the target Pyfa release, EVE client build and game database dump time in Unix seconds. Use resource_fields to identify the fitting resource values in each result."
     )]
     fn describe_environment(&self) -> Json<Environment> {
         Json(self.preview.describe())
     }
 
     #[tool(
-        description = "Attach a Pyfa profile by absolute save_directory. Use its profile handle with browse_saved_fits or capture_fit for committed saved data, schema 51. access.mode is managed_offline for the operator's matching offline profile, managed_live for the matching desktop with negotiated capability flags, or committed_only with an issue explaining the limitation. When present, pass access.startup_language.ui_locale and game_data_language to browse_catalog with view=ship_groups. Use game_data_language alone for Market searches in browse_catalog. Reuse access.profile_generation for guarded saves or live requests. The actions recheck the registration and applicable guards."
+        description = "Attach a Pyfa profile by absolute save_directory, or omit save_directory to attach the auto-detected Pyfa profile (typically ~/.pyfa). Use its profile handle with browse_saved_fits or capture_fit for committed saved data, schema 51. access.mode is managed_offline for the operator's matching offline profile, managed_live for the matching desktop with negotiated capability flags, or committed_only with an issue explaining the limitation. When present, pass access.startup_language.ui_locale and game_data_language to browse_catalog with view=ship_groups. Use game_data_language alone for Market searches in browse_catalog. Reuse access.profile_generation for guarded saves or live requests. The actions recheck the registration and applicable guards."
     )]
     fn attach_profile(
         &self,
-        Parameters(request): Parameters<AttachProfile>,
+        Parameters(request): Parameters<McpAttachProfile>,
     ) -> Result<Json<AttachProfileResponse>, rmcp::Json<Issue>> {
+        let save_directory = match request.save_directory {
+            Some(dir) => dir,
+            None => self
+                .preview
+                .detected_pyfa_profile()
+                .map(|profile| profile.save_directory)
+                .ok_or_else(|| {
+                    rmcp::Json(Issue::new(
+                        "profile_not_detected",
+                        "save_directory",
+                        "No Pyfa profile was auto-detected. Supply save_directory pointing to the directory containing saveddata.db (typically ~/.pyfa).",
+                        false,
+                    ))
+                })?,
+        };
+        let request = AttachProfile { save_directory };
         if let Some(desktop) = &self.live {
             let mut result = AttachProfileResponse::from(
                 desktop
@@ -1974,11 +2005,95 @@ impl ServerHandler for Server {
     }
 }
 
-struct EsiOptions<'a> {
-    registration: Option<&'a std::path::Path>,
-    remember: Option<&'a str>,
-    check_on_start: bool,
-    push: Option<esi::PushConfig>,
+enum EsiMode<'a> {
+    Disabled,
+    Enabled {
+        registration: Option<&'a std::path::Path>,
+        remember: Option<&'a str>,
+        check_on_start: bool,
+        push: Option<esi::PushConfig>,
+        no_esi_push: bool,
+    },
+}
+
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        std::env::var_os("USERPROFILE")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+    #[cfg(not(windows))]
+    {
+        std::env::var_os("HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+    }
+}
+
+fn detect_eve_db(exe_dir: Option<&Path>) -> Result<PathBuf, Box<dyn std::error::Error>> {
+    let Some(dir) = exe_dir.filter(|dir| dir.is_absolute()) else {
+        return Err(
+            "Could not determine the rufa executable directory; pass --eve-db PATH.".into(),
+        );
+    };
+    let candidates = [
+        dir.join("eve.db"),
+        dir.join("app").join("eve.db"),
+        dir.join("..").join("Resources").join("eve.db"),
+        dir.join("Contents").join("Resources").join("eve.db"),
+    ];
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
+    }
+    let checked = candidates
+        .iter()
+        .map(|p| p.display().to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!(
+        "Could not find eve.db beside rufa (checked {checked}). Place rufa in your Pyfa folder ({}) or pass --eve-db PATH.",
+        rufa::PYFA_BUILD.pyfa_release
+    )
+    .into())
+}
+
+fn detect_pyfa_profile(
+    exe_dir: Option<&Path>,
+    home_dir: Option<&Path>,
+    registered: Option<&Path>,
+) -> Option<DetectedPyfaProfile> {
+    // This is descriptive only. Attachment still checks the registration,
+    // database generation and effective capabilities before granting access.
+    let describe = |dir: PathBuf, kind| {
+        let resolved = dir.canonicalize().ok()?;
+        Some(DetectedPyfaProfile {
+            save_directory: resolved.to_str()?.to_owned(),
+            kind,
+            read_only: registered != Some(resolved.as_path()),
+        })
+    };
+    if let Some(dir) = exe_dir.filter(|dir| dir.is_absolute()) {
+        for portable in [dir.join("saveddata"), dir.join("app").join("saveddata")] {
+            if portable.join("saveddata.db").is_file() {
+                return describe(portable, "portable");
+            }
+        }
+    }
+    let home = home_dir.filter(|dir| dir.is_absolute())?;
+    let default_dir = home.join(".pyfa");
+    if default_dir.join("saveddata.db").is_file() {
+        return describe(default_dir, "default");
+    }
+    None
 }
 
 fn parse_positive_minutes(
@@ -2013,7 +2128,7 @@ fn parse_positive_minutes(
 
 fn esi_options(
     args: &[OsString],
-) -> Result<(&[OsString], EsiOptions<'_>), Box<dyn std::error::Error>> {
+) -> Result<(&[OsString], EsiMode<'_>), Box<dyn std::error::Error>> {
     let split = match args {
         [flag, _, backup_flag, _, ..]
             if flag == "--offline-profile" && backup_flag == "--offline-backup" =>
@@ -2027,58 +2142,82 @@ fn esi_options(
         }
         _ => args
             .iter()
-            .position(|arg| arg.to_str().is_some_and(|s| s.starts_with("--esi-")))
+            .position(|arg| {
+                arg.to_str().is_some_and(|s| {
+                    s.starts_with("--esi-") || s == "--no-esi" || s == "--no-esi-push"
+                })
+            })
             .unwrap_or(args.len()),
     };
     let (remaining, esi_args) = args.split_at(split);
-    if esi_args.is_empty() {
-        return Ok((
-            remaining,
-            EsiOptions {
-                registration: None,
-                remember: None,
-                check_on_start: false,
-                push: None,
-            },
-        ));
-    }
-    let (flag, rest) = esi_args
-        .split_first()
-        .expect("nonempty esi_args checked above");
-    if flag != "--esi-registration" {
-        let name = flag.to_string_lossy();
-        return Err(format!("{name} requires --esi-registration PATH first").into());
-    }
-    let Some((path, mut tail)) = rest.split_first() else {
-        return Err("--esi-registration requires a PATH argument".into());
-    };
-    let registration = Some(std::path::Path::new(path));
+    let mut no_esi = false;
+    let mut registration: Option<&std::path::Path> = None;
     let mut remember: Option<&str> = None;
+    let mut session_only = false;
     let mut push_on_demand = false;
+    let mut no_esi_push = false;
     let mut review_timeout: Option<std::time::Duration> = None;
     let mut push_timeout: Option<std::time::Duration> = None;
     let mut check_on_start = false;
+    let mut tail = esi_args;
     while let Some((current, next)) = tail.split_first() {
         if check_on_start {
             return Err("--esi-check-on-start must be the last ESI argument".into());
         }
         let name = current.to_string_lossy();
         match current.to_str() {
+            Some("--no-esi") => {
+                if no_esi {
+                    return Err("--no-esi may be specified at most once".into());
+                }
+                no_esi = true;
+                tail = next;
+            }
+            Some("--esi-registration") => {
+                if registration.is_some() {
+                    return Err("--esi-registration may be specified at most once".into());
+                }
+                let Some((path, after)) = next
+                    .split_first()
+                    .filter(|(path, _)| !path.to_string_lossy().starts_with("--"))
+                else {
+                    return Err("--esi-registration requires a PATH argument".into());
+                };
+                registration = Some(std::path::Path::new(path));
+                tail = after;
+            }
             Some("--esi-remember") => {
                 if remember.is_some() {
                     return Err("--esi-remember may be specified at most once".into());
                 }
-                let Some((slot, after)) = next.split_first() else {
+                let Some((slot, after)) = next
+                    .split_first()
+                    .filter(|(slot, _)| !slot.to_string_lossy().starts_with("--"))
+                else {
                     return Err("--esi-remember requires a SLOT argument".into());
                 };
                 remember = Some(slot.to_str().ok_or("Invalid ESI slot")?);
                 tail = after;
+            }
+            Some("--esi-session-only") => {
+                if session_only {
+                    return Err("--esi-session-only may be specified at most once".into());
+                }
+                session_only = true;
+                tail = next;
             }
             Some("--esi-push-on-demand") => {
                 if push_on_demand {
                     return Err("--esi-push-on-demand may be specified at most once".into());
                 }
                 push_on_demand = true;
+                tail = next;
+            }
+            Some("--no-esi-push") => {
+                if no_esi_push {
+                    return Err("--no-esi-push may be specified at most once".into());
+                }
+                no_esi_push = true;
                 tail = next;
             }
             Some(flag @ ("--esi-review-minutes" | "--esi-push-minutes")) => {
@@ -2103,28 +2242,63 @@ fn esi_options(
             _ => return Err(format!("Unexpected ESI argument: {name}").into()),
         }
     }
-    if check_on_start && remember.is_none() {
+    if no_esi {
+        if esi_args.len() > 1 {
+            return Err("--no-esi cannot be combined with other ESI arguments".into());
+        }
+        return Ok((remaining, EsiMode::Disabled));
+    }
+    if session_only && remember.is_some() {
+        return Err("--esi-session-only cannot be combined with --esi-remember".into());
+    }
+    if no_esi_push && push_on_demand {
+        return Err("--no-esi-push cannot be combined with --esi-push-on-demand".into());
+    }
+    if no_esi_push && (review_timeout.is_some() || push_timeout.is_some()) {
         return Err(
-            "--esi-check-on-start requires --esi-registration PATH --esi-remember SLOT".into(),
+            "--esi-review-minutes and --esi-push-minutes cannot be combined with --no-esi-push"
+                .into(),
         );
     }
-    if review_timeout.is_some() && !push_on_demand {
-        return Err("--esi-review-minutes requires --esi-push-on-demand".into());
+    let effective_remember = if registration.is_some() {
+        // Explicit custom registration preserves 0.1.3/0.1.4 opt-in semantics.
+        remember
+    } else if session_only {
+        None
+    } else {
+        Some(remember.unwrap_or(esi::DEFAULT_REMEMBER_SLOT))
+    };
+    if check_on_start && effective_remember.is_none() {
+        return Err(
+            "--esi-check-on-start requires a remembered ESI slot (--esi-remember SLOT)".into(),
+        );
     }
-    if push_timeout.is_some() && !push_on_demand {
-        return Err("--esi-push-minutes requires --esi-push-on-demand".into());
+    let push_enabled = if registration.is_some() {
+        // Explicit custom registration keeps legacy/read-only mode unless --esi-push-on-demand is passed.
+        push_on_demand
+    } else {
+        !no_esi_push
+    };
+    if !push_enabled {
+        if review_timeout.is_some() {
+            return Err("--esi-review-minutes requires --esi-push-on-demand".into());
+        }
+        if push_timeout.is_some() {
+            return Err("--esi-push-minutes requires --esi-push-on-demand".into());
+        }
     }
-    let push = push_on_demand.then(|| esi::PushConfig {
+    let push = push_enabled.then(|| esi::PushConfig {
         review_timeout: review_timeout.unwrap_or(esi::PushConfig::default().review_timeout),
         push_timeout: push_timeout.unwrap_or(esi::PushConfig::default().push_timeout),
     });
     Ok((
         remaining,
-        EsiOptions {
+        EsiMode::Enabled {
             registration,
-            remember,
+            remember: effective_remember,
             check_on_start,
             push,
+            no_esi_push,
         },
     ))
 }
@@ -2137,18 +2311,23 @@ fn parse_action<T: serde::de::DeserializeOwned>(
     })
 }
 
-pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
-    const USAGE: &str = "Usage: rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH]";
-    let (Some(flag), Some(path)) = (args.next(), args.next()) else {
-        return Err(USAGE.into());
+pub fn run(args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::error::Error>> {
+    const USAGE: &str = "Usage: rufa mcp [--eve-db PATH] [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [ESI flags]";
+    let all_args: Vec<OsString> = args.collect();
+    let exe_dir = current_exe_dir();
+    let (eve_db, tail) = match all_args.as_slice() {
+        [flag, path, rest @ ..] if flag == "--eve-db" => (PathBuf::from(path), rest),
+        [flag] if flag == "--eve-db" => return Err(USAGE.into()),
+        rest => (detect_eve_db(exe_dir.as_deref())?, rest),
     };
-    if flag != "--eve-db" {
-        return Err(USAGE.into());
-    }
-    let eve_db = PathBuf::from(path);
-    let remaining: Vec<_> = args.collect();
-    let (remaining, options) = esi_options(&remaining)?;
-    let mut preview = Preview::open(&eve_db)?;
+    let (remaining, esi_mode) = esi_options(tail)?;
+    let mut preview = Preview::open(&eve_db).map_err(|err| {
+        format!(
+            "Could not open {} for Pyfa {}. {err}. Supply the matching database with --eve-db PATH.",
+            eve_db.display(),
+            rufa::PYFA_BUILD.pyfa_release
+        )
+    })?;
     let mut live = None;
     match remaining {
         [] => {}
@@ -2171,20 +2350,39 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             if client.game_db() != eve_db.canonicalize()? {
                 return Err("The registered game database differs from MCP game data.".into());
             }
-            live = Some(LiveDesktop::new(client));
+            live = Some(client);
         }
         _ => return Err(USAGE.into()),
     };
+    let registered = live
+        .as_ref()
+        .map(LiveClient::profile)
+        .or_else(|| preview.offline_profile_directory());
+    let detected = detect_pyfa_profile(exe_dir.as_deref(), user_home_dir().as_deref(), registered);
+    preview.set_detected_profile(detected);
+    let live = live.map(LiveDesktop::new);
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     runtime.block_on(async move {
-        let esi = options.registration.map(|path| {
-            esi::Registration::load(path).and_then(|registration| {
-                esi::Esi::launch(registration, options.remember, options.push)
-            })
-        });
-        let tool_router = Server::tool_router(esi.as_ref(), options.remember.is_some());
+        let (esi, remember_enabled, check_on_start) = match esi_mode {
+            EsiMode::Disabled => (None, false, false),
+            EsiMode::Enabled {
+                registration,
+                remember,
+                check_on_start,
+                push,
+                no_esi_push,
+            } => {
+                let loaded = match registration {
+                    Some(path) => esi::Registration::load(path, no_esi_push),
+                    None => Ok(esi::Registration::builtin()),
+                };
+                let client = loaded.and_then(|reg| esi::Esi::launch(reg, remember, push));
+                (Some(client), remember.is_some(), check_on_start)
+            }
+        };
+        let tool_router = Server::tool_router(esi.as_ref(), remember_enabled);
         #[cfg(rufa_bundled_tools)]
         let tool_router = tool_catalog::SessionTools::new(
             tool_router,
@@ -2199,7 +2397,7 @@ pub fn run(mut args: impl Iterator<Item = OsString>) -> Result<(), Box<dyn std::
             dynamic_items: Arc::default(),
         };
         let (input, output) = stdio();
-        serve_mcp(server, input, output, options.check_on_start).await?;
+        serve_mcp(server, input, output, check_on_start).await?;
         Ok(())
     })
 }
@@ -2243,12 +2441,75 @@ mod esi_cli_tests {
     }
 
     #[test]
-    fn preserves_existing_commands_and_parses_push_overrides_in_any_order() {
+    fn preserves_existing_commands_and_supports_zero_config_defaults() {
+        // Zero-config defaults enable built-in ESI + default remembered slot + on-demand push.
         let empty = args(&[]);
-        let (rem, opts) = esi_options(&empty).unwrap();
+        let (rem, mode) = esi_options(&empty).unwrap();
         assert!(rem.is_empty());
-        assert!(opts.registration.is_none());
-        assert!(opts.push.is_none());
+        match mode {
+            EsiMode::Enabled {
+                registration,
+                remember,
+                check_on_start,
+                push,
+                no_esi_push,
+            } => {
+                assert!(registration.is_none());
+                assert_eq!(remember, Some(esi::DEFAULT_REMEMBER_SLOT));
+                assert!(!check_on_start);
+                assert!(!no_esi_push);
+                let push = push.unwrap();
+                assert_eq!(push.review_timeout.as_secs(), 300);
+                assert_eq!(push.push_timeout.as_secs(), 300);
+            }
+            EsiMode::Disabled => panic!("expected built-in ESI enabled by default"),
+        }
+
+        // Opt-out and zero-config customizations.
+        let disabled_args = args(&["--no-esi"]);
+        let (_, disabled) = esi_options(&disabled_args).unwrap();
+        assert!(matches!(disabled, EsiMode::Disabled));
+
+        let session_args = args(&["--esi-session-only"]);
+        let (_, session_only) = esi_options(&session_args).unwrap();
+        assert!(matches!(
+            session_only,
+            EsiMode::Enabled {
+                registration: None,
+                remember: None,
+                check_on_start: false,
+                push: Some(_),
+                no_esi_push: false,
+            }
+        ));
+
+        let no_push_args = args(&["--no-esi-push"]);
+        let (_, no_push) = esi_options(&no_push_args).unwrap();
+        assert!(matches!(
+            no_push,
+            EsiMode::Enabled {
+                registration: None,
+                remember: Some("default"),
+                check_on_start: false,
+                push: None,
+                no_esi_push: true,
+            }
+        ));
+
+        let timeout_args = args(&["--esi-review-minutes", "15", "--esi-push-minutes", "12"]);
+        let (_, builtin_timeouts) = esi_options(&timeout_args).unwrap();
+        match builtin_timeouts {
+            EsiMode::Enabled {
+                registration: None,
+                remember: Some("default"),
+                push: Some(push),
+                ..
+            } => {
+                assert_eq!(push.review_timeout.as_secs(), 900);
+                assert_eq!(push.push_timeout.as_secs(), 720);
+            }
+            _ => panic!("expected built-in ESI with custom timeouts"),
+        }
 
         let legacy = args(&[
             "--offline-profile",
@@ -2261,11 +2522,18 @@ mod esi_cli_tests {
             "pilot",
             "--esi-check-on-start",
         ]);
-        let (rem, opts) = esi_options(&legacy).unwrap();
+        let (rem, mode) = esi_options(&legacy).unwrap();
         assert_eq!(rem.len(), 4);
-        assert_eq!(opts.remember, Some("pilot"));
-        assert!(opts.check_on_start);
-        assert!(opts.push.is_none());
+        assert!(matches!(
+            mode,
+            EsiMode::Enabled {
+                registration: Some(_),
+                remember: Some("pilot"),
+                check_on_start: true,
+                push: None,
+                no_esi_push: false,
+            }
+        ));
 
         let reordered = args(&[
             "--esi-registration",
@@ -2279,12 +2547,19 @@ mod esi_cli_tests {
             "--esi-push-on-demand",
             "--esi-check-on-start",
         ]);
-        let (rem, opts) = esi_options(&reordered).unwrap();
+        let (rem, mode) = esi_options(&reordered).unwrap();
         assert!(rem.is_empty());
-        let push = opts.push.unwrap();
-        assert_eq!(push.review_timeout.as_secs(), 1800);
-        assert_eq!(push.push_timeout.as_secs(), 1200);
-        assert!(opts.check_on_start);
+        match mode {
+            EsiMode::Enabled {
+                push: Some(push),
+                check_on_start: true,
+                ..
+            } => {
+                assert_eq!(push.review_timeout.as_secs(), 1800);
+                assert_eq!(push.push_timeout.as_secs(), 1200);
+            }
+            _ => panic!("expected reordered custom registration push config"),
+        }
 
         // Single override keeps the other default at 300 s.
         let review_only = args(&[
@@ -2294,8 +2569,13 @@ mod esi_cli_tests {
             "--esi-review-minutes",
             "16",
         ]);
-        let (_, opts) = esi_options(&review_only).unwrap();
-        let push = opts.push.unwrap();
+        let (_, mode) = esi_options(&review_only).unwrap();
+        let EsiMode::Enabled {
+            push: Some(push), ..
+        } = mode
+        else {
+            panic!("expected push");
+        };
         assert_eq!(push.review_timeout.as_secs(), 960);
         assert_eq!(push.push_timeout.as_secs(), 300);
 
@@ -2306,8 +2586,13 @@ mod esi_cli_tests {
             "--esi-push-minutes",
             "11",
         ]);
-        let (_, opts) = esi_options(&push_only).unwrap();
-        let push = opts.push.unwrap();
+        let (_, mode) = esi_options(&push_only).unwrap();
+        let EsiMode::Enabled {
+            push: Some(push), ..
+        } = mode
+        else {
+            panic!("expected push");
+        };
         assert_eq!(push.review_timeout.as_secs(), 300);
         assert_eq!(push.push_timeout.as_secs(), 660);
 
@@ -2321,16 +2606,86 @@ mod esi_cli_tests {
             "--esi-push-minutes",
             "1",
         ]);
-        let (_, opts) = esi_options(&minimum).unwrap();
-        let push = opts.push.unwrap();
+        let (_, mode) = esi_options(&minimum).unwrap();
+        let EsiMode::Enabled {
+            push: Some(push), ..
+        } = mode
+        else {
+            panic!("expected push");
+        };
         assert_eq!(push.review_timeout.as_secs(), 60);
         assert_eq!(push.push_timeout.as_secs(), 60);
     }
 
     #[test]
+    fn auto_detects_eve_db_and_pyfa_profile_in_expected_order() {
+        let root = std::env::temp_dir().join(format!("rufa-detect-{}", uuid::Uuid::new_v4()));
+        let exe_dir = root.join("pyfa");
+        let app_dir = exe_dir.join("app");
+        let home_dir = root.join("home");
+        std::fs::create_dir_all(&app_dir).unwrap();
+        std::fs::create_dir_all(home_dir.join(".pyfa")).unwrap();
+
+        // Missing eve.db gives actionable error mentioning checked paths.
+        let err = detect_eve_db(Some(&exe_dir)).unwrap_err().to_string();
+        assert!(err.contains("--eve-db"), "{err}");
+
+        // Windows Pyfa layout: <exe_dir>/app/eve.db.
+        std::fs::write(app_dir.join("eve.db"), b"stub").unwrap();
+        assert_eq!(
+            detect_eve_db(Some(&exe_dir)).unwrap(),
+            app_dir.join("eve.db")
+        );
+
+        // Direct <exe_dir>/eve.db takes priority over app/eve.db.
+        std::fs::write(exe_dir.join("eve.db"), b"stub").unwrap();
+        assert_eq!(
+            detect_eve_db(Some(&exe_dir)).unwrap(),
+            exe_dir.join("eve.db")
+        );
+
+        // Profile auto-detection: ~/.pyfa default first when no portable saveddata/ exists.
+        let detect = |registered| detect_pyfa_profile(Some(&exe_dir), Some(&home_dir), registered);
+        assert!(detect(None).is_none());
+        std::fs::write(home_dir.join(".pyfa").join("saveddata.db"), b"stub").unwrap();
+        let detected = detect(None).unwrap();
+        assert_eq!(detected.kind, "default");
+        assert!(detected.read_only);
+        let registered = home_dir.join(".pyfa").canonicalize().unwrap();
+        assert!(!detect(Some(&registered)).unwrap().read_only);
+
+        // Portable <exe_dir>/saveddata/saveddata.db takes priority when present.
+        let portable = exe_dir.join("saveddata");
+        std::fs::create_dir_all(&portable).unwrap();
+        std::fs::write(portable.join("saveddata.db"), b"stub").unwrap();
+        let detected = detect(Some(&registered)).unwrap();
+        assert_eq!(detected.kind, "portable");
+        assert!(detected.read_only);
+        let portable = portable.canonicalize().unwrap();
+        assert!(!detect(Some(&portable)).unwrap().read_only);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn rejects_invalid_push_timeout_flags_and_ordering() {
         let cases: &[(&[&str], &str)] = &[
-            (&["--esi-push-on-demand"], "--esi-registration"),
+            (&["--esi-registration", "--no-esi"], "--esi-registration"),
+            (&["--esi-remember", "--no-esi-push"], "--esi-remember"),
+            (&["--no-esi", "--esi-push-on-demand"], "--no-esi"),
+            (&["--no-esi-push", "--esi-push-on-demand"], "--no-esi-push"),
+            (
+                &["--no-esi-push", "--esi-review-minutes", "10"],
+                "--no-esi-push",
+            ),
+            (
+                &["--esi-session-only", "--esi-remember", "pilot"],
+                "--esi-session-only",
+            ),
+            (
+                &["--esi-session-only", "--esi-check-on-start"],
+                "--esi-check-on-start",
+            ),
             (
                 &["--esi-registration", "r.json", "--esi-review-minutes", "10"],
                 "--esi-push-on-demand",

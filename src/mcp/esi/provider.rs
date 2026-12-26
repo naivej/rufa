@@ -62,6 +62,7 @@ const JWKS: &str = "https://login.eveonline.com/oauth/jwks";
 const ESI: &str = "https://esi.evetech.net";
 const MAX_JSON: usize = 2 * 1024 * 1024;
 const MAX_AUTH: usize = 256 * 1024;
+pub(super) const MAX_TOKEN_BYTES: usize = 16 * 1024;
 const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const GRANT_TIMEOUT: Duration = Duration::from_secs(25);
@@ -321,7 +322,7 @@ impl EveProvider {
             .user_agent(concat!(
                 "Rufa/",
                 env!("CARGO_PKG_VERSION"),
-                " EVE fitting tool"
+                " (+https://github.com/naivej/rufa)"
             ))
             .build()
             .map_err(|_| upstream())?;
@@ -421,7 +422,7 @@ impl EveProvider {
         token: &str,
         keys: &JwkSet,
     ) -> Result<(Character, u64, ScopeSet), Issue> {
-        if token.is_empty() || token.len() > 16384 {
+        if token.is_empty() || token.len() > MAX_TOKEN_BYTES {
             return Err(invalid_token());
         }
         let header = decode_header(token).map_err(|_| invalid_token())?;
@@ -547,6 +548,7 @@ impl EveProvider {
         if let Some(before_dispatch) = before_dispatch {
             before_dispatch()?;
         }
+        let requested = Instant::now();
         let response = self.client.execute(request).await.map_err(|_| upstream())?;
         if !response.status().is_success() {
             if is_refresh && response.status() == StatusCode::BAD_REQUEST {
@@ -577,7 +579,7 @@ impl EveProvider {
             || tokens.expires_in == 0
             || refresh_token
                 .as_ref()
-                .is_some_and(|s| s.is_empty() || s.len() > 16384)
+                .is_some_and(|s| s.is_empty() || s.len() > MAX_TOKEN_BYTES)
         {
             return Err(invalid_token());
         }
@@ -589,18 +591,13 @@ impl EveProvider {
                 self.validate_with_keys(&access_token, &refreshed)?
             }
         };
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| invalid_token())?
-            .as_secs();
-        let seconds = exp
-            .checked_sub(now)
-            .filter(|v| *v > 0)
-            .ok_or_else(invalid_token)?
-            .min(tokens.expires_in);
-        let expires_at = Instant::now()
-            .checked_add(Duration::from_secs(seconds))
-            .ok_or_else(invalid_token)?;
+        let expires_at = grant_deadline(
+            requested,
+            tokens.expires_in,
+            exp,
+            Instant::now(),
+            SystemTime::now(),
+        )?;
         Ok(Grant {
             identity,
             scope,
@@ -609,6 +606,26 @@ impl EveProvider {
             expires_at,
         })
     }
+}
+
+fn grant_deadline(
+    requested: Instant,
+    expires_in: u64,
+    exp: u64,
+    now: Instant,
+    wall: SystemTime,
+) -> Result<Instant, Issue> {
+    // Keep subsecond precision. A slow response or key refresh must not extend either limit.
+    let since_epoch = wall
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| invalid_token())?;
+    let jwt = Duration::from_secs(exp)
+        .checked_sub(since_epoch)
+        .ok_or_else(invalid_token)?;
+    let relative = Duration::from_secs(expires_in).saturating_sub(now.duration_since(requested));
+    now.checked_add(jwt.min(relative))
+        .filter(|at| *at > now)
+        .ok_or_else(invalid_token)
 }
 
 fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<u64> {
@@ -798,7 +815,7 @@ impl EsiProvider for EveProvider {
         before_dispatch: &'a mut BeforeRefresh<'a>,
     ) -> ProviderFuture<'a, Grant> {
         Box::pin(async move {
-            if refresh_token.is_empty() || refresh_token.len() > 16384 {
+            if refresh_token.is_empty() || refresh_token.len() > MAX_TOKEN_BYTES {
                 return Err(issue(
                     "esi_reauth_required",
                     "connection",
@@ -828,7 +845,8 @@ impl EsiProvider for EveProvider {
         resource: ReadResource,
     ) -> ProviderFuture<'a, ReadResult> {
         Box::pin(async move {
-            if character_id == 0 || access_token.is_empty() || access_token.len() > 16384 {
+            if character_id == 0 || access_token.is_empty() || access_token.len() > MAX_TOKEN_BYTES
+            {
                 return Err(issue(
                     "invalid_input",
                     "connection",
@@ -984,6 +1002,22 @@ mod tests {
         let mut header = Header::new(Algorithm::RS256);
         header.kid = Some(kid.into());
         encode(&header, claims, key).unwrap()
+    }
+
+    #[test]
+    fn grant_deadline_never_rounds_up_or_restarts_after_verification() {
+        let now = Instant::now();
+        let wall = UNIX_EPOCH + Duration::from_millis(10_999);
+        let started = now - Duration::from_millis(500);
+        assert_eq!(
+            grant_deadline(started, 5, 11, now, wall).unwrap(),
+            now + Duration::from_millis(1)
+        );
+        assert_eq!(
+            grant_deadline(started, 1, 20, now, wall).unwrap(),
+            now + Duration::from_millis(500)
+        );
+        assert!(grant_deadline(started, 5, 10, now, wall).is_err());
     }
 
     #[test]

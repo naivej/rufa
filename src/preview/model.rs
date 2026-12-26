@@ -1283,9 +1283,18 @@ pub struct SavedFitRestrictionSlot {
     pub state: Option<ModuleState>,
 }
 
+#[derive(Clone, Debug, Serialize, JsonSchema)]
+pub struct DetectedPyfaProfile {
+    pub save_directory: String,
+    pub kind: &'static str,
+    pub read_only: bool,
+}
+
 #[derive(Debug, Serialize, JsonSchema)]
 pub struct Environment {
     pub implementation: Implementation,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detected_pyfa_profile: Option<DetectedPyfaProfile>,
     pub supported_hull: TypeId,
     pub modules: Vec<SupportedModule>,
     pub metrics: &'static [&'static str],

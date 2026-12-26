@@ -21,7 +21,7 @@ use std::{
     io::Read,
     net::{Ipv4Addr, SocketAddrV4},
     path::Path,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -29,7 +29,7 @@ use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use rufa::preview::Issue;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Mutex as AsyncMutex, RwLock, Semaphore};
+use tokio::sync::{Mutex as AsyncMutex, Notify, RwLock, Semaphore};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -39,9 +39,13 @@ pub(super) use provider::{ReadResource, ReadResult};
 
 const ATTEMPT_LIFETIME: Duration = Duration::from_secs(300);
 const REFRESH_MARGIN: Duration = Duration::from_secs(30);
+const LISTENER_IDLE_GRACE: Duration = Duration::from_secs(2);
 const MAX_ATTEMPTS: usize = 8;
 const MAX_CONNECTIONS: usize = 8;
 const CALLBACK_PATH: &str = "/esi/callback";
+pub(super) const DEFAULT_CLIENT_ID: &str = "c710c584221643b7b9c2e42988429702";
+pub(super) const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:34567/esi/callback";
+pub(super) const DEFAULT_REMEMBER_SLOT: &str = "default";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -53,7 +57,15 @@ pub(super) struct Registration {
 }
 
 impl Registration {
-    pub(super) fn load(path: &Path) -> Result<Self, Issue> {
+    pub(super) fn builtin() -> Self {
+        Self {
+            client_id: DEFAULT_CLIENT_ID.to_owned(),
+            redirect_uri: DEFAULT_REDIRECT_URI.to_owned(),
+            allow_fitting_writes: false,
+        }
+    }
+
+    pub(super) fn load(path: &Path, no_esi_push: bool) -> Result<Self, Issue> {
         let invalid = || {
             issue(
                 "esi_registration",
@@ -69,7 +81,10 @@ impl Registration {
         if content.len() > 4096 {
             return Err(invalid());
         }
-        let registration: Self = serde_json::from_slice(&content).map_err(|_| invalid())?;
+        let mut registration: Self = serde_json::from_slice(&content).map_err(|_| invalid())?;
+        if no_esi_push {
+            registration.allow_fitting_writes = false;
+        }
         if registration.client_id.is_empty()
             || registration.client_id.len() > 128
             || !registration
@@ -289,6 +304,24 @@ impl Store {
     }
 }
 
+struct ActiveListener {
+    shutdown: CancellationToken,
+    task: tokio::task::JoinHandle<()>,
+    idle_since: Option<Instant>,
+}
+
+impl Drop for ActiveListener {
+    fn drop(&mut self) {
+        self.shutdown.cancel();
+    }
+}
+
+struct LazyListener {
+    esi: Weak<Esi>,
+    active: Mutex<Option<ActiveListener>>,
+    activated: Arc<Notify>,
+}
+
 pub(super) struct Esi {
     client_id: String,
     redirect_uri: String,
@@ -298,6 +331,7 @@ pub(super) struct Esi {
     readers: Semaphore,
     pub(super) allow_fitting_writes: bool,
     listener_closed: CancellationToken,
+    lazy_listener: Option<LazyListener>,
     reaper_shutdown: CancellationToken,
     _reaper_guard: tokio_util::sync::DropGuard,
     remembered: Option<remembered::Remembered>,
@@ -386,28 +420,24 @@ impl Esi {
         let remembered = remember
             .map(|slot| remembered::Remembered::open(&registration, slot))
             .transpose()?;
-        let listener = listen_loopback(port).map_err(|_| {
-            issue(
-                "esi_callback_unavailable",
-                "registration",
-                "Rufa could not bind the registered callback port.",
-                true,
-            )
-        })?;
-        let mut esi = Self::new(
-            registration.client_id,
-            registration.redirect_uri,
-            port,
-            provider,
-        );
-        esi.allow_fitting_writes = registration.allow_fitting_writes;
-        let esi = Self {
-            remembered,
-            push: push_config.map(|cfg| Arc::new(push::PushManager::new(cfg))),
-            ..esi
-        };
-        let esi = Arc::new(esi);
-        let router = browser::router(esi.clone());
+        let activated = Arc::new(Notify::new());
+        let esi = Arc::new_cyclic(|weak| {
+            let mut esi = Self::new(
+                registration.client_id,
+                registration.redirect_uri,
+                port,
+                provider,
+            );
+            esi.allow_fitting_writes = registration.allow_fitting_writes;
+            esi.remembered = remembered;
+            esi.push = push_config.map(|cfg| Arc::new(push::PushManager::new(cfg)));
+            esi.lazy_listener = Some(LazyListener {
+                esi: weak.clone(),
+                active: Mutex::new(None),
+                activated: activated.clone(),
+            });
+            esi
+        });
         if let Some(push) = esi.push.clone() {
             let shutdown = esi.reaper_shutdown.clone();
             tokio::spawn(async move {
@@ -417,12 +447,151 @@ impl Esi {
                 }
             });
         }
-        let closed = esi.listener_closed.clone();
+        let weak = Arc::downgrade(&esi);
+        let shutdown = esi.reaper_shutdown.clone();
         tokio::spawn(async move {
-            http::serve(listener, router).await;
-            closed.cancel();
+            Self::manage_idle_listener(weak, activated, shutdown).await;
         });
         Ok(esi)
+    }
+
+    async fn manage_idle_listener(
+        esi: Weak<Self>,
+        activated: Arc<Notify>,
+        shutdown: CancellationToken,
+    ) {
+        loop {
+            tokio::select! {
+                biased;
+                _ = shutdown.cancelled() => return,
+                _ = activated.notified() => {},
+            }
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => return,
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {},
+                }
+                let Some(esi) = esi.upgrade() else { return };
+                if !esi.check_listener_idle() {
+                    break;
+                }
+            }
+        }
+    }
+
+    // Hold the listener lock until a pending attempt or a preparation is visible.
+    // Idle shutdown uses the same lock order: listener -> store -> push state.
+    fn reserve_listener(
+        &self,
+    ) -> Result<Option<std::sync::MutexGuard<'_, Option<ActiveListener>>>, Issue> {
+        if self.listener_closed.is_cancelled() {
+            return Err(listener_unavailable());
+        }
+        let Some(control) = &self.lazy_listener else {
+            return Ok(None);
+        };
+        let mut active = control.active.lock().map_err(|_| listener_unavailable())?;
+        if let Some(running) = active.as_mut()
+            && !running.task.is_finished()
+        {
+            running.idle_since = None;
+            return Ok(Some(active));
+        }
+        let Some(esi) = control.esi.upgrade() else {
+            return Err(listener_unavailable());
+        };
+        let listener = listen_loopback(self.address.port()).map_err(|_| {
+            issue(
+                "esi_callback_unavailable",
+                "registration",
+                "Rufa could not bind the registered callback port. Finish or cancel the active EVE sign-in or fitting review in another Rufa window and retry, or pass --esi-registration with a different callback port.",
+                true,
+            )
+        })?;
+        let router = browser::router(esi.clone());
+        let shutdown = CancellationToken::new();
+        let serve_shutdown = shutdown.clone();
+        let closed = esi.listener_closed.clone();
+        let task = tokio::spawn(async move {
+            let clean = http::serve_until(listener, router, serve_shutdown).await;
+            if !clean {
+                closed.cancel();
+            }
+        });
+        *active = Some(ActiveListener {
+            shutdown,
+            task,
+            idle_since: None,
+        });
+        control.activated.notify_one();
+        Ok(Some(active))
+    }
+
+    fn listener_needed(&self) -> bool {
+        if let Ok(mut store) = self.store() {
+            let now = Instant::now();
+            for attempt in store.attempts.values_mut() {
+                attempt.expire(now);
+            }
+            if store
+                .attempts
+                .values()
+                .any(|attempt| !matches!(attempt.stage, Stage::Terminal(_)))
+            {
+                return true;
+            }
+        }
+        self.push
+            .as_ref()
+            .is_some_and(|push| push.has_any_reviews())
+    }
+
+    pub(super) fn release_listener_if_idle_now(&self) {
+        let Some(control) = &self.lazy_listener else {
+            return;
+        };
+        if let Ok(mut active) = control.active.lock()
+            && !self.listener_needed()
+            && let Some(running) = active.take()
+        {
+            running.shutdown.cancel();
+            running.task.abort();
+        }
+    }
+
+    fn check_listener_idle(&self) -> bool {
+        self.release_remembered_if_idle_try();
+        let Some(control) = &self.lazy_listener else {
+            return false;
+        };
+        let Ok(mut active) = control.active.lock() else {
+            return false;
+        };
+        let Some(running) = active.as_mut() else {
+            return false;
+        };
+        if running.task.is_finished() {
+            *active = None;
+            return false;
+        }
+        if self.listener_needed() {
+            running.idle_since = None;
+            return true;
+        }
+        match running.idle_since {
+            None => {
+                running.idle_since = Some(Instant::now());
+                true
+            }
+            Some(since) if since.elapsed() < LISTENER_IDLE_GRACE => true,
+            Some(_) => {
+                if let Some(stopped) = active.take() {
+                    stopped.shutdown.cancel();
+                }
+                false
+            }
+        }
     }
 
     fn new(
@@ -442,6 +611,7 @@ impl Esi {
             readers: Semaphore::new(4),
             allow_fitting_writes: false,
             listener_closed: CancellationToken::new(),
+            lazy_listener: None,
             reaper_shutdown,
             _reaper_guard,
             remembered: None,
@@ -529,17 +699,17 @@ impl Esi {
     }
 
     pub(super) fn begin(&self) -> Result<BeginResult, Issue> {
-        if self.listener_closed.is_cancelled() {
-            return Err(listener_unavailable());
-        }
-        let _operation = self
-            .remembered
-            .as_ref()
-            .map(|remembered| remembered.try_lock())
-            .transpose()?;
+        let _operation = self.try_lock_remembered()?;
         if let Some(remembered) = &self.remembered {
             remembered.require_idle(&mut *self.store()?)?;
-            remembered.require_empty()?;
+        }
+        let listener = self.reserve_listener()?;
+        if let Some(remembered) = &self.remembered
+            && let Err(err) = remembered.require_empty()
+        {
+            drop(listener);
+            self.release_listener_if_idle_now();
+            return Err(err);
         }
         let mut store = self.store()?;
         if store.connections.len() >= MAX_CONNECTIONS {
@@ -642,26 +812,33 @@ impl Esi {
 
     pub(super) fn status(&self, id: &str, cancel: bool) -> Result<AttemptStatus, Issue> {
         let id = handle(id, "attempt")?;
-        let mut store = self.store()?;
-        let attempt = store
-            .attempts
-            .get_mut(&id)
-            .ok_or_else(|| unknown("attempt"))?;
-        attempt.expire(Instant::now());
-        if cancel && !matches!(attempt.stage, Stage::Terminal(_)) {
-            attempt.stage = Stage::Terminal(AttemptStatus::Cancelled);
-        } else if self.listener_closed.is_cancelled()
-            && !matches!(attempt.stage, Stage::Terminal(_))
-        {
-            attempt.stage = Stage::Terminal(AttemptStatus::Failed {
-                issue: listener_unavailable(),
-            });
+        let status = {
+            let mut store = self.store()?;
+            let attempt = store
+                .attempts
+                .get_mut(&id)
+                .ok_or_else(|| unknown("attempt"))?;
+            attempt.expire(Instant::now());
+            if cancel && !matches!(attempt.stage, Stage::Terminal(_)) {
+                attempt.stage = Stage::Terminal(AttemptStatus::Cancelled);
+            } else if self.listener_closed.is_cancelled()
+                && !matches!(attempt.stage, Stage::Terminal(_))
+            {
+                attempt.stage = Stage::Terminal(AttemptStatus::Failed {
+                    issue: listener_unavailable(),
+                });
+            }
+            match &attempt.stage {
+                Stage::Pending => AttemptStatus::Pending,
+                Stage::Authorizing { .. } | Stage::Exchanging => AttemptStatus::Authorizing,
+                Stage::Terminal(status) => status.clone(),
+            }
+        };
+        if cancel {
+            self.release_listener_if_idle_now();
+            self.release_remembered_if_idle_try();
         }
-        Ok(match &attempt.stage {
-            Stage::Pending => AttemptStatus::Pending,
-            Stage::Authorizing { .. } | Stage::Exchanging => AttemptStatus::Authorizing,
-            Stage::Terminal(status) => status.clone(),
-        })
+        Ok(status)
     }
 
     pub(super) async fn release(&self, id: &str) -> Result<ReleaseResult, Issue> {
@@ -673,6 +850,8 @@ impl Esi {
         };
         let _idle = connection.reads.write().await;
         *connection.tokens.lock().await = None;
+        self.release_remembered_if_idle().await;
+        self.release_listener_if_idle_now();
         Ok(ReleaseResult { released: true })
     }
 
@@ -715,6 +894,7 @@ impl Esi {
         {
             self.retire_connection(connection.id);
             *connection.tokens.lock().await = None;
+            self.release_remembered_if_idle_try();
         } else if connection.closed.is_cancelled() {
             return Err(unknown("connection"));
         }
@@ -934,6 +1114,9 @@ impl Esi {
             attempt: id,
         };
         let grant = self.provider.exchange(code, verifier.as_str()).await;
+        // Let forget cancel a slow exchange. Serialize the final attempt check
+        // and grant save with clearing the same remembered slot.
+        let _operation = self.lock_remembered().await;
         let mut store = self.store()?;
         let Some(attempt) = store.attempts.get_mut(&id) else {
             return Ok(false);

@@ -9,6 +9,7 @@ use hyper_util::{
     service::TowerToHyperService,
 };
 use tokio::{net::TcpListener, sync::Semaphore, task::JoinSet, time::timeout};
+use tokio_util::sync::CancellationToken;
 
 const MAX_CONNECTIONS: usize = 16;
 const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
@@ -16,43 +17,66 @@ const HEADER_TIMEOUT: Duration = Duration::from_secs(3);
 const CONNECTION_LIFETIME: Duration = Duration::from_secs(40);
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 
-/// Serve the already bound local listener. Dropping this future aborts its
-/// in-flight connections, and a permanent accept error stops the listener.
+/// Serve the already bound local listener until a permanent accept error occurs.
+#[cfg(test)]
 pub(super) async fn serve(listener: TcpListener, router: Router) {
+    let _ = serve_until(listener, router, CancellationToken::new()).await;
+}
+
+/// Serve the already bound local listener until `shutdown` is cancelled or a
+/// permanent accept error occurs. Returns `true` on clean shutdown, `false` on
+/// permanent accept failure.
+pub(super) async fn serve_until(
+    listener: TcpListener,
+    router: Router,
+    shutdown: CancellationToken,
+) -> bool {
     let slots = Arc::new(Semaphore::new(MAX_CONNECTIONS));
     let mut connections = JoinSet::new();
     let mut accept_failures = 0;
     loop {
         while connections.try_join_next().is_some() {}
-        let Ok(permit) = Arc::clone(&slots).acquire_owned().await else {
-            return;
+        let permit = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return true,
+            acquired = Arc::clone(&slots).acquire_owned() => match acquired {
+                Ok(permit) => permit,
+                Err(_) => return false,
+            },
         };
-        let stream = match listener.accept().await {
-            Ok((stream, _)) => {
-                accept_failures = 0;
-                stream
-            }
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::ConnectionAborted
-                        | ErrorKind::ConnectionReset
-                        | ErrorKind::ConnectionRefused
-                        | ErrorKind::Interrupted
-                ) =>
-            {
-                // A peer can disconnect before accept without breaking the listener.
-                tokio::task::yield_now().await;
-                continue;
-            }
-            Err(_) => {
-                accept_failures += 1;
-                if accept_failures == 3 {
-                    return;
+        let stream = tokio::select! {
+            biased;
+            _ = shutdown.cancelled() => return true,
+            accepted = listener.accept() => match accepted {
+                Ok((stream, _)) => {
+                    accept_failures = 0;
+                    stream
                 }
-                tokio::time::sleep(Duration::from_millis(100)).await;
-                continue;
-            }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::ConnectionAborted
+                            | ErrorKind::ConnectionReset
+                            | ErrorKind::ConnectionRefused
+                            | ErrorKind::Interrupted
+                    ) =>
+                {
+                    // A peer can disconnect before accept without breaking the listener.
+                    tokio::task::yield_now().await;
+                    continue;
+                }
+                Err(_) => {
+                    accept_failures += 1;
+                    if accept_failures == 3 {
+                        return false;
+                    }
+                    tokio::select! {
+                        biased;
+                        _ = shutdown.cancelled() => return true,
+                        _ = tokio::time::sleep(Duration::from_millis(100)) => continue,
+                    }
+                }
+            },
         };
         let service = TowerToHyperService::new(router.clone());
         connections.spawn(async move {

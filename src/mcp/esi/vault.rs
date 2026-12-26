@@ -28,6 +28,35 @@ pub(super) struct Vault {
     binding: [u8; 32],
 }
 
+#[derive(Default)]
+pub(super) struct Slot {
+    #[cfg(unix)]
+    selected: platform::Selection,
+    #[cfg(test)]
+    pub directory: Option<std::path::PathBuf>,
+}
+
+impl Slot {
+    pub(super) fn open(&self, client: &str, redirect: &str, slot: &str) -> Result<Vault, Issue> {
+        #[cfg(test)]
+        let directory = self
+            .directory
+            .clone()
+            .map(Ok)
+            .unwrap_or_else(platform::directory)?;
+        #[cfg(not(test))]
+        let directory = platform::directory()?;
+        let vault = Vault::open_directory(&directory, client, redirect, slot)?;
+        #[cfg(unix)]
+        let vault = {
+            let mut vault = vault;
+            vault.store.use_selection(&self.selected);
+            vault
+        };
+        Ok(vault)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct RememberedGrant {
@@ -53,11 +82,6 @@ struct StoredGrant<'a> {
 }
 
 impl Vault {
-    pub(super) fn open(client: &str, redirect: &str, slot: &str) -> Result<Self, Issue> {
-        let directory = platform::directory()?;
-        Self::open_directory(&directory, client, redirect, slot)
-    }
-
     pub(super) fn open_directory(
         directory: &Path,
         client: &str,
@@ -153,10 +177,10 @@ fn valid(character_id: u64, refresh_token: &str) -> bool {
 
 fn unavailable() -> Issue {
     #[cfg(windows)]
-    let detail = "Rufa could not access this Windows user's remembered connection. Close other Rufa processes using this registration and slot. Check access to your Windows local app data. Omit --esi-remember and --esi-check-on-start for session-only access.";
+    let detail = "Rufa could not access this Windows user's remembered connection. Close other Rufa processes using this registration and slot. Check access to your Windows local app data. For session-only access, restart with --esi-session-only and remove --esi-remember and --esi-check-on-start.";
     #[cfg(target_os = "linux")]
-    let detail = "Close other Rufa processes using this slot. Restore and unlock the original default Secret Service collection on the user session bus. Omit --esi-remember and --esi-check-on-start for session-only access.";
+    let detail = "Close other Rufa processes using this slot. Restore and unlock the original default Secret Service collection on the user session bus. For session-only access, restart with --esi-session-only and remove --esi-remember and --esi-check-on-start.";
     #[cfg(target_os = "macos")]
-    let detail = "Close other Rufa processes using this slot. Restore and unlock the original default Keychain. Omit --esi-remember and --esi-check-on-start for session-only access.";
+    let detail = "Close other Rufa processes using this slot. Restore and unlock the original default Keychain. For session-only access, restart with --esi-session-only and remove --esi-remember and --esi-check-on-start.";
     issue("esi_vault_unavailable", "connection", detail, false)
 }

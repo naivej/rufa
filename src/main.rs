@@ -7,11 +7,11 @@ mod mcp;
 mod unix_files;
 
 #[cfg(feature = "mcp-preview")]
-const ESI_OPTIONS: &str = "\n       After --esi-registration PATH, pass any of --esi-remember SLOT, --esi-push-on-demand, --esi-review-minutes N, --esi-push-minutes N (once each, any order; overrides require --esi-push-on-demand) and optionally --esi-check-on-start last (requires --esi-remember).";
+const ESI_OPTIONS: &str = "\n       Omit --eve-db to auto-detect eve.db beside rufa or in app/eve.db (drop rufa into your Pyfa folder).\n       Built-in EVE SSO (remembered read-only slot \"default\" + one-time fitting push) is enabled by default.\n       Optional ESI flags: --no-esi, --esi-session-only, --no-esi-push, --esi-registration PATH, --esi-remember SLOT, --esi-push-on-demand, --esi-review-minutes N, --esi-push-minutes N, and --esi-check-on-start last.";
 #[cfg(not(feature = "mcp-preview"))]
 const ESI_OPTIONS: &str = "";
 
-const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local|refine-catalog] [--metric FIELD ...]\n       rufa mcp --eve-db PATH [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [--esi-registration PATH] (mcp-preview feature, enabled by default)";
+const USAGE: &str = "Usage: rufa [--help | --version]\n       rufa differential --eve-db PATH --manifest PATH --inputs PATH --expected PATH (--all | --case ID [--case ID ...]) [--engine native|refine|refine-local|refine-catalog] [--metric FIELD ...]\n       rufa mcp [--eve-db PATH] [--offline-profile PATH --offline-backup PATH | --live-registration PATH --registration-sha256 HASH] [ESI flags] (mcp-preview feature, enabled by default)";
 
 fn main() -> ExitCode {
     let mut args = env::args_os().skip(1);

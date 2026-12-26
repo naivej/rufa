@@ -473,6 +473,14 @@ impl PushManager {
         }
     }
 
+    pub(in crate::mcp::esi) fn has_any_reviews(&self) -> bool {
+        let Ok(mut state) = self.lock() else {
+            return false;
+        };
+        reap(&mut state, self.clock.now());
+        !state.reviews.is_empty() || !state.preparing_by_character.is_empty()
+    }
+
     pub(in crate::mcp::esi) fn list_active(&self) -> Result<Vec<ActiveReviewSummary>, Issue> {
         let mut state = self.lock()?;
         let now = self.clock.now();

@@ -456,6 +456,41 @@ fn test_runtime() -> tokio::runtime::Runtime {
 }
 
 #[test]
+fn lazy_loopback_listener_allows_idle_siblings_and_hands_off_after_cancel() {
+    test_runtime().block_on(async {
+        let probe = listen_loopback(0).unwrap();
+        let port = probe.local_addr().unwrap().port();
+        drop(probe);
+
+        let reg = || Registration {
+            client_id: "fixture-client".into(),
+            redirect_uri: format!("http://127.0.0.1:{port}{CALLBACK_PATH}"),
+            allow_fitting_writes: false,
+        };
+        let first = Esi::launch(reg(), None, Some(PushConfig::default())).unwrap();
+        let second = Esi::launch(reg(), None, Some(PushConfig::default())).unwrap();
+
+        // While idle, neither instance binds the callback port.
+        drop(listen_loopback(port).expect("idle instances must not hold callback port"));
+
+        // Starting sign-in on first binds the port and blocks second's concurrent sign-in.
+        let attempt = first.begin().unwrap();
+        let err = second.begin().err().unwrap();
+        assert_eq!(err.code, "esi_callback_unavailable");
+        assert!(err.retryable);
+
+        // Cancelling first's attempt frees the port so second can immediately start sign-in.
+        let cancelled = first.status(&attempt.attempt, true).unwrap();
+        assert!(matches!(cancelled, AttemptStatus::Cancelled));
+        // Yield once so the aborted accept task releases its TcpListener deterministically.
+        tokio::task::yield_now().await;
+        let second_attempt = second.begin().unwrap();
+        let second_cancelled = second.status(&second_attempt.attempt, true).unwrap();
+        assert!(matches!(second_cancelled, AttemptStatus::Cancelled));
+    });
+}
+
+#[test]
 fn a_second_listener_cannot_share_the_registered_callback() {
     test_runtime().block_on(async {
         let first = listen_loopback(0).unwrap();
@@ -1427,8 +1462,17 @@ mod development_vault {
 
     pub(super) fn service(path: &Path, provider: Arc<FakeEve>) -> Arc<Esi> {
         let esi = Arc::try_unwrap(setup(12345, provider)).ok().unwrap();
+        let registration = Registration {
+            client_id: CLIENT.into(),
+            redirect_uri: CALLBACK.into(),
+            allow_fitting_writes: false,
+        };
         Arc::new(Esi {
-            remembered: Some(remembered::Remembered::new(vault(path))),
+            remembered: Some(remembered::Remembered::in_directory(
+                &registration,
+                SLOT,
+                path,
+            )),
             ..esi
         })
     }
@@ -1502,6 +1546,42 @@ mod development_vault {
 
     pub(super) fn expect_issue<T>(result: Result<T, Issue>, expected: &str) {
         assert_eq!(result.err().expect("expected an ESI issue").code, expected);
+    }
+
+    #[test]
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
+    fn forget_queued_during_exchange_prevents_a_late_grant_from_being_saved() {
+        test_runtime().block_on(async {
+            let dir = DisposableDirectory::new();
+            let provider = Arc::new(FakeEve::default());
+            provider.pause_exchange.store(true, Ordering::SeqCst);
+            let esi = service(&dir.0, provider.clone());
+            let begin = esi.begin().unwrap();
+            let state = browser_start(&esi, &begin);
+            let callback = tokio::spawn({
+                let esi = esi.clone();
+                async move {
+                    esi.callback(&state, ConsentCallback::Code("test-authorization-code"))
+                        .await
+                }
+            });
+            provider.exchange_started.notified().await;
+            // Queue forget first on the slot mutex, then let the exchange finish.
+            let operation = esi.lock_remembered().await;
+            let forget = tokio::spawn({
+                let esi = esi.clone();
+                async move { esi.forget().await }
+            });
+            tokio::task::yield_now().await;
+            provider.finish_exchange.notify_one();
+            tokio::task::yield_now().await;
+            assert!(!callback.is_finished());
+            drop(operation);
+            forget.await.unwrap().unwrap();
+            assert!(!callback.await.unwrap().unwrap());
+            let reopened = service(&dir.0, provider);
+            expect_issue(reopened.resume().await, "esi_remembered_grant_missing");
+        });
     }
 
     #[cfg(target_os = "linux")]
@@ -1721,6 +1801,36 @@ mod development_vault {
 
     #[test]
     #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
+    fn idle_and_failed_operations_release_the_slot_but_active_grants_keep_it() {
+        test_runtime().block_on(async {
+            let dir = DisposableDirectory::new();
+            let provider = Arc::new(FakeEve::default());
+            let first = service(&dir.0, provider.clone());
+            let second = service(&dir.0, provider.clone());
+            let available = || vault::Vault::open_directory(&dir.0, CLIENT, CALLBACK, SLOT).is_ok();
+            assert!(available());
+            let handle = consent(&first).await;
+            assert!(!available());
+            expect_issue(second.resume().await, "esi_vault_unavailable");
+            first.release(&handle).await.unwrap();
+            assert!(available());
+            provider.fail_discovery.store(true, Ordering::SeqCst);
+            first.start_check().unwrap().await.unwrap();
+            assert!(available());
+            assert!(second.resume().await.is_err());
+            assert!(available());
+            provider.fail_discovery.store(false, Ordering::SeqCst);
+            let handle = connected(second.resume().await.unwrap());
+            assert!(!available());
+            second.release(&handle).await.unwrap();
+            assert!(available());
+            first.forget().await.unwrap();
+            assert!(available());
+        });
+    }
+
+    #[test]
+    #[cfg_attr(unix, ignore = "requires an isolated native secret store")]
     fn revoked_or_interrupted_dispatched_refresh_cannot_be_resumed() {
         let directory = DisposableDirectory::new();
         test_runtime().block_on(async {
@@ -1739,6 +1849,7 @@ mod development_vault {
             expect_issue(esi.resume().await, "esi_busy");
             resume.abort();
             assert!(resume.await.is_err());
+            drop(vault(&directory.0));
             provider
                 .pause_refresh_discovery
                 .store(false, Ordering::SeqCst);
@@ -1751,6 +1862,7 @@ mod development_vault {
             provider.refresh_started.notified().await;
             resume.abort();
             assert!(resume.await.is_err());
+            drop(vault(&directory.0));
             expect_issue(esi.resume().await, "esi_remembered_grant_missing");
 
             provider.pause_refresh.store(false, Ordering::SeqCst);
@@ -1777,7 +1889,7 @@ mod development_vault {
         assert!(
             unavailable
                 .detail
-                .contains("Omit --esi-remember and --esi-check-on-start")
+                .contains("restart with --esi-session-only")
         );
         assert_eq!(
             opened.load().unwrap().unwrap().refresh_token.as_str(),
@@ -1793,11 +1905,7 @@ mod development_vault {
             .save(&grant("unused", "late-response", 60))
             .unwrap_err();
         assert_eq!(failed.code, "esi_vault_save_failed");
-        assert!(
-            failed
-                .detail
-                .contains("Omit --esi-remember and --esi-check-on-start")
-        );
+        assert!(failed.detail.contains("restart with --esi-session-only"));
         assert!(competing.clear().unwrap());
         let different =
             vault::Vault::open_directory(&directory.0, "other-client", CALLBACK, SLOT).unwrap();

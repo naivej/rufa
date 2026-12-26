@@ -526,11 +526,12 @@ fn issue_status(code: &str) -> StatusCode {
 
 fn render_selection_page(data: &SelectionPageData) -> Response {
     let mut html = String::with_capacity(4096);
-    let plural = if data.fits.len() == 1 {
-        "Review a fitting"
+    let heading = if data.fits.len() == 1 {
+        "Review a fitting to send"
     } else {
-        "Review fittings"
+        "Review fittings to send"
     };
+    let single = data.fits.len() == 1;
     html.push_str(&format!(
         concat!(
             "<!doctype html><html lang=en><head><meta charset=utf-8>",
@@ -538,17 +539,18 @@ fn render_selection_page(data: &SelectionPageData) -> Response {
             "<title>Rufa · {}</title>",
             "<link rel=stylesheet href=\"/esi/push-assets/review.css\">",
             "</head><body>",
-            "<header><span class=label>Rufa · One-time EVE push</span>",
+            "<header><div class=head-main><span class=label>Rufa · One-time EVE push</span>",
             "<h1>{}</h1>",
-            "<p class=meta>{} · {} (ID {}) · Review limit {} s · Push limit {} s · <span id=deadline>Review · {} s remaining</span></p></header>",
+            "<p class=meta>{} · <strong>{}</strong> (ID {}) · Review limit {} s · Push limit {} s</p></div>",
+            "<span id=deadline class=deadline-pill>Review · {} s left</span></header>",
             "<main id=push-app data-mode=select data-token=\"{}\" data-auth-token=\"{}\" data-cancel-token=\"{}\">",
-            "<section id=status-box class=card hidden role=status><p id=status-text></p></section>",
+            "<section id=status-box class=\"card status-banner\" hidden role=status><p id=status-text></p></section>",
             "<section id=selection-section class=card>",
-            "<p>Your remembered connection stays read-only. EVE’s write permission covers both creation and deletion. ",
+            "<p>Your character connection stays read-only. EVE’s write permission covers both creation and deletion. ",
             "Rufa will only create the fittings you confirm. Keep this review tab open while you sign in on a separate tab.</p>"
         ),
-        escape_html(plural),
-        escape_html(plural),
+        escape_html(heading),
+        escape_html(heading),
         escape_html(data.server),
         escape_html(&data.character.name),
         data.character.id,
@@ -560,27 +562,27 @@ fn render_selection_page(data: &SelectionPageData) -> Response {
         escape_html(&data.cancel_form_token),
     ));
 
-    if data.fits.len() > 1 {
+    if !single {
         html.push_str(&format!(
             concat!(
-                "<fieldset><legend class=label>Select fittings</legend>",
-                "<div class=row><div class=actions>",
-                "<button type=button id=select-all>Select all</button>",
-                "<button type=button id=deselect-all>Deselect all</button>",
+                "<div class=toolbar><div class=row>",
+                "<button type=button id=select-all class=sm>Select all</button>",
+                "<button type=button id=deselect-all class=sm>Deselect all</button>",
+                "<button type=button id=expand-all class=sm>Expand all</button>",
+                "<button type=button id=collapse-all class=sm>Collapse all</button>",
                 "</div><span class=meta id=selected-count role=status>{} of {} selected</span></div>"
             ),
             data.fits.len(),
             data.fits.len(),
         ));
-    } else {
-        html.push_str("<fieldset><legend class=label>Fitting to send</legend>");
     }
 
+    html.push_str("<div class=fit-list>");
     for (idx, fit) in data.fits.iter().enumerate() {
-        html.push_str(&render_fit_summary(idx, fit));
+        html.push_str(&render_fit_tab(idx, fit, single));
     }
     html.push_str(concat!(
-        "</fieldset>",
+        "</div>",
         "<div class=actions>",
         "<button type=button id=cancel-btn>Cancel</button>",
         "<button type=button id=authorize-btn class=primary>Authorize with EVE</button>",
@@ -591,50 +593,48 @@ fn render_selection_page(data: &SelectionPageData) -> Response {
     review_protected((StatusCode::OK, Html(html)).into_response())
 }
 
-fn render_fit_summary(idx: usize, fit: &BrowserFitView) -> String {
+fn render_fit_tab(idx: usize, fit: &BrowserFitView, expanded_by_default: bool) -> String {
+    let open_attr = if expanded_by_default { " open" } else { "" };
+    let checkbox = if expanded_by_default {
+        String::new()
+    } else {
+        format!(
+            "<input type=checkbox name=fit-select value=\"{idx}\" checked aria-label=\"Select {}\">",
+            escape_html(&fit.meta.final_name)
+        )
+    };
+    let item_word = if fit.item_count == 1 { "item" } else { "items" };
     let mut out = format!(
         concat!(
-            "<div class=card>",
-            "<label class=fit-choice><input type=checkbox name=fit-select value=\"{}\" checked>",
-            "<span>Fit #{} · {} ({}) · ws {} rev {} · {}</span></label>"
+            "<details class=fit-tab{}>",
+            "<summary><div class=tab-left>",
+            "{}",
+            "<span class=chev aria-hidden=true>&#9656;</span>",
+            "<div class=tab-title><h3 class=fit-name>{} · {}</h3>",
+            "<div class=tab-sub>Fit #{} · ws {} rev {} ({}) · {} {}</div></div>",
+            "</div><div class=tab-right>",
+            "<button type=button class=\"sm copy-eft-btn\">Copy EFT</button>",
+            "</div></summary><div class=tab-body>",
+            "<pre class=eft>{}</pre>"
         ),
-        idx,
-        fit.meta.position,
-        escape_html(&fit.meta.final_name),
+        open_attr,
+        checkbox,
         escape_html(&fit.meta.ship_name),
+        escape_html(&fit.meta.final_name),
+        fit.meta.position,
         fit.meta.workspace,
         fit.meta.revision,
         escape_html(&fit.meta.origin),
+        fit.item_count,
+        item_word,
+        escape_html(&fit.eft_text),
     );
     if !fit.description.is_empty() {
         out.push_str(&format!(
             "<p class=meta>Description sent to EVE:</p><div class=notes>{}</div>",
             escape_html(&fit.description)
         ));
-    } else {
-        out.push_str("<p class=meta>Description left empty.</p>");
     }
-    out.push_str("<table><thead><tr><th>Location</th><th>Item</th><th>Type ID</th><th>Qty</th></tr></thead><tbody>");
-    for item in &fit.items {
-        let class = if item.is_loaded_magazine {
-            " class=loaded-mag"
-        } else {
-            ""
-        };
-        let suffix = if item.is_loaded_magazine {
-            " (magazine)"
-        } else {
-            ""
-        };
-        out.push_str(&format!(
-            "<tr{class}><td>{}{suffix}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
-            escape_html(&item.flag),
-            escape_html(&item.name),
-            item.type_id,
-            item.quantity,
-        ));
-    }
-    out.push_str("</tbody></table>");
     if !fit.differences.is_empty() || !fit.warnings.is_empty() {
         out.push_str("<ul class=notes-list>");
         for d in &fit.differences {
@@ -654,7 +654,7 @@ fn render_fit_summary(idx: usize, fit: &BrowserFitView) -> String {
         }
         out.push_str("</ul></div>");
     }
-    out.push_str("</div>");
+    out.push_str("</div></details>");
     out
 }
 
@@ -666,10 +666,10 @@ fn render_progress_page(token: &str) -> Response {
             "<title>Rufa · Fitting review status</title>",
             "<link rel=stylesheet href=\"/esi/push-assets/review.css\">",
             "</head><body>",
-            "<header><span class=label>Rufa · Read-only progress</span>",
-            "<h1>Fitting review status</h1></header>",
+            "<header><div class=head-main><span class=label>Rufa · Read-only progress</span>",
+            "<h1>Fitting review status</h1></div></header>",
             "<main id=push-app data-mode=progress data-token=\"{}\">",
-            "<section id=status-box class=card hidden role=status><p id=status-text></p></section>",
+            "<section id=status-box class=\"card status-banner\" hidden role=status><p id=status-text></p></section>",
             "<div id=dynamic-area><p class=meta>Loading review status…</p></div>",
             "</main><script src=\"/esi/push-assets/review.js\"></script></body></html>"
         ),

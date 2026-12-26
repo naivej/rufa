@@ -9,17 +9,68 @@
   let channel = null;
   let tabSecret = null;
   let approvalToken = null;
+  let approvalFailed = false;
   let stopToken = null;
   let ackToken = null;
   let selectedIndices = [];
   let pollTimer = null;
   let awaitingHandoff = false;
   let pollGeneration = 0;
-  const deadline = document.getElementById('deadline');
+  let lastSettled = false;
 
+  const deadline = document.getElementById('deadline');
   const statusBox = document.getElementById('status-box');
   const statusText = document.getElementById('status-text');
   const dynamicArea = document.getElementById('dynamic-area');
+
+  const PHASE_LABELS = {
+    pending_selection: 'Ready to select',
+    authorizing: 'Authorizing with EVE',
+    awaiting_approval: 'Awaiting approval',
+    approved: 'Starting send',
+    sending: 'Sending to EVE',
+    stopping: 'Stopping after current fit',
+    settled: 'Settled',
+  };
+
+  const STOP_LABELS = {
+    completed: 'Completed',
+    cancelled: 'Cancelled',
+    denied: 'Sign-in denied',
+    character_mismatch: 'Wrong character',
+    scope_refused: 'Permission missing',
+    scope_mismatch: 'Unexpected permissions',
+    authorization_failed: 'Sign-in failed',
+    review_expired: 'Review expired',
+    sign_in_expired: 'Sign-in expired',
+    push_expired: 'Push time limit reached',
+    token_expired: 'Write token expired',
+    connection_closed: 'Connection closed',
+    workspace_released: 'Workspace released',
+    rejected: 'Rejected by EVE',
+    rate_limited: 'Rate limited by EVE',
+    outcome_unknown: 'Outcome unknown — check EVE',
+    dispatch_unavailable: 'Dispatch unavailable',
+  };
+
+  const ENTRY_LABELS = {
+    pending: 'Pending',
+    excluded: 'Skipped',
+    sending: 'Sending…',
+    created: 'Created',
+    rejected: 'Rejected',
+    esi_rate_limited: 'Rate limited',
+    outcome_unknown: 'Check EVE',
+    not_sent: 'Not sent',
+  };
+
+  const DEADLINE_LABELS = {
+    review: 'Review',
+    sign_in: 'Sign-in',
+    push: 'Push',
+    token: 'Token',
+    results: 'Results',
+  };
 
   function el(tag, attrs, text) {
     const node = document.createElement(tag);
@@ -73,6 +124,7 @@
   function stopPolling() {
     ++pollGeneration;
     clearTimeout(pollTimer);
+    pollTimer = null;
   }
 
   function postJson(path, payload) {
@@ -83,9 +135,49 @@
     });
   }
 
+  function phaseLabel(phase) {
+    return PHASE_LABELS[phase] || phase;
+  }
+
+  function stopLabel(reason) {
+    return STOP_LABELS[reason] || reason;
+  }
+
+  function entryLabel(status) {
+    return ENTRY_LABELS[status] || status;
+  }
+
+  function entryPillClass(status) {
+    if (status === 'created') return 'pill ok';
+    if (status === 'sending') return 'pill sending';
+    if (status === 'rejected' || status === 'esi_rate_limited' || status === 'outcome_unknown') {
+      return 'pill warn';
+    }
+    return 'pill';
+  }
+
   function formatDeadline(status) {
-    if (!status.active_deadline) return 'Waiting for the current request';
-    return status.active_deadline + ' deadline: ' + status.remaining_seconds + ' s remaining';
+    if (!status.active_deadline) return 'Waiting for current request';
+    const label = DEADLINE_LABELS[status.active_deadline] || status.active_deadline;
+    return label + ' · ' + status.remaining_seconds + ' s left';
+  }
+
+  function hasActiveRetryCountdown(status) {
+    return Array.isArray(status.fits) && status.fits.some(
+      fit => fit.status === 'esi_rate_limited' && Number(fit.retry_remaining_seconds) > 0
+    );
+  }
+
+  function shouldContinuePolling(status) {
+    if (status.phase !== 'settled') return true;
+    return Boolean(status.needs_in_game_check) || hasActiveRetryCountdown(status);
+  }
+
+  function nextPollDelay(status) {
+    if (status.phase === 'approved' || status.phase === 'sending' || status.phase === 'stopping') {
+      return 250;
+    }
+    return 1000;
   }
 
   function unresolvedCheckText(u, characterName) {
@@ -95,20 +187,135 @@
       ' before creating another fitting. Fitting names can repeat and EVE fitting lists can be cached for 300 seconds; a missing list entry proves nothing.';
   }
 
+  async function copyEftText(btn, text) {
+    btn.disabled = true;
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      const area = document.createElement('textarea');
+      area.value = text;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      try {
+        copied = document.execCommand('copy');
+      } catch {
+        copied = false;
+      }
+      area.remove();
+    }
+    btn.textContent = copied ? 'Copied' : 'Copy unavailable';
+    setTimeout(() => {
+      btn.textContent = 'Copy EFT';
+      btn.disabled = false;
+    }, 1400);
+  }
+
+  function wireCopyButtons(root) {
+    for (const btn of root.querySelectorAll('.copy-eft-btn')) {
+      btn.addEventListener('click', event => {
+        event.preventDefault();
+        event.stopPropagation();
+        const details = btn.closest('details.fit-tab');
+        const pre = details ? details.querySelector('pre.eft') : null;
+        if (pre) copyEftText(btn, pre.textContent);
+      });
+    }
+  }
+
+  // The selection page already contains the immutable, escaped EFT for each
+  // position. Move those nodes with their copy handlers and expansion state.
+  // Public status and reopened links have only compact results.
+  const fitTabs = Array.from(document.querySelectorAll('#selection-section details.fit-tab'));
+
+  function appendFits(card, fits, approval = false) {
+    const list = el('div', { class: 'fit-list' });
+    const expandable = Boolean(tabSecret) && fits.length > 1;
+    if (expandable) {
+      const bar = el('div', { class: 'toolbar' });
+      const group = el('div', { class: 'row' });
+      for (const [label, open] of [['Expand all', true], ['Collapse all', false]]) {
+        const button = el('button', { type: 'button', class: 'sm' }, label);
+        button.addEventListener('click', () => {
+          for (const tab of list.querySelectorAll('details')) tab.open = open;
+        });
+        group.appendChild(button);
+      }
+      bar.appendChild(group);
+      card.appendChild(bar);
+    }
+    for (const fit of fits) {
+      let tab = tabSecret && fitTabs[fit.position - 1];
+      if (tab) {
+        const checkbox = tab.querySelector('input');
+        if (checkbox) checkbox.remove();
+        if (approval) tab.open = fits.length === 1;
+      } else {
+        tab = el('div', { class: 'result-row' });
+        tab.appendChild(el('h3', { class: 'fit-name' }, fit.ship_name + ' · ' + fit.final_name));
+        tab.appendChild(el('div', { class: 'tab-sub' },
+          'Fit #' + fit.position + ' · ws ' + fit.workspace + ' rev ' + fit.revision));
+        tab.appendChild(el('div', { class: 'tab-right' }));
+      }
+      if (fit.status) {
+        const right = tab.querySelector('.tab-right');
+        let result = right.querySelector('.fit-result');
+        if (!result) {
+          result = el('div', { class: 'fit-result' });
+          right.prepend(result);
+        }
+        let label = entryLabel(fit.status);
+        if (fit.fitting_id != null) label += ' · ID ' + fit.fitting_id;
+        result.replaceChildren(el('span', { class: entryPillClass(fit.status) }, label));
+        if (fit.status === 'esi_rate_limited') {
+          const wait = fit.retry_after_seconds == null
+            ? 'Wait time unknown. Try again later.'
+            : 'Wait ' + fit.retry_remaining_seconds + ' s (Retry-After: ' + fit.retry_after_seconds + ' s)';
+          result.appendChild(el('div', { class: 'meta' }, wait));
+        } else if (fit.issue) {
+          result.appendChild(el('div', { class: 'meta' }, fit.issue.detail));
+        }
+      }
+      list.appendChild(tab);
+    }
+    card.appendChild(list);
+  }
+
   function renderProgress(status, controlsActive) {
     if (deadline) deadline.hidden = true;
+    if (statusBox && (tabSecret || status.phase === 'settled')) statusBox.hidden = true;
     const selectionSection = document.getElementById('selection-section');
     if (selectionSection) selectionSection.hidden = true;
     clear(dynamicArea);
 
-    const card = el('section', { class: 'card' });
-    card.appendChild(el('span', { class: 'label' }, status.phase));
+    const cleanCompleted = status.phase === 'settled' && status.stop_reason === 'completed';
+    const card = el('section', { class: cleanCompleted ? 'card ok' : 'card' });
+    card.appendChild(el('span', { class: 'label' },
+      status.phase === 'settled' && status.stop_reason
+        ? stopLabel(status.stop_reason)
+        : phaseLabel(status.phase)));
+
     const title = status.phase === 'settled'
-      ? ('Review settled' + (status.stop_reason ? ' (' + status.stop_reason + ')' : ''))
-      : 'Batch status: ' + status.phase;
+      ? (status.stop_reason === 'completed'
+          ? (status.counts.created === 1 ? 'Created in EVE' : 'Created ' + status.counts.created + ' fittings in EVE')
+          : 'Review finished · ' + stopLabel(status.stop_reason || 'settled'))
+      : phaseLabel(status.phase);
     card.appendChild(el('h2', null, title));
-    card.appendChild(el('p', { class: 'meta' },
-      status.server + ' · ' + status.character.name + ' (ID ' + status.character.id + ') · ' + formatDeadline(status)));
+
+    const metaParts = [status.server, status.character.name + ' (ID ' + status.character.id + ')'];
+    if (shouldContinuePolling(status)) {
+      metaParts.push(formatDeadline(status));
+    }
+    card.appendChild(el('p', { class: 'meta' }, metaParts.join(' · ')));
 
     if (status.stop_detail) {
       const detailBox = el('div', { class: 'card warning' });
@@ -117,15 +324,18 @@
     }
 
     if (status.current_entry !== undefined && status.current_entry !== null) {
-      card.appendChild(el('p', null, 'Request currently in flight for fit #' + status.current_entry + '.'));
+      card.appendChild(el('p', null, 'Sending fit #' + status.current_entry + ' to EVE…'));
     }
 
     const c = status.counts;
-    card.appendChild(el('p', { class: 'meta' },
-      'Total: ' + c.total + ' · Selected: ' + c.selected + ' · Excluded: ' + c.excluded +
-      ' · Created: ' + c.created + ' · Rejected: ' + c.rejected +
-      ' · Rate limited: ' + c.rate_limited + ' · Outcome unknown: ' + c.outcome_unknown +
-      ' · Not sent: ' + c.not_sent + ' · Pending: ' + c.pending));
+    const summaryParts = ['Selected: ' + c.selected + '/' + c.total, 'Created: ' + c.created];
+    if (c.excluded) summaryParts.push('Skipped: ' + c.excluded);
+    if (c.pending) summaryParts.push('Pending: ' + c.pending);
+    if (c.rejected) summaryParts.push('Rejected: ' + c.rejected);
+    if (c.rate_limited) summaryParts.push('Rate limited: ' + c.rate_limited);
+    if (c.outcome_unknown) summaryParts.push('Check EVE: ' + c.outcome_unknown);
+    if (c.not_sent) summaryParts.push('Not sent: ' + c.not_sent);
+    card.appendChild(el('p', { class: 'meta' }, summaryParts.join(' · ')));
 
     if (status.needs_in_game_check && status.unresolved_check) {
       const warn = el('div', { class: 'card warning' });
@@ -133,9 +343,10 @@
       const u = status.unresolved_check;
       warn.appendChild(el('p', null, unresolvedCheckText(u, status.character.name)));
       if (controlsActive && ackToken) {
-        const ackBtn = el('button', { type: 'button', class: 'primary' }, 'I checked this fitting in EVE');
+        const ackBtn = el('button', { id: 'result-ack', type: 'button', class: 'primary' }, 'I checked this fitting in EVE');
         ackBtn.addEventListener('click', () => postAcknowledge(ackBtn, body => {
           renderProgress(body, false);
+          if (!shouldContinuePolling(body)) stopPolling();
         }));
         const actions = el('div', { class: 'actions' });
         actions.appendChild(ackBtn);
@@ -144,40 +355,7 @@
       card.appendChild(warn);
     }
 
-    const table = el('table');
-    const thead = el('thead');
-    const hrow = el('tr');
-    for (const h of ['#', 'Source', 'Hull', 'Name', 'Status', 'Result']) {
-      hrow.appendChild(el('th', null, h));
-    }
-    thead.appendChild(hrow);
-    table.appendChild(thead);
-
-    const tbody = el('tbody');
-    for (const fit of status.fits) {
-      const tr = el('tr');
-      tr.appendChild(el('td', null, String(fit.position)));
-      tr.appendChild(el('td', null, 'ws ' + fit.workspace + ' / rev ' + fit.revision + ' (' + fit.origin + ')'));
-      tr.appendChild(el('td', null, fit.ship_name));
-      tr.appendChild(el('td', null, fit.final_name));
-      tr.appendChild(el('td', null, fit.status));
-      let detail = '';
-      if (fit.fitting_id !== undefined && fit.fitting_id !== null) {
-        detail = 'ID ' + fit.fitting_id;
-      } else if (fit.status === 'esi_rate_limited') {
-        if (fit.retry_after_seconds !== undefined && fit.retry_after_seconds !== null) {
-          detail = 'Wait ' + fit.retry_remaining_seconds + ' s (Retry-After: ' + fit.retry_after_seconds + ' s)';
-        } else {
-          detail = 'Wait unknown; retry later';
-        }
-      } else if (fit.issue) {
-        detail = fit.issue.code + ': ' + fit.issue.detail;
-      }
-      tr.appendChild(el('td', null, detail));
-      tbody.appendChild(tr);
-    }
-    table.appendChild(tbody);
-    card.appendChild(table);
+    appendFits(card, status.fits);
 
     if (controlsActive && stopToken && status.phase !== 'settled' && status.phase !== 'stopping') {
       const actions = el('div', { class: 'actions' });
@@ -187,9 +365,12 @@
       card.appendChild(actions);
     }
 
+    if (status.phase === 'settled' && !shouldContinuePolling(status)) {
+      card.appendChild(el('p', { class: 'footnote' }, 'Done. You can close this tab safely.'));
+    }
+
     dynamicArea.appendChild(card);
-    // Keep polling during result retention. Retry-After and the result deadline
-    // keep counting down after the last POST has finished.
+    lastSettled = status.phase === 'settled';
   }
 
   function renderApproval(data) {
@@ -202,12 +383,16 @@
     stopToken = data.stop_token;
     ackToken = data.ack_token || null;
     selectedIndices = data.selected_indices.slice();
-    deadline.textContent = 'Awaiting approval · ' + data.remaining_seconds + ' s remaining';
+    lastSettled = false;
+    if (deadline) {
+      deadline.hidden = false;
+      deadline.textContent = 'Awaiting approval · ' + data.remaining_seconds + ' s left';
+    }
 
     const card = el('section', { class: 'card' });
     card.appendChild(el('span', { class: 'label' }, 'Verified character'));
     card.appendChild(el('h2', null, data.character.name + ' · ID ' + data.character.id));
-    card.appendChild(el('p', { class: 'meta' }, data.server + ' · Personal fittings'));
+    card.appendChild(el('p', { class: 'meta' }, data.server + ' · Personal fittings · Click any fit tab to expand its EFT'));
 
     let createBtn = null;
     if (data.needs_in_game_check && data.unresolved_check && ackToken) {
@@ -227,56 +412,10 @@
       card.appendChild(warn);
     }
 
-    for (const fit of data.fits) {
-      const fitCard = el('div', { class: 'card' });
-      fitCard.appendChild(el('span', { class: 'label' }, 'Fit #' + fit.position));
-      fitCard.appendChild(el('h3', null, fit.final_name));
-      fitCard.appendChild(el('p', { class: 'meta' },
-        fit.ship_name + ' (type ' + fit.ship_type_id + ') · ws ' + fit.workspace +
-        ' rev ' + fit.revision + ' · ' + fit.origin));
-      if (fit.description) {
-        fitCard.appendChild(el('p', { class: 'meta' }, 'Description sent to EVE:'));
-        fitCard.appendChild(el('div', { class: 'notes' }, fit.description));
-      } else {
-        fitCard.appendChild(el('p', { class: 'meta' }, 'Description left empty.'));
-      }
-      const table = el('table');
-      const thead = el('thead');
-      const hrow = el('tr');
-      for (const h of ['Location', 'Item', 'Type ID', 'Qty']) hrow.appendChild(el('th', null, h));
-      thead.appendChild(hrow);
-      table.appendChild(thead);
-      const tbody = el('tbody');
-      for (const item of fit.items) {
-        const tr = el('tr', item.is_loaded_magazine ? { class: 'loaded-mag' } : null);
-        tr.appendChild(el('td', null, item.flag + (item.is_loaded_magazine ? ' (magazine)' : '')));
-        tr.appendChild(el('td', null, item.name));
-        tr.appendChild(el('td', null, String(item.type_id)));
-        tr.appendChild(el('td', null, String(item.quantity)));
-        tbody.appendChild(tr);
-      }
-      table.appendChild(tbody);
-      fitCard.appendChild(table);
-
-      if (fit.differences.length || fit.warnings.length) {
-        const list = el('ul', { class: 'notes-list' });
-        for (const d of fit.differences) list.appendChild(el('li', null, d));
-        for (const w of fit.warnings) list.appendChild(el('li', null, w));
-        fitCard.appendChild(list);
-      }
-      if (fit.fitting_diagnostics && fit.fitting_diagnostics.length) {
-        const diagBox = el('div', { class: 'card warning' });
-        diagBox.appendChild(el('span', { class: 'label' }, 'Fitting diagnostics'));
-        const diagList = el('ul', { class: 'notes-list' });
-        for (const d of fit.fitting_diagnostics) diagList.appendChild(el('li', null, d));
-        diagBox.appendChild(diagList);
-        fitCard.appendChild(diagBox);
-      }
-      card.appendChild(fitCard);
-    }
+    appendFits(card, data.fits, true);
 
     const actions = el('div', { class: 'actions' });
-    const cancelBtn = el('button', { type: 'button' }, 'Cancel');
+    const cancelBtn = el('button', { id: 'approval-cancel', type: 'button' }, 'Cancel');
     cancelBtn.addEventListener('click', () => stopBatch(cancelBtn));
 
     const label = data.fits.length === 1
@@ -287,6 +426,8 @@
     createBtn.addEventListener('click', async () => {
       createBtn.disabled = true;
       cancelBtn.disabled = true;
+      // Keep Stop and results reachable even if the approval reply stalls.
+      startPolling(250);
       try {
         const res = await postJson('/approve', {
           tab_secret: tabSecret,
@@ -294,16 +435,25 @@
           selected_indices: selectedIndices,
         });
         const body = await res.json();
+        if (!createBtn.isConnected) return; // A verified poll already advanced the review.
         if (!res.ok) {
           setStatus(body.detail || 'Approval was rejected.', true);
+          approvalFailed = true;
+          startPolling();
           return;
         }
         approvalToken = null;
         renderProgress(body, true);
-        startPolling();
+        if (shouldContinuePolling(body)) {
+          startPolling(nextPollDelay(body));
+        } else {
+          stopPolling();
+        }
       } catch {
+        if (!createBtn.isConnected) return;
+        approvalFailed = true;
         setStatus('Approval reply was lost. Check status before taking any action.', true);
-        startPolling();
+        startPolling(250);
       }
     });
 
@@ -327,6 +477,11 @@
       stopToken = null;
       if (body.phase === 'settled') ackToken = null;
       renderProgress(body, body.phase !== 'settled');
+      if (shouldContinuePolling(body)) {
+        startPolling(nextPollDelay(body));
+      } else {
+        stopPolling();
+      }
     } catch {
       setStatus('Stop request reply was lost. Check status.', true);
     }
@@ -350,6 +505,7 @@
   }
 
   async function pollOnce(generation) {
+    let nextDelay = 1000;
     try {
       const res = tabSecret
         ? await postJson('/verified-status', { tab_secret: tabSecret })
@@ -361,6 +517,20 @@
         stopPolling();
         closeChannel();
         if (deadline) deadline.hidden = true;
+        if (lastSettled) {
+          const ack = document.getElementById('result-ack');
+          if (ack) {
+            ackToken = null;
+            ack.remove();
+          }
+          if (!dynamicArea.querySelector('.retention-ended')) {
+            dynamicArea.appendChild(el('p', { class: 'footnote retention-ended' },
+              'Result retention ended in Rufa.' + (ack
+                ? ' After checking in EVE, acknowledge the outcome in the next verified review.'
+                : '')));
+          }
+          return;
+        }
         const section = document.getElementById('selection-section');
         if (section) section.hidden = true;
         clear(dynamicArea);
@@ -368,11 +538,21 @@
         return;
       }
       const status = tabSecret ? data.status : data;
-      if (deadline) deadline.textContent = status.phase + ' · ' + formatDeadline(status);
+      nextDelay = nextPollDelay(status);
+      if (deadline && !deadline.hidden) {
+        deadline.textContent = phaseLabel(status.phase) + ' · ' + formatDeadline(status);
+      }
       if (tabSecret) {
         stopToken = data.stop_token || null;
         ackToken = data.ack_token || null;
         if (status.phase === 'awaiting_approval' && data.controls_active) {
+          // Only a fresh verified read after a failed reply can allow another click.
+          if (approvalFailed) {
+            approvalFailed = false;
+            document.getElementById('approval-cancel').disabled = false;
+            document.getElementById('create-btn').disabled = status.needs_in_game_check;
+            setStatus('Still awaiting approval. Nothing was sent. You may confirm or cancel.', false);
+          }
           // An earlier verified tab may have acknowledged the same outcome.
           const check = document.getElementById('approval-check');
           if (check && !status.needs_in_game_check) {
@@ -400,13 +580,20 @@
         closeChannel();
         browserSecret = null;
         awaitingHandoff = false;
-        if (statusBox) statusBox.hidden = true;
       }
       renderProgress(status, Boolean(tabSecret && data.controls_active));
+      if (!shouldContinuePolling(status)) {
+        stopPolling();
+        return;
+      }
     } catch {
-      if (generation === pollGeneration) setStatus('Could not reach Rufa for status.', true);
+      if (generation === pollGeneration && !lastSettled) {
+        setStatus('Could not reach Rufa for status.', true);
+      }
     } finally {
-      if (generation === pollGeneration) pollTimer = setTimeout(pollOnce, 1500, generation);
+      if (generation === pollGeneration) {
+        pollTimer = setTimeout(pollOnce, nextDelay, generation);
+      }
     }
   }
 
@@ -420,15 +607,25 @@
     return;
   }
 
+  const selectionSection = document.getElementById('selection-section');
+  if (selectionSection) wireCopyButtons(selectionSection);
+
   const checkboxes = Array.from(document.querySelectorAll('input[name="fit-select"]'));
   const selectAllBtn = document.getElementById('select-all');
   const deselectAllBtn = document.getElementById('deselect-all');
+  const expandAllBtn = document.getElementById('expand-all');
+  const collapseAllBtn = document.getElementById('collapse-all');
   const countLabel = document.getElementById('selected-count');
   const authorizeBtn = document.getElementById('authorize-btn');
   const cancelBtn = document.getElementById('cancel-btn');
 
+  for (const cb of checkboxes) {
+    cb.addEventListener('click', event => event.stopPropagation());
+    cb.addEventListener('change', updateSelection);
+  }
+
   function updateSelection() {
-    const selected = checkboxes.filter(cb => cb.checked).length;
+    const selected = fitTabs.length === 1 ? 1 : checkboxes.filter(cb => cb.checked).length;
     if (countLabel) countLabel.textContent = selected + ' of ' + checkboxes.length + ' selected';
     if (selectAllBtn) selectAllBtn.disabled = selected === checkboxes.length;
     if (deselectAllBtn) deselectAllBtn.disabled = selected === 0;
@@ -442,7 +639,6 @@
     }
   }
 
-  for (const cb of checkboxes) cb.addEventListener('change', updateSelection);
   if (selectAllBtn) {
     selectAllBtn.addEventListener('click', () => {
       for (const cb of checkboxes) cb.checked = true;
@@ -455,8 +651,18 @@
       updateSelection();
     });
   }
+  if (expandAllBtn && selectionSection) {
+    expandAllBtn.addEventListener('click', () => {
+      for (const d of selectionSection.querySelectorAll('details.fit-tab')) d.open = true;
+    });
+  }
+  if (collapseAllBtn && selectionSection) {
+    collapseAllBtn.addEventListener('click', () => {
+      for (const d of selectionSection.querySelectorAll('details.fit-tab')) d.open = false;
+    });
+  }
   updateSelection();
-  startPolling(1500);
+  startPolling(1000);
 
   if (cancelBtn) {
     cancelBtn.addEventListener('click', async () => {
@@ -479,7 +685,7 @@
 
   if (authorizeBtn) {
     authorizeBtn.addEventListener('click', async () => {
-      const indices = checkboxes
+      const indices = fitTabs.length === 1 ? [0] : checkboxes
         .filter(cb => cb.checked)
         .map(cb => Number(cb.value));
       if (!indices.length) return;
@@ -524,7 +730,7 @@
           }
           setStatus('EVE sign-in verified. Review the fittings below before confirming.', false);
           renderApproval(payload);
-          startPolling();
+          startPolling(1000);
         } catch {
           setStatus('Handoff reply was lost. Check status before starting a new review.', true);
           startPolling();
@@ -554,7 +760,7 @@
       form.remove();
 
       setStatus('Complete EVE sign-in in the separate tab. Keep this tab open to review and confirm.', false);
-      startPolling(1500);
+      startPolling(1000);
     });
   }
 })();
