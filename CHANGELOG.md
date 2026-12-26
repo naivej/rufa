@@ -10,6 +10,7 @@
 
 - Read evaluation arguments directly from the MCP request and encode successful tools once. Multi-view analyses reuse the bytes checked against the 2 MiB limit.
 - Start fitting sooner by reading type attributes in storage order, sharing them with the catalog and preparing the fitting engine while the catalog indexes names and skills.
+- Reduce peak startup memory by keeping the most recently used database blocks within 768 KiB per reader, down from 2 MiB.
 - Load tool definitions on the first discovery request and send their bundled JSON directly. Sessions that skip discovery avoid loading the schemas.
 - Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
 - Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.

@@ -25,9 +25,9 @@ const BLOCK: usize = 64 * 1024;
 const HASHES: &[u8; 32 * (PINNED_DB_BYTES as usize).div_ceil(BLOCK)] =
     include_bytes!(concat!(env!("OUT_DIR"), "/db_blocks.bin"));
 
-// Two MiB per active reader covers the hot index pages during inventory
-// scans. Release all buffers and the descriptor at the end of preparation.
-const SLOTS: usize = 32;
+// Keep the working set of index and table pages in 768 KiB per reader.
+// Inventory scans use up to six readers alongside references and attributes.
+const SLOTS: usize = 12;
 
 struct Image {
     file: Mutex<File>,
@@ -68,7 +68,8 @@ struct Reader {
     // All cache blocks have the same lifetime. Release one contiguous
     // allocation when preparation closes this connection.
     bytes: Box<[u8]>,
-    resident: [Option<usize>; SLOTS],
+    // (verified block, buffer slot) in order of most recent use.
+    resident: [(Option<usize>, usize); SLOTS],
 }
 
 impl Reader {
@@ -76,19 +77,27 @@ impl Reader {
         Self {
             image,
             bytes: vec![0; SLOTS * BLOCK].into_boxed_slice(),
-            resident: [None; SLOTS],
+            resident: std::array::from_fn(|slot| (None, slot)),
         }
     }
 
     fn block(&mut self, index: usize) -> io::Result<&[u8]> {
-        let slot = index % SLOTS;
+        // Reorder only the directory. Strided index reads can share the
+        // cache with a sequential scan without moving any verified bytes.
+        let position = self
+            .resident
+            .iter()
+            .position(|&(block, _)| block == Some(index))
+            .unwrap_or(SLOTS - 1);
+        self.resident[..=position].rotate_right(1);
+        let (block, slot) = &mut self.resident[0];
         let offset = index * BLOCK;
         let size = BLOCK.min(PINNED_DB_BYTES as usize - offset);
-        let start = slot * BLOCK;
+        let start = *slot * BLOCK;
         let bytes = &mut self.bytes[start..start + size];
-        if self.resident[slot] != Some(index) {
+        if *block != Some(index) {
             // Never leave a failed refill visible under its previous identity.
-            self.resident[slot] = None;
+            *block = None;
             self.image.read(offset, bytes)?;
             let expected = &HASHES[32 * index..32 * (index + 1)];
             if &Sha256::digest(&*bytes)[..] != expected {
@@ -97,7 +106,7 @@ impl Reader {
                     "eve.db changed while preparing the catalog. Retry with the pinned database.",
                 ));
             }
-            self.resident[slot] = Some(index);
+            *block = Some(index);
         }
         Ok(bytes)
     }
@@ -255,6 +264,30 @@ fn verified_readers_reject_mutations_after_open_and_leave_profile_sqlite_alone()
             .unwrap();
         assert!(ok);
         assert!(fresh.execute_batch("ATTACH 'rufa.db' AS another").is_err());
+    }
+    // Index pages at a regular stride should stay hot together. Only bytes
+    // already verified may survive a write. A refill must reject the changed
+    // page and must not publish it under the displaced block's identity.
+    for (first, byte) in [(0, 1), (3, 4096), (19, BLOCK - 1)] {
+        let mut reader = Reader::new(Arc::clone(&db.image));
+        let original = reader.block(first).unwrap().to_vec();
+        for step in 1..8 {
+            reader.block(first + step * 32).unwrap();
+        }
+        let at = ((first * BLOCK) + byte) as u64;
+        file.seek(SeekFrom::Start(at)).unwrap();
+        file.write_all(&[original[byte] ^ 1]).unwrap();
+        assert_eq!(reader.block(first).unwrap(), original);
+
+        let displaced = reader.block(512).unwrap().to_vec();
+        for block in 513..512 + SLOTS {
+            reader.block(block).unwrap();
+        }
+        assert!(reader.block(first).is_err());
+        assert_eq!(reader.block(512).unwrap(), displaced);
+        file.seek(SeekFrom::Start(at)).unwrap();
+        file.write_all(&original[byte..=byte]).unwrap();
+        assert_eq!(reader.block(first).unwrap(), original);
     }
     let profile = Connection::open_in_memory().unwrap();
     profile
