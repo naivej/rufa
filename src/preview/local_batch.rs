@@ -296,6 +296,7 @@ impl Preview {
                 true,
             )
         })?;
+        let mut order = super::sweep::RowOrder::default();
         let candidates: Box<dyn ExactSizeIterator<Item = Candidate> + Send> = match request
             .candidates
         {
@@ -330,10 +331,15 @@ impl Preview {
                         false,
                     ));
                 }
+                let (positions, fits) = sweep.fits(
+                    request.columns.is_some()
+                        && matches!(request.metrics, LocalFitMetrics::Fitting)
+                        && !settings.factor_reload
+                        && settings.spool.is_none(),
+                )?;
+                order = positions;
                 Box::new(
-                    sweep
-                        .fits()?
-                        .map(|fit| Candidate::shared_pilot(Ok(FitInput::inline(Arc::new(fit))))),
+                    fits.map(|fit| Candidate::shared_pilot(Ok(FitInput::inline(Arc::new(fit))))),
                 )
             }
         };
@@ -355,7 +361,7 @@ impl Preview {
             },
             settings,
             columns: request.columns,
-            variants,
+            variants: order.restore(variants),
         })
     }
 

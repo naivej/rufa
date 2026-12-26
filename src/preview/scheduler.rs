@@ -2352,7 +2352,9 @@ mod tests {
     fn independent_local_candidates_reuse_a_whole_magazine_sweep() {
         use serde_json::json;
 
-        runtime().block_on(async {
+        // A full result distinguishes all four slot assignments. Projected
+        // totals distinguish only the 35 unordered mixes of four ammunition types.
+        async fn compare(columns: Option<[&str; 2]>, unique: usize) {
             let db = std::env::var_os("RUFA_EVE_DB").unwrap();
             let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
             let work = count_evaluations(&mut preview);
@@ -2373,7 +2375,7 @@ mod tests {
                         "pilot":{"default_skill_level":level,"skill_levels":{}},
                         "candidates":{"base":{"ship_type_id":602,"modules":modules},
                                       "vary":vary,"rows":rows},
-                        "columns":["paper_dps","cpu_free_tf"]
+                        "columns": columns
                     }))
                     .unwrap();
                     let launched = || preview.scheduler.shared.state.lock().unwrap().launches;
@@ -2394,16 +2396,23 @@ mod tests {
                 }
                 let calls = work.load(Ordering::SeqCst) - before;
                 if first.is_empty() {
-                    assert_eq!(calls, 256);
+                    assert_eq!(calls, unique);
                     first = results;
                 } else if level == 5 {
                     assert_eq!(results, first);
                     assert_eq!(calls, 0, "an immediate replay must reuse both batches");
                 } else {
                     assert_ne!(results, first);
-                    assert_eq!(calls, 256, "changing the pilot requires new calculations");
+                    assert_eq!(
+                        calls, unique,
+                        "changing the pilot requires new calculations"
+                    );
                 }
             }
+        }
+        runtime().block_on(async {
+            compare(None, 256).await;
+            compare(Some(["paper_dps", "cpu_free_tf"]), 35).await;
         });
     }
 

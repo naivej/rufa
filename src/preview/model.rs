@@ -1101,7 +1101,7 @@ pub struct LocalRevisionReference {
     pub revision: u64,
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
 pub enum LocalVariant {
     Complete {
@@ -1131,7 +1131,7 @@ pub enum LocalVariant {
     },
 }
 
-#[derive(Debug, Serialize, JsonSchema)]
+#[derive(Clone, Debug, Serialize, JsonSchema)]
 #[serde(untagged)]
 pub enum LocalMetrics {
     // The local fitting path checks the variant and shares its allocation.

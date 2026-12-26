@@ -1,7 +1,10 @@
 //! Expand a table of type IDs only as comparison workers need its rows.
 //! Each row starts from the same typed fit and takes the normal validation path.
 
-use super::{Fit, Issue, LocalCandidate, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES, TypeId};
+use super::{
+    Fit, Issue, LocalCandidate, LocalVariant, MAX_INPUT_LINE_BYTES, MAX_LOCAL_CANDIDATES,
+    ModuleState, TypeId, refine_data,
+};
 use schemars::JsonSchema;
 use serde::{
     Deserialize,
@@ -10,7 +13,7 @@ use serde::{
         value::{MapAccessDeserializer, SeqAccessDeserializer},
     },
 };
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, JsonSchema)]
 #[schemars(untagged, inline)]
@@ -76,9 +79,60 @@ enum TypeField {
     Implant(usize),
 }
 
+/// For each requested row, the distinct fit that supplies its result.
+#[derive(Default)]
+pub(super) enum RowOrder {
+    #[default]
+    Input,
+    Grouped(Vec<usize>),
+}
+
+impl RowOrder {
+    fn group(rows: &mut Vec<Vec<Option<TypeId>>>) -> Self {
+        let mut first = HashMap::with_capacity(rows.len());
+        let mut order = Vec::with_capacity(rows.len());
+        rows.retain(|row| {
+            let next = first.len();
+            let index = *first.entry(row.clone()).or_insert(next);
+            order.push(index);
+            index == next
+        });
+        if rows.len() == order.len() {
+            Self::Input
+        } else {
+            Self::Grouped(order)
+        }
+    }
+
+    pub fn restore(self, variants: Vec<LocalVariant>) -> Vec<LocalVariant> {
+        let Self::Grouped(order) = self else {
+            return variants;
+        };
+        order
+            .into_iter()
+            .enumerate()
+            .map(|(index, unique)| {
+                let mut row = variants[unique].clone();
+                match &mut row {
+                    LocalVariant::Complete { index: i, .. }
+                    | LocalVariant::Failed { index: i, .. } => *i = index,
+                }
+                row
+            })
+            .collect()
+    }
+}
+
 impl TypeSweep {
-    pub(super) fn fits(self) -> Result<impl ExactSizeIterator<Item = Fit>, Issue> {
-        let Self { base, vary, rows } = self;
+    pub(super) fn fits(
+        self,
+        totals_only: bool,
+    ) -> Result<(RowOrder, impl ExactSizeIterator<Item = Fit>), Issue> {
+        let Self {
+            base,
+            vary,
+            mut rows,
+        } = self;
         if vary.is_empty() {
             return Err(invalid(
                 "candidates.vary",
@@ -127,7 +181,21 @@ impl TypeSweep {
                 false,
             ));
         }
-        Ok(rows.into_iter().map(move |row| {
+        // For a fitting shortlist, activated launchers with the same type and
+        // no individual modifiers contribute by magazine mix. Keep assignments
+        // for full racks and for invalid or unloaded cells with positional errors.
+        if totals_only && interchangeable_launchers(&base, &vary) {
+            for row in &mut rows {
+                if row
+                    .iter()
+                    .all(|id| id.is_some_and(|charge| STANDARD_LIGHT_MISSILES.contains(&charge)))
+                {
+                    row.sort_unstable();
+                }
+            }
+        }
+        let order = RowOrder::group(&mut rows);
+        let fits = rows.into_iter().map(move |row| {
             let mut fit = base.clone();
             for (&field, id) in vary.iter().zip(row) {
                 match field {
@@ -139,8 +207,37 @@ impl TypeSweep {
                 }
             }
             fit
-        }))
+        });
+        Ok((order, fits))
     }
+}
+
+// The four basic light missiles differ in damage type. Faction rounds
+// with different damage amounts keep their original accumulation order.
+const STANDARD_LIGHT_MISSILES: std::ops::RangeInclusive<TypeId> = 210..=213;
+
+fn interchangeable_launchers(base: &Fit, vary: &[TypeField]) -> bool {
+    use refine_data::LIGHT_MISSILE_LAUNCHER_I;
+    base.ship_type_id == refine_data::KESTREL
+        && base.unsupported_equipment(false).is_none()
+        && (2..=4).contains(&vary.len())
+        && vary.iter().all(|field| {
+            matches!(*field, TypeField::Charge(i)
+            if base.modules[i].type_id == LIGHT_MISSILE_LAUNCHER_I)
+        })
+        && base.modules.iter().enumerate().all(|(i, module)| {
+            if module.type_id != LIGHT_MISSILE_LAUNCHER_I {
+                return refine_data::find_module(module.type_id, false).is_some();
+            }
+            module.state.is_none_or(|s| s == ModuleState::Active)
+                && module.mutation.is_none()
+                && module.range_m.is_none()
+                && module.spool.is_none()
+                && (vary.contains(&TypeField::Charge(i))
+                    || module
+                        .charge_type_id
+                        .is_some_and(|id| STANDARD_LIGHT_MISSILES.contains(&id)))
+        })
 }
 
 fn invalid(field: impl Into<String>, detail: impl Into<String>) -> Issue {

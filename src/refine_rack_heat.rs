@@ -4,11 +4,10 @@ use serde::Serialize;
 
 use crate::{
     EvaluationError, Fit, ModuleState, ResolvedModule, Slot, TypeId,
-    refine_data::{KESTREL, aid},
+    refine_data::{KESTREL, LIGHT_MISSILE_LAUNCHER_I, aid},
     refine_evaluation::engine_error,
 };
 
-const LIGHT_MISSILE_LAUNCHER_I: TypeId = 499;
 const SCOURGE_LIGHT_MISSILE: TypeId = 210;
 const SPEED: i32 = 51;
 

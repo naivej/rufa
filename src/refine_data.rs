@@ -1769,6 +1769,7 @@ pub(crate) const SMALL_SHIELD_EXTENDER_I: TypeId = 377;
 pub(crate) const LARGE_SHIELD_EXTENDER_I: TypeId = 3839;
 pub(crate) const LARGE_SHIELD_EXTENDER_SUPPORT: ModuleSupport =
     ModuleSupport::new(LARGE_SHIELD_EXTENDER_I, ModuleRack::Mid, false, &[]);
+pub(crate) const LIGHT_MISSILE_LAUNCHER_I: TypeId = 499;
 pub(crate) const ROCKET_LAUNCHER_I: TypeId = 10629;
 pub(crate) const MJOLNIR_ROCKET: TypeId = 2512;
 pub(crate) const SCOURGE_ROCKET: TypeId = 266;
@@ -1852,7 +1853,12 @@ pub(crate) const COMPACT_LIGHT_LAUNCHER: ModuleSupport =
 pub(crate) const SAVED_LIGHT_MISSILES: &[TypeId] = &[210, 211];
 
 pub(crate) const MODULES: &[ModuleSupport] = &[
-    ModuleSupport::new(499, ModuleRack::High, true, SAVED_LIGHT_MISSILES),
+    ModuleSupport::new(
+        LIGHT_MISSILE_LAUNCHER_I,
+        ModuleRack::High,
+        true,
+        SAVED_LIGHT_MISSILES,
+    ),
     ModuleSupport::new(ROCKET_LAUNCHER_I, ModuleRack::High, true, &[SCOURGE_ROCKET]),
     ModuleSupport::new(399, ModuleRack::Mid, true, &[]),
     ModuleSupport::new(439, ModuleRack::Mid, true, &[]),

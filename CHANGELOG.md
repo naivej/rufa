@@ -16,6 +16,7 @@
 - Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
 - Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.
 - Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
+- Expand each distinct table row once. Fitting columns can share results across permutations of standard light missiles in equivalent active Kestrel launchers. Full results preserve each magazine position.
 - Carry over a pilot’s shared skills when comparing bare hulls and recheck the requirements of each ship.
 - Reuse ships and pilots when comparing fighter squadrons or small drone bays. Reload simulations stay separate from ordinary fits.
 - Schedule local candidates together and collect their results through one queue per call. A slow row leaves other workers free to continue.
