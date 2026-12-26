@@ -526,8 +526,8 @@ fn stdio_local_fittings_match_the_unbundled_evaluator() {
     let evaluator = RefineEvaluator::open_local(&db).unwrap();
     let mut candidates = Vec::new();
     let mut expected = Vec::new();
-    for level in [5, 0, 3] {
-        let pilot = json!({"default_skill_level":level,"skill_levels":{}});
+    let pilots = [5, 0, 3].map(|level| json!({"default_skill_level":level,"skill_levels":{}}));
+    for pilot in &pilots {
         let scenario = serde_json::from_value(json!({
             "pilot":pilot, "damage_pattern":[25,25,25,25], "factor_reload":false,
             "implant_source":"fit", "system_security":"hisec",
@@ -550,14 +550,54 @@ fn stdio_local_fittings_match_the_unbundled_evaluator() {
             expected.push(serde_json::to_value(direct).unwrap());
         }
     }
-    let response = evaluate_candidates(db, json!({"candidates":candidates}));
+    let response = evaluate_candidates(db.clone(), json!({"candidates":candidates}));
     let rows = response["result"]["structuredContent"]["variants"]
         .as_array()
         .unwrap();
     assert_eq!(rows.len(), expected.len());
-    for (actual, expected) in rows.iter().zip(expected) {
+    for (actual, expected) in rows.iter().zip(&expected) {
         assert_eq!(actual["outcome"], "complete", "{actual}");
-        assert_eq!(actual["metrics"], expected);
+        assert_eq!(&actual["metrics"], expected);
+    }
+
+    // The same four-launcher rows are distinct for full fits but have
+    // identical totals for these columns. Every pilot must keep its position.
+    let grid = json!({
+        "candidates":{
+            "base":candidates[4]["fit"],"pilots":pilots,
+            "vary":[{"charge_at":0},{"charge_at":1},{"charge_at":2},{"charge_at":3}],
+            "rows":[[210,211,212,213],[213,212,211,210],[210,211,212,213]]
+        }
+    });
+    let response = evaluate_candidates(db.clone(), grid.clone());
+    let full = &response["result"]["structuredContent"];
+    assert_eq!(full["pilots"], json!(pilots));
+    assert_eq!(full["row_to_variant"], json!([0, 3, 0]));
+    let mut projected = grid;
+    projected["columns"] = json!(["paper_dps", "paper_volley_hp"]);
+    let response = evaluate_candidates(db, projected);
+    let totals = &response["result"]["structuredContent"];
+    assert_eq!(totals["pilots"], full["pilots"]);
+    assert_eq!(totals["row_to_variant"], json!([0, 0, 0]));
+    for (j, original) in expected.iter().skip(4).step_by(5).enumerate() {
+        assert_eq!(&full["variants"][j]["metrics"], original);
+        let swapped = &full["variants"][pilots.len() + j]["metrics"];
+        for i in 0..4 {
+            assert_eq!(
+                swapped["modules"][i]["charge_type_id"],
+                original["modules"][3 - i]["charge_type_id"]
+            );
+        }
+        let metrics = &totals["variants"][j]["metrics"];
+        assert_eq!(
+            metrics["values"],
+            json!([
+                original["paper_dps"]["total"],
+                original["paper_volley_hp"]["total"]
+            ])
+        );
+        assert_eq!(metrics["missing_skills"], original["missing_skills"]);
+        assert_eq!(metrics["fitting_issues"], original["fitting_issues"]);
     }
 }
 
