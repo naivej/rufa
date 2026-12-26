@@ -19,7 +19,7 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 
 ## Setup
 
-1. **Download Rufa** from the [latest release](https://github.com/naivej/rufa/releases/latest). Put your platform’s `.tar.xz` file in an empty folder and open a terminal there. Run `tar -xf` followed by the filename, for example `tar -xf rufa_win64.tar.xz` on Windows. Then drop the `rufa` binary into your matching [Pyfa](https://github.com/pyfa-org/Pyfa/releases) folder (check `PYFA_PIN.release` in `launcher.py`). Rufa automatically finds `eve.db` (beside `rufa` or in `app/eve.db`) and your read-only Pyfa profile (`~/.pyfa`), and includes built-in EVE Online (ESI) sign-in.
+1. **Download Rufa** from the [latest release](https://github.com/naivej/rufa/releases/latest). Put your platform’s `.tar.xz` file in an empty folder and open a terminal there. Run `tar -xf` followed by the filename, for example `tar -xf rufa_win64.tar.xz` on Windows. For standalone use, copy `rufa` into your matching [Pyfa](https://github.com/pyfa-org/Pyfa/releases) folder. For live setup, keep `rufa`, its native library and `launcher.py` together. Check `PYFA_PIN.release` in `launcher.py` for the matching release. Rufa automatically finds `eve.db` (beside `rufa` or in `app/eve.db`) and your read-only Pyfa profile (`~/.pyfa`), and includes built-in EVE Online (ESI) sign-in.
 2. **Connect your MCP client:**
 
    ```json

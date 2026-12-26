@@ -34,6 +34,7 @@
 
 ### Fixes
 
+- Bound new catalog scans during bursts of distinct requests. Cached and matching requests still succeed while excess searches receive a retryable error.
 - Keep saved-fit pages readable when a damaged title or note occurs on the following page. The cursor checks only whether a later ID exists.
 - Advertise pilot skill levels from 0 through 5 in evaluation and skill import. A rejected candidate still reports the value it received.
 

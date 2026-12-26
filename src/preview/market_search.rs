@@ -296,7 +296,7 @@ impl MarketSearch {
                 check_cancelled(cancellation)?;
                 let raw = english();
                 check_cancelled(cancellation)?;
-                let indices = raw.find(first);
+                let indices = raw.find(first)?;
                 for &index in indices.iter() {
                     check_cancelled(cancellation)?;
                     if self.candidates.binary_search(&index).is_err()

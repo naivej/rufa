@@ -304,7 +304,12 @@ impl SelectorCandidates {
         }
     }
 
-    fn find(&self, names: &CatalogNames, language: GameDataLanguage, text: &str) -> Arc<[usize]> {
+    fn find(
+        &self,
+        names: &CatalogNames,
+        language: GameDataLanguage,
+        text: &str,
+    ) -> Result<Arc<[usize]>, Issue> {
         let lang = language.translation_index();
         // SQLite LIKE is ASCII-insensitive even in a translated catalog.
         self.recent.find(lang, text.to_ascii_lowercase(), |needle| {
@@ -605,7 +610,7 @@ impl BrowseIndex {
         if request.view == CatalogView::Skills {
             let positions = self
                 .skills_by_group
-                .find(&self.names, language, &request.text);
+                .find(&self.names, language, &request.text)?;
             let mut visible: Vec<_> = positions
                 .iter()
                 .copied()
@@ -622,7 +627,7 @@ impl BrowseIndex {
             ));
         }
         if request.view == CatalogView::Ships {
-            let positions = self.ships.find(&self.names, language, &request.text);
+            let positions = self.ships.find(&self.names, language, &request.text)?;
             let visible = positions
                 .iter()
                 .map(|&index| &self.names.items[index])
@@ -636,7 +641,7 @@ impl BrowseIndex {
                 &request.text,
                 (0..self.names.items.len()).map(|index| self.translated_name(index, lang)),
             ),
-        };
+        }?;
         let matches = positions
             .iter()
             .map(|&index| &self.names.items[index])

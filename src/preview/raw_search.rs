@@ -8,6 +8,11 @@ use std::{
 
 use memchr::memmem;
 
+use super::Issue;
+
+const MAX_ACTIVE: usize = 8;
+const MAX_RECENT: usize = 8;
+
 #[derive(Default)]
 pub(super) struct TranslatedSearch {
     translations: Mutex<Translations>,
@@ -35,7 +40,14 @@ struct Names {
 // Keep the small sets of matching positions independently of the much
 // larger folded language indexes. Overlapping requests share the scan.
 #[derive(Default)]
-pub(super) struct MatchCache(Mutex<VecDeque<Arc<Query>>>);
+pub(super) struct MatchCache(Mutex<Queries>);
+
+#[derive(Default)]
+struct Queries {
+    // A failed initializer must not keep a slot alive after its callers leave.
+    active: Vec<Weak<Query>>,
+    recent: VecDeque<Arc<Query>>,
+}
 
 struct Query {
     language: Option<usize>,
@@ -49,53 +61,58 @@ impl MatchCache {
         language: Option<usize>,
         needle: String,
         scan: impl FnOnce(&str) -> Arc<[usize]>,
-    ) -> Arc<[usize]> {
+    ) -> Result<Arc<[usize]>, Issue> {
         let query = {
-            let mut recent = self.0.lock().expect("raw catalog matches");
-            if let Some(pos) = recent
-                .iter()
-                .position(|q| q.language == language && q.needle == needle)
-            {
-                let query = recent.remove(pos).unwrap();
-                recent.push_front(Arc::clone(&query));
-                if let Some(matches) = query.positions.get() {
-                    return Arc::clone(matches);
-                }
-                query
+            let mut cache = self.0.lock().expect("raw catalog matches");
+            let same = |q: &Arc<Query>| q.language == language && q.needle == needle;
+            if let Some(pos) = cache.recent.iter().position(same) {
+                let query = cache.recent.remove(pos).unwrap();
+                let matches = Arc::clone(query.positions.get().expect("completed scan"));
+                cache.recent.push_front(query);
+                return Ok(matches);
+            }
+            if let Some(running) = cache.active.iter().filter_map(Weak::upgrade).find(same) {
+                running
             } else {
+                cache.active.retain(|q| q.strong_count() > 0);
+                if cache.active.len() == MAX_ACTIVE {
+                    return Err(Issue::new(
+                        "resource_limit",
+                        "text",
+                        "This catalog view is busy. Retry after a search completes.",
+                        true,
+                    ));
+                }
                 let query = Arc::new(Query {
                     language,
                     needle,
                     positions: OnceLock::new(),
                 });
-                recent.push_front(Arc::clone(&query));
+                cache.active.push(Arc::downgrade(&query));
                 query
             }
         };
         let result = Arc::clone(query.positions.get_or_init(|| scan(&query.needle)));
-        // Only completed results count towards the budget. A slow scan
-        // must stay joinable while faster, unrelated terms come and go.
-        let mut recent = self.0.lock().expect("raw catalog matches");
-        let mut completed = 1;
-        recent.retain(|entry| {
-            if Arc::ptr_eq(entry, &query) {
-                false
-            } else if entry.positions.get().is_some() {
-                completed += 1;
-                completed <= 8
-            } else {
-                Arc::strong_count(entry) > 1
-            }
-        });
-        recent.push_front(query);
-        result
+        // Only the first returning subscriber publishes this result. A later
+        // subscriber cannot resurrect an evicted answer or replace a new scan.
+        let mut cache = self.0.lock().expect("raw catalog matches");
+        if let Some(pos) = cache
+            .active
+            .iter()
+            .position(|q| q.as_ptr() == Arc::as_ptr(&query))
+        {
+            cache.active.swap_remove(pos);
+            cache.recent.push_front(query);
+            cache.recent.truncate(MAX_RECENT);
+        }
+        Ok(result)
     }
 }
 
 impl EnglishSearch {
     #[cfg(test)]
     pub(super) fn query_count(&self) -> usize {
-        self.matches.0.lock().unwrap().len()
+        self.matches.0.lock().unwrap().recent.len()
     }
 
     pub(super) fn new<'a>(names: impl Iterator<Item = &'a str>) -> Self {
@@ -109,7 +126,7 @@ impl EnglishSearch {
         self.names.name(index)
     }
 
-    pub(super) fn find(&self, text: &str) -> Arc<[usize]> {
+    pub(super) fn find(&self, text: &str) -> Result<Arc<[usize]>, Issue> {
         self.matches
             .find(None, text.to_lowercase(), |needle| self.names.scan(needle))
     }
@@ -121,7 +138,7 @@ impl TranslatedSearch {
         index: usize,
         text: &str,
         names: impl Iterator<Item = Option<&'a str>>,
-    ) -> Arc<[usize]> {
+    ) -> Result<Arc<[usize]>, Issue> {
         self.matches
             .find(Some(index), text.to_lowercase(), |needle| {
                 let slot = {
@@ -193,20 +210,67 @@ mod tests {
     use std::sync::Barrier;
 
     #[test]
+    fn full_catalog_scan_budget_keeps_hits_and_releases_capacity_for_retries() {
+        for language in [None, Some(0), Some(4)] {
+            let cache = MatchCache::default();
+            let ready = cache
+                .find(language, "ready".into(), |_| Arc::from([19]))
+                .unwrap();
+            let (cached, rejected) = std::thread::scope(|scope| {
+                let mut workers = Vec::new();
+                for index in 0..8 {
+                    let cache = &cache;
+                    let (start, entered) = std::sync::mpsc::channel();
+                    let (release, wait) = std::sync::mpsc::channel::<()>();
+                    scope.spawn(move || {
+                        cache
+                            .find(language, format!("query{index}"), |_| {
+                                start.send(()).unwrap();
+                                let _ = wait.recv();
+                                Arc::from([index])
+                            })
+                            .unwrap();
+                    });
+                    entered.recv().unwrap();
+                    workers.push(release);
+                }
+                let hit = cache.find(language, "ready".into(), |_| Arc::from([]));
+                let denied = cache.find(language, "deferred".into(), |_| Arc::from([42]));
+                drop(workers);
+                (hit, denied)
+            });
+            assert!(Arc::ptr_eq(&ready, &cached.unwrap()));
+            let error = rejected.unwrap_err();
+            assert_eq!(error.code, "resource_limit");
+            assert!(error.retryable);
+            let retry = cache
+                .find(language, "deferred".into(), |_| Arc::from([42]))
+                .unwrap();
+            assert_eq!(&*retry, &[42]);
+        }
+    }
+
+    #[test]
     fn active_scans_survive_churn_in_the_completed_result_cache() {
         for other in [8, 9, 20] {
             let cache = MatchCache::default();
-            let slow = cache.find(None, "slow".into(), |_| {
-                for i in 0..other {
-                    cache.find(None, format!("fast{i}"), |_| Arc::from([i]));
-                }
-                Arc::from([42])
-            });
-            let recent = cache.find(None, "slow".into(), |_| {
-                panic!("lost the last completed scan")
-            });
+            let slow = cache
+                .find(None, "slow".into(), |_| {
+                    for i in 0..other {
+                        cache
+                            .find(None, format!("fast{i}"), |_| Arc::from([i]))
+                            .unwrap();
+                    }
+                    Arc::from([42])
+                })
+                .unwrap();
+            let recent = cache
+                .find(None, "slow".into(), |_| {
+                    panic!("lost the last completed scan")
+                })
+                .unwrap();
             assert!(Arc::ptr_eq(&slow, &recent));
-            assert_eq!(cache.0.lock().unwrap().len(), 8);
+            assert_eq!(cache.0.lock().unwrap().recent.len(), 8);
         }
     }
 
@@ -216,14 +280,14 @@ mod tests {
         let mut hits = Vec::new();
         for lang in 0..5 {
             let names = (0..6).map(|i| (i == lang).then_some("Shield"));
-            let matches = search.find(lang, "SHIELD", names);
+            let matches = search.find(lang, "SHIELD", names).unwrap();
             assert_eq!(&*matches, &[lang]);
             hits.push(matches);
         }
         for (lang, positions) in hits.iter().enumerate().rev() {
             let names =
                 std::iter::once_with(|| panic!("rebuilt language {lang} for a cached page"));
-            let matches = search.find(lang, "shield", names);
+            let matches = search.find(lang, "shield", names).unwrap();
             assert!(Arc::ptr_eq(positions, &matches));
         }
     }
@@ -231,8 +295,11 @@ mod tests {
     #[test]
     fn a_language_switch_retains_only_eight_recent_queries_and_one_name_index() {
         let search = TranslatedSearch::default();
-        let query =
-            |i: usize| search.find(i % 5, &format!("word{i}"), std::iter::once(Some("word1")));
+        let query = |i: usize| {
+            search
+                .find(i % 5, &format!("word{i}"), std::iter::once(Some("word1")))
+                .unwrap()
+        };
         let first = query(0);
         let second = query(1);
         for i in 2..8 {
@@ -264,16 +331,19 @@ mod tests {
                     finish.wait();
                     Some("щит")
                 });
-                catalog.find(0, "щит", names)
+                catalog.find(0, "щит", names).unwrap()
             });
             started.wait();
-            let other = catalog.find(1, "bou", [Some("bouclier")].into_iter());
-            let again = scope.spawn(|| catalog.find(0, "щит", [Some("щит")].into_iter()));
+            let other = catalog
+                .find(1, "bou", [Some("bouclier")].into_iter())
+                .unwrap();
+            let again = scope.spawn(|| catalog.find(0, "щит", [Some("щит")].into_iter()).unwrap());
             finish.wait();
             let a = first.join().unwrap();
             let b = again.join().unwrap();
-            let other_word =
-                catalog.find(0, "щи", std::iter::once_with(|| panic!("rebuilt names")));
+            let other_word = catalog
+                .find(0, "щи", std::iter::once_with(|| panic!("rebuilt names")))
+                .unwrap();
             assert_eq!(&*other_word, &[0]);
             assert_eq!(&*other, &[0]);
             assert_eq!(&*a, &[0]);
