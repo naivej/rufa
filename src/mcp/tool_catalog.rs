@@ -219,11 +219,14 @@ fn publish_tool(tool: &mut rmcp::model::Tool, push_enabled: bool) {
     }
 }
 
-// Parsing the shared schemas creates a large JSON tree. A discovery burst
-// shares one decode. Dispatch releases it, leaving the compressed definitions
-// and handlers. Readers still serializing their responses keep their own Arcs.
+// The release packer encodes complete, named tool definitions. Discovery
+// needs no schema tree. Readers can finish sending a list after dispatch
+// drops the session's copy of the catalog.
 #[cfg(any(test, rufa_bundled_tools))]
-type Definitions = Arc<OnceLock<Vec<Tool>>>;
+type Catalog = std::collections::BTreeMap<String, Arc<serde_json::value::RawValue>>;
+
+#[cfg(any(test, rufa_bundled_tools))]
+type Definitions = Arc<OnceLock<Catalog>>;
 
 #[cfg(any(test, rufa_bundled_tools))]
 #[derive(Default)]
@@ -257,50 +260,56 @@ pub(super) struct SessionTools {
 #[cfg(rufa_bundled_tools)]
 impl SessionTools {
     pub(super) fn new(handlers: ToolRouter<Server>, push_enabled: bool) -> Published {
-        let tools = Arc::new(Self {
+        Arc::new(Self {
             handlers,
             push_enabled,
             discovery: Discovery::default(),
-        });
-        // Acquire before spawning. A client may skip discovery altogether,
-        // and a late startup task must not repopulate a released catalog.
-        let startup = tools.clone();
-        let definitions = tools.discovery.share();
-        tokio::task::spawn_blocking(move || {
-            startup.definitions(&definitions);
-        });
-        tools
+        })
     }
 
-    fn definitions<'a>(&self, shared: &'a Definitions) -> &'a [Tool] {
+    fn definitions<'a>(&self, shared: &'a Definitions) -> &'a Catalog {
         shared.get_or_init(|| {
             let data = include_bytes!(concat!(env!("RUFA_TOOL_OUTPUT"), "/tools.lz4"));
             let mut tools = unpack(data);
-            // The router includes only the routes enabled by this session.
-            tools.retain(|tool| self.handlers.get(tool.name.as_ref()).is_some());
             if self.push_enabled {
-                let push_data =
-                    include_bytes!(concat!(env!("RUFA_TOOL_OUTPUT"), "/push_tools.lz4"));
-                for adapted in unpack(push_data) {
-                    if let Some(slot) = tools.iter_mut().find(|tool| tool.name == adapted.name) {
-                        *slot = adapted;
-                    }
-                }
+                tools.extend(unpack(include_bytes!(concat!(
+                    env!("RUFA_TOOL_OUTPUT"),
+                    "/push_tools.lz4"
+                ))));
             }
+            tools.retain(|name, _| self.handlers.get(name).is_some());
             tools
         })
     }
 
     pub(super) fn list_all(&self) -> Vec<Tool> {
-        self.definitions(&self.discovery.share()).to_vec()
+        // The server selects enabled routes. The stdio encoder attaches
+        // the corresponding definitions after rmcp negotiates the envelope.
+        self.handlers.list_all()
+    }
+
+    pub(super) fn encoded(
+        &self,
+        routes: &[Tool],
+    ) -> std::io::Result<Vec<Arc<serde_json::value::RawValue>>> {
+        let shared = self.discovery.share();
+        let catalog = self.definitions(&shared);
+        routes
+            .iter()
+            .map(|route| {
+                catalog
+                    .get(route.name.as_ref())
+                    .cloned()
+                    .ok_or_else(|| std::io::Error::other("missing bundled tool definition"))
+            })
+            .collect()
     }
 
     pub(super) fn get_tool(&self, name: &str) -> Option<Tool> {
         self.handlers.get(name)?;
-        self.definitions(&self.discovery.share())
-            .iter()
-            .find(|tool| tool.name == name)
-            .cloned()
+        let shared = self.discovery.share();
+        let raw = self.definitions(&shared).get(name)?;
+        Some(serde_json::from_str(raw.get()).expect("bundled tool"))
     }
 
     pub(super) async fn call(
@@ -313,7 +322,7 @@ impl SessionTools {
 }
 
 #[cfg(any(test, rufa_bundled_tools))]
-fn unpack(data: &[u8]) -> Vec<Tool> {
+fn unpack(data: &[u8]) -> Catalog {
     let bytes = lz4_flex::block::decompress_size_prepended(data).expect("bundled tool catalog");
     serde_json::from_slice(&bytes).expect("bundled tool definitions")
 }
@@ -413,12 +422,24 @@ fn round_trip_tool_definitions() {
             "standard get_esi_connection leaked {push_only}"
         );
     }
-    let packed = lz4_flex::block::compress_prepend_size(&serde_json::to_vec(&all).unwrap());
-    let decoded = unpack(&packed);
-    assert_eq!(
-        serde_json::to_value(&all).unwrap(),
-        serde_json::to_value(decoded).unwrap()
-    );
+    fn pack(tools: &[Tool]) -> Vec<u8> {
+        let by_name = tools
+            .iter()
+            .map(|t| (t.name.as_ref(), t))
+            .collect::<std::collections::BTreeMap<&str, _>>();
+        let packed = lz4_flex::block::compress_prepend_size(&serde_json::to_vec(&by_name).unwrap());
+        let decoded = unpack(&packed);
+        assert_eq!(decoded.len(), tools.len());
+        for tool in tools {
+            let raw = &decoded[tool.name.as_ref()];
+            assert_eq!(
+                serde_json::to_value(raw).unwrap(),
+                serde_json::to_value(tool).unwrap()
+            );
+        }
+        packed
+    }
+    let packed = pack(&all);
 
     let mut push_group = Server::shared_tool_router();
     push_group.merge(Server::esi_router());
@@ -498,13 +519,7 @@ fn round_trip_tool_definitions() {
             "push manage_esi_fittings leaked {forbidden}"
         );
     }
-    let packed_push =
-        lz4_flex::block::compress_prepend_size(&serde_json::to_vec(&push_tools).unwrap());
-    let decoded_push = unpack(&packed_push);
-    assert_eq!(
-        serde_json::to_value(&push_tools).unwrap(),
-        serde_json::to_value(decoded_push).unwrap()
-    );
+    let packed_push = pack(&push_tools);
 
     if let Some(directory) = output {
         fs::write(directory.join("tools.lz4"), packed).unwrap();
@@ -523,8 +538,8 @@ fn clients_share_discovery_until_dispatch_and_cannot_restore_a_retired_catalog()
         assert!(std::sync::Arc::ptr_eq(&early, &discovery.share()));
     }
     discovery.release();
-    // Even a late startup decode belongs to the old discovery request.
-    early.set(Vec::new()).unwrap();
+    // Even a late decode belongs to the old discovery request.
+    early.set(Catalog::default()).unwrap();
     assert!(discovery.share().get().is_none());
     drop(early);
     assert!(stale.upgrade().is_none());

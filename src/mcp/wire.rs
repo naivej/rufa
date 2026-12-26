@@ -43,23 +43,43 @@ enum Reply {
         #[serde(rename = "structuredContent")]
         body: Box<RawValue>,
     },
+    #[cfg(rufa_bundled_tools)]
+    #[serde(skip_deserializing)]
+    List {
+        #[serde(flatten)]
+        envelope: rmcp::model::JsonObject,
+        tools: Vec<std::sync::Arc<RawValue>>,
+    },
     Standard(Box<ServerResult>),
 }
 
-fn reply(result: ServerResult) -> std::io::Result<Reply> {
-    let mut result = result;
-    if let ServerResult::CallToolResult(envelope) = &mut result
-        && envelope.is_error != Some(true)
-        && let Some(Value::String(body)) = envelope.structured_content.take_if(|v| v.is_string())
-    {
-        // Validate the complete value before handing anything to the writer.
-        let body = RawValue::from_string(body)?;
-        Ok(Reply::Tool {
-            envelope: std::mem::take(envelope),
-            body,
-        })
-    } else {
-        Ok(Reply::Standard(Box::new(result)))
+impl<T> Stdio<T> {
+    fn reply(&self, mut result: ServerResult) -> std::io::Result<Reply> {
+        #[cfg(rufa_bundled_tools)]
+        if let ServerResult::ListToolsResult(list) = &mut result {
+            let tools = self.tools.encoded(&list.tools)?;
+            list.tools.clear();
+            // Preserve the negotiated fields from rmcp, including future ones.
+            let Value::Object(mut envelope) = serde_json::to_value(list)? else {
+                return Err(std::io::Error::other("expected a tool list object"));
+            };
+            envelope.remove("tools");
+            return Ok(Reply::List { envelope, tools });
+        }
+        if let ServerResult::CallToolResult(envelope) = &mut result
+            && envelope.is_error != Some(true)
+            && let Some(Value::String(body)) =
+                envelope.structured_content.take_if(|v| v.is_string())
+        {
+            // Validate the complete value before handing anything to the writer.
+            let body = RawValue::from_string(body)?;
+            Ok(Reply::Tool {
+                envelope: std::mem::take(envelope),
+                body,
+            })
+        } else {
+            Ok(Reply::Standard(Box::new(result)))
+        }
     }
 }
 
@@ -80,16 +100,23 @@ impl ServiceRole for Encoding {
     const IS_CLIENT: bool = false;
 }
 
-struct Stdio<T>(T);
+struct Stdio<T> {
+    inner: T,
+    #[cfg(rufa_bundled_tools)]
+    tools: super::tool_catalog::Published,
+}
 
 pub(super) fn transport(
     input: impl tokio::io::AsyncRead + Unpin + Send + 'static,
     output: impl tokio::io::AsyncWrite + Unpin + Send + 'static,
+    #[cfg(rufa_bundled_tools)] tools: super::tool_catalog::Published,
 ) -> impl Transport<RoleServer, Error = std::io::Error> {
-    Stdio(
-        AsyncRwTransport::<Encoding, _, _>::new(input, output)
+    Stdio {
+        #[cfg(rufa_bundled_tools)]
+        tools,
+        inner: AsyncRwTransport::<Encoding, _, _>::new(input, output)
             .with_max_line_length(rufa::preview::MAX_INPUT_LINE_BYTES),
-    )
+    }
 }
 
 impl<T: Transport<Encoding, Error = std::io::Error>> Transport<RoleServer> for Stdio<T> {
@@ -101,20 +128,22 @@ impl<T: Transport<Encoding, Error = std::io::Error>> Transport<RoleServer> for S
     ) -> impl Future<Output = Result<(), Self::Error>> + Send + 'static {
         use JsonRpcMessage::*;
         let item = match item {
-            Response(r) => reply(r.result).map(|value| JsonRpcMessage::response(value, r.id)),
+            Response(r) => self
+                .reply(r.result)
+                .map(|value| JsonRpcMessage::response(value, r.id)),
             Request(r) => Ok(Request(r)),
             Notification(n) => Ok(Notification(n)),
             Error(e) => Ok(Error(e)),
         };
-        let sent = item.map(|msg| self.0.send(msg));
+        let sent = item.map(|msg| self.inner.send(msg));
         async move { sent?.await }
     }
 
     async fn receive(&mut self) -> Option<RxJsonRpcMessage<RoleServer>> {
-        self.0.receive().await
+        self.inner.receive().await
     }
 
     async fn close(&mut self) -> std::io::Result<()> {
-        self.0.close().await
+        self.inner.close().await
     }
 }

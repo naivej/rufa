@@ -2406,7 +2406,12 @@ async fn serve_mcp(
         }
         _ => None,
     };
-    let transport = wire::transport(input, output);
+    let transport = wire::transport(
+        input,
+        output,
+        #[cfg(rufa_bundled_tools)]
+        Arc::clone(&server.tool_router),
+    );
     let outcome = match server.serve(transport).await {
         Ok(service) => service
             .waiting()

@@ -755,6 +755,18 @@ fn stdio_discovery_and_inline_requests_close_cleanly() {
             assert!(output.read_line(&mut line).unwrap() > 0);
             let list: Value = serde_json::from_str(&line).unwrap();
             assert_eq!(list["id"], 2);
+            assert_eq!(list["result"]["resultType"], "complete");
+            assert_eq!(list["result"]["ttlMs"], 0);
+            assert_eq!(list["result"]["cacheScope"], "public");
+            for tool in list["result"]["tools"].as_array().unwrap() {
+                assert!(tool["description"].as_str().is_some_and(|d| !d.is_empty()));
+                for schema in ["inputSchema", "outputSchema"] {
+                    assert!(
+                        tool[schema].as_object().is_some_and(|s| !s.is_empty()),
+                        "{tool}"
+                    );
+                }
+            }
             let mut tools: Vec<_> = list["result"]["tools"]
                 .as_array()
                 .unwrap()
