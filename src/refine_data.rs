@@ -20,7 +20,7 @@ pub(crate) mod golem;
 mod haul;
 mod industry;
 mod mixed;
-#[cfg(all(feature = "mcp-preview", any(test, rufa_bundled_local)))]
+#[cfg(feature = "prepared-local")]
 mod prepared;
 pub(crate) mod rupture;
 mod scout;
@@ -2446,9 +2446,11 @@ enum Selection {
 }
 
 fn prepare_slice(db: &Snapshot, selection: Selection) -> Result<PreparedLocal, CatalogError> {
-    #[cfg(rufa_bundled_local)]
-    if matches!(selection, Selection::Local(LocalProfile::All)) {
-        return prepare_with_cache(db, selection, Some(&prepared::bundled()));
+    #[cfg(feature = "prepared-local")]
+    if matches!(selection, Selection::Local(LocalProfile::All))
+        && let Some(cache) = prepared::bundled()
+    {
+        return prepare_with_cache(db, selection, Some(&cache));
     }
     prepare_with_cache(db, selection, None)
 }

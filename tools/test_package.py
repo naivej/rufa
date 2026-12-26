@@ -19,6 +19,18 @@ from tools import check_native, prepare
 
 
 class PackageProperties(unittest.TestCase):
+    def test_local_source_codec_is_limited_to_the_prepared_release_graph(self):
+        def direct_dependencies(*options):
+            tree = subprocess.check_output(
+                ["cargo", "tree", "--offline", "--locked", "--edges", "normal,build", "--depth", "1",
+                 "--prefix", "none", "--format", "{p}", *options], cwd=PRODUCT, text=True)
+            return {line.split()[0] for line in tree.splitlines()}
+
+        for options in ((), ("--no-default-features", "--features", "refine-engine")):
+            with self.subTest(options=options):
+                self.assertNotIn("postcard", direct_dependencies(*options))
+        self.assertIn("postcard", direct_dependencies("--features", "prepared-local"))
+
     def test_prepared_local_source_tracks_dogma_and_dependency_changes_across_checkouts(self):
         inputs = ["Cargo.lock", "Cargo.toml", "build.rs", "pyfa_adapter/launcher.py",
                   "src/refine_data.rs", "src/refine_data/fleet_bursts.rs", "src/catalog_dogma.json"]

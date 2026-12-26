@@ -8,7 +8,10 @@ license = "AGPL-3.0-or-later"
 [features]
 default = ["mcp-preview"]
 refine-engine = ["dep:refine-core"]
-mcp-preview = ["refine-engine", "refine-core/serde-ad", "serde_json/raw_value", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:futures-util", "dep:getrandom", "dep:hashbrown", "dep:hashlink", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:memchr", "dep:postcard", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:sha2", "dep:simdutf8", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "dep:zstd", "rusqlite/backup", "rusqlite/hooks"]
+mcp-preview = ["refine-engine", "serde_json/raw_value", "dep:axum", "dep:base64", "dep:core-foundation", "dep:dbus-secret-service", "dep:futures-util", "dep:getrandom", "dep:hashbrown", "dep:hashlink", "dep:hyper", "dep:hyper-util", "dep:jsonwebtoken", "dep:libc", "dep:memchr", "dep:regex", "dep:regex-syntax", "dep:reqwest", "dep:rmcp", "dep:roxmltree", "dep:same-file", "dep:schemars", "dep:security-framework", "dep:sha2", "dep:simdutf8", "dep:tokio", "dep:tokio-util", "dep:uuid", "dep:windows-sys", "dep:zeroize", "dep:zstd", "rusqlite/backup", "rusqlite/hooks"]
+
+# Only the native release builder serializes Refine's adapted data.
+prepared-local = ["mcp-preview", "refine-core/serde-ad", "dep:postcard"]
 
 # Keep development accounts separate from the release's opt-in slots.
 esi-development-vault = ["mcp-preview"]

@@ -13,9 +13,12 @@ use sha2::{Digest, Sha256};
 #[derive(Debug)]
 struct Packed(Cow<'static, [u8]>);
 
-#[cfg(rufa_bundled_local)]
-pub(super) fn bundled() -> AdaptedDataCacher {
-    Packed(Cow::Borrowed(include_bytes!(env!("RUFA_LOCAL_SOURCE")))).into()
+pub(super) fn bundled() -> Option<AdaptedDataCacher> {
+    #[cfg(rufa_bundled_local)]
+    const DATA: Option<&[u8]> = Some(include_bytes!(env!("RUFA_LOCAL_SOURCE")));
+    #[cfg(not(rufa_bundled_local))]
+    const DATA: Option<&[u8]> = None;
+    DATA.map(|bytes| Packed(Cow::Borrowed(bytes)).into())
 }
 
 fn version() -> String {

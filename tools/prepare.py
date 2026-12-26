@@ -170,11 +170,16 @@ def pack_notices(source, manifest):
 def verify_vendored_packages(product, clean_home):
     """Resolve each release graph using only the extracted source and an empty cache."""
     vendor = product / "vendor"
+    # The release executable embeds game data. Include its serializer in
+    # dependency verification and credits even though normal builds omit it.
+    with (product / "Cargo.toml").open("rb") as manifest:
+        features = tomllib.load(manifest).get("features", {})
+    release = ("--features", "prepared-local") if "prepared-local" in features else ()
     graphs = {}
     env = {**os.environ, "CARGO_HOME": str(clean_home)}
     for platform, target in TARGETS.items():
         metadata = json.loads(run("cargo", "metadata", "--offline", "--locked", "--format-version", "1",
-                                  "--filter-platform", target, cwd=product, env=env))
+                                  "--filter-platform", target, *release, cwd=product, env=env))
         verified = {}
         for row in metadata["packages"]:
             path = Path(row["manifest_path"]).resolve()
@@ -189,7 +194,7 @@ def verify_vendored_packages(product, clean_home):
         # Metadata can unify optional features from other targets (e.g. both
         # reqwest TLS backends). Use the native build graph for attribution.
         tree = run("cargo", "tree", "--offline", "--locked", "--target", target, "--edges", "normal,build",
-                   "--prefix", "none", "--format", "{p}", cwd=product, env=env).decode()
+                   "--prefix", "none", "--format", "{p}", *release, cwd=product, env=env).decode()
         packages = set()
         for line in tree.splitlines():
             crate, version, *_ = line.split()

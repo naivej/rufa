@@ -103,12 +103,13 @@ def build():
               "--", "--exact", env=env)
         # The verified database is available in the native release workflow.
         # A source-only build can still prepare this selection on first use.
-        if env.get("RUFA_EVE_DB"):
+        local = ("--features", "prepared-local") if env.get("RUFA_EVE_DB") else ()
+        if local:
             env["RUFA_LOCAL_INPUTS"] = local_source_key(Path.cwd())
-            cargo("test", "--lib", "refine_data::prepared::tests::round_trip_local_source",
+            cargo("test", *local, "--lib", "refine_data::prepared::tests::round_trip_local_source",
                   "--", "--exact", "--ignored", env=env)
             env["RUFA_LOCAL_SOURCE"] = str(Path(work) / "local.zst")
-        cargo("rustc", *release, "--bin", "rufa", "--", "--cfg", "rufa_bundled_tools", env=env)
+        cargo("rustc", *release, *local, "--bin", "rufa", "--", "--cfg", "rufa_bundled_tools", env=env)
         if "RUFA_LOCAL_SOURCE" in env:
             if env["RUFA_LOCAL_INPUTS"] != local_source_key(Path.cwd()):
                 raise RuntimeError("Local source inputs changed during the build")

@@ -80,13 +80,16 @@ pub(crate) const SOURCE_ZIP_FILES: usize = {zip_files};
     }
     fs::write(out.join("db_blocks.bin"), digest_bytes).expect("write game database hashes");
 
-    #[cfg(feature = "mcp-preview")]
+    #[cfg(feature = "prepared-local")]
     {
         println!("cargo:rerun-if-env-changed=RUFA_LOCAL_SOURCE");
         if env::var_os("RUFA_LOCAL_SOURCE").is_some() {
             env::var("RUFA_LOCAL_INPUTS").expect("missing local source input fingerprint");
             println!("cargo:rustc-cfg=rufa_bundled_local");
         }
+    }
+    #[cfg(feature = "mcp-preview")]
+    {
         write_installer_pin(&out, &launcher);
         write_combat_profiles(&out);
         pack_inputs(&out);
