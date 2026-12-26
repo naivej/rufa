@@ -1544,16 +1544,17 @@ impl Scheduler {
         recipient: FleetFit,
         pilot: FleetPilot,
         attack: Attack,
+        sweep: Option<super::fleet::sweep::Sweep>,
         request: &CancellationToken,
     ) -> Result<Arc<Vec<FleetMetrics>>, Issue> {
         let source = graphs::Source::fighters(attacker, Some(recipient), pilot, attack.active)?;
-        let key = Key::Fleet(content_hash(&(source.key, pilot, attack), "fleet")?.into());
+        let key = Key::Fleet(content_hash(&(source.key, pilot, attack, &sweep), "fleet")?.into());
         let result = self
             .schedule_graph(key, source, request, move |prepared, cancel| {
                 let graphs::Prepared::Fighters(pair) = prepared else {
                     unreachable!("fighter setup returns the fitted pair")
                 };
-                pair.fleet(attack, cancel)
+                pair.fleet(attack, sweep.as_ref(), cancel)
                     .map(|m| Product::Fleet(Arc::new(m)))
             })
             .await
@@ -2621,6 +2622,8 @@ mod tests {
                         {"ship_id": "target", "revision": bare.id},
                         {"ship_id": "target", "revision": target}
                     ],
+                    "range_sweep": {"source":"carrier", "recipient":"target",
+                        "ranges_m":[0,375000,375001], "target_speeds_percent":[50,0,100]},
                     "links": [{
                         "kind": "fighter_attack", "source": "carrier", "recipient": "target",
                         "active": true, "range_m": 0, "target_speed_percent": 0
@@ -2675,10 +2678,15 @@ mod tests {
                         let position = step % 2;
                         ships.swap(0, position);
                         let range = 374995 + step;
+                        let sweep = active.then(|| json!({
+                            "source":"carrier", "recipient":"target",
+                            "ranges_m":[range, 0, 500000], "target_speeds_percent":[step * 8, 100, 0]
+                        }));
                         let fleet = serde_json::from_value(json!({
                             "workspace": workspace,
                             "fleet": {
                                 "ships": ships,
+                                "range_sweep": sweep,
                                 "links": [{
                                     "kind": "fighter_attack", "source": "carrier",
                                     "recipient": "target", "active": active, "range_m": range,
@@ -2696,6 +2704,13 @@ mod tests {
                         assert_eq!(attack.factor_reload, step % 3 == 0);
                         assert_eq!(attack.applied_dps > 0., active && range <= 375000);
                         assert!(ships[1-position].metrics.outgoing_fighter_damage.is_none());
+                        let curve = &ships[1-position].metrics.by_range;
+                        assert_eq!(curve.is_some(), active);
+                        if let Some(curve) = curve {
+                            assert_eq!(curve.applied_dps[0], attack.applied_dps);
+                            assert!(curve.applied_dps[1] > 0.);
+                            assert_eq!(curve.applied_dps[2], 0.);
+                        }
                     }
                 }
             }

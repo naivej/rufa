@@ -6,7 +6,7 @@
 
 - Compare missile damage across target resistance layers in a single range, speed or signature graph. Each layer retains its own adaptive plot. Read the consecutive marker counts in `by_resistance`.
 - Compare up to 128 loadouts in one `evaluate_fits` call with a shared fit, a pilot and rows of module, charge or implant type IDs. Use `variants[row_to_variant[i]]` to read the result or validation error for table row `i`. Repeated rows share a single result.
-- Sample up to 201 distances between two fleet members in one `evaluate_fits` request. Read the baseline and each swap alongside the recipient’s shield repair, capacitor transfer, neutralizer or web curve.
+- Sample up to 201 distances between two fleet members in one `evaluate_fits` request. Read the baseline and each swap alongside the recipient’s shield repair, capacitor transfer, neutralizer or web curve. For fighter attacks, pair each distance with a target speed to compare DPS and volley damage across the carrier’s lock limit.
 
 ### Improvements
 

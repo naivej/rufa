@@ -118,6 +118,7 @@ impl Pair {
     pub(in crate::preview) fn fleet(
         &self,
         attack: Attack,
+        sweep: Option<&super::sweep::Sweep>,
         cancel: &CancellationToken,
     ) -> Result<Vec<FleetMetrics>, EvaluationError> {
         let mut state = self.lock("fleet.links")?;
@@ -154,6 +155,26 @@ impl Pair {
             .as_ref()
             .expect("measured both ships")
             .to_vec();
+        if let Some(plan) = sweep {
+            let mut values = Box::<super::FleetRangeValues>::default();
+            for (distance, speed) in plan.motion(attack.target_speed_percent) {
+                let sample = state.application(
+                    speed,
+                    attack.apply_target_resists,
+                    attack.factor_reload,
+                    "fleet.links",
+                    cancel,
+                )?;
+                let (dps, volley) = sample.at(distance, false);
+                values
+                    .target_speed_m_per_s
+                    .push(sample.target_speed_m_per_s);
+                values.applied_dps.push(dps);
+                values.applied_volley_hp.push(volley);
+            }
+            // The pair stores carrier then recipient, before restoring request order.
+            ships[1].by_range = Some(values);
+        }
         drop(state);
         let (applied_dps, applied_volley_hp) = application.at(attack.range_m, false);
         ships[0].outgoing_fighter_damage = Some(FleetFighterDamage {

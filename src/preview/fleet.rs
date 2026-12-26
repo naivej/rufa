@@ -1500,6 +1500,7 @@ impl Preview {
                             participant(attack.recipient),
                             ships[attack.recipient].pilot,
                             attack,
+                            sweep.clone(),
                             cancellation,
                         ).await;
                     }

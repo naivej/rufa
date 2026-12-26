@@ -5,6 +5,7 @@ use super::{
     Arc, CancellationToken, EvaluationError, Fit, FitId, FleetLink, FleetScenario, Issue, Link,
     MAX_RANGE_M, MOROS, ShipMeasurements, SolOwned, check_cancel, incoming, ranges::Binding,
 };
+use crate::refine_fighter_damage::MAX_RANGE_M as FIGHTER_RANGE_M;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -15,10 +16,15 @@ const MAX_POINTS: usize = 201;
 pub struct FleetRangeSweep {
     pub source: String,
     pub recipient: String,
-    /// Sample all active web, neutralizer, shield repair and capacitor transfer
-    /// links from source to recipient together. Use 0 to 300000 metres.
-    #[schemars(length(min = 1, max = MAX_POINTS), inner(range(min = 0, max = MAX_RANGE_M)))]
+    /// Move active web, neutralizer, shield repair and capacitor transfer links
+    /// together up to 300000 m, or one active fighter attack up to 500000 m.
+    #[schemars(length(min = 1, max = MAX_POINTS), inner(range(min = 0, max = FIGHTER_RANGE_M)))]
     pub ranges_m: Vec<f64>,
+    /// Fighter attacks only. One target speed per distance, as a percentage
+    /// of maximum speed. Omit to use the link's speed at every distance.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(length(min = 1, max = MAX_POINTS), inner(range(min = 0, max = 100)))]
+    pub target_speeds_percent: Option<Vec<f64>>,
 }
 
 /// Recipient totals in ranges_m order, including other fixed projectors.
@@ -33,6 +39,12 @@ pub struct FleetRangeValues {
     pub remote_capacitor_drain_gj_per_s: Vec<f64>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub max_speed_m_per_s: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub target_speed_m_per_s: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applied_dps: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applied_volley_hp: Vec<f64>,
 }
 
 impl FleetRangeValues {
@@ -42,7 +54,10 @@ impl FleetRangeValues {
                 * (self.shield_hp_per_s.capacity()
                     + self.remote_incoming_capacitor_gj_per_s.capacity()
                     + self.remote_capacitor_drain_gj_per_s.capacity()
-                    + self.max_speed_m_per_s.capacity())
+                    + self.max_speed_m_per_s.capacity()
+                    + self.target_speed_m_per_s.capacity()
+                    + self.applied_dps.capacity()
+                    + self.applied_volley_hp.capacity())
     }
 }
 
@@ -51,6 +66,7 @@ pub(in crate::preview) struct Sweep {
     source: usize,
     pub(super) recipient: usize,
     ranges_m: Arc<[f64]>,
+    target_speeds_percent: Option<Arc<[f64]>>,
 }
 
 impl FleetScenario {
@@ -63,18 +79,6 @@ impl FleetScenario {
         };
         let field = "fleet.range_sweep.ranges_m";
         super::super::check_length(field, request.ranges_m.len(), MAX_POINTS)?;
-        if request
-            .ranges_m
-            .iter()
-            .any(|x| !(0.0..=MAX_RANGE_M).contains(x))
-        {
-            return Err(Issue::new(
-                "invalid_range",
-                field,
-                "Use distances from 0 to 300000 metres.",
-                false,
-            ));
-        }
         let link = self.links.iter().zip(endpoints).find(|(link, _)| {
             link.endpoints() == (Some(request.source.as_str()), request.recipient.as_str())
                 && matches!(
@@ -83,25 +87,73 @@ impl FleetScenario {
                         | FleetLink::EnergyNeutralizer { active: true, .. }
                         | FleetLink::ShieldRepair { active: true, .. }
                         | FleetLink::CapacitorTransfer { active: true, .. }
+                        | FleetLink::FighterAttack { active: true, .. }
                 )
         });
-        let Some((_, &(Some(source), recipient))) = link else {
+        let Some((link, &(Some(source), recipient))) = link else {
             return Err(Issue::new(
                 "unsupported_fleet_link",
                 "fleet.range_sweep",
-                "Choose the source and recipient of an active web, neutralizer, shield repair or capacitor transfer link.",
+                "Choose the source and recipient of an active web, neutralizer, shield repair, capacitor transfer or fighter attack.",
                 false,
             ));
         };
+        let fighter = matches!(link, FleetLink::FighterAttack { .. });
+        let max = if fighter {
+            FIGHTER_RANGE_M
+        } else {
+            MAX_RANGE_M
+        };
+        if request.ranges_m.iter().any(|x| !(0.0..=max).contains(x)) {
+            return Err(Issue::new(
+                "invalid_range",
+                field,
+                format!("Use distances from 0 to {max} metres."),
+                false,
+            ));
+        }
+        if let Some(speeds) = &request.target_speeds_percent {
+            let field = "fleet.range_sweep.target_speeds_percent";
+            if !fighter {
+                return Err(Issue::new(
+                    "unsupported_fleet_link",
+                    field,
+                    "Only a fighter attack can sample target speeds.",
+                    false,
+                ));
+            }
+            if speeds.len() != request.ranges_m.len()
+                || speeds.iter().any(|x| !(0.0..=100.0).contains(x))
+            {
+                return Err(Issue::new(
+                    "invalid_target_speed",
+                    field,
+                    "Supply one speed from 0 through 100 percent for each distance.",
+                    false,
+                ));
+            }
+        }
         Ok(Some(Sweep {
             source,
             recipient,
             ranges_m: Arc::from(request.ranges_m.as_slice()),
+            target_speeds_percent: request.target_speeds_percent.as_deref().map(Arc::from),
         }))
     }
 }
 
 impl Sweep {
+    pub(super) fn motion(&self, speed: f64) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.ranges_m.iter().enumerate().map(move |(i, &range)| {
+            (
+                range,
+                self.target_speeds_percent
+                    .as_ref()
+                    .map_or(speed, |speeds| speeds[i]),
+            )
+        })
+    }
+
     pub(super) fn check_recipient(&self, fits: &[Arc<Fit>]) -> Result<(), Issue> {
         if fits[self.recipient].ship_type_id == MOROS && self.ranges_m.iter().any(|d| *d != 5000.) {
             return Err(Issue::new(
