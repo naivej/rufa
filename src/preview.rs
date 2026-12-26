@@ -106,8 +106,9 @@ pub use attribute_override_edit::{
 };
 pub use builtin_implant_sets::{BrowseBuiltinImplantSets, BuiltinImplantSet, BuiltinImplantSets};
 pub use catalog_browse::{
-    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogPage, CatalogView, GameDataLanguage,
-    InspectCatalogItem,
+    BrowseCatalog, CatalogItem, CatalogItemDetails, CatalogItems, CatalogPage, CatalogRow,
+    CatalogView, GameDataLanguage, InspectCatalogItem, InspectCatalogItems, ItemSummary,
+    ItemValues,
 };
 pub use catalog_prices::{
     CatalogPriceComparison, CatalogPriceOrder, CatalogPriceRow, CompareCatalogPrices,
@@ -638,136 +639,6 @@ impl Preview {
 
     pub fn import_skill_text(&self, request: ImportSkillText) -> Result<ImportedSkillText, Issue> {
         self.skill_index.import(request)
-    }
-
-    pub async fn inspect_catalog_item(
-        &self,
-        request: InspectCatalogItem,
-        cancellation: CancellationToken,
-    ) -> Result<CatalogItemDetails, Issue> {
-        let (include_damage_weights, include_attributes, compare_attributes, include_effects) =
-            match &request {
-                InspectCatalogItem::Id {
-                    include_damage_weights,
-                    include_attributes,
-                    compare_attributes,
-                    include_effects,
-                    ..
-                }
-                | InspectCatalogItem::Name {
-                    include_damage_weights,
-                    include_attributes,
-                    compare_attributes,
-                    include_effects,
-                    ..
-                } => (
-                    *include_damage_weights,
-                    *include_attributes,
-                    *compare_attributes,
-                    *include_effects,
-                ),
-            };
-        let (type_id, rigs, compare, skill_info, description, traits, language, item_columns) =
-            match request {
-                InspectCatalogItem::Id {
-                    type_id,
-                    replacement_rigs,
-                    compare_prices,
-                    skill_info,
-                    include_description,
-                    include_traits,
-                    game_data_language,
-                    include_item_columns,
-                    ..
-                } => (
-                    type_id,
-                    replacement_rigs,
-                    compare_prices,
-                    skill_info,
-                    include_description,
-                    include_traits,
-                    game_data_language,
-                    include_item_columns,
-                ),
-                InspectCatalogItem::Name {
-                    name,
-                    replacement_rigs,
-                    compare_prices,
-                    skill_info,
-                    include_description,
-                    include_traits,
-                    game_data_language,
-                    include_item_columns,
-                    ..
-                } => {
-                    if name.len() > 256 {
-                        return Err(Issue::new(
-                            "invalid_name",
-                            "name",
-                            "Supply at most 256 UTF-8 bytes.",
-                            false,
-                        ));
-                    }
-                    let id = self.catalog.resolve_type(&name)
-                        .map_err(|ids| Issue::new("ambiguous_type", "name", format!("Multiple types share this name. Choose a type_id from {ids:?}."), false))?
-                        .ok_or_else(|| Issue::new("unknown_type", "name", "No exact English or localized name matched after Pyfa's single alias lookup.", false))?;
-                    (
-                        id,
-                        replacement_rigs,
-                        compare_prices,
-                        skill_info,
-                        include_description,
-                        include_traits,
-                        game_data_language,
-                        include_item_columns,
-                    )
-                }
-            };
-        let mut details = self
-            .browse_index
-            .inspect(type_id, rigs.as_deref(), item_columns)?;
-        let text_index = language.unwrap_or_default().item_text_index();
-        if description {
-            details.description = self.item_text.description(type_id, text_index);
-        }
-        if traits {
-            details.traits = self.item_text.traits(type_id, text_index);
-        }
-        if include_damage_weights {
-            details.damage_weights = catalog_browse::item_damage_weights(type_id);
-        }
-        if include_attributes {
-            details.attributes = Some(self.attributes.for_item(type_id, |id| {
-                self.browse_index.item(id).map(|item| item.name.clone())
-            }));
-        }
-        if compare_attributes {
-            details.attribute_comparison = Some(Box::new(
-                self.attributes
-                    .compare(&self.browse_index, &details.variation_type_ids)?,
-            ));
-        }
-        if include_effects {
-            let effects = item_effects::for_item(type_id);
-            details.assistive = Some(effects.iter().any(|effect| effect.assistive));
-            details.offensive = Some(effects.iter().any(|effect| effect.offensive));
-            details.effects = Some(effects);
-        }
-        if let Some(request) = skill_info {
-            details.skill_info = Some(self.skill_index.inspect(
-                type_id,
-                request,
-                &self.browse_index,
-                language.unwrap_or_default(),
-            )?);
-        }
-        if let Some(compare) = compare {
-            details.price_comparison = Some(Box::new(
-                self.compare_catalog_prices(&details.variation_type_ids, compare, cancellation)
-                    .await?,
-            ));
-        }
-        Ok(details)
     }
 
     pub fn set_detected_profile(&mut self, profile: Option<DetectedPyfaProfile>) {

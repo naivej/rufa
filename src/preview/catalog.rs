@@ -16,11 +16,11 @@ use super::raw_search::{EnglishSearch, MatchCache, TranslatedSearch};
 use super::ship_groups::ShipGroups;
 use super::{
     Issue,
-    catalog_prices::{CatalogPriceComparison, CompareCatalogPrices},
+    catalog_prices::CatalogPriceComparison,
     item_attributes::{AttributeComparison, CatalogAttribute},
     item_effects::CatalogEffect,
     replacements::{MarketReplacements, ReplacementIndex},
-    skill_text::{CatalogSkillInfo, InspectCatalogSkills, SkillEdges, SkillIndex},
+    skill_text::{CatalogSkillInfo, SkillEdges, SkillIndex},
 };
 use crate::TypeId;
 use schemars::JsonSchema;
@@ -66,12 +66,8 @@ pub struct CatalogItemDetails {
     pub item: CatalogItem,
     /// Raw Pyfa catalog Meta Level. Null means the stored value is absent.
     pub meta_level: Option<u8>,
-    /// Item text in the selected game-data language, including EVE markup. Present when requested and Pyfa has a Description page.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<Arc<str>>,
-    /// Bonuses from Pyfa's Traits page in the selected game-data language, including original markup.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub traits: Option<Arc<str>>,
+    #[serde(flatten)]
+    pub values: ItemValues,
     /// Raw translations from the pinned database.
     pub localized_names: LocalizedNames,
     /// English-locale Pyfa variation family for this type, sorted by type ID.
@@ -87,15 +83,6 @@ pub struct CatalogItemDetails {
     /// Present when skill_info was requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub skill_info: Option<CatalogSkillInfo>,
-    /// Present when include_item_columns was requested.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub item_columns: Option<MarketItemColumns>,
-    /// Capacity per container as shown in Pyfa cargo labels, when item columns are requested.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub cargo_container_capacity_m3: Option<f64>,
-    /// Raw item damage in EM, thermal, kinetic, explosive order. Present when requested and at least one damage attribute has a value.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub damage_weights: Option<[f64; 4]>,
     /// Raw catalog attributes by ID, including zero and unpublished values. Present when requested.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub attributes: Option<Vec<CatalogAttribute>>,
@@ -215,79 +202,11 @@ pub struct CatalogPage {
     pub next_offset: Option<usize>,
 }
 
-#[derive(Deserialize, JsonSchema)]
-#[serde(
-    untagged,
-    deny_unknown_fields,
-    expecting = "Supply exactly one selector using an integer type_id or a string name. Optional fields are game_data_language, include_description, include_traits, include_item_columns, include_damage_weights, include_attributes, compare_attributes, include_effects, replacement_rigs, compare_prices and skill_info."
-)]
-pub enum InspectCatalogItem {
-    Id {
-        type_id: u32,
-        /// Include the game text used by Pyfa's Description page.
-        #[serde(default)]
-        include_description: bool,
-        /// Include the bonus text used by Pyfa's Traits page.
-        #[serde(default)]
-        include_traits: bool,
-        /// Game data language for Description and Traits. Defaults to English.
-        game_data_language: Option<GameDataLanguage>,
-        /// Include Market item columns and the capacity per cargo container when applicable.
-        #[serde(default)]
-        include_item_columns: bool,
-        /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
-        #[serde(default)]
-        include_damage_weights: bool,
-        /// Include raw catalog values from Item Stats before fitting and overrides.
-        #[serde(default)]
-        include_attributes: bool,
-        /// Compare the varying named attributes of this English variation family.
-        #[serde(default)]
-        compare_attributes: bool,
-        /// Include the selected item's pinned Pyfa Effects page.
-        #[serde(default)]
-        include_effects: bool,
-        /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
-        replacement_rigs: Option<Vec<u32>>,
-        /// Read the variation family's prices from an attached Pyfa profile.
-        compare_prices: Option<CompareCatalogPrices>,
-        /// Read the displayed prerequisite tree and one page of direct skill dependents.
-        skill_info: Option<InspectCatalogSkills>,
-    },
-    Name {
-        /// Exact English, localized or Pyfa legacy name (case-sensitive), up to 256 UTF-8 bytes.
-        name: String,
-        /// Include the game text used by Pyfa's Description page.
-        #[serde(default)]
-        include_description: bool,
-        /// Include the bonus text used by Pyfa's Traits page.
-        #[serde(default)]
-        include_traits: bool,
-        /// Game data language for Description and Traits. Defaults to English.
-        game_data_language: Option<GameDataLanguage>,
-        /// Include Market item columns and the capacity per cargo container when applicable.
-        #[serde(default)]
-        include_item_columns: bool,
-        /// Include raw item damage weights in EM, thermal, kinetic, explosive order when present.
-        #[serde(default)]
-        include_damage_weights: bool,
-        /// Include raw catalog values from Item Stats before fitting and overrides.
-        #[serde(default)]
-        include_attributes: bool,
-        /// Compare the varying named attributes of this English variation family.
-        #[serde(default)]
-        compare_attributes: bool,
-        /// Include the selected item's pinned Pyfa Effects page.
-        #[serde(default)]
-        include_effects: bool,
-        /// Supply [] for all eligible shopping alternatives or fitted Synchronizer rig type IDs to restrict them.
-        replacement_rigs: Option<Vec<u32>>,
-        /// Read the variation family's prices from an attached Pyfa profile.
-        compare_prices: Option<CompareCatalogPrices>,
-        /// Read the displayed prerequisite tree and one page of direct skill dependents.
-        skill_info: Option<InspectCatalogSkills>,
-    },
-}
+#[path = "catalog/inspection.rs"]
+mod inspection;
+pub use inspection::{
+    CatalogItems, CatalogRow, InspectCatalogItem, InspectCatalogItems, ItemSummary, ItemValues,
+};
 
 // The ship browser and Character Editor each take the first 100 SQL
 // matches in their own order, before applying publication and filters.
@@ -990,11 +909,12 @@ impl BrowseIndex {
         Some(self.market_member(index, meta, columns, language))
     }
 
-    pub(super) fn inspect(
+    fn inspect(
         &self,
         type_id: u32,
         rig_ids: Option<&[u32]>,
-        include_item_columns: bool,
+        fields: &inspection::ItemFields,
+        text: &super::item_text::ItemText,
     ) -> Result<CatalogItemDetails, Issue> {
         let fitted_sets = rig_ids
             .map(|ids| self.replacements.fitted_sets(ids))
@@ -1016,8 +936,7 @@ impl BrowseIndex {
                 CatalogItemDetails {
                     item: item.clone(),
                     meta_level: self.meta_level(index),
-                    description: None,
-                    traits: None,
+                    values: fields.read(self, index, text),
                     localized_names,
                     variation_type_ids: self.variation_family(item),
                     pyfa_market: self.market_item(item),
@@ -1028,14 +947,6 @@ impl BrowseIndex {
                         .or_else(|| self.booster_slots.get(&type_id).map(|&slot| slot as i64)),
                     price_comparison: None,
                     skill_info: None,
-                    item_columns: include_item_columns
-                        .then(|| market_item_columns(type_id, self.market_icon_ids[index])),
-                    cargo_container_capacity_m3: if include_item_columns {
-                        self.cargo_container_capacities.get(&type_id).copied()
-                    } else {
-                        None
-                    },
-                    damage_weights: None,
                     attributes: None,
                     attribute_comparison: None,
                     effects: None,
@@ -1058,14 +969,7 @@ impl BrowseIndex {
                     }),
                 }
             })
-            .map_err(|_| {
-                Issue::new(
-                    "unknown_type",
-                    "type_id",
-                    format!("Type {type_id} is absent from the pinned catalog."),
-                    false,
-                )
-            })
+            .map_err(|_| inspection::unknown_type(type_id, "type_id"))
     }
 
     pub(super) fn synchronizer_module_count(

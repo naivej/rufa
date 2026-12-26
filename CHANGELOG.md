@@ -4,6 +4,7 @@
 
 ### Features
 
+- Label up to 128 type IDs in one `browse_catalog` call with `type_ids`. Add descriptions, traits, damage weights or Market columns for the whole list. Unknown IDs keep their positions with an explanation.
 - Compare DPS and volley damage against up to 200 extra resistance layers in one `profiles` request. Read each channel and total in input order while keeping the primary target and tank results.
 - Compare missile damage across target resistance layers in a single range, speed or signature graph. Each layer retains its own adaptive plot. Read the consecutive marker counts in `by_resistance`.
 - Compare up to 128 loadouts in one `evaluate_fits` call with a shared fit, a pilot and rows of module, charge or implant type IDs. Use `variants[row_to_variant[i]]` to read the result or validation error for table row `i`. Repeated rows share a single result.
@@ -36,6 +37,7 @@
 
 ### Fixes
 
+- Require exactly one item selector in catalog discovery. Clients can detect mixed selectors and misspelled options before sending a request.
 - Bound new catalog scans during bursts of distinct requests. Cached and matching requests still succeed while excess searches receive a retryable error.
 - Keep saved-fit pages readable when a damaged title or note occurs on the following page. The cursor checks only whether a later ID exists.
 - Advertise pilot skill levels from 0 through 5 in evaluation and skill import. A rejected candidate still reports the value it received.

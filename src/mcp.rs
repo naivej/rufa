@@ -1236,6 +1236,9 @@ impl Server {
                 .await
                 .map(Response::Search),
             Request::Search(query) => preview.browse_catalog(query).map(Response::Search),
+            Request::List(items) => preview
+                .inspect_catalog_items(items, &context.ct)
+                .map(Response::List),
             Request::Exact(item) => preview
                 .inspect_catalog_item(item, context.ct)
                 .await

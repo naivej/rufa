@@ -1,8 +1,9 @@
 //! Public MCP choices map to the existing typed Pyfa operations.
 use super::*;
 use rufa::preview::{
-    AttributeOverrides, BrowseRecentMarketItems, CombatProfileEditRow, CombatProfileKind,
-    ExportedAttributeOverrides, FitMarketCharges, RecentMarketItems,
+    AttributeOverrides, BrowseRecentMarketItems, CatalogItems, CombatProfileEditRow,
+    CombatProfileKind, ExportedAttributeOverrides, FitMarketCharges, InspectCatalogItems,
+    RecentMarketItems,
 };
 
 #[derive(JsonSchema)]
@@ -10,6 +11,7 @@ use rufa::preview::{
 pub(super) enum CatalogRequest {
     Search(BrowseCatalog),
     Exact(InspectCatalogItem),
+    List(InspectCatalogItems),
     Browse(CatalogBrowser),
 }
 
@@ -18,12 +20,14 @@ impl<'de> Deserialize<'de> for CatalogRequest {
         let value = serde_json::Value::deserialize(deserializer)?;
         if value.get("text").is_some() {
             serde_json::from_value(value).map(Self::Search)
+        } else if value.get("type_ids").is_some() {
+            serde_json::from_value(value).map(Self::List)
         } else if value.get("type_id").is_some() || value.get("name").is_some() {
             serde_json::from_value(value).map(Self::Exact)
         } else if value.get("view").is_some() {
             serde_json::from_value(value).map(Self::Browse)
         } else {
-            return Err(serde::de::Error::custom("Supply text for search, name or type_id for one exact item, or view for ship_groups, market_groups, items or recent."));
+            return Err(serde::de::Error::custom("Supply text for search, name or type_id for one exact item, type_ids for up to 128 display names, or view for ship_groups, market_groups, items or recent."));
         }.map_err(serde::de::Error::custom)
     }
 }
@@ -156,6 +160,7 @@ impl From<MarketSelection> for BrowseMarketItems {
 pub(super) enum CatalogResponse {
     Search(CatalogPage),
     Exact(Box<CatalogItemDetails>),
+    List(CatalogItems),
     Ships(ShipGroupPage),
     Market(MarketGroupPage),
     Items(MarketItemPage),
