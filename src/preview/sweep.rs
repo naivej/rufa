@@ -181,16 +181,14 @@ impl TypeSweep {
                 false,
             ));
         }
-        // For a fitting shortlist, activated launchers with the same type and
-        // no individual modifiers contribute by magazine mix. Keep assignments
-        // for full racks and for invalid or unloaded cells with positional errors.
+        // The pinned standard charges have identical fitting requirements,
+        // effect and damage amount. Kestrel and pilot bonuses apply equally to
+        // each damage type. Columns report the total, never its damage split.
+        // Keep the original assignments for full fits and positional errors.
         if totals_only && interchangeable_launchers(&base, &vary) {
             for row in &mut rows {
-                if row
-                    .iter()
-                    .all(|id| id.is_some_and(|charge| STANDARD_LIGHT_MISSILES.contains(&charge)))
-                {
-                    row.sort_unstable();
+                if row.iter().all(|id| id.is_some_and(is_standard_missile)) {
+                    row.fill(Some(SCOURGE));
                 }
             }
         }
@@ -212,31 +210,38 @@ impl TypeSweep {
     }
 }
 
-// The four basic light missiles differ in damage type. Faction rounds
-// with different damage amounts keep their original accumulation order.
-const STANDARD_LIGHT_MISSILES: std::ops::RangeInclusive<TypeId> = 210..=213;
+const SCOURGE: TypeId = 210;
+
+fn is_standard_missile(id: TypeId) -> bool {
+    matches!(id, SCOURGE | 211..=213)
+}
 
 fn interchangeable_launchers(base: &Fit, vary: &[TypeField]) -> bool {
-    use refine_data::LIGHT_MISSILE_LAUNCHER_I;
+    use refine_data::LIGHT_MISSILE_LAUNCHER_I as LAUNCHER;
     base.ship_type_id == refine_data::KESTREL
         && base.unsupported_equipment(false).is_none()
-        && (2..=4).contains(&vary.len())
-        && vary.iter().all(|field| {
-            matches!(*field, TypeField::Charge(i)
-            if base.modules[i].type_id == LIGHT_MISSILE_LAUNCHER_I)
-        })
+        && base
+            .modules
+            .iter()
+            .filter(|m| m.type_id == LAUNCHER)
+            .count()
+            <= 4
+        && vary.iter().all(
+            |field| matches!(*field, TypeField::Charge(i) if base.modules[i].type_id == LAUNCHER),
+        )
         && base.modules.iter().enumerate().all(|(i, module)| {
-            if module.type_id != LIGHT_MISSILE_LAUNCHER_I {
-                return refine_data::find_module(module.type_id, false).is_some();
+            if module.type_id != LAUNCHER {
+                // Other weapon types can change damage accumulation order.
+                return refine_data::find_module(module.type_id, false).is_some_and(|m| {
+                    m.charges.is_empty() && m.rack != refine_core::ModuleRack::High
+                });
             }
             module.state.is_none_or(|s| s == ModuleState::Active)
                 && module.mutation.is_none()
                 && module.range_m.is_none()
                 && module.spool.is_none()
                 && (vary.contains(&TypeField::Charge(i))
-                    || module
-                        .charge_type_id
-                        .is_some_and(|id| STANDARD_LIGHT_MISSILES.contains(&id)))
+                    || module.charge_type_id.is_some_and(is_standard_missile))
         })
 }
 

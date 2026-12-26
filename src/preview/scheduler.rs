@@ -2334,7 +2334,7 @@ mod tests {
         use serde_json::json;
 
         // A full result distinguishes all four slot assignments. Projected
-        // totals distinguish only the 35 unordered mixes of four ammunition types.
+        // totals and diagnostics are identical for these four basic missiles.
         async fn compare(columns: Option<[&str; 2]>, unique: usize) {
             let db = std::env::var_os("RUFA_EVE_DB").unwrap();
             let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
@@ -2393,7 +2393,7 @@ mod tests {
         }
         runtime().block_on(async {
             compare(None, 256).await;
-            compare(Some(["paper_dps", "cpu_free_tf"]), 35).await;
+            compare(Some(["paper_dps", "cpu_free_tf"]), 1).await;
         });
     }
 
