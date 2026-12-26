@@ -81,7 +81,7 @@ enum TypeField {
 
 /// Retain the first occurrence of each distinct job. Every input row
 /// names its variant, including rows whose fit will fail validation.
-fn group(rows: &mut Vec<Vec<Option<TypeId>>>) -> Vec<usize> {
+fn group_rows(rows: &mut Vec<Vec<Option<TypeId>>>) -> Vec<usize> {
     let mut unique_indices = HashMap::with_capacity(rows.len());
     let mut order = Vec::with_capacity(rows.len());
     rows.retain(|row| {
@@ -162,7 +162,7 @@ impl TypeSweep {
                 }
             }
         }
-        let order = group(&mut rows);
+        let order = group_rows(&mut rows);
         let fits = rows.into_iter().map(move |row| {
             let mut fit = base.clone();
             for (&field, id) in vary.iter().zip(row) {
