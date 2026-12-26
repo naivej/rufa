@@ -444,41 +444,12 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
     let mut unsupported = loss["fit"].clone();
     unsupported["ship_type_id"] = json!(1);
     let pilot = loss["scenario"]["pilot"].clone();
-    let mut child = server_command()
-        .args(["mcp", "--eve-db"])
-        .arg(db)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut output = BufReader::new(child.stdout.take().unwrap());
-    let mut call = |message: Value| -> Value {
-        writeln!(input, "{message}").unwrap();
-        input.flush().unwrap();
-        if message.get("id").is_none() {
-            return Value::Null;
-        }
-        let mut line = String::new();
-        assert!(output.read_line(&mut line).unwrap() > 0);
-        serde_json::from_str(&line).unwrap()
-    };
-    call(
-        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"local-fixture-test","version":"1"}}}),
-    );
-    call(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
     let arguments = json!({"candidates":[
         {"fit":loss["fit"],"pilot":pilot},
         {"fit":edited,"pilot":pilot},
         {"fit":unsupported,"pilot":pilot}
     ]});
-    let evaluate = |id: u64, name: &str| {
-        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
-               "params":{"name":name,"arguments":arguments}})
-    };
-    let retired = call(evaluate(2, "evaluate_local_fits"));
-    assert_eq!(retired["error"]["message"], "tool not found");
-    let response = call(evaluate(3, "evaluate_fits"));
+    let response = evaluate_candidates(db, arguments);
     let data = &response["result"]["structuredContent"];
     assert_eq!(data["settings"]["security"], "hisec");
     assert_eq!(data["settings"]["implant_source"], "fit");
@@ -507,8 +478,87 @@ fn stdio_local_candidates_compare_loss_and_report_unsupported_input() {
         data["variants"][0]["metrics"]["resources"]["powergrid_mw"],
         data["variants"][1]["metrics"]["resources"]["powergrid_mw"]
     );
+}
+
+fn evaluate_candidates(db: PathBuf, arguments: Value) -> Value {
+    let mut child = server_command()
+        .args(["mcp", "--eve-db"])
+        .arg(db)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut output = BufReader::new(child.stdout.take().unwrap());
+    let mut call = |message: Value| -> Value {
+        writeln!(input, "{message}").unwrap();
+        input.flush().unwrap();
+        if message.get("id").is_none() {
+            return Value::Null;
+        }
+        let mut line = String::new();
+        assert!(output.read_line(&mut line).unwrap() > 0);
+        serde_json::from_str(&line).unwrap()
+    };
+    call(
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"local-fixture-test","version":"1"}}}),
+    );
+    call(json!({"jsonrpc":"2.0","method":"notifications/initialized"}));
+    let evaluate = |id: u64, name: &str| {
+        json!({"jsonrpc":"2.0","id":id,"method":"tools/call",
+               "params":{"name":name,"arguments":arguments}})
+    };
+    let retired = call(evaluate(2, "evaluate_local_fits"));
+    assert_eq!(retired["error"]["message"], "tool not found");
+    let response = call(evaluate(3, "evaluate_fits"));
     drop(input);
     assert!(child.wait().unwrap().success());
+    response
+}
+
+// The integration test links the ordinary Cargo library. Native CI points
+// server_command at the two-file installation with the packaged local source.
+#[test]
+#[ignore = "requires the pinned Pyfa eve.db"]
+fn stdio_local_fittings_match_the_unbundled_evaluator() {
+    use rufa::{EvaluationEngine, RefineEvaluator};
+    let db = pinned_database();
+    let evaluator = RefineEvaluator::open_local(&db).unwrap();
+    let mut candidates = Vec::new();
+    let mut expected = Vec::new();
+    for level in [5, 0, 3] {
+        let pilot = json!({"default_skill_level":level,"skill_levels":{}});
+        let scenario = serde_json::from_value(json!({
+            "pilot":pilot, "damage_pattern":[25,25,25,25], "factor_reload":false,
+            "implant_source":"fit", "system_security":"hisec",
+            "spool":{"kind":"spool_scale","amount":1}
+        }))
+        .unwrap();
+        for count in 0..=4 {
+            let modules: Vec<_> = (0..count)
+                .map(|i| {
+                    json!({
+                        "type_id":499, "slot_index":3-i, "charge_type_id":210+i
+                    })
+                })
+                .collect();
+            let fit = json!({"ship_type_id":602, "modules":modules});
+            candidates.push(json!({"fit":fit,"pilot":pilot}));
+            let direct = evaluator
+                .evaluate(&serde_json::from_value(fit).unwrap(), &scenario)
+                .unwrap();
+            expected.push(serde_json::to_value(direct).unwrap());
+        }
+    }
+    let response = evaluate_candidates(db, json!({"candidates":candidates}));
+    let rows = response["result"]["structuredContent"]["variants"]
+        .as_array()
+        .unwrap();
+    assert_eq!(rows.len(), expected.len());
+    for (actual, expected) in rows.iter().zip(expected) {
+        assert_eq!(actual["outcome"], "complete", "{actual}");
+        assert_eq!(actual["metrics"], expected);
+    }
 }
 
 #[test]
