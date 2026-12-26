@@ -264,8 +264,27 @@ def normalize(entry):
 def archive_source(source, product_revision):
     """Keep the full offline dependency tree in one deterministic XZ stream."""
     archive = source.parent / f"rufa-{product_revision[:8]}-source.tar.xz"
-    with tarfile.open(archive, "w:xz", preset=6) as contents:
-        contents.add(source, arcname="source", filter=normalize)
+    # Keep related inputs near each other in the 16 MiB dictionary. In
+    # particular, different crate versions often contain the same source
+    # paths. Preserve every directory, checksum, license and platform file.
+    directories = [Path()]
+    files = []
+    for directory in directories:
+        with os.scandir(source / directory) as entries:
+            for entry in entries:
+                path = directory / entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    directories.append(path)
+                else:
+                    files.append(path)
+
+    def order(path):
+        within_crate = "/".join(path.parts[3:]) if path.parts[:2] == ("rufa", "vendor") else path.name
+        return path.suffix.lower(), within_crate, path.as_posix()
+
+    with tarfile.open(archive, "w:xz", preset=7) as contents:
+        for path in sorted(directories, key=Path.as_posix) + sorted(files, key=order):
+            contents.add(source / path, arcname=Path("source") / path, recursive=False, filter=normalize)
     return archive
 
 

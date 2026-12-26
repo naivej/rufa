@@ -21,17 +21,18 @@ from tools import prepare
 class PackageProperties(unittest.TestCase):
     def test_matching_source_is_relocatable_and_independent_of_checkout_times(self):
         files = {"rufa/.cargo/config.toml": b"[source.vendored-sources]\ndirectory='vendor'\n",
-                 "rufa/vendor/crate-1.0/src/lib.rs": b"pub fn build() {}\n",
-                 "rufa/vendor/crate-1.0/.cargo-checksum.json": b'{"files":{}}\n',
                  "refine/LICENSE": b"preserve the original line endings\r\n",
                  "notices/credits.txt": b"\x00NOTICE\n",
                  "tools/" + "release/" * 14 + "目录.rs": bytes(range(256)) * 9,
                  "BUILD.md": b""}
+        for crate, member in product(("a-1", "b-2", "c-3"), ("src/lib.rs", "src/io.rs", ".cargo-checksum.json", "LICENSE")):
+            files[f"rufa/vendor/{crate}/{member}"] = f"{crate}/{member}".encode()
         with TemporaryDirectory(prefix="rufa-src-") as temp:
             expected = None
             for i, timestamp in enumerate((0, 946684800, 1700000000)):
                 root = Path(temp) / str(i)
                 source = root / "new checkout"
+                (source / "empty").mkdir(parents=True)
                 for name in list(files)[::1 if i % 2 else -1]:
                     path = source / name
                     path.parent.mkdir(parents=True, exist_ok=True)
@@ -44,6 +45,12 @@ class PackageProperties(unittest.TestCase):
                     self.assertEqual(payload, expected)
                 expected = payload
                 with tarfile.open(archive, "r:xz") as bundle:
+                    names = bundle.getnames()
+                    self.assertEqual(len(names), len(set(names)))
+                    self.assertTrue(bundle.getmember("source/empty").isdir())
+                    for suffix in ("src/lib.rs", "src/io.rs", ".cargo-checksum.json"):
+                        rows = [i for i, name in enumerate(names) if name.endswith("/" + suffix)]
+                        self.assertEqual(rows, list(range(rows[0], rows[0] + 3)))
                     for member in bundle:
                         self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
                     bundle.extractall(root / "offline", filter="data")

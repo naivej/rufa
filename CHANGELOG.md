@@ -20,6 +20,7 @@
 - Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
 - Show only the revision sources and fields available to each capture, file import and purchase workflow. This trims another 33 KB from default discovery.
 - Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.
+- Reduce the offline source download by grouping similar files across vendored crates before compression.
 - Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
 - Expand each distinct table row once. Fitting columns share one calculation for standard light missiles in equivalent active Kestrel launchers. Full results preserve each magazine position.
 - Prepare local and fleet data in parallel. Comparing ships across tech levels now uses one local source and one pool of reusable fits.
