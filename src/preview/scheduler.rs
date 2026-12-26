@@ -2473,6 +2473,65 @@ mod tests {
 
     #[test]
     #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
+    fn independent_local_candidates_reuse_a_shortlist_after_scanning_new_fits() {
+        use serde_json::json;
+
+        runtime().block_on(async {
+            let db = std::env::var_os("RUFA_EVE_DB").unwrap();
+            let mut preview = super::super::Preview::open(std::path::Path::new(&db)).unwrap();
+            let work = count_evaluations(&mut preview);
+            let cancel = CancellationToken::new();
+            // A pilot revisits one batch, scans five disjoint batches of
+            // alternatives and returns to the same controls in reverse order.
+            let input = |level, reverse| {
+                let mut rows: Vec<_> = (0..128)
+                    .map(|n| [1, 4, 16, 64].map(|step| 210 + (n / step) % 4))
+                    .collect();
+                if reverse {
+                    rows.reverse();
+                }
+                serde_json::from_value(json!({
+                    "pilot":{"default_skill_level":level,"skill_levels":{}},
+                    "candidates":{
+                        "base":{"ship_type_id":602,"modules":vec![json!({"type_id":499});4]},
+                        "vary":[{"charge_at":0},{"charge_at":1},{"charge_at":2},{"charge_at":3}],
+                        "rows":rows,
+                    }
+                }))
+                .unwrap()
+            };
+            let mut reference = Vec::new();
+            for (i, level) in [5, 5, 0, 1, 2, 3, 4, 5, 0].into_iter().enumerate() {
+                let before = work.load(Ordering::SeqCst);
+                let reversed = i == 7;
+                let reply = preview
+                    .evaluate_local(input(level, reversed), &cancel)
+                    .await
+                    .unwrap();
+                let mut fits = Vec::new();
+                for row in reply.variants {
+                    let row = serde_json::to_value(row).unwrap();
+                    assert_eq!(row["outcome"], "complete", "{row}");
+                    fits.push(row["metrics"].clone());
+                }
+                assert_eq!(fits.len(), 128);
+                if reversed {
+                    fits.reverse();
+                }
+                if i == 0 {
+                    reference = fits;
+                } else if level == 5 {
+                    assert_eq!(fits, reference);
+                }
+                let measured = work.load(Ordering::SeqCst) - before;
+                let expected = if i > 0 && level == 5 { 0 } else { 128 };
+                assert_eq!(measured, expected, "call {i}, skill level {level}");
+            }
+        });
+    }
+
+    #[test]
+    #[ignore = "requires the pinned Pyfa database via RUFA_EVE_DB"]
     fn independent_local_candidates_reuse_a_whole_magazine_sweep() {
         use serde_json::json;
 
@@ -4181,6 +4240,52 @@ mod tests {
                 assert!(Arc::ptr_eq(&control, &measure(0, 8).await.unwrap()));
             }
         });
+    }
+
+    #[test]
+    fn revisited_fits_share_the_byte_and_count_limits_with_new_fits() {
+        // Exercise the entry limit with small fits, then make bytes the
+        // limiting factor. A newer set of controls replaces the older set.
+        const MIB: usize = 1024 * 1024;
+        let fitting = |id: u32| {
+            let mut hash = [0; 32];
+            hash[..4].copy_from_slice(&id.to_le_bytes());
+            Key::Fit(
+                hash,
+                ScenarioKey::Preset(PilotPreset::All5),
+                MetricKey::Fitting,
+            )
+        };
+        for cost in [1024, 2048, 4096, 32768, 131072, 262144] {
+            let mut cache = cache::Results::default();
+            let capacity = (MIB / cost).min(512) as u32;
+            let protected = capacity / 4;
+            let mut next = 0;
+            for _ in 0..3 {
+                let controls = next..next + protected;
+                for id in controls.clone() {
+                    cache.remember(fitting(id), Product::Fit(result()), cost);
+                    assert!(cache.get(fitting(id)).is_some());
+                }
+                next += protected;
+                // Once the budget is full, each ordinary insertion must
+                // replace one ordinary result, including demoted controls.
+                for id in next..next + 2 * capacity {
+                    cache.remember(fitting(id), Product::Fit(result()), cost);
+                    assert!(cache.values().count() <= capacity as usize);
+                }
+                next += 2 * capacity;
+                assert_eq!(cache.values().count(), capacity as usize);
+                cache.remember(fitting(next), Product::Fit(result()), MIB);
+                assert!(cache.get(fitting(next)).is_none());
+                if controls.start != 0 {
+                    assert!(cache.get(fitting(0)).is_none());
+                }
+                for id in controls.rev() {
+                    assert!(cache.get(fitting(id)).is_some());
+                }
+            }
+        }
     }
 
     #[test]

@@ -13,10 +13,13 @@ pub(super) const LIMIT: usize = MAX_FITS + MAX_OTHER;
 // Opaque engine preparations have a separate hard count limit.
 const FIT_BYTES: usize = 1024 * 1024;
 const OTHER_BYTES: usize = 1024 * 1024;
+const REUSED_FITS: usize = MAX_FITS / 4;
+const REUSED_BYTES: usize = FIT_BYTES / 4;
 
 #[derive(Default)]
 pub(super) struct Results {
-    fits: History,
+    recent_fits: History,
+    reused_fits: History,
     other: History,
 }
 
@@ -27,38 +30,62 @@ struct History {
 }
 
 impl History {
-    fn remove(&mut self, key: &Key) {
-        if let Some((_, cost)) = self.entries.remove(key) {
-            self.bytes -= cost;
-        }
+    fn remove(&mut self, key: &Key) -> Option<(Product, usize)> {
+        let entry = self.entries.remove(key)?;
+        self.bytes -= entry.1;
+        Some(entry)
     }
 
-    fn insert(&mut self, key: Key, value: Product, cost: usize, limit: usize, budget: usize) {
+    fn insert(&mut self, key: Key, value: Product, cost: usize) {
         if let Some((_, old)) = self.entries.insert(key, (value, cost)) {
             self.bytes -= old;
         }
         self.bytes += cost;
-        while self.entries.len() > limit || self.bytes > budget {
-            let (_, (_, old)) = self.entries.pop_front().unwrap();
-            self.bytes -= old;
+    }
+
+    fn pop_oldest(&mut self) -> (Key, Product, usize) {
+        let (key, (value, cost)) = self.entries.pop_front().expect("history over capacity");
+        self.bytes -= cost;
+        (key, value, cost)
+    }
+
+    fn trim(&mut self, count: usize, bytes: usize) {
+        while self.entries.len() > count || self.bytes > bytes {
+            self.pop_oldest();
         }
     }
 }
 
 impl Results {
-    fn history(&mut self, key: Key) -> &mut History {
-        if matches!(key, Key::Fit(_, _, MetricKey::Fitting)) {
-            &mut self.fits
-        } else {
-            &mut self.other
+    // Keep a regularly compared shortlist available across one-off scans.
+    // Protect up to one batch after a second use, charging both lists to the
+    // same budget. A newer shortlist can demote the old one at any time.
+    fn fitting(&mut self, key: Key) -> Option<Product> {
+        if let Some((value, _)) = self.reused_fits.entries.to_back(&key) {
+            return Some(value.clone());
         }
+        let (value, cost) = self.recent_fits.remove(&key)?;
+        if cost > REUSED_BYTES {
+            self.recent_fits.insert(key, value.clone(), cost);
+        } else {
+            self.reused_fits.insert(key, value.clone(), cost);
+            while self.reused_fits.entries.len() > REUSED_FITS
+                || self.reused_fits.bytes > REUSED_BYTES
+            {
+                let (old, value, cost) = self.reused_fits.pop_oldest();
+                self.recent_fits.insert(old, value, cost);
+            }
+        }
+        Some(value)
     }
 
     pub(super) fn get(&mut self, key: Key) -> Option<Product> {
-        let history = self.history(key);
-        let (product, _) = history.entries.to_back(&key)?;
+        if matches!(key, Key::Fit(_, _, MetricKey::Fitting)) {
+            return self.fitting(key);
+        }
+        let (product, _) = self.other.entries.to_back(&key)?;
         if product.failed() {
-            history.remove(&key);
+            self.other.remove(&key);
             return None;
         }
         Some(product.clone())
@@ -75,8 +102,13 @@ impl Results {
 
     pub(super) fn remember(&mut self, key: Key, value: Product, cost: usize) {
         if matches!(key, Key::Fit(_, _, MetricKey::Fitting)) {
-            if cost <= FIT_BYTES {
-                self.fits.insert(key, value, cost, MAX_FITS, FIT_BYTES);
+            if cost <= FIT_BYTES - self.reused_fits.bytes {
+                self.reused_fits.remove(&key);
+                self.recent_fits.insert(key, value, cost);
+                self.recent_fits.trim(
+                    MAX_FITS - self.reused_fits.entries.len(),
+                    FIT_BYTES - self.reused_fits.bytes,
+                );
             }
             return;
         }
@@ -118,14 +150,16 @@ impl Results {
                 self.other.remove(&old);
             }
         }
-        self.other.insert(key, value, cost, MAX_OTHER, OTHER_BYTES);
+        self.other.insert(key, value, cost);
+        self.other.trim(MAX_OTHER, OTHER_BYTES);
     }
 
     #[cfg(test)]
     pub(super) fn values(&self) -> impl Iterator<Item = &Product> {
-        self.fits
+        self.recent_fits
             .entries
             .values()
+            .chain(self.reused_fits.entries.values())
             .chain(self.other.entries.values())
             .map(|(p, _)| p)
     }

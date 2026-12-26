@@ -28,7 +28,7 @@
 - Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.
 - Download a smaller `.tar.xz` archive on Windows, Linux and macOS. Extract it with `tar -xf` followed by the filename in the download folder.
 - Reduce the offline source download by grouping similar files across vendored crates before compression.
-- Reuse complete fitting batches across calls. Recent fittings have a separate memory budget from fleets, reports and graphs, so scanning loadouts keeps expensive graph preparations available.
+- Reopen a frequently used shortlist without recalculating it after a long scan. Reused fits can claim up to a quarter of the fitting cache. Fleets, reports and graphs retain their separate budget.
 - Expand each distinct table row once. Identical active Kestrel launchers share fitting columns across permutations of the same ammunition. Standard light missiles share one result when only totals are needed. Full results preserve each magazine position.
 - Open the first local fit faster with Refine data prepared during the release build. Rufa still verifies your entire `eve.db` and leaves no cache files behind.
 - Prepare local and fleet data in parallel. Comparing ships across tech levels now uses one local source and one pool of reusable fits.
