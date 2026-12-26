@@ -88,7 +88,7 @@ pub(super) fn transport(
 ) -> impl Transport<RoleServer, Error = std::io::Error> {
     Stdio(
         AsyncRwTransport::<Encoding, _, _>::new(input, output)
-            .with_max_line_length(super::MAX_INPUT_LINE_BYTES),
+            .with_max_line_length(rufa::preview::MAX_INPUT_LINE_BYTES),
     )
 }
 

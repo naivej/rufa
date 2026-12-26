@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+### Features
+
+- Compare up to 128 loadouts in one `evaluate_fits` call with a shared fit, a pilot and rows of module, charge or implant type IDs. Rows retain their own validation results and input order.
+
+### Improvements
+
+- Read evaluation arguments directly from the MCP request and encode successful tools once. Multi-view analyses reuse the bytes checked against the 2 MiB limit.
+
 ## 0.1.4
 
 ### Features

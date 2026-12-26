@@ -77,6 +77,7 @@ mod search;
 pub mod setup;
 mod ship_groups;
 mod skill_text;
+mod sweep;
 mod tengu;
 mod vexor;
 mod xml;
@@ -253,6 +254,7 @@ pub use skill_text::{
     CatalogSkillDependent, CatalogSkillDependentPage, CatalogSkillInfo, CatalogSkillRequirement,
     ImportSkillText, ImportedSkillText, InspectCatalogSkills,
 };
+pub use sweep::{LocalCandidates, TypeSweep};
 
 const MAX_WORKSPACES: usize = 8;
 const MAX_REVISIONS: usize = 32;
@@ -267,6 +269,8 @@ const MAX_EDITS: usize = 8;
 const MAX_VARIANTS: usize = 8;
 const PILOTS: [PilotPreset; 3] = [PilotPreset::All0, PilotPreset::All5, PilotPreset::Captured];
 const MAX_LOCAL_CANDIDATES: usize = 128;
+// Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
+pub const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
 const MAX_COMPARISONS: usize = 16;
 const REFINE_REVISION: &str = "489604fedc820e5739456716ce0def318a1eb8c9";
 const CAPACITOR_EXAMPLE_EFT: &str = "[Kestrel, Four missiles with active tank]\n\n\

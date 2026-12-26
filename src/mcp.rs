@@ -202,9 +202,6 @@ mod wire;
 use specialists::*;
 use wire::Json;
 
-// Eight 4096-byte EFT inputs can expand sixfold under JSON escaping.
-const MAX_INPUT_LINE_BYTES: usize = 256 * 1024;
-
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct InspectPyfaPreferencesRequest {

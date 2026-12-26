@@ -3,8 +3,8 @@
 
 use super::{
     ComparisonMetrics, EvaluateLocalFits, Fit, Implementation, Issue, LOCAL_SETTINGS,
-    LocalCandidate, LocalColumn, LocalEvaluationResult, LocalFitMetrics, LocalMetrics,
-    LocalRevisionReference, LocalVariant, MAX_LOCAL_CANDIDATES, ModuleState, Preview,
+    LocalCandidate, LocalCandidates, LocalColumn, LocalEvaluationResult, LocalFitMetrics,
+    LocalMetrics, LocalRevisionReference, LocalVariant, MAX_LOCAL_CANDIDATES, ModuleState, Preview,
     ReactiveArmorPattern, Settings, StructureSecurity, SystemSecuritySelection, Workspaces,
     check_bay_survival, check_length, content_hash, drone_stacks, fighter_light_slots_issue,
     fitting_metrics, implementation, mutated_drone, mutation_clamp_issue, pilot_security,
@@ -52,6 +52,16 @@ struct FitInput {
 }
 
 impl FitInput {
+    fn inline(fit: Arc<Fit>) -> Self {
+        Self {
+            fit,
+            known_hash: None,
+            stored_security: None,
+            stored_pilot_security: Default::default(),
+            reactive_armor_pattern: None,
+        }
+    }
+
     fn pinned(r: &super::Revision) -> Result<Self, Issue> {
         r.check_local_source()?;
         Ok(Self {
@@ -84,6 +94,18 @@ struct Candidate {
 }
 
 impl Candidate {
+    fn shared_pilot(input: Result<FitInput, Issue>) -> Self {
+        Self {
+            pilot: None,
+            target_hp: None,
+            system_security: None,
+            pilot_security: None,
+            incoming_damage_weights: None,
+            source: None,
+            input,
+        }
+    }
+
     fn resolve(candidate: LocalCandidate, workspaces: &Workspaces) -> Self {
         match candidate {
             LocalCandidate::Inline {
@@ -100,13 +122,7 @@ impl Candidate {
                 pilot_security,
                 incoming_damage_weights,
                 source: None,
-                input: Ok(FitInput {
-                    fit: Arc::from(fit),
-                    known_hash: None,
-                    stored_security: None,
-                    stored_pilot_security: Default::default(),
-                    reactive_armor_pattern: None,
-                }),
+                input: Ok(FitInput::inline(Arc::from(fit))),
             },
             LocalCandidate::Revision {
                 workspace,
@@ -168,15 +184,7 @@ impl Preview {
             scheduled: OnceLock::new(),
             unknown_skill: OnceLock::new(),
         };
-        let candidate = Candidate {
-            pilot: None,
-            target_hp: None,
-            system_security: None,
-            pilot_security: None,
-            incoming_damage_weights: None,
-            source: None,
-            input: FitInput::pinned(input),
-        };
+        let candidate = Candidate::shared_pilot(FitInput::pinned(input));
         match self.local_candidate(0, candidate, &batch, cancel).await? {
             LocalVariant::Complete {
                 metrics: LocalMetrics::Fitting(fit),
@@ -268,25 +276,45 @@ impl Preview {
                 true,
             )
         })?;
-        // Resolve membership for the whole batch before awaiting any evaluation.
-        let candidates = {
-            let workspaces = self.lock()?;
-            request
-                .candidates
-                .into_iter()
-                .map(|candidate| Candidate::resolve(candidate, &workspaces))
-                .collect::<Vec<_>>()
+        let candidates: Box<dyn Iterator<Item = Candidate> + Send> = match request.candidates {
+            LocalCandidates::List(list) => {
+                if request.pilot.is_none()
+                    && let Some(index) = list.iter().position(|row| match row {
+                        LocalCandidate::Inline { pilot, .. }
+                        | LocalCandidate::Revision { pilot, .. } => pilot.is_none(),
+                    })
+                {
+                    return Err(Issue::new(
+                        "missing_pilot",
+                        format!("candidates[{index}].pilot"),
+                        "Provide a pilot on this candidate or set one for the whole comparison.",
+                        false,
+                    ));
+                }
+                // Snapshot all referenced revisions before the first await.
+                let workspaces = self.lock()?;
+                let rows: Vec<_> = list
+                    .into_iter()
+                    .map(|item| Candidate::resolve(item, &workspaces))
+                    .collect();
+                Box::new(rows.into_iter())
+            }
+            LocalCandidates::Sweep(sweep) => {
+                if request.pilot.is_none() {
+                    return Err(Issue::new(
+                        "missing_pilot",
+                        "pilot",
+                        "Set a shared pilot for the type ID table.",
+                        false,
+                    ));
+                }
+                Box::new(
+                    sweep
+                        .fits()?
+                        .map(|fit| Candidate::shared_pilot(Ok(FitInput::inline(Arc::new(fit))))),
+                )
+            }
         };
-        if request.pilot.is_none()
-            && let Some(index) = candidates.iter().position(|row| row.pilot.is_none())
-        {
-            return Err(Issue::new(
-                "missing_pilot",
-                format!("candidates[{index}].pilot"),
-                "Provide a pilot on this candidate or set one for the whole comparison.",
-                false,
-            ));
-        }
         let batch = Batch {
             pilot: request.pilot.as_ref(),
             settings,
@@ -296,7 +324,6 @@ impl Preview {
             unknown_skill: OnceLock::new(),
         };
         let pending = candidates
-            .into_iter()
             .enumerate()
             .map(|(index, row)| self.local_candidate(index, row, &batch, cancellation));
         let variants = self.ordered_variants(pending).await?;

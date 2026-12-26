@@ -923,8 +923,7 @@ pub struct EvaluateLocalFits {
     #[serde(default, deserialize_with = "present")]
     #[schemars(with = "Pilot", default, skip_serializing_if = "Option::is_none")]
     pub pilot: Option<Pilot>,
-    #[schemars(length(min = 1, max = super::MAX_LOCAL_CANDIDATES))]
-    pub candidates: Vec<LocalCandidate>,
+    pub candidates: super::LocalCandidates,
     /// For fitting, shield_repair or propulsion, return only these numeric columns and diagnostics.
     /// Values follow column order. Damage is total, free resources are capacity minus used, null means unavailable.
     #[schemars(length(min = 1), extend("uniqueItems" = true))]
