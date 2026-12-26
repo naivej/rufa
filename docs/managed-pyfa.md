@@ -1,122 +1,114 @@
 # Managed Pyfa setup
 
-For read-only access, use [plain Rufa](../README.md#setup). To save fits or
-share a Pyfa window, **close ordinary Pyfa** and keep it closed throughout
-managed use. Ordinary Pyfa ignores the profile lease. Try a disposable copy
-of your profile first.
+By default, Rufa can already **read** your Pyfa profile (`~/.pyfa`) with no extra flags — see [README](../README.md#setup). You only need this guide if you want Rufa to **save changes back into Pyfa** or **work alongside an open Pyfa window**.
+
+## Choose a mode
+
+| Mode | What it lets you do | Setup | While using Rufa |
+| --- | --- | --- | --- |
+| **Offline saves** | Save, copy, rename, or delete fits and update pilot skills directly in Pyfa, with automatic backups | Run `rufa setup-offline` (no Python or internet needed) | Keep ordinary Pyfa closed |
+| **Live desktop** | Co-pilot Pyfa together: your agent sees open tabs, temporary skill tweaks and Undo/Redo history, and updates appear live in the window | Run `rufa setup-live` (needs 64-bit Python 3.12–3.14) | Rufa opens its own Pyfa window (keep ordinary Pyfa closed) |
+
+Start with **Offline saves** unless you specifically want live tab visibility and co-piloting inside the Pyfa window.
+
+## Before you start
+
+- **Keep ordinary Pyfa closed** during setup and whenever Rufa has write access — ordinary Pyfa does not check Rufa's lock file, so running both at once can conflict. Try a copy of your profile folder first.
+- **Setup is safe to run:** Neither command opens Pyfa, modifies your saved fits, signs in to EVE, or edits your MCP client configuration. Plain `rufa mcp` stays read-only; write access only starts when you paste and use the printed server entry.
 
 ## Offline saves
 
-Run this command from a terminal.
+Offline setup needs only the `rufa` binary, the matching `eve.db`, and an existing up-to-date Pyfa profile (no Python or internet needed). If you have never opened Pyfa before, open and close it once so it creates `saveddata.db`. If your profile is from an older Pyfa version (schema 50), use **Live desktop** below so Rufa can back it up and upgrade it safely on first launch.
+
+Run this in a terminal:
 
 ```sh
 rufa setup-offline
 ```
 
-Paste the printed `rufa` server entry into your MCP client and restart it.
-Offline setup needs the Rufa binary, the matching `eve.db` and an existing
-schema 51 profile. Setup works without Python or network access.
-Rufa backs up the profile before each managed write.
+Paste the printed `rufa` server entry into your MCP client and restart it. Rufa automatically backs up `saveddata.db` before every change.
 
 ## Live desktop
 
-Keep the executable, native library and `launcher.py` together from one
-trusted release archive. A single binary copied into Pyfa needs the other
-two files for live setup. Check the archive before extracting it. Setup
-checks the launcher and required native symbols. Different builds can
-export the same symbols.
+Live setup prepares a private Pyfa runtime so Rufa can open and co-pilot its own Pyfa window. Before running it:
 
-Install standard 64-bit release CPython 3.12, 3.13 or 3.14 with the usual GIL.
-The setup workflow has been replayed on Windows x64 for all three minors.
-Native Linux and macOS setup qualification is pending. Run the command
-below, paste the complete server entry and restart the MCP client. Rufa
-starts a shared Pyfa window when the server starts.
+- **Keep the release files together:** Put `rufa`, the native library (`rufa.dll` / `librufa.so` / `librufa.dylib`), and `launcher.py` from the **same** Rufa release archive in one folder (a single `rufa` binary copied into Pyfa is not enough for live setup).
+- **Install Python 3.12, 3.13, or 3.14 (64-bit):** Use a standard 64-bit release of Python (not a preview, free-threaded, or Windows Store build). Rufa never downloads or installs Python for you.
+- **Platform status:** Automated live setup has been tested on Windows (x64) with Python 3.12–3.14. Linux (x86_64) and Apple Silicon macOS support is included, with full platform testing still pending.
+
+Run this in a terminal:
 
 ```sh
 rufa setup-live
 ```
 
-First setup downloads pinned Pyfa source and packages. It uses an installed
-Python, creates a private virtual environment and installs hash-checked
-requirements with uv if available, otherwise venv and pip. A failed installer
-reports the error. Setup never installs Python or operating system packages.
-Keep the private installation under your own control.
+On first run, Rufa downloads the matching Pyfa source and verified Python packages into a private folder (using `uv` if installed, otherwise Python's built-in `venv` and `pip`) and prints a complete MCP server entry pointing to its private copy. Paste the full printed entry into your MCP client and restart it — Rufa will open its own Pyfa window when the server starts.
 
-- Use `--python PATH` to select the interpreter. Windows Store aliases cannot
-  serve as the interpreter. Use `--pyfa-source PATH` for a clean, exact
-  extraction of the pinned source ZIP. Package installation may still need
-  the network.
-- For an interface language override, use `--locale ja_JP` or another
-  available language. Setup checks the compiled catalog in `locale` beside
-  `eve.db` against the matching Pyfa Windows archive.
-- Linux uses the pinned GTK3 wheel built for Ubuntu 22.04. If a shared library
-  such as libtiff is missing, check the diagnostic. With a compiler, GTK3
-  development headers and wx build prerequisites installed, explicitly retry
-  with `--wx-source` to build the pinned wxPython source locally.
+### Optional live setup flags
 
-## Paths and access
+- **`--python PATH`:** Use a specific Python executable (absolute path).
+- **`--pyfa-source PATH`:** Use a clean local folder extracted from the pinned Pyfa source ZIP instead of downloading Pyfa's source (first setup still downloads Python packages over the internet).
+- **`--locale <locale>`:** Override Pyfa's UI language (e.g. `--locale ja_JP`; supported: `en_US`, `es_ES`, `fr_FR`, `it_IT`, `ja_JP`, `ko_KR`, `ru_RU`, `tr_TR`, `zh_CN`). Requires the matching `locale/<locale>/LC_MESSAGES/lang.mo` file beside `eve.db`.
+- **`--wx-source` (Linux only):** Linux uses a prebuilt Ubuntu 22.04 GTK3 package by default. If setup reports a missing system library (such as `libtiff`), install a C/C++ compiler and GTK3 build headers, then retry with `--wx-source` to build wxPython locally.
 
-Use absolute paths for overrides. Setup looks for `eve.db` beside the
-executable, in `app` or in the macOS Resources directory. Use `--eve-db PATH`
-for a separate Pyfa installation. Setup looks for `saveddata.db` in
-`saveddata`, `app/saveddata` and then `~/.pyfa`. Use `--profile PATH` to
-supply another profile directory. A schema 50 profile requires live mode.
-Only the leased desktop startup can migrate it after a verified backup.
+## Folders and custom paths
 
-The default `--backup` and `--install` directories are `backups` and `live`
-under the following locations.
+When you omit path flags, setup looks **relative to the `rufa` executable** (not your current terminal directory):
 
-| System | Private storage |
+- **Game data (`eve.db`):** Looks beside `rufa`, in `app/eve.db`, or in macOS `Resources/eve.db`. Pass `--eve-db PATH` if `rufa` is outside your Pyfa folder.
+- **Pyfa profile (`saveddata.db`):** Looks in `saveddata/`, `app/saveddata/`, and then your default Pyfa folder (`~/.pyfa` on macOS/Linux, `%USERPROFILE%\.pyfa` on Windows). Pass `--profile PATH` to pick another profile folder (such as a test copy).
+- **Private storage (`--backup` / `--install`):** By default, Rufa stores automatic backups in `backups` and live desktop files in `live` under:
+
+| System | Default folder |
 | --- | --- |
 | Windows | `%LOCALAPPDATA%\Rufa` |
-| Linux | `$XDG_DATA_HOME/rufa` or `$HOME/.local/share/rufa` |
+| Linux | `$XDG_DATA_HOME/rufa` (or `$HOME/.local/share/rufa`) |
 | macOS | `$HOME/Library/Application Support/Rufa` |
 
-Use separate private local directories outside Pyfa. Keep backups on the
-profile's volume and allow about 1 GiB for them. Setup creates missing private
-roots and the one-byte `rufa-profile.lease`, preserving existing permissions
-and backups. On Unix use owner-only profile and lease permissions. On Windows
-use private NTFS storage. If a lease is busy, stop the managed client and
-desktop before retrying. Leave the lease in place.
+Use absolute paths for all flags, and keep backup and live folders private and outside your Pyfa folder. Backups must stay on the **same local drive** as your profile (pass `--backup PATH` if your profile is on another drive) and need about 1 GiB of free space. On macOS/Linux, keep your profile and private folders owner-only; on Windows, use a local NTFS drive.
 
-The managed registration becomes the default for `attach_profile({})` even
-after moving the executable. Check `describe_environment.detected_pyfa_profile`
-for the selected path and `attach_profile` for `access.mode`. An explicit
-`save_directory` selects another profile read-only. A changed database may
-also lose managed access. Setup leaves the MCP client configuration untouched.
-Use `--json` for status, warnings or structured failure details. Copy only
-the server entry into your client.
+Setup creates missing private folders and a 1-byte lock file (`rufa-profile.lease`) next to `saveddata.db`, leaving existing backups and permissions alone. Leave `rufa-profile.lease` in place — if setup says the profile is busy, close your MCP client and Pyfa window, then try again.
 
-## Refresh and recovery
+Once you connect using a printed managed entry, your agent automatically opens that registered profile for saving instead of falling back to `~/.pyfa` — even in live mode, where Rufa runs from its private folder. Opening any other profile folder stays read-only, and replacing `saveddata.db` also falls back to read-only for safety.
 
-After updating Rufa or a system Python patch, stop the managed client and
-desktop. From the current extracted release run the following command, adding
-`--install PATH` if you chose a custom base.
+Add `--json` to either setup command for structured status, warnings, or error details (copy only the `mcpServers` entry into your MCP client). Run `rufa setup-offline --help` or `rufa setup-live --help` to see all options.
+
+## Updating and troubleshooting
+
+### Refreshing a live setup
+
+Run a refresh after any of these changes:
+
+- **Updating Rufa** — run the command from the **new** extracted release folder.
+- **Updating Python** — after a patch update on the same Python minor (e.g. `3.12.11` → `3.12.12`).
+- **Upgrading an older profile** — after live desktop startup upgrades an older Pyfa profile (schema 50 → 51) for the first time.
+
+Close your MCP client and managed Pyfa window, then run (add `--install PATH` if you used a custom install folder; `--refresh` accepts only `--install` and `--json`):
 
 ```sh
 rufa setup-live --refresh
 ```
 
-Replace the complete MCP entry and restart the client. Refresh verifies the
-old registration, installed files and database identity, then publishes a
-separate release using the existing source and environment offline. Keep
-previous releases while any client references them. A changed Python minor,
-Pyfa pin, replaced database, modified environment or manually edited
-registration requires a fresh private `--install` or the manual procedure.
+Replace the **entire** `rufa` server entry in your MCP client with the new printed entry and restart the client. Refresh works offline — it verifies your existing files and publishes a fresh copy inside your `live` folder while reusing the downloaded Pyfa source and Python environment.
 
-Repeat an identical setup to reprint its entry. Failed staging leaves the
-previous published configuration in place. Inspect the listed paths before
-removing unreferenced staging files. Preserve active releases, shared
-runtimes, profiles, leases and backups.
+If you want to change your profile, backup folder, language, or Python minor version (e.g. `3.12` → `3.13`), if a new Rufa release updates its pinned Pyfa version, or if you replaced `saveddata.db` or manually edited files inside the managed folder, run `rufa setup-live` with a fresh `--install PATH` instead (or use **Manual setup** below).
+
+### If setup fails or is interrupted
+
+- **Your existing setup stays intact:** Failed runs print no server entry and leave `saveddata.db`, existing backups, and any previous working live setup untouched.
+- **Reprinting an entry:** Running the exact same `setup-offline` or `setup-live` command again checks your setup and reprints its server entry without re-downloading anything.
+- **Cleaning up leftover files:** When a run fails, Rufa prints `Retained <path>` lines listing any folders it created. After checking those paths, you can delete failed leftover folders — or start clean with a new `--install PATH`. Do not delete `active.json`, any folder under `releases/` or `runtimes/` still used by an MCP client, `saveddata.db`, `rufa-profile.lease`, or `backups`.
 
 ## Manual setup
 
+To configure everything by hand instead of running `setup-offline` or `setup-live`:
+
 1. Pick your local Pyfa profile folder (the folder containing `saveddata.db`, e.g. `~/.pyfa` or a copy) and create a separate, private owner-only backup folder outside it on the same local drive (allow ~1 GiB for automatic backups).
 2. Create a 1-byte lock file named `rufa-profile.lease` next to `saveddata.db` if it is not already there (leave any existing lease or backup files alone):
-   - In PowerShell set `$path` to the lease path and run `$stream = [IO.File]::Open($path, [IO.FileMode]::CreateNew)`, then `try { $stream.WriteByte(0) } finally { $stream.Dispose() }`.
-   - On macOS or Linux run `(umask 077 && set -C && printf '\0' > /path/to/pyfa-profile/rufa-profile.lease)`.
+   - **Windows (PowerShell):** `$s = [IO.File]::Open("C:\path\to\pyfa-profile\rufa-profile.lease", [IO.FileMode]::CreateNew); try { $s.WriteByte(0) } finally { $s.Dispose() }`
+   - **macOS / Linux:** `(umask 077 && set -C && printf '\0' > /path/to/pyfa-profile/rufa-profile.lease)`
 
-### Offline saves
+### Manual offline setup
 
 Add your profile and backup folders to `"args"` in the MCP config from [README](../README.md#setup):
 
@@ -130,7 +122,7 @@ Add your profile and backup folders to `"args"` in the MCP config from [README](
 
 Restart your MCP client and ask your agent to inspect or save a fit — Rufa backs up `saveddata.db` automatically before every change.
 
-### Live desktop
+### Manual live desktop setup
 
 Live mode launches a managed Pyfa window from Pyfa's Python source so Rufa can see your open tabs and live edits.
 

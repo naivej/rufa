@@ -20,7 +20,7 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
 ## Setup
 
 1. **Download Rufa:** Download and extract your platform archive from the [latest release](https://github.com/naivej/rufa/releases/latest), then drop the `rufa` binary into your matching [Pyfa](https://github.com/pyfa-org/Pyfa/releases) folder (check `PYFA_PIN.release` in `launcher.py`). Rufa automatically finds `eve.db` (beside `rufa` or in `app/eve.db`) and your read-only Pyfa profile (`~/.pyfa`), and includes built-in EVE Online (ESI) sign-in.
-2. **Connect your MCP client:** Register `rufa` as a local `stdio` server:
+2. **Connect your MCP client:**
 
    ```json
    {
@@ -33,11 +33,12 @@ Connect Rufa to your AI agent, ask it to tweak fits and check stats. Rufa also l
    }
    ```
 
-   Ask your agent to connect EVE, inspect saved fits or send a fit to Tranquility — Rufa gives you a local link to log in and authorize on EVE Online.
-
-For **offline saves**, close ordinary Pyfa, run `rufa setup-offline` and use the printed server entry. For a **shared desktop**, keep all files from one extracted release together and run `rufa setup-live` with a compatible Python installation. See [Managed Pyfa setup](docs/managed-pyfa.md) for prerequisites, paths and refresh.
-
-If you keep `rufa` outside your Pyfa folder, add `"--eve-db", "/path/to/eve.db"` to `"args"`. For optional EVE (ESI) flags or a custom CCP app, see [EVE account setup](docs/esi-setup.md).
+- If you keep `rufa` outside your Pyfa folder, add `"--eve-db", "/path/to/eve.db"` to `"args"`.
+- For optional EVE (ESI) flags or a custom CCP app, see [EVE account setup](docs/esi-setup.md).
+- To let Rufa **save changes back to Pyfa**, close ordinary Pyfa, run one command, and paste the printed entry into your MCP client:
+    - **Offline saves:** Run `rufa setup-offline` (no Python or internet needed).
+    - **Live desktop:** Keep all files from the extracted Rufa release together and run `rufa setup-live` (needs 64-bit Python 3.12–3.14).
+    - See [Managed Pyfa setup](docs/managed-pyfa.md) for prerequisites, custom folders, updating later, or manual setup.
 
 ## License
 
