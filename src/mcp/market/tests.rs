@@ -8,7 +8,6 @@ use std::{
     },
 };
 
-use rmcp::{RoleServer, ServiceExt, transport::async_rw::AsyncRwTransport};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -112,11 +111,7 @@ impl Session {
         let (stream, served) = tokio::io::duplex(256 * 1024);
         let server = tokio::spawn(async move {
             let (read, write) = tokio::io::split(served);
-            server
-                .serve(AsyncRwTransport::<RoleServer, _, _>::new(read, write))
-                .await
-                .unwrap()
-                .waiting()
+            crate::mcp::serve_mcp(server, read, write, false)
                 .await
                 .unwrap();
         });
@@ -170,9 +165,14 @@ impl Session {
     }
 
     async fn call(&mut self, name: &str, args: Value) -> Value {
-        self.request("tools/call", json!({"name":name,"arguments":args}))
-            .await["structuredContent"]
-            .clone()
+        let response = self
+            .request("tools/call", json!({"name":name,"arguments":args}))
+            .await;
+        assert!(
+            response["structuredContent"].is_object(),
+            "{name} must return an object"
+        );
+        response["structuredContent"].clone()
     }
 
     async fn close(mut self) {

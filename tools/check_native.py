@@ -21,6 +21,12 @@ TARGETS = {
     "darwin": "aarch64-apple-darwin",
 }
 
+# Neither the pinned game database nor Pyfa's profiles use SQLite full-text
+# search, spatial indexes or the page inspection table. Use the same module
+# set in both distribution artifacts and in their offline native tests.
+SQLITE_FLAGS = ("-USQLITE_ENABLE_FTS3 -USQLITE_ENABLE_FTS3_PARENTHESIS "
+                "-USQLITE_ENABLE_FTS5 -USQLITE_ENABLE_RTREE -USQLITE_ENABLE_DBSTAT_VTAB")
+
 
 def cargo(action, *args, env=None):
     command = ["cargo", action, "--locked", "--offline", *args]
@@ -91,6 +97,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--build-only", action="store_true", help="Build the two package binaries without running the native suite")
     args = parser.parse_args()
+    os.environ["LIBSQLITE3_FLAGS"] = (os.environ.get("LIBSQLITE3_FLAGS", "") + " " + SQLITE_FLAGS).strip()
     target = TARGETS[sys.platform]
     machine, *_ = PLATFORMS[sys.platform]
     library, binary = install_names(sys.platform)
@@ -108,6 +115,8 @@ def main():
         check_linkage(release / name)
     subprocess.run([sys.executable, "-B", "tools/test_package.py"], check=True)
     cargo("test")
+    cargo("test", "--lib", "--", "--ignored", "--exact",
+          "catalog::database::packaged_sqlite_excludes_unused_virtual_tables")
     cargo("test", "--lib", "preview::live_client::tests::", "--", "--ignored", "--test-threads=1")
     check_profiles()
     cargo("test", "--bin", "rufa", "native_provider_fallback", "--", "--ignored")
@@ -124,6 +133,7 @@ def main():
         standalone = os.environ | {"RUFA_STDIO_BINARY": str(root / binary), "RUFA_EVE_DB": str(root / "eve.db")}
         cargo("test", "--test", "mcp_stdio", "--", "--ignored", "--exact",
               "stdio_discovery_and_inline_requests_close_cleanly",
+              "stdio_serves_bundled_use_rufa_skill_over_sep_2640",
               "stdio_localized_game_data_and_english_tools",
               "stdio_negotiates_and_returns_structured_results_and_tool_errors",
               "stdio_session_registration_exposes_only_the_consented_esi_routes", env=standalone)

@@ -17,7 +17,6 @@ use tokio::{
 
 use super::*;
 use crate::mcp::Server;
-use rmcp::{RoleServer, ServiceExt, transport::async_rw::AsyncRwTransport};
 use rufa::preview::Preview;
 
 mod delete_fitting;
@@ -704,6 +703,9 @@ async fn call_tool<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     send(writer, json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}})).await;
     let response = receive(reader).await;
     assert_eq!(response["id"], id);
+    if let Some(body) = response["result"].get("structuredContent") {
+        assert!(body.is_object(), "{name} must return an object");
+    }
     response["result"].clone()
 }
 

@@ -96,11 +96,7 @@ fn controlled_refresh() {
         // Separate the test harness preamble from the first JSON-RPC response.
         println!("RUFA_SKILL_READY");
         let (read, write) = rmcp::transport::stdio();
-        server
-            .serve(AsyncRwTransport::<RoleServer, _, _>::new(read, write))
-            .await
-            .unwrap()
-            .waiting()
+        crate::mcp::serve_mcp(server, read, write, false)
             .await
             .unwrap();
     });

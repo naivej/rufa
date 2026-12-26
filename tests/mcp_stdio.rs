@@ -1385,6 +1385,10 @@ fn check_mixed_eft(call: &mut impl FnMut(&str, Value, bool) -> Value, skill_text
 #[test]
 #[ignore = "requires the pinned Pyfa eve.db"]
 fn stdio_serves_bundled_use_rufa_skill_over_sep_2640() {
+    assert_eq!(read_bundled_skill(false), read_bundled_skill(true));
+}
+
+fn read_bundled_skill(inline: bool) -> Value {
     use sha2::{Digest, Sha256};
 
     let db = pinned_database();
@@ -1399,7 +1403,14 @@ fn stdio_serves_bundled_use_rufa_skill_over_sep_2640() {
         .unwrap();
     let mut input = child.stdin.take().unwrap();
     let mut output = BufReader::new(child.stdout.take().unwrap());
-    let send = |input: &mut std::process::ChildStdin, message: Value| {
+    let capabilities = json!({"extensions": {"io.modelcontextprotocol/skills": {}}});
+    let send = |input: &mut std::process::ChildStdin, mut message: Value| {
+        if inline {
+            message["params"]["_meta"] = json!({
+                "io.modelcontextprotocol/protocolVersion":"2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities":capabilities
+            });
+        }
         writeln!(input, "{message}").unwrap();
         input.flush().unwrap();
     };
@@ -1412,25 +1423,40 @@ fn stdio_serves_bundled_use_rufa_skill_over_sep_2640() {
         serde_json::from_str(&line).unwrap()
     };
 
-    send(
-        &mut input,
-        json!({
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "initialize",
-            "params": {
-                "protocolVersion": "2026-07-28",
-                "capabilities": {
-                    "extensions": {
-                        "io.modelcontextprotocol/skills": {}
-                    }
-                },
-                "clientInfo": {"name": "rufa-stdio-skill-test", "version": "1"}
-            }
-        }),
-    );
+    // Modern requests negotiate inline. A client asking for that version
+    // via initialize receives the latest supported handshake version.
+    if inline {
+        send(
+            &mut input,
+            json!({"jsonrpc":"2.0","id":1,"method":"server/discover","params":{}}),
+        );
+    } else {
+        send(
+            &mut input,
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"initialize",
+                "params":{
+                    "protocolVersion":"2026-07-28", "capabilities":capabilities,
+                    "clientInfo":{"name":"rufa-stdio-skill-test","version":"1"}
+                }
+            }),
+        );
+    }
     let init = receive(&mut output);
-    assert_eq!(init["result"]["protocolVersion"], "2026-07-28");
+    if inline {
+        assert!(
+            init["result"]["supportedVersions"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("2026-07-28"))
+        );
+    } else {
+        assert_eq!(init["result"]["protocolVersion"], "2025-11-25");
+        send(
+            &mut input,
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        );
+    }
     let caps = &init["result"]["capabilities"];
     assert!(caps["resources"].is_object(), "{caps}");
     assert_eq!(
@@ -1439,17 +1465,18 @@ fn stdio_serves_bundled_use_rufa_skill_over_sep_2640() {
     );
     send(
         &mut input,
-        json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
-    );
-
-    send(
-        &mut input,
         json!({"jsonrpc": "2.0", "id": 2, "method": "skills/list", "params": {}}),
     );
     let listed = receive(&mut output);
-    assert_eq!(listed["result"]["resultType"], "complete");
-    assert!(listed["result"]["ttlMs"].is_u64());
-    assert_eq!(listed["result"]["cacheScope"], "public");
+    if inline {
+        assert_eq!(listed["result"]["resultType"], "complete");
+        assert!(listed["result"]["ttlMs"].is_u64());
+        assert_eq!(listed["result"]["cacheScope"], "public");
+    } else {
+        for field in ["resultType", "ttlMs", "cacheScope"] {
+            assert!(listed["result"].get(field).is_none());
+        }
+    }
     let skills = listed["result"]["skills"].as_array().unwrap();
     assert_eq!(skills.len(), 1);
     let skill = &skills[0];
@@ -1515,7 +1542,9 @@ fn stdio_serves_bundled_use_rufa_skill_over_sep_2640() {
         }),
     );
     next_id += 1;
-    assert_eq!(receive(&mut output)["error"]["code"], -32602);
+    // rmcp translates resource-not-found for clients using inline negotiation.
+    let code = if inline { -32602 } else { -32002 };
+    assert_eq!(receive(&mut output)["error"]["code"], code);
 
     send(
         &mut input,
@@ -1543,4 +1572,5 @@ fn stdio_serves_bundled_use_rufa_skill_over_sep_2640() {
 
     drop(input);
     assert!(child.wait().unwrap().success());
+    skill.clone()
 }

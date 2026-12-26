@@ -12,6 +12,7 @@
 - Start fitting sooner by reading type attributes in storage order, sharing them with the catalog and preparing the fitting engine while the catalog indexes names and skills.
 - Load tool definitions on the first discovery request and send their bundled JSON directly. Sessions that skip discovery avoid loading the schemas.
 - Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
+- Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.
 
 ### Fixes
 
