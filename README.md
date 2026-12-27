@@ -20,8 +20,6 @@ Connect Rufa to your AI agent, then ask it to tweak fits, compare variants, and 
 ## Setup
 
 1. **Download and unpack Rufa** from the [latest release](https://github.com/naivej/rufa/releases/latest).
-   - Move your `.tar.xz` download into an empty folder, open a terminal there, and run `tar -xf` followed by the filename (for example, `tar -xf rufa_win64.tar.xz` on Windows).
-   - On Windows, if `tar --version` doesn't list `liblzma`, use 7-Zip to unpack the `.xz` and then the `.tar` inside it. With Python 3.12 or newer, `python -m tarfile --filter data -e rufa_win64.tar.xz` also extracts both layers.
    - Make sure you have the matching [Pyfa](https://github.com/pyfa-org/Pyfa/releases) version installed (open `launcher.py` in a text editor and check the `"release"` version near the top).
    - Copy `rufa` (`rufa.exe` on Windows) into your Pyfa folder so it finds Pyfa's game data automatically. Keep the unpacked folder if you plan to set up a live Pyfa window later.
 2. **Add Rufa to your AI app's MCP settings:**
