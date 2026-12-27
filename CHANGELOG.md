@@ -1,67 +1,32 @@
 # Changelog
 
-## Unreleased
-
-### Features
-
-- Label up to 128 type IDs in one `browse_catalog` call with `type_ids`. Add descriptions, traits, damage weights or Market columns for the whole list. Unknown IDs keep their positions with an explanation.
-- Compare DPS and volley damage against up to 200 extra resistance layers in one `profiles` request. Read each channel and total in input order while keeping the primary target and tank results.
-- Compare missile damage across target resistance layers in a single range, speed or signature graph. Each layer retains its own adaptive plot. Read the consecutive marker counts in `by_resistance`.
-- Request individual damage types in fitting columns, such as `paper_dps_kinetic` or `paper_volley_hp_em`, alongside totals and fitting margins.
-- Compare loadouts for one or more pilots in a single `evaluate_fits` call. Provide a base fit and rows of module, charge or implant IDs. With `candidates.pilots`, read the result or error for row `i` and pilot `j` at `variants[row_to_variant[i] + j]`. Equivalent rows share results, with up to 128 comparisons per call.
-- Sample up to 201 distances between two fleet members in one `evaluate_fits` request. Read the baseline and each swap alongside the recipient’s shield repair, capacitor transfer, neutralizer or web curve. For fighter attacks, pair each distance with a target speed to compare DPS and volley damage across the carrier’s lock limit.
-
-### Improvements
-
-- Keep pip's download cache out of new managed Pyfa installations. Offline refresh reuses the installed packages.
-- Reuse complete measurements for repeated revisions and pilots in the same comparison, including large resistance sweeps. Keep the original row order and error positions.
-- Read evaluation arguments directly from the MCP request and encode successful tools once. Multi-view analyses reuse the bytes checked against the 2 MiB limit.
-- Start fitting sooner by reading type attributes in storage order, sharing them with the catalog and preparing the fitting engine while the catalog indexes names and skills.
-- Stop saved-fit module searches when the page is full on indexed profiles. Read titles and notes only for matching fits.
-- Search just the ships or skills in the selected view. Reuse recent raw matches when switching languages or paging through results.
-- Look up translated item and skill names without unpacking every language on the first unfamiliar name or typo.
-- Reduce peak startup memory by keeping the most recently used database blocks within 768 KiB per reader, down from 2 MiB.
-- Keep descriptions and traits in all six languages in under 8 MiB on the pinned catalog. Inspecting one field reads at most one compressed block.
-- Compile Pyfa’s built-in combat profiles into sorted tables shared by browsing and saved-fit selection. Pack optional data and the MCP schemas into the executable and check the launcher against its build-time digest.
-- Load tool definitions on the first discovery request and send their bundled JSON directly. Sessions that skip discovery avoid loading the schemas.
-- Describe numeric fields with standard JSON Schema types and constraints, reducing the default tool list by 37 KB.
-- Show only the revision sources and fields available to each capture, file import and purchase workflow. This trims another 33 KB from default discovery.
-- Reduce the download and installed size of both native binaries by leaving out unused SQLite full-text, spatial and page inspection modules.
-- Download a smaller `.tar.xz` archive on Windows, Linux and macOS. Extract it with `tar -xf` followed by the filename in the download folder.
-- Reduce the offline source download by grouping similar files across vendored crates before compression.
-- Reopen a frequently used shortlist without recalculating it after a long scan. Reused fits can claim up to a quarter of the fitting cache. Fleets, reports and graphs retain their separate budget.
-- Expand each distinct table row once. Identical active Kestrel launchers share fitting columns across permutations of the same ammunition. Standard light missiles share one result when only totals are needed. Full results preserve each magazine position.
-- Open the first local fit faster with Refine data prepared during the release build. Rufa still verifies your entire `eve.db` and leaves no cache files behind. Ordinary builds and the Pyfa library skip the extra serialization dependencies.
-- Prepare local and fleet data in parallel. Comparing ships across tech levels now uses one local source and one pool of reusable fits.
-- Carry over a pilot’s shared skills when comparing bare hulls and recheck the requirements of each ship.
-- Keep unchanged equipment in place when adding, removing or reordering modules on the same ship. Automatic positions and duplicate-slot errors still follow input order.
-- Reuse ships and pilots when comparing fighter squadrons or small drone bays. Reload simulations stay separate from ordinary fits.
-- Share spare evaluation slots across overlapping searches. A batch can start another row as soon as a slot opens, even if its first row is still running. Results stay in input order.
-- Reuse fitted fleet members when only the distances of repair, capacitor transfer, neutralizer or web links change.
-
-### Fixes
-
-- Stowing the Helios travel drone clears its bandwidth diagnostic even when the evaluator is unavailable. A later launch replaces any earlier failure. Each overridden launch still reports its own warning.
-- Keep space for canceled evaluations that are still finishing so a burst of new comparisons can start without spurious queue errors.
-- Require exactly one item selector in catalog discovery. Clients can detect mixed selectors and misspelled options before sending a request.
-- Bound new catalog scans during bursts of distinct requests. Cached and matching requests still succeed while excess searches receive a retryable error.
-- Keep saved-fit pages readable when a damaged title or note occurs on the following page. The cursor checks only whether a later ID exists.
-- Advertise pilot skill levels from 0 through 5 in evaluation and skill import. A rejected candidate still reports the value it received.
-
 ## 0.1.4
 
-### Features
+### Send fits to EVE Online
 
-- Prepare offline saves with `rufa setup-offline` or a shared Pyfa desktop with `rufa setup-live`. Refresh an existing setup offline with `rufa setup-live --refresh`.
-- Accept standard CPython 3.12 through 3.14 while keeping Pyfa's SQLAlchemy and wxPython pins. Managed servers now default to the registered profile even when another profile is auto-detected.
+- **Browser-approved fitting push to Tranquility:** Ask your agent to send one or more fits to EVE Online. Rufa opens a local review page where each fit appears in 1-click expandable tabs with copyable EFT, a **Copy EFT** button and live send progress.
+- **Read-only by default, one-time write approval:** Your remembered EVE connection stays strictly read-only. Each approved batch requests a separate, one-time write-only EVE sign-in that is discarded as soon as the batch finishes; direct agent posting and fitting deletion remain off unless enabled with a custom registration.
+- **Built-in EVE sign-in, multi-client safe:** EVE Online (ESI) sign-in works out of the box with no CCP developer app required (override with `--no-esi`, `--esi-session-only`, `--no-esi-push` or `--esi-registration`). The local callback port and OS credential slot are acquired on demand so multiple MCP clients can run side by side without startup conflicts.
 
-- Add zero-config setup: drop `rufa` into your Pyfa folder and run `rufa mcp` with no flags to auto-detect `eve.db`, read-only Pyfa profiles, and built-in EVE Online (ESI) sign-in (with `--no-esi`, `--esi-session-only`, `--no-esi-push`, and `--esi-registration` overrides).
-- Add browser-approved, one-time Tranquility fitting push batches using an isolated write-only EVE authorization per review while keeping remembered connections read-only.
-- Display reviewed fittings in copyable EFT format inside 1-click expandable tabs with a Copy EFT button and live send progress.
+### Easier setup
 
-### Improvements
+- **Zero-config standalone mode:** Drop `rufa` into your Pyfa folder and run `rufa mcp` with no flags. Rufa automatically locates `eve.db` (beside `rufa`, in `app/eve.db` or macOS `Resources/eve.db`), attaches your Pyfa profile (`saveddata/` or `~/.pyfa`) in read-only mode and enables built-in EVE sign-in.
+- **One-command managed Pyfa setup:** To let Rufa save changes back to Pyfa or co-pilot a live Pyfa window, run one command and paste the printed MCP config:
+  - `rufa setup-offline` sets up direct profile writes with automatic backups (no Python or internet needed).
+  - `rufa setup-live` provisions a private managed Pyfa desktop using standard 64-bit Python 3.12–3.14 while keeping Pyfa's pinned SQLAlchemy and wxPython (keep the extracted release files together).
+  - `rufa setup-live --refresh` updates an existing live setup offline after updating Rufa, patching Python or upgrading a profile schema, reusing the installed environment.
+- **Registered profile default:** Managed servers now open their registered profile by default even when another Pyfa profile is auto-detected.
 
-- Bind the local ESI callback listener and OS credential slot lazily so multiple MCP clients can run side by side without port or slot conflicts.
+### More capable agent comparisons
+
+- **Richer batch and sweep comparisons (`evaluate_fits`):** Compare loadouts across multiple pilots, target resistance profiles (including missile range, speed and signature graphs), individual damage types or fleet link distances (shield repair, capacitor transfer, neutralizer, web and moving fighter targets) in a single call.
+- **Batch item lookup (`browse_catalog`):** Resolve and inspect up to 128 type IDs in one call with `type_ids`.
+
+### Packaging, optimization and fixes
+
+- **Smaller `.tar.xz` downloads:** Windows, Linux and macOS releases now ship as compact `.tar.xz` archives (with smaller binaries and source bundles). Extract with `tar -xf <filename>` (for example, `tar -xf rufa_win64.tar.xz` on Windows).
+- **Performance and footprint:** Faster startup and first-fit evaluation (pre-prepared release fitting data and lower peak memory), ~70 KB smaller default MCP tool definitions, faster catalog and saved-fit searches, and broader caching and reuse across batch, fleet and graph comparisons.
+- **Fixes:** Resolved edge cases in drone deployment diagnostics, canceled evaluation queue capacity, catalog selector validation and burst limits, pilot skill level bounds (0–5) and saved-fit pagination past damaged titles or notes.
 
 ## 0.1.3.1
 
