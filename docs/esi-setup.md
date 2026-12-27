@@ -1,40 +1,40 @@
 # EVE Online account (ESI) setup
 
-You do **not** need to register your own CCP developer application to connect EVE Online to Rufa. With the default `rufa mcp` setup (see [README](../README.md#setup)), just ask your agent to connect your character or send a fit to Tranquility — Rufa gives you a local link to sign in through EVE Online's official login page.
+EVE Online sign-in works out of the box with the [default setup](../README.md#setup) — you don't need to register your own EVE developer app. Just ask your AI agent to connect your character or send a fit to EVE Online, and Rufa gives you a local link to sign in through EVE's official login page.
 
-## Default mode (zero setup)
+## How it works by default
 
-When you run `rufa mcp`, EVE access is ready out of the box with no background network requests at startup:
+No network requests happen at startup; EVE access only wakes up when you ask:
 
-- **Remembered read-only login (`default`):** On your first sign-in, Rufa opens a local confirmation page (`http://127.0.0.1:34567/...`) and saves read-only access (your character's trained skills, security status and in-game fittings) in your system's secure credential store (Windows Credential Protection, macOS Keychain, or Linux Secret Service).
-- **One-time browser-approved fitting push:** Sending fits to Tranquility opens a local review page showing each fit in copyable EFT format. You choose which fits to send and approve a separate one-time write sign-in on EVE Online; the write permission is used once and immediately discarded. Direct agent posting and fitting deletion stay off.
-- **Multiple MCP clients supported:** Idle clients can share the same configuration. A sign-in or review holds the callback port until the sign-in finishes or the last review result expires. Results stay available for five minutes. Release a remembered connection before resuming its slot in another client.
+- **Saved read-only login:** On your first sign-in, Rufa opens a confirmation page in your browser and remembers read-only access (your trained skills, security status, and in-game fittings) in your system's built-in secure storage (Windows, macOS Keychain, or Linux Secret Service).
+- **Review before sending fits to EVE:** When you send fits to EVE Online, Rufa opens a local review page where you can inspect or copy each fit in EFT format and pick which ones to send. Approving a batch opens a one-time EVE sign-in that is discarded right after the upload — your agent can't post or delete in-game fittings on its own.
+- **Using more than one AI app:** Multiple AI apps can share the same setup. Just avoid signing in or reviewing fits in two apps at the exact same moment, and disconnect a saved character in one app before reusing it in another.
 
 ## Optional modes
 
-Add any of these flags to `"args"` in the MCP config from [README](../README.md#setup):
+To customize EVE sign-in, add any of these options to `"args"` in your [MCP settings](../README.md#setup):
 
-- **`--no-esi`:** Disable EVE account tools completely for offline-only sessions.
-- **`--esi-session-only`:** Keep sign-ins in memory only — sign in again after restarting instead of saving access to your OS credential store.
-- **`--no-esi-push`:** Keep read-only character access and disable both posting and deletion, including legacy writes enabled in a custom registration.
-- **`--esi-remember <slot>`:** Use a separate named login slot (e.g. for an alt; `1–32` lowercase letters, digits or hyphens) instead of `default`.
-- **`--esi-review-minutes N` / `--esi-push-minutes N`:** Change the time limits (in minutes, each defaulting to `5`) for reviewing a batch and finishing the upload after you approve it.
-- **`--esi-check-on-start`:** Must appear last; automatically check whether your remembered login is ready when Rufa starts.
+- **`--no-esi`** — Turn off EVE account features completely (stay offline).
+- **`--esi-session-only`** — Don't save your login; ask to sign in again after each restart.
+- **`--no-esi-push`** — Allow reading your character, but block sending and deleting in-game fittings (even if enabled in a custom app below).
+- **`--esi-remember <name>`** — Save a separate login under a custom name instead of `default` (handy for alts; use 1–32 lowercase letters, numbers, or hyphens).
+- **`--esi-review-minutes N` / `--esi-push-minutes N`** — Change how many minutes (default `5`) you have to review a batch and finish uploading after you approve it.
+- **`--esi-check-on-start`** — Check right at startup whether your saved login is ready (must be the last item in `"args"`).
 
 ## Register an EVE application
 
-Only needed if you prefer your own CCP developer app, a different local callback port, or legacy session-only fitting deletion.
+Most players never need this. It's only for using your own CCP developer app, choosing a custom local callback port, or enabling session-only fitting deletion.
 
-1. Register a public application on the [EVE Online Developers Portal](https://developers.eveonline.com/applications) with `esi-skills.read_skills.v1`, `esi-fittings.read_fittings.v1`, and (for fitting pushes) `esi-fittings.write_fittings.v1`.
-2. Save your client ID and exact local callback URL in a local JSON file (never put client secrets or passwords in the file or chat):
+1. Create a public application on the [EVE Online Developers Portal](https://developers.eveonline.com/applications) with `esi-skills.read_skills.v1`, `esi-fittings.read_fittings.v1`, and (if you want to send fits) `esi-fittings.write_fittings.v1`.
+2. Save your client ID and exact local callback URL in a local JSON file (never put client secrets or passwords in this file or in chat):
 
    ```json
-   {"client_id":"<Rufa client ID>","redirect_uri":"http://127.0.0.1:<registered-port>/esi/callback"}
+   {"client_id":"<your client ID>","redirect_uri":"http://127.0.0.1:<registered-port>/esi/callback"}
    ```
 
-3. Pass `"--esi-registration", "/absolute/path/to/registration.json"` in your MCP `"args"`. With a custom registration, Rufa starts in session-only read mode unless you also add:
-   - **`--esi-remember <slot>`** (plus optional `--esi-check-on-start` last) to save read-only sign-ins across restarts.
-   - **`--esi-push-on-demand`** (plus optional `--esi-review-minutes N` / `--esi-push-minutes N`) to enable one-time browser-approved Tranquility fitting pushes.
-   - **Legacy fitting writes:** Add `"allow_fitting_writes": true` to the JSON file (and omit `--esi-remember`, `--esi-push-on-demand`, and `--esi-check-on-start`) to allow session-only fitting posting and deletion.
+3. Add `"--esi-registration", "/absolute/path/to/registration.json"` to `"args"` in your MCP settings. Custom apps start in session-only read mode; add any of these if you want more:
+   - **`--esi-remember <name>`** (and optionally `--esi-check-on-start` last) to save your read-only login across restarts.
+   - **`--esi-push-on-demand`** (and optionally `--esi-review-minutes` / `--esi-push-minutes`) to enable browser-approved fitting uploads.
+   - **Posting and deleting fits (legacy mode):** Add `"allow_fitting_writes": true` to the JSON file (and omit `--esi-remember`, `--esi-push-on-demand`, and `--esi-check-on-start`) to allow session-only posting and deleting of fits.
 
-Restart your MCP client and ask your agent to check your EVE connection to confirm it is active.
+Restart your AI app and ask it to check your EVE connection to confirm it's active.
