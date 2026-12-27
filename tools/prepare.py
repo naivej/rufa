@@ -309,7 +309,7 @@ def source_manifest(source, vendor, revisions, recipe_files):
         tables += ("pyfa_adapter/runtime.json", "tools/managed_runtime.py")
     if has_item_effects(product):
         tables += ("src/preview/pyfa_item_effects.json",)
-    build = ("Cargo.lock", "Cargo.toml", "LICENSE", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
+    build = ("Cargo.lock", "Cargo.toml", "LICENSE", "README.md", "build.rs", "rust-toolchain.toml", ".cargo/config.toml",
              "pyfa_adapter/launcher.py", "tools/package.py", *tables)
     for tool in ("tools/check_native.py", "tools/test_vault.py", "tools/test_launcher.py",
                  "tools/test_package.py", "tools/pyfa_db.py"):
@@ -318,7 +318,8 @@ def source_manifest(source, vendor, revisions, recipe_files):
     # The offline native checks depend on the saved-data schema, synthetic
     # characters, fitting examples and recorded provider replies.
     fixtures = sorted(path for path in (product / "tests/fixtures").glob("*") if path.is_file())
-    assets = [*(product / path for path in build), *catalog, *fixtures, *sorted(vendor.glob("*/.cargo-checksum.json")),
+    docs = sorted(path for path in (product / "docs").rglob("*") if path.is_file())
+    assets = [*(product / path for path in build), *catalog, *fixtures, *docs, *sorted(vendor.glob("*/.cargo-checksum.json")),
               *(source / path for path in (*generator_inputs(product), *SELECTION_INPUTS)),
               *sorted((source / "notices").iterdir()), source / "refine/LICENSE",
               *(source / path for path in BUILD_FILES)]

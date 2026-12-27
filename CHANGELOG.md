@@ -10,6 +10,7 @@
 
 ### Easier setup
 
+- **Setup guides in every download.** Open `README.md` in the extracted folder for instructions that match your release. The linked Pyfa and EVE account guides are included in `docs/`.
 - **Zero-config standalone mode:** Drop `rufa` into your Pyfa folder and run `rufa mcp` with no flags. Rufa automatically locates `eve.db` (beside `rufa`, in `app/eve.db` or macOS `Resources/eve.db`), attaches your Pyfa profile (`saveddata/` or `~/.pyfa`) in read-only mode and enables built-in EVE sign-in.
 - **One-command managed Pyfa setup:** To let Rufa save changes back to Pyfa or co-pilot a live Pyfa window, run one command and paste the printed MCP config:
   - `rufa setup-offline` sets up direct profile writes with automatic backups (no Python or internet needed).

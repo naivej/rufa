@@ -121,7 +121,9 @@ class PackageProperties(unittest.TestCase):
                 build.mkdir(parents=True)
                 files = {binary: release / binary, library: release / library,
                          "launcher.py": PRODUCT / "pyfa_adapter/launcher.py",
-                         "LICENSE": PRODUCT / "LICENSE"}
+                         "LICENSE": PRODUCT / "LICENSE", "README.md": PRODUCT / "README.md"}
+                files.update({p.relative_to(PRODUCT).as_posix(): p for p in (PRODUCT / "docs").rglob("*")
+                              if p.is_file()})
                 shutil.copyfile(PRODUCT / "Cargo.toml", app / "Cargo.toml")
                 for name, path in files.items():
                     dest = (build / name if name in (library, binary)
@@ -168,6 +170,10 @@ class PackageProperties(unittest.TestCase):
                 self.assertEqual(files.keys() | {"THIRD_PARTY_NOTICES.txt"}, actual)
                 for name, path in files.items():
                     self.assertEqual(path.read_bytes(), (install / name).read_bytes(), name)
+                readme = (install / "README.md").read_text(encoding="utf-8")
+                for guide in ("docs/managed-pyfa.md", "docs/esi-setup.md"):
+                    self.assertIn(f"]({guide})", readme)
+                    self.assertIn("](../README.md#setup)", (install / guide).read_text(encoding="utf-8"))
                 text = (install / "THIRD_PARTY_NOTICES.txt").read_bytes()
                 self.assertEqual(1, text.count(shared))
                 self.assertEqual(1, text.count(b"independent notice"))
