@@ -112,6 +112,15 @@ class PackageProperties(unittest.TestCase):
         release = Path(os.environ.get("RUFA_NATIVE_BUILD", PRODUCT / "target/release")).resolve()
         library, binary = install_names(sys.platform)
         version = tomllib.loads((PRODUCT / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+        extract = ["tar", "-xf"]
+        if sys.platform == "win32":
+            # Some Windows tar builds delegate XZ to an external filter that
+            # can stall. Exercise the documented alternate extractor there.
+            version_info = (subprocess.check_output(["tar", "--version"], timeout=10)
+                            if shutil.which("tar") else b"tar unavailable")
+            if b"liblzma" not in version_info.lower():
+                extract = [sys.executable, "-m", "tarfile", "--filter", "data", "-e"]
+            print(version_info.decode(errors="replace").strip(), "using", extract, flush=True)
         for timestamp, newline in ((0, "\r\n"), (946684800, "\n")):
             with self.subTest(timestamp=timestamp), TemporaryDirectory(prefix="rufa-package-") as temp:
                 root = Path(temp)
@@ -159,7 +168,7 @@ class PackageProperties(unittest.TestCase):
                 archive = root / "asset.tar.xz"
                 install.mkdir()
                 # Use the same extraction command as the installation guide.
-                subprocess.run(["tar", "-xf", Path("..") / archive.name], cwd=install, check=True, timeout=30)
+                subprocess.run([*extract, Path("..") / archive.name], cwd=install, check=True, timeout=30)
                 with tarfile.open(archive, "r:xz") as bundle:
                     self.assertCountEqual(bundle.getnames(), files.keys() | {"THIRD_PARTY_NOTICES.txt"})
                     for member in bundle:
